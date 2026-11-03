@@ -1,3 +1,9 @@
+v1.12.2 (expected around 2027-03-01)
+====================
+
+- Fixed the check for a new galpy version on PyPI, which silently stopped
+  working with recent pip versions; it now uses PyPI's JSON API.
+
 v1.12.1 (2026-11-02)
 ====================
 
