@@ -7,6 +7,11 @@ v1.12.2 (expected around 2027-03-01)
 - ``Orbit.from_name`` works with astroquery 0.4.12, which made the SIMBAD
   URL read-only (galpy set it, to the https URL that it already was).
 
+- ``Orbit.from_name`` also falls back on the SIMBAD mirror at IDIA (South
+  Africa), which astroquery <= 0.4.11 does not list, after the mirrors that
+  astroquery knows (during CDS's outage of November 2026, the Harvard mirror
+  could not be reached either).
+
 v1.12.1 (2026-11-02)
 ====================
 
