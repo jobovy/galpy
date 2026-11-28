@@ -1735,8 +1735,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         (_phi_plane; a tabulated (splined) model's own)"""
         u = numpy.asarray(u, dtype="float")
         if self._staeckelwrap._splines is not None:
-            with use("numpy", force=True):
-                return self._staeckelwrap._U(u.ravel()).reshape(u.shape)
+            return self._staeckelwrap._U(u.ravel()).reshape(u.shape)
         return numpy.cosh(u) ** 2 * self._phi_plane(self._delta * numpy.sinh(u))
 
     def _dU(self, u):
@@ -1746,8 +1745,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             return self._bk_U(u, 1)
         u = numpy.asarray(u, dtype="float")
         if self._staeckelwrap._splines is not None:
-            with use("numpy", force=True):
-                return self._staeckelwrap._dUdu(u.ravel()).reshape(u.shape)
+            return self._staeckelwrap._dUdu(u.ravel()).reshape(u.shape)
         sh, ch = numpy.sinh(u), numpy.cosh(u)
         R = self._delta * sh
         return 2.0 * sh * ch * self._phi_plane(R) + self._delta * ch**3 * (
@@ -2430,10 +2428,9 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         R = numpy.asarray(R, dtype="float") if xp is numpy else R
         if self._staeckelwrap._splines is not None:
             f = (evaluatePotentials, evaluateRforces, evaluateR2derivs)[k]
-            with use(name_of_namespace(xp), force=True):
-                return (-1.0 if k == 1 else 1.0) * f(
-                    self._staeckelwrap, R, 0.0 * R, use_physical=False
-                )
+            return (-1.0 if k == 1 else 1.0) * f(
+                self._staeckelwrap, R, 0.0 * R, use_physical=False
+            )
         out = _hermite_eval(self._midplane()[0], xp.log(R), deriv=2 if k else False)
         if k == 0:
             return out
