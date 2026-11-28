@@ -411,6 +411,19 @@ def test_derivatives_wrt_potential_parameters(mode):
     numpy.testing.assert_allclose(g, _fd(num, p0, h), rtol=0.0, atol=atol)
 
 
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_midplane_table_carries_derivative():
+    # The backend's tabulated midplane, kept for every later use, carries its
+    # derivative in the potential's parameters also when it is first made
+    # inside a derivative-free solve (torch's bisection, under no_grad)
+    pt = torch.tensor(4.0, requires_grad=True)
+    aA = _param_family(pt, "explicit")
+    aA._bk_midtab = None
+    with torch.no_grad():
+        aA._bk_Phi(torch.tensor([1.0], dtype=torch.float64))
+    assert aA._bk_midtab[2][1].requires_grad
+
+
 @pytest.mark.skipif(jax is None or torch is None, reason="jax and torch needed")
 @pytest.mark.parametrize("mode", ["interp", "explicit"])
 def test_jax_jit_construction(mode):

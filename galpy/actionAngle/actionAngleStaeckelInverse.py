@@ -15,7 +15,7 @@
 ###############################################################################
 import inspect
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import numpy
 from scipy.interpolate import CubicSpline
@@ -51,7 +51,7 @@ from ..backend._namespaces import (
     under_jax_trace,
     under_trace,
 )
-from ..backend.interpolate import cubic_hermite_coeffs, eval_ppoly
+from ..backend.interpolate import cubic_hermite_coeffs
 from ..backend.optimize import brentq as _backend_brentq
 from ..backend.optimize import (
     columnwise_jacobian,
@@ -126,10 +126,10 @@ _EVAL_GROUP_MIN = 128
 _NMIDPLANE = 2501
 
 
-def _mid_step(d):
+def _mid_step(d, xp=numpy):
     """The step of the midplane table's knots for the focal length d, as
     numpy.linspace forms it (its knots are i * step + start)"""
-    lo, hi = numpy.log(1e-12 * d), numpy.log(d * numpy.sinh(20.0))
+    lo, hi = xp.log(1e-12 * d), xp.log(d * numpy.sinh(20.0))
     return (hi - lo) / (_NMIDPLANE - 1)
 
 
@@ -221,7 +221,7 @@ def _hermite_eval(tab, x, deriv=False):
             i = xp.clip(
                 xp.astype(xp.floor((x - xs[0]) / tab[2]), xp.int64), 0, c.shape[1] - 1
             )
-            dx = x - (xp.astype(i, x.dtype) * tab[2] + float(tab[0][0]))
+            dx = x - (xp.astype(i, x.dtype) * tab[2] + xs[0])
         else:
             i = xp.clip(searchsorted(xp, xs, x, side="right") - 1, 0, c.shape[1] - 1)
             dx = x - xp.take(xs, i, axis=0)
@@ -800,7 +800,10 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     def __getstate__(self):
         # (a callable delta= is not part of the family: see __init__; a
         # backend family's namespace and device go by reference)
-        return picklable_state(self, drop=("_delta_callable",))
+        # (nor are the midplane's tables, which are rebuilt when needed)
+        return picklable_state(
+            self, drop=("_delta_callable", "_midplane_tab", "_bk_midtab")
+        )
 
     def __setstate__(self, state):
         """Restore a pickled instance; an interpolated family whose tables
@@ -1732,7 +1735,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         (_phi_plane; a tabulated (splined) model's own)"""
         u = numpy.asarray(u, dtype="float")
         if self._staeckelwrap._splines is not None:
-            return self._staeckelwrap._U(u.ravel()).reshape(u.shape)
+            with use("numpy", force=True):
+                return self._staeckelwrap._U(u.ravel()).reshape(u.shape)
         return numpy.cosh(u) ** 2 * self._phi_plane(self._delta * numpy.sinh(u))
 
     def _dU(self, u):
@@ -1742,7 +1746,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             return self._bk_U(u, 1)
         u = numpy.asarray(u, dtype="float")
         if self._staeckelwrap._splines is not None:
-            return self._staeckelwrap._dUdu(u.ravel()).reshape(u.shape)
+            with use("numpy", force=True):
+                return self._staeckelwrap._dUdu(u.ravel()).reshape(u.shape)
         sh, ch = numpy.sinh(u), numpy.cosh(u)
         R = self._delta * sh
         return 2.0 * sh * ch * self._phi_plane(R) + self._delta * ch**3 * (
@@ -2425,9 +2430,10 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         R = numpy.asarray(R, dtype="float") if xp is numpy else R
         if self._staeckelwrap._splines is not None:
             f = (evaluatePotentials, evaluateRforces, evaluateR2derivs)[k]
-            return (-1.0 if k == 1 else 1.0) * f(
-                self._staeckelwrap, R, 0.0 * R, use_physical=False
-            )
+            with use(name_of_namespace(xp), force=True):
+                return (-1.0 if k == 1 else 1.0) * f(
+                    self._staeckelwrap, R, 0.0 * R, use_physical=False
+                )
         out = _hermite_eval(self._midplane()[0], xp.log(R), deriv=2 if k else False)
         if k == 0:
             return out
@@ -7613,6 +7619,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     # (the backend's tabulated midplane: for the potential's parameter it
     # was made at, and the table)
     _bk_midtab = None
+    _midplane_tab = None
 
     def _bk_probe(self, xp):
         """The model's potential at one point on the device of a backend
@@ -10396,41 +10403,70 @@ class actionAngleStaeckelInverse(actionAngleInverse):
 
     def _bk_midplane(self, R):
         """The tabulated midplane potential (_midplane) for backend arrays R:
-        numpy's when the potential's parameters are numbers, else made on
-        the backend from the potential there (differentiable in its
-        parameters), once for every value of them"""
+        numpy's when the potential's parameters and the focal length are
+        numbers, else made on the backend from the potential there
+        (differentiable in its parameters and the focal length), once for
+        every value of them"""
         from ..backend._input import _grad_param
 
         pot = self._bk_plane_pot()
-        par = _grad_param(pot)
-        if par is None:
+        par, d = _grad_param(pot), self._delta
+        if par is None and not is_backend_array(d):
             return self._midplane()[0]
-        if self._bk_midtab is not None and self._bk_midtab[0] is par:
-            return self._bk_midtab[1]
+        if (
+            self._bk_midtab is not None
+            and self._bk_midtab[0] is par
+            and self._bk_midtab[1] is d
+        ):
+            return self._bk_midtab[2]
         xp, dev = get_namespace(R), device_of(R)
-        d = self._delta
-        lnR = numpy.linspace(
-            numpy.log(1e-12 * d), numpy.log(d * numpy.sinh(20.0)), _NMIDPLANE
-        )
-        Rk = asarray_on_device(xp, numpy.exp(lnR), dev)
-        Phi = _evaluatePotentials(pot, Rk, 0.0 * Rk)
-        dPhi = -Rk * _evaluateRforces(pot, Rk, 0.0 * Rk)
-        d2Phi = dPhi + Rk**2 * evaluateR2derivs(pot, Rk, 0.0 * Rk, use_physical=False)
-        h = numpy.diff(lnR)
-        hb = asarray_on_device(xp, h, dev)
-        Mq = asarray_on_device(xp, HermiteFamily2D._Mq, dev)
-        a = Mq @ xp.stack(
-            [
-                Phi[:-1],
-                hb * dPhi[:-1],
-                hb**2 * d2Phi[:-1],
-                Phi[1:],
-                hb * dPhi[1:],
-                hb**2 * d2Phi[1:],
-            ]
-        )
-        tab = (lnR, xp.stack([a[k] / hb**k for k in range(5, -1, -1)]), _mid_step(d))
-        self._bk_midtab = (par, tab)
+        # (with its graph also when it is first asked for inside a
+        # derivative-free solve, such as torch's bisection under no_grad:
+        # the table is kept for every later use)
+        if name_of_namespace(xp) == "torch":
+            import torch
+
+            grad = torch.enable_grad()
+        else:
+            grad = nullcontext()
+        with grad:
+            step = _mid_step(d, xp if is_backend_array(d) else numpy)
+            if is_backend_array(d):
+                # (the knots as numpy.linspace forms them, i * step + start)
+                lo = xp.log(1e-12 * d)
+                lnR = lo + step * asarray_on_device(
+                    xp, numpy.arange(_NMIDPLANE, dtype="float"), dev
+                )
+                lnR = xp.concat([lnR[:-1], xp.log(d * numpy.sinh(20.0))[None]])
+                Rk = xp.exp(lnR)
+            else:
+                lnR = numpy.linspace(
+                    numpy.log(1e-12 * d), numpy.log(d * numpy.sinh(20.0)), _NMIDPLANE
+                )
+                Rk = asarray_on_device(xp, numpy.exp(lnR), dev)
+            Phi = _evaluatePotentials(pot, Rk, 0.0 * Rk)
+            dPhi = -Rk * _evaluateRforces(pot, Rk, 0.0 * Rk)
+            d2Phi = dPhi + Rk**2 * evaluateR2derivs(
+                pot, Rk, 0.0 * Rk, use_physical=False
+            )
+            hb = asarray_on_device(xp, lnR[1:] - lnR[:-1], dev)
+            Mq = asarray_on_device(xp, HermiteFamily2D._Mq, dev)
+            a = Mq @ xp.stack(
+                [
+                    Phi[:-1],
+                    hb * dPhi[:-1],
+                    hb**2 * d2Phi[:-1],
+                    Phi[1:],
+                    hb * dPhi[1:],
+                    hb**2 * d2Phi[1:],
+                ]
+            )
+            tab = (
+                lnR,
+                xp.stack([a[k] / hb**k for k in range(5, -1, -1)]),
+                step,
+            )
+        self._bk_midtab = (par, d, tab)
         return tab
 
     def _bk_Phi(self, R, both=False):
@@ -10485,7 +10521,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         tabulated midplane), in ln R over the table's range"""
         xp = get_namespace(L)
         d = self._delta
-        lo, hi = numpy.log(1e-12 * d), numpy.log(d * numpy.sinh(20.0))
+        ns = xp if is_backend_array(d) else numpy
+        lo, hi = ns.log(1e-12 * d), ns.log(d * numpy.sinh(20.0))
         one = 0.0 * L + 1.0
         return xp.exp(
             _backend_brentq(
@@ -10494,7 +10531,13 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 one * hi,
                 args=(L,),
                 xtol=1e-15,
-                bracket_width=float(hi - lo),
+                # (the range's width, ln(sinh(20) / 1e-12), whatever the
+                # focal length)
+                bracket_width=float(
+                    numpy.log(numpy.sinh(20.0)) - numpy.log(1e-12)
+                    if ns is xp
+                    else hi - lo
+                ),
                 elementwise=True,
             )
         )

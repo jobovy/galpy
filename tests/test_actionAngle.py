@@ -17822,6 +17822,7 @@ def test_actionAngleStaeckelInverse_tabulated_model():
     # that it approximates), and its tori are those of the exact model to the
     # splines' accuracy
     from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.backend import use
     from galpy.potential import (
         MWPotential2014,
         OblateStaeckelWrapperPotential,
@@ -17835,15 +17836,21 @@ def test_actionAngleStaeckelInverse_tabulated_model():
     aT = actionAngleStaeckelInverse(pot=tab, **kw)
     aE = actionAngleStaeckelInverse(pot=MWPotential2014, delta=0.45, **kw)
     u = numpy.linspace(0.1, 2.0, 7)
-    assert numpy.array_equal(aT._U(u), tab._U(u))
-    assert numpy.array_equal(aT._dU(u), tab._dUdu(u))
     R = numpy.linspace(0.2, 3.0, 7)
-    for k, (f, sgn) in enumerate(
-        ((evaluatePotentials, 1.0), (evaluateRforces, -1.0), (evaluateR2derivs, 1.0))
-    ):
-        assert numpy.array_equal(
-            aT._phi_plane(R, k), sgn * f(tab, R, 0.0 * R, use_physical=False)
-        )
+    # (the model's own numpy methods, as numpy's also under a forced backend)
+    with use("numpy", force=True):
+        assert numpy.array_equal(aT._U(u), tab._U(u))
+        assert numpy.array_equal(aT._dU(u), tab._dUdu(u))
+        for k, (f, sgn) in enumerate(
+            (
+                (evaluatePotentials, 1.0),
+                (evaluateRforces, -1.0),
+                (evaluateR2derivs, 1.0),
+            )
+        ):
+            assert numpy.array_equal(
+                aT._phi_plane(R, k), sgn * f(tab, R, 0.0 * R, use_physical=False)
+            )
     angs = numpy.array([0.3, 2.0, 4.5])
     numpy.testing.assert_allclose(
         numpy.array(aT.xvFreqs(0.05, 1.0, 0.03, angs, angs + 1.0, angs + 2.0)[:5]),
