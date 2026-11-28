@@ -23,6 +23,7 @@ from ..backend import (
     like,
     use,
 )
+from ..backend._coerce import lazy_cond
 from ..backend._input import _grad_param, numpy_or_backend
 from ..backend._namespaces import (
     has_concrete_truth_value,
@@ -33,9 +34,10 @@ from ..backend._namespaces import (
     param_grad_array,
     requires_backend_grad,
     stop_gradient,
+    under_jax_trace,
     under_trace,
 )
-from ..backend.optimize import columnwise_jvp
+from ..backend.optimize import columnwise_jvp, iterate_bracket
 from ..potential import (
     DehnenSmoothWrapperPotential,
     MWPotential,
@@ -195,7 +197,14 @@ def _staeckel_models(aA, R, vR, vT, z, vz):
     # (for a fixed focal length the C code keeps the reference curve to
     # itself)
     delta, u0 = aA._inverse_model(
-        R, vR, vT, z, vz, c=aA._inverse._delta_rule is not None, deriv=False
+        R,
+        vR,
+        vT,
+        z,
+        vz,
+        c=aA._inverse._delta_rule is not None,
+        deriv=False,
+        held=True,
     )[:2]
     xp = namespace_from_arrays((R, delta, u0)) or numpy
     if xp is numpy:
@@ -897,21 +906,13 @@ class actionAngleAdiabaticApprox(actionAngle):
         # points along its orbit to the Staeckel potential of the point's
         # torus, updated niter times to that of the torus it ends on, as on
         # numpy; the models are held, a gauge)
-        models = None if self._target_pot is not None else self._bk_models(xp, ic)
-        for ii in range(1 + self._niter * (models is not None)):
-            rows = None if models is None else xp.repeat(models, shape[1], axis=0)
-            if models is None:
-                end = _integrate_backend(self, flat, self._tsJ, self._adiabatic_pot)[
-                    :, -1
-                ]
-            else:
-                end = self._bk_family_end(xp, flat, rows)
-            if models is not None and ii < self._niter:
-                mid = xp.reshape(end, (*shape, 6))[:, self._npoints // 2]
-                models = self._bk_models_of_tori(
-                    xp, self._bk_aux(xp, mid, models)[:3], models
-                )
-        rows = None if models is None else xp.repeat(models, shape[1], axis=0)
+        models, rows = None, None
+        if self._target_pot is None:
+            models = self._bk_held_models(xp, ic, flat, shape[1], self._npoints // 2)
+            rows = xp.repeat(models, shape[1], axis=0)
+            end = self._bk_family_end(xp, flat, rows)
+        else:
+            end = _integrate_backend(self, flat, self._tsJ, self._adiabatic_pot)[:, -1]
         out = [xp.reshape(o, shape) for o in self._bk_aux(xp, end, rows)]
         actions = tuple(xp.mean(o, axis=1) for o in out[:3])
         if name == "_evaluate":
@@ -949,6 +950,56 @@ class actionAngleAdiabaticApprox(actionAngle):
             with use("numpy", force=True):
                 return like(xv, _staeckel_models(self._aA, *h.T[:5]))
         return stop_gradient(_staeckel_models(self._aA, *(xs[:, k] for k in range(5))))
+
+    def _bk_held_models(self, xp, ic, flat=None, reps=1, mid=0):
+        """The Staeckel potential (rows (delta, u0), held) of each point of
+        ic [N,6] for a family as the auxiliary: that of the family's torus
+        through the point (_bk_models), updated niter times to that of the
+        torus that the point ends on (flat: the points [N*reps,6] that are
+        integrated, each point's own the mid-th of its reps)"""
+        flat = ic if flat is None else flat
+
+        def update(models):
+            rows = models if reps == 1 else xp.repeat(models, reps, axis=0)
+            end = self._bk_family_end(xp, flat, rows)
+            if reps > 1:
+                end = xp.reshape(end, (-1, reps, 6))[:, mid]
+            return self._bk_aux(xp, end, models)[:3]
+
+        xs = stop_gradient(ic)
+        if not under_jax_trace(xs) or has_concrete_truth_value(xp.all(xs == xs)):
+            models = self._bk_models(xp, ic)
+            for _ in range(self._niter):
+                models = self._bk_models_of_tori(xp, update(models), models)
+            return models
+        # (traced: one loop over the models of the points and of the tori
+        # they end on, so that the family's model, its integration and the
+        # actions are traced once; as _bk_models then _bk_models_of_tori)
+        flat = stop_gradient(flat)
+
+        def step(st):
+            ii, pts, prev = st[0, 0], st[:, 1:6], st[:, 6:]
+            models = stop_gradient(
+                _staeckel_models(self._aA, *(pts[:, k] for k in range(5)))
+            )
+            good = xp.all(xp.isfinite(models), axis=1)
+            models = xp.where(((ii == 0.0) | good)[:, None], models, prev)
+
+            def tori():
+                jr, lz, jz = (stop_gradient(t) for t in update(models))
+                p = self._aAI(jr, lz, jz, 1.0, 0.0, 1.0, use_physical=False)[:5]
+                return xp.stack(
+                    [xp.broadcast_to(xp.reshape(x, (-1,)), jr.shape) for x in p],
+                    axis=1,
+                )
+
+            pts = lazy_cond(xp, ii < self._niter, tori, lambda: pts)
+            return stop_gradient(xp.concat([st[:, :1] + 1.0, pts, models], axis=1))
+
+        st = xp.concat(
+            [xp.zeros_like(xs[:, :1]), xs[:, :5], numpy.nan + 0.0 * xs[:, :2]], axis=1
+        )
+        return iterate_bracket(step, st, 1 + self._niter)[:, 6:]
 
     def _bk_models_of_tori(self, xp, actions, fallback):
         """_models_of_tori on jax/torch: the Staeckel potential (rows,
@@ -1182,12 +1233,7 @@ class actionAngleAdiabaticApprox(actionAngle):
         # integrated in the backend)
         models, ok = None, None
         if self._target_pot is None:
-            models = self._bk_models(xp, ic)
-            for _ in range(self._niter):
-                end = self._bk_family_end(xp, ic, models)
-                models = self._bk_models_of_tori(
-                    xp, self._bk_aux(xp, end, models)[:3], models
-                )
+            models = self._bk_held_models(xp, ic)
             ic, models, ok = self._bk_stand_ins(xp, ic, models)
             velocity = xp.where(ok[:, None], velocity, 0.0)
         if models is not None:

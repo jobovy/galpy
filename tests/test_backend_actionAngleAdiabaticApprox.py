@@ -575,6 +575,20 @@ def test_staeckel_family_auxiliary_backend(backend_name):
     assert numpy.allclose(xb[:, :-1], xn[:, :-1], rtol=0.0, atol=1e-8)
 
 
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_staeckel_family_auxiliary_jit():
+    # A Staeckel family as the auxiliary under jax.jit: the models of the
+    # points and of the tori they end on in one loop, with the turning
+    # points, the minimum of v and the bracketing of the models' fixed points
+    # as staged: numpy's actions
+    pot, aAS = _family_auxiliary()
+    aAA = actionAngleAdiabaticApprox(pot=pot, aA=aAS, tintJ=2.0, npoints=0)
+    ref = numpy.array(aAA(*_XF))
+    jnp = jax.numpy
+    got = jax.jit(lambda x: jnp.stack(aAA(*(x[k] for k in range(6)))))(jnp.asarray(_XF))
+    assert numpy.allclose(numpy.asarray(got), ref, rtol=0.0, atol=1e-9)
+
+
 @pytest.mark.skipif(torch is None, reason="torch not installed")
 def test_staeckel_family_auxiliary_calibrated_backend_models(monkeypatch):
     # A Staeckel family as the auxiliary with calibrated angles on a backend,
