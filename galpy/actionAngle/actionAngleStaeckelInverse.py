@@ -36,7 +36,7 @@ from ..potential import (
 )
 from ..potential.Potential import _check_potential_list_and_deprecate
 from ..util import conversion, coords, galpyWarning
-from ..util._hermite import HermiteFamily3D, slope_at_zero
+from ..util._hermite import HermiteFamily2D, HermiteFamily3D, slope_at_zero
 from ..util._optional_deps import _TQDM_LOADED
 from ..util.conversion import actionAngleInverse_physical_input
 from .actionAngleInverse import actionAngleInverse
@@ -64,6 +64,11 @@ from .actionAngleStaeckel import _focal_length_of
 # fixed cost (that of some tens of points): groups of fewer points than this
 # are evaluated together, with the largest numbers among them
 _EVAL_GROUP_MIN = 128
+# The knots of the tabulated midplane potential (_midplane), uniform in ln R
+# from 1e-12 to sinh(20) times the focal length: 0.019 apart, at which the
+# quintic Hermite interpolant is accurate to ~1e-14 of the potential's scale
+# and its slope to ~5e-12 of the slope's (MWPotential2014, Kuzmin-Kutuzov)
+_NMIDPLANE = 2501
 
 
 def _cumulative(f):
@@ -112,12 +117,19 @@ def _solve_increasing(f, fp, lo, hi):
     return x
 
 
-def _hermite_table(x, y, yp):
+def _hermite_table(x, y, yp, ypp=None):
     """A function tabulated with its slope at the nodes x, as its cubic
-    Hermite interpolant: the nodes and the coefficients (4, intervals) of
-    every interval's polynomial in the distance from its first node,
-    highest power first (scipy's PPoly layout)"""
+    Hermite interpolant, or with its second derivative ypp too, as its
+    quintic Hermite interpolant: the nodes and the coefficients (4 or 6,
+    intervals) of every interval's polynomial in the distance from its
+    first node, highest power first (scipy's PPoly layout)"""
     h = numpy.diff(x)
+    if ypp is not None:
+        # (the unit-interval quintic through (f, f', f'') at both ends)
+        a = HermiteFamily2D._Mq @ numpy.stack(
+            [y[:-1], h * yp[:-1], h**2 * ypp[:-1], y[1:], h * yp[1:], h**2 * ypp[1:]]
+        )
+        return x, numpy.stack([a[k] / h**k for k in range(5, -1, -1)])
     y0, y1, d0, d1 = y[:-1], y[1:], yp[:-1], yp[1:]
     slope = (y1 - y0) / h
     return x, numpy.stack(
@@ -126,18 +138,22 @@ def _hermite_table(x, y, yp):
 
 
 def _hermite_eval(tab, x, deriv=False):
-    """The value at x of the cubic Hermite interpolant of _hermite_table,
-    and with deriv also its slope; x is held inside the table, and a NaN
-    stays one"""
+    """The value at x of the Hermite interpolant of _hermite_table, and with
+    deriv also its slope (deriv=2: and its second derivative); x is held
+    inside the table, and a NaN stays one"""
     xs, c = tab
     x = numpy.clip(x, xs[0], xs[-1])
     i = numpy.clip(numpy.searchsorted(xs, x, side="right") - 1, 0, c.shape[1] - 1)
     dx = x - xs[i]
-    c0, c1, c2, c3 = c[:, i]
-    val = ((c0 * dx + c1) * dx + c2) * dx + c3
+    c = c[:, i]
+    val, d1, d2 = c[0], 0.0 * dx, 0.0 * dx
+    for k in range(1, len(c)):
+        d2 = d2 * dx + 2.0 * d1
+        d1 = d1 * dx + val
+        val = val * dx + c[k]
     if not deriv:
         return val
-    return val, (c0 * 3.0 * dx + c1 * 2.0) * dx + c2
+    return (val, d1) if deriv is True else (val, d1, d2)
 
 
 def _col(d):
@@ -1139,12 +1155,24 @@ class actionAngleStaeckelInverse(actionAngleInverse):
 
     # ---------- the separated Hamilton-Jacobi equation
     def _U(self, u):
+        """U(u) = cosh^2 u Phi(delta sinh u, 0), from the tabulated midplane
+        (_phi_plane; a tabulated (splined) model's own)"""
         u = numpy.asarray(u, dtype="float")
-        return self._staeckelwrap._U(u.ravel()).reshape(u.shape)
+        if self._staeckelwrap._splines is not None:
+            return self._staeckelwrap._U(u.ravel()).reshape(u.shape)
+        return numpy.cosh(u) ** 2 * self._phi_plane(self._delta * numpy.sinh(u))
 
     def _dU(self, u):
+        """dU/du, from the tabulated midplane (_phi_plane; a tabulated
+        (splined) model's own)"""
         u = numpy.asarray(u, dtype="float")
-        return self._staeckelwrap._dUdu(u.ravel()).reshape(u.shape)
+        if self._staeckelwrap._splines is not None:
+            return self._staeckelwrap._dUdu(u.ravel()).reshape(u.shape)
+        sh, ch = numpy.sinh(u), numpy.cosh(u)
+        R = self._delta * sh
+        return 2.0 * sh * ch * self._phi_plane(R) + self._delta * ch**3 * (
+            self._phi_plane(R, 1)
+        )
 
     def _d2U(self, u):
         u = numpy.asarray(u, dtype="float")
@@ -1219,11 +1247,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         if lib == "u":
             sh = numpy.sinh(q)
             s2 = sh**2
-            dUV = (
-                numpy.cosh(q) ** 2
-                * sh
-                * evaluateRforces(pot, d * sh, 0.0, use_physical=False)
-            )
+            dUV = -(numpy.cosh(q) ** 2) * sh * self._phi_plane(d * sh, 1)
         else:
             u0 = self._staeckelwrap._u0
             sh, ch, sn, cs = numpy.sinh(u0), numpy.cosh(u0), numpy.sin(q), numpy.cos(q)
@@ -1232,7 +1256,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             dUV = (sh**2 + s2) * (
                 sh * sn * evaluateRforces(pot, R, z, use_physical=False)
                 + ch * cs * evaluatezforces(pot, R, z, use_physical=False)
-            ) - ch**2 * sh * evaluateRforces(pot, d * sh, 0.0, use_physical=False)
+            ) + ch**2 * sh * self._phi_plane(d * sh, 1)
         return [2.0 * (W + Lz**2 / s2) / d + 2.0 * d**2 * dUV]
 
     def _faces_ddelta(self, ush, Lz):
@@ -1296,10 +1320,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         momentum ell > 0, from the potential's midplane, which every chart
         reproduces; cached"""
         if ell not in self._circRE_cache:
-            Rc = rl(self._staeckelwrap, ell, use_physical=False)
-            Ec = evaluatePotentials(
-                self._staeckelwrap, Rc, 0.0, use_physical=False
-            ) + ell**2 / (2.0 * Rc**2)
+            Rc = float(self._rc_many(numpy.array([float(ell)]))[0])
+            Ec = float(self._phi_plane(Rc)) + ell**2 / (2.0 * Rc**2)
             self._circRE_cache[ell] = (Rc, Ec)
         Rc, Ec = self._circRE_cache[ell]
         return Rc, Ec, numpy.arcsinh(Rc / self._delta)
@@ -1796,30 +1818,56 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     # librations, and the tori of given actions
     def _midplane(self):
         """The potential in the midplane, on which U(u) rests, tabulated
-        once with its logarithmic derivative on a uniform grid of ln R (a
-        cubic Hermite interpolant with exact slopes, accurate to about
-        1e-12 of the potential's scale) over the radii at which it
-        evaluates; and the scan of ln R on which the extrema of p_u^2 are
-        first located, with the table's values and slopes on it"""
+        once with its first two derivatives with respect to ln R on a
+        uniform grid of ln R (a quintic Hermite interpolant with exact
+        derivatives, accurate to about 1e-14 of the potential's scale and,
+        its slope, to about 1e-11) over the radii at which it evaluates; and
+        the scan of ln R on which the extrema of p_u^2 are first located,
+        with the table's values and slopes on it"""
         if self._midplane_tab is None:
             d = self._delta
             lnR = numpy.linspace(
-                numpy.log(1e-8 * d), numpy.log(d * numpy.sinh(20.0)), 12001
+                numpy.log(1e-12 * d), numpy.log(d * numpy.sinh(20.0)), _NMIDPLANE
             )
-            R = numpy.exp(lnR)
+            R, pot = numpy.exp(lnR), self._plane_pot()
             with numpy.errstate(all="ignore"):
-                Phi = evaluatePotentials(
-                    self._chart_pot, R, 0.0 * R, use_physical=False
-                )
-                dPhi = -R * evaluateRforces(
-                    self._chart_pot, R, 0.0 * R, use_physical=False
+                Phi = evaluatePotentials(pot, R, 0.0 * R, use_physical=False)
+                dPhi = -R * evaluateRforces(pot, R, 0.0 * R, use_physical=False)
+                d2Phi = dPhi + R**2 * evaluateR2derivs(
+                    pot, R, 0.0 * R, use_physical=False
                 )
             # up to the first radius at which the potential does not evaluate
-            n = int(numpy.argmin(numpy.append(numpy.isfinite(Phi + dPhi), False)))
-            tab = _hermite_table(lnR[:n], Phi[:n], dPhi[:n])
+            n = int(
+                numpy.argmin(numpy.append(numpy.isfinite(Phi + dPhi + d2Phi), False))
+            )
+            tab = _hermite_table(lnR[:n], Phi[:n], dPhi[:n], d2Phi[:n])
             scan = numpy.linspace(numpy.log(1e-6 * d), lnR[n - 1], 1000)
             self._midplane_tab = (tab, (scan, *_hermite_eval(tab, scan, deriv=True)))
         return self._midplane_tab
+
+    def _plane_pot(self):
+        """The Staeckel model in the plane: the potential it approximates,
+        which it equals there (V(pi/2) = 0), or a tabulated (splined)
+        model's own"""
+        w = self._staeckelwrap
+        return w if w._splines is not None else self._chart_pot
+
+    def _phi_plane(self, R, k=0):
+        """The model's potential in the plane at R (k=0) or its first (k=1)
+        or second (k=2) derivative with respect to R, from the tabulated
+        midplane (_midplane; a tabulated (splined) model's own)"""
+        R = numpy.asarray(R, dtype="float")
+        if self._staeckelwrap._splines is not None:
+            f = (evaluatePotentials, evaluateRforces, evaluateR2derivs)[k]
+            return (-1.0 if k == 1 else 1.0) * f(
+                self._staeckelwrap, R, 0.0 * R, use_physical=False
+            )
+        out = _hermite_eval(self._midplane()[0], numpy.log(R), deriv=2 if k else False)
+        if k == 0:
+            return out
+        if k == 1:
+            return out[1] / R
+        return (out[2] - out[1]) / R**2
 
     def _W0(self, lnR, E, ell, deriv=False, delta=None):
         """p_u^2 + 2 delta^2 I_3 for tori of energies E and angular momenta
@@ -1882,40 +1930,41 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         with numpy.errstate(invalid="ignore"):
             return (*x.reshape(3, -1), *self._W0(x, E3, l3, delta=d3).reshape(3, -1))
 
-    def _circular_many(self, ell):
-        """The energies and the epicycle and vertical frequencies of the
-        circular orbits of many angular momenta: the radius bracketed on
-        the tabulated midplane potential and solved on the potential
-        itself"""
+    def _rc_many(self, ell):
+        """The circular radii of many angular momenta (an array), bracketed
+        on the scan of the tabulated midplane potential and solved on the
+        table (_phi_plane)"""
         lnR, _, dPhi = self._midplane()[1]
-        pot = self._chart_pot
-
-        def dphi(R):
-            return -evaluateRforces(
-                pot, R.ravel(), 0.0 * R.ravel(), use_physical=False
-            ).reshape(R.shape)
-
         L2 = numpy.maximum.accumulate(numpy.exp(2.0 * lnR) * dPhi)
         k = numpy.clip(numpy.searchsorted(L2, ell**2), 1, len(L2) - 1)
-        # (a point of the scan further on either side: the table's and the
-        # potential's own slopes differ in the last digits)
-        Rc = numpy.exp(
+        # (a point of the scan further on either side: the scan's slopes and
+        # those of a splined model differ)
+        return numpy.exp(
             _multisect(
-                lambda x: numpy.exp(3.0 * x) * dphi(numpy.exp(x)) - ell[:, None] ** 2,
+                lambda x: (
+                    numpy.exp(3.0 * x) * self._phi_plane(numpy.exp(x), 1)
+                    - ell[:, None] ** 2
+                ),
                 lnR[numpy.maximum(k - 2, 0)],
                 lnR[numpy.minimum(k + 1, len(L2) - 1)],
                 44,
             )
         )
+
+    def _circular_many(self, ell):
+        """The energies and the epicycle and vertical frequencies of the
+        circular orbits of many angular momenta (_rc_many; the epicycle and
+        vertical frequencies from the potential's own second derivatives)"""
+        pot = self._chart_pot
+        Rc = self._rc_many(ell)
         kappa = numpy.sqrt(
             evaluateR2derivs(pot, Rc, 0.0 * Rc, use_physical=False)
-            + 3.0 * dphi(Rc) / Rc
+            + 3.0 * self._phi_plane(Rc, 1) / Rc
         )
         with numpy.errstate(invalid="ignore"):
             nu = numpy.sqrt(evaluatez2derivs(pot, Rc, 0.0 * Rc, use_physical=False))
         return (
-            evaluatePotentials(pot, Rc, 0.0 * Rc, use_physical=False)
-            + ell**2 / (2.0 * Rc**2),
+            self._phi_plane(Rc) + ell**2 / (2.0 * Rc**2),
             kappa,
             numpy.where(numpy.isfinite(nu), nu, kappa),
         )
@@ -3444,7 +3493,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         Lmin = Rmin * vcirc(wrap, Rmin, use_physical=False)
         Lmax = Rmax * vcirc(wrap, Rmax, use_physical=False)
         self._Rinf = Rinf
-        self._Phiinf = evaluatePotentials(wrap, Rinf, 0.0, use_physical=False)
+        self._Phiinf = float(self._phi_plane(Rinf))
         self._R0_cache = {}
         # the grid's box in (L_z, w_E, w_I): the default spans, or the
         # target's padded range
@@ -4006,11 +4055,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
 
         def above(R):
             # the planar orbit's energy above the effective potential
-            return (
-                E
-                - evaluatePotentials(self._chart_pot, R, 0.0 * R, use_physical=False)
-                - L**2 / (2.0 * R**2)
-            )
+            return E - self._phi_plane(R) - L**2 / (2.0 * R**2)
 
         return (
             _bisect(above, 1e-4 * Rc, Rc),
@@ -4165,19 +4210,12 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     def _R0(self, E, Rlo, Rhi):
         """The apocentre of the planar orbit without angular momentum at
         energy E, Phi(R_0, 0) = E, bracketed by [Rlo, Rhi]"""
-        return brentq(
-            lambda R: (
-                evaluatePotentials(self._staeckelwrap, R, 0.0, use_physical=False) - E
-            ),
-            Rlo,
-            Rhi,
-            xtol=1e-14,
-        )
+        return brentq(lambda R: float(self._phi_plane(R)) - E, Rlo, Rhi, xtol=1e-14)
 
     def _RdPhi(self, R):
         """R dPhi/dR in the plane, the derivative of the potential with
         respect to ln R"""
-        return -R * evaluateRforces(self._staeckelwrap, R, 0.0, use_physical=False)
+        return R * self._phi_plane(R, 1)
 
     def _R0_edges(self, Lz):
         """The apocentres R_0 of the planar orbit without angular momentum
@@ -4206,7 +4244,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         g = self._RdPhi(R)
         Omc = self._circular(Lz)["Omc"]
         return (
-            evaluatePotentials(self._staeckelwrap, R, 0.0, use_physical=False),
+            self._phi_plane(R),
             g * numpy.log(R0m / R0c),
             (1.0 - x) * Omc * (g / g0c) + x * (Lz / self._Rinf**2) * (g / g0m),
         )
@@ -4216,16 +4254,15 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         without angular momentum at the grid's bottom and top energies, for
         arrays of |L_z| within the grid's range, with the midplane's
         potential and its radial derivative as functions"""
-        wrap = self._chart_pot
 
         def phi(R):
-            return evaluatePotentials(wrap, R, 0.0, use_physical=False)
+            return self._phi_plane(R)
 
         def dphi(R):
-            return -evaluateRforces(wrap, R, 0.0, use_physical=False)
+            return self._phi_plane(R, 1)
 
         def d2phi(R):
-            return evaluateR2derivs(wrap, R, 0.0, use_physical=False)
+            return self._phi_plane(R, 2)
 
         Rlo = 0.9 * self._circular(self._Lzgrid[0])["Rc"] + 0.0 * Lz
         Rhi = 1.1 * self._circular(self._Lzgrid[-1])["Rc"] + 0.0 * Lz
@@ -4303,17 +4340,17 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         out = numpy.full(len(E), numpy.nan)
         grad = numpy.full((3, len(E)), numpy.nan)
         if numpy.any(ok):
-            wrap, R0c, R0m = self._chart_pot, edges[ok, 0], edges[ok, 1]
+            R0c, R0m = edges[ok, 0], edges[ok, 1]
 
             def phi(R):
-                return evaluatePotentials(wrap, R, 0.0, use_physical=False)
+                return self._phi_plane(R)
 
             Ein = numpy.clip(E[ok], phi(R0c), phi(R0m))
             # (an energy at the edge, to round-off, is within the range)
             Efree = numpy.fabs(Ein - E[ok]) <= 1e-12 * (1.0 + numpy.fabs(Ein))
             R = _solve_increasing(
                 lambda R: phi(R) - Ein,
-                lambda R: -evaluateRforces(wrap, R, 0.0, use_physical=False),
+                lambda R: self._phi_plane(R, 1),
                 0.5 * R0c,
                 2.0 * R0m,
             )
@@ -4326,7 +4363,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             # grid's range, where the rule is held at its value at the edge)
             dx = Efree * dx
             grad[:, ok] = [
-                -dx / (R * evaluateRforces(wrap, R, 0.0, use_physical=False) * span),
+                dx / (R * self._phi_plane(R, 1) * span),
                 (Lin == ell[ok]) * dL
                 - dx * (edges[ok, 2] * (1.0 - x) + edges[ok, 3] * x) / span,
                 df,
