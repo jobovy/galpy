@@ -4072,3 +4072,57 @@ def test_aa21_float_inputs_without_parameter_stay_numpy():
         pot=MiyamotoNagaiPotential(normalize=1.0, a=0.5, b=0.3), delta=0.4
     )(1.0, 0.1, 1.05, 0.2, 0.3)
     assert all(isinstance(o, numpy.ndarray) for o in out)
+
+
+def test_action_angle_rolls_special_functions_on_cpu():
+    # An action-angle transformation's set-up and its forward and inverse
+    # evaluations stage jax's incomplete gamma functions with rolled loops on
+    # the CPU (rolled_on_cpu): they evaluate the potential at many call sites
+    import importlib
+
+    aa = importlib.import_module("galpy.actionAngle.actionAngle")
+    aai = importlib.import_module("galpy.actionAngle.actionAngleInverse")
+    from galpy.backend.special._fallback.gammainc import _ROLLED_CPU
+
+    seen = []
+
+    class Forward(aa.actionAngle):
+        def __init__(self):
+            seen.append(_ROLLED_CPU.get())
+            aa.actionAngle.__init__(self)
+
+        def _evaluate(self, *args, **kwargs):
+            seen.append(_ROLLED_CPU.get())
+            return args[:3]
+
+        def _actionsFreqs(self, *args, **kwargs):
+            seen.append(_ROLLED_CPU.get())
+            return args[:5] + (args[0],)
+
+    class Inverse(aai.actionAngleInverse):
+        def __init__(self):
+            seen.append(_ROLLED_CPU.get())
+            aai.actionAngleInverse.__init__(self)
+
+        def _evaluate(self, *args, **kwargs):
+            seen.append(_ROLLED_CPU.get())
+            return args
+
+        def _xvFreqs(self, *args, **kwargs):
+            seen.append(_ROLLED_CPU.get())
+            return args + args[:3]
+
+        def _Freqs(self, *args, **kwargs):
+            seen.append(_ROLLED_CPU.get())
+            return args
+
+    xv = (1.0, 0.1, 1.1, 0.05, 0.1)
+    fwd = Forward()
+    fwd(*xv)
+    fwd.actionsFreqs(*xv)
+    inv = Inverse()
+    inv(0.1, 1.0, 0.05, 0.3, 0.4, 0.5)
+    inv.xvFreqs(0.1, 1.0, 0.05, 0.3, 0.4, 0.5)
+    inv.Freqs(0.1, 1.0, 0.05)
+    assert seen == [True] * 7
+    assert not _ROLLED_CPU.get()

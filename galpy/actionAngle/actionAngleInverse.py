@@ -3,6 +3,7 @@
 #                        actionAngle methods
 ###############################################################################
 from ..backend._namespaces import picklable_state, restore_state
+from ..backend.special._fallback.gammainc import rolled_on_cpu
 from ..util.conversion import (
     actionAngleInverse_physical_input,
     physical_conversion_actionAngleInverse,
@@ -58,7 +59,8 @@ class actionAngleInverse(actionAngle):
 
         """
         try:
-            return self._evaluate(*_lift_args(self, args), **kwargs)
+            with rolled_on_cpu():
+                return self._evaluate(*_lift_args(self, args), **kwargs)
         except AttributeError:  # pragma: no cover
             raise NotImplementedError(
                 "'__call__' method not implemented for this actionAngle module"
@@ -99,7 +101,8 @@ class actionAngleInverse(actionAngle):
 
         """
         try:
-            return self._xvFreqs(*_lift_args(self, args), **kwargs)
+            with rolled_on_cpu():
+                return self._xvFreqs(*_lift_args(self, args), **kwargs)
         except AttributeError:  # pragma: no cover
             raise NotImplementedError(
                 "'xvFreqs' method not implemented for this actionAngle module"
@@ -132,7 +135,8 @@ class actionAngleInverse(actionAngle):
 
         """
         try:
-            return self._Freqs(*_lift_args(self, args), **kwargs)
+            with rolled_on_cpu():
+                return self._Freqs(*_lift_args(self, args), **kwargs)
         except AttributeError:  # pragma: no cover
             raise NotImplementedError(
                 "'Freqs' method not implemented for this actionAngle module"
