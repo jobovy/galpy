@@ -1590,6 +1590,44 @@ def test_gammainc_small_staged_array_takes_series_on_an_accelerator(monkeypatch,
 
 
 @pytest.mark.skipif(jax is None, reason="jax not installed")
+@pytest.mark.parametrize("upper", [False, True])
+def test_gammainc_large_staged_array_rolled_in_action_angle(monkeypatch, upper):
+    # A staged array from _JAX_MIN_SIZE up takes the unrolled series/CF on the
+    # CPU, except within an action-angle transformation (rolled_on_cpu), whose
+    # dozens of call sites would each compile the unrolled loops: there the
+    # rolled ones, with the same values to rounding (XLA vectorizes the two
+    # differently: ~4e-15)
+    import importlib
+
+    from galpy.backend.special._fallback import gammainc as mod
+
+    _ns = importlib.import_module("galpy.backend._namespaces")
+
+    fn = gsp.gammaincc if upper else gsp.gammainc
+    x = jnp.linspace(0.01, 30.0, mod._JAX_MIN_SIZE)
+    a = jnp.linspace(0.1, 25.0, mod._JAX_MIN_SIZE)
+    calls = []
+    both = mod._both
+
+    def spy(xp, aa, xx, rolled=False, *counts):
+        calls.append(rolled)
+        return both(xp, aa, xx, rolled, *counts)
+
+    monkeypatch.setattr(mod, "_both", spy)
+    monkeypatch.setattr(_ns, "device_type", lambda x: "cpu")
+    unrolled = jax.jit(fn)(a, x)
+    assert calls == [False]
+    jax.clear_caches()  # jit caches the trace by function and shapes
+    with mod.rolled_on_cpu():
+        rolled = jax.jit(fn)(a, x)
+    assert calls == [False, True]
+    assert not mod._ROLLED_CPU.get()
+    numpy.testing.assert_allclose(
+        numpy.asarray(rolled), numpy.asarray(unrolled), rtol=1e-14, atol=0.0
+    )
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
 def test_gammainc_constant_order_takes_its_series_terms(monkeypatch):
     # An order given as one number (a potential's fixed exponent; also a
     # numpy scalar or a concrete jax scalar) takes the ascending

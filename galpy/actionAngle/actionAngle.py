@@ -1,4 +1,5 @@
 import copy
+import functools
 import math
 import types
 
@@ -12,6 +13,7 @@ from ..backend._namespaces import (
     requires_backend_grad,
     under_trace,
 )
+from ..backend.special._fallback.gammainc import rolled_on_cpu
 from ..util import config, conversion
 from ..util.conversion import (
     actionAngle_physical_input,
@@ -73,6 +75,10 @@ class MetaActionAngle(type):
     """Metaclass to assign subclass' docstrings for methods _evaluate, _actionsFreqs, _actionsFreqsAngles, and _EccZmaxRperiRap to their public cousins __call__, actionsFreqs, etc."""
 
     def __new__(meta, name, bases, attrs):
+        # (a set-up stages its special functions as transformations do: see
+        # _forward)
+        if "__init__" in attrs:
+            attrs["__init__"] = _rolled(attrs["__init__"])
         for key in copy.copy(attrs):  # copy bc size changes
             if key[0] == "_":
                 skey = copy.copy(key[1:])
@@ -124,11 +130,26 @@ def _is_scalar_point(args):
     )
 
 
+def _rolled(f):
+    """f with jax's incomplete gamma functions staged with rolled loops on
+    the CPU (rolled_on_cpu): an action-angle transformation evaluates the
+    potential at dozens of call sites, each of which would compile unrolled
+    ones"""
+
+    @functools.wraps(f)
+    def wrapped(*args, **kwargs):
+        with rolled_on_cpu():
+            return f(*args, **kwargs)
+
+    return wrapped
+
+
 def _forward(obj, method, args, kwargs):
     """``method`` at ``args`` lifted onto the backend; a scalar point's backend
     outputs take the shape numpy gives it (the class's ``_scalar_point_ndim``:
-    0 or 1; unset -- the lifted (1,) -- for most)."""
-    out = method(*_point_1d(_lift_args(obj, args, point_1d=True)), **kwargs)
+    0 or 1; unset -- the lifted (1,) -- for most); staged as _rolled"""
+    with rolled_on_cpu():
+        out = method(*_point_1d(_lift_args(obj, args, point_1d=True)), **kwargs)
     ndim = getattr(obj, "_scalar_point_ndim", None)
     if ndim is None or not _is_scalar_point(args):
         return out

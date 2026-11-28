@@ -40,10 +40,13 @@
 #   80 gives only 7.6e-08; N_CF=50: 30 gives 2.7e-11, and MORE than 50 is
 #   slightly worse from accumulation).
 ###############################################################################
+from contextlib import contextmanager
+
 import numpy
 from scipy.special import zeta as _zeta
 
 from ..._namespaces import _backend_dtype, name_of_namespace, under_trace
+from ..._tracectx import TracedContextVar
 from .._router import gammaln
 
 _A_STIRLING = 14.0  # Stirling prefix at/above this order, naive exponent below
@@ -338,6 +341,22 @@ _JAX_FNS = {}
 # of MWPotential2014 below 4096 points), so a staged call on an accelerator
 # always takes the series/CF.
 _JAX_MIN_SIZE = 4096
+# Within an action-angle transformation (rolled_on_cpu), large staged arrays on
+# the CPU take the rolled series/CF too: such a program evaluates the potential
+# at dozens of call sites, each of which would compile the unrolled loops, and
+# there they run as fast rolled (a lone evaluation of 1e6 points: 2.2x slower)
+_ROLLED_CPU = TracedContextVar("galpy_gammainc_rolled_cpu", default=False)
+
+
+@contextmanager
+def rolled_on_cpu():
+    """Stage jax's incomplete gamma functions with rolled loops on the CPU
+    as well (for programs with many call sites, see _ROLLED_CPU)"""
+    token = _ROLLED_CPU.set(True)
+    try:
+        yield
+    finally:
+        _ROLLED_CPU.reset(token)
 
 
 def _constant_order(a):
@@ -395,7 +414,7 @@ def _jax_incgamma(upper, n_series=_N_SERIES, small_order=True):
             return _both(jnp, a, x, True, n_series, small_order)[idx]
         if x.size < _JAX_MIN_SIZE:
             return native(a, x)
-        return _both(jnp, a, x, False, n_series, small_order)[idx]
+        return _both(jnp, a, x, _ROLLED_CPU.get(), n_series, small_order)[idx]
 
     @jax.custom_jvp
     def f(a, x):
