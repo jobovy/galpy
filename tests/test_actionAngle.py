@@ -16879,6 +16879,45 @@ def test_actionAngleStaeckelInverse_from_actions_sheets():
     return None
 
 
+def test_actionAngleStaeckelInverse_tabulated_model():
+    # A tabulated (splined) Staeckel model is its own in the plane: U(u), its
+    # derivative, and the potential in the plane and its radial derivatives
+    # are the model's splines (not the tabulated midplane of the potential
+    # that it approximates), and its tori are those of the exact model to the
+    # splines' accuracy
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import (
+        MWPotential2014,
+        OblateStaeckelWrapperPotential,
+        evaluatePotentials,
+        evaluateR2derivs,
+        evaluateRforces,
+    )
+
+    tab = OblateStaeckelWrapperPotential(pot=MWPotential2014, delta=0.45, ntab=200)
+    kw = dict(jrs=[0.05], Lzs=[1.0], jzs=[0.03], mm_npt=32, progressbar=False)
+    aT = actionAngleStaeckelInverse(pot=tab, **kw)
+    aE = actionAngleStaeckelInverse(pot=MWPotential2014, delta=0.45, **kw)
+    u = numpy.linspace(0.1, 2.0, 7)
+    assert numpy.array_equal(aT._U(u), tab._U(u))
+    assert numpy.array_equal(aT._dU(u), tab._dUdu(u))
+    R = numpy.linspace(0.2, 3.0, 7)
+    for k, (f, sgn) in enumerate(
+        ((evaluatePotentials, 1.0), (evaluateRforces, -1.0), (evaluateR2derivs, 1.0))
+    ):
+        assert numpy.array_equal(
+            aT._phi_plane(R, k), sgn * f(tab, R, 0.0 * R, use_physical=False)
+        )
+    angs = numpy.array([0.3, 2.0, 4.5])
+    numpy.testing.assert_allclose(
+        numpy.array(aT.xvFreqs(0.05, 1.0, 0.03, angs, angs + 1.0, angs + 2.0)[:5]),
+        numpy.array(aE.xvFreqs(0.05, 1.0, 0.03, angs, angs + 1.0, angs + 2.0)[:5]),
+        rtol=0.0,
+        atol=1e-5,
+    )
+    return None
+
+
 def test_actionAngleStaeckel_inverse_single_model():
     # actionAngleStaeckel.from_inverse() of tori in a single Staeckel model is
     # the transformation of that model

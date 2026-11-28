@@ -1156,13 +1156,18 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     # ---------- the separated Hamilton-Jacobi equation
     def _U(self, u):
         """U(u) = cosh^2 u Phi(delta sinh u, 0), from the tabulated midplane
-        (_phi_plane)"""
+        (_phi_plane; a tabulated (splined) model's own)"""
         u = numpy.asarray(u, dtype="float")
+        if self._staeckelwrap._splines is not None:
+            return self._staeckelwrap._U(u.ravel()).reshape(u.shape)
         return numpy.cosh(u) ** 2 * self._phi_plane(self._delta * numpy.sinh(u))
 
     def _dU(self, u):
-        """dU/du, from the tabulated midplane (_phi_plane)"""
+        """dU/du, from the tabulated midplane (_phi_plane; a tabulated
+        (splined) model's own)"""
         u = numpy.asarray(u, dtype="float")
+        if self._staeckelwrap._splines is not None:
+            return self._staeckelwrap._dUdu(u.ravel()).reshape(u.shape)
         sh, ch = numpy.sinh(u), numpy.cosh(u)
         R = self._delta * sh
         return 2.0 * sh * ch * self._phi_plane(R) + self._delta * ch**3 * (
@@ -1850,8 +1855,13 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     def _phi_plane(self, R, k=0):
         """The model's potential in the plane at R (k=0) or its first (k=1)
         or second (k=2) derivative with respect to R, from the tabulated
-        midplane (_midplane)"""
+        midplane (_midplane; a tabulated (splined) model's own)"""
         R = numpy.asarray(R, dtype="float")
+        if self._staeckelwrap._splines is not None:
+            f = (evaluatePotentials, evaluateRforces, evaluateR2derivs)[k]
+            return (-1.0 if k == 1 else 1.0) * f(
+                self._staeckelwrap, R, 0.0 * R, use_physical=False
+            )
         out = _hermite_eval(self._midplane()[0], numpy.log(R), deriv=2 if k else False)
         if k == 0:
             return out
