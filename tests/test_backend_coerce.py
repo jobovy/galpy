@@ -265,6 +265,55 @@ def test_lazy_cond_tuple_arms_under_vmap(backend_name):
             numpy.testing.assert_array_equal(as_numpy(got), ref)
 
 
+@pytest.mark.parametrize("backend_name", ["numpy", "jax", "torch"])
+def test_cotangent_cut(backend_name):
+    # an identity with the same values and derivatives (forward, reverse and
+    # batched); under jax its reverse pass keeps a scatter, the kernel
+    # boundary that splits a value's cotangent sum; other namespaces and
+    # integer arrays pass through
+    from galpy.backend import cotangent_cut
+    from galpy.backend._resolver import get_namespace
+
+    if backend_name != "numpy":
+        pytest.importorskip(backend_name)
+    with backend.use(backend_name, force=True):
+        xp = get_namespace()
+        x = xp.asarray([0.1, 0.5, 1.0])
+        k = xp.asarray([1, 2])
+        assert cotangent_cut(xp, k) is k
+        if backend_name != "jax":
+            assert cotangent_cut(xp, x) is x
+            return
+    import jax
+    import jax.numpy as jnp
+
+    def f(y):
+        z = cotangent_cut(jnp, y)
+        return jnp.sum(jnp.sin(z) * z**2)
+
+    def g(y):
+        return jnp.sum(jnp.sin(y) * y**2)
+
+    y = jnp.asarray([0.1, 0.5, 1.0])
+    numpy.testing.assert_array_equal(
+        numpy.asarray(jax.jit(jax.grad(f))(y)), numpy.asarray(jax.grad(g)(y))
+    )
+    t = jnp.asarray([1.0, -2.0, 0.5])
+    numpy.testing.assert_allclose(
+        numpy.asarray(jax.jvp(f, (y,), (t,))[1]),
+        numpy.asarray(jax.jvp(g, (y,), (t,))[1]),
+        rtol=1e-15,
+    )
+    ys = jnp.stack([y, 2.0 * y])
+    numpy.testing.assert_allclose(
+        numpy.asarray(jax.jit(jax.vmap(jax.grad(f)))(ys)),
+        numpy.asarray(jax.vmap(jax.grad(g))(ys)),
+        rtol=1e-15,
+    )
+    hlo = jax.jit(jax.grad(f)).lower(y).compile().as_text()
+    assert "scatter(" in hlo
+
+
 @pytest.mark.parametrize("backend_name", ["jax", "torch"])
 def test_map_row_chunks(backend_name):
     # A row-wise function evaluated in equal chunks of at most step rows has

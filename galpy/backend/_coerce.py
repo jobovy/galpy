@@ -446,6 +446,23 @@ def lazy_cond(xp, pred, if_true, if_false):
     return xp.where(pred, t, f)
 
 
+def cotangent_cut(xp, x):
+    """x, for jax with a cut in its cotangent: the reverse pass sums the
+    cotangents of x's uses after the cut apart from those before it, where
+    XLA would otherwise fuse every one of them into one sum (a value used
+    thousands of times gives a fusion whose compile takes LLVM minutes, or
+    overflows its stack); any other namespace: x"""
+    if (
+        name_of_namespace(xp) == "jax"
+        and is_backend_array(x)
+        and xp.isdtype(x.dtype, "real floating")
+    ):
+        from ._jax.cut import cotangent_cut as _cut
+
+        return _cut(x)
+    return x
+
+
 def map_row_chunks(xp, f, args, step):
     """``f(*args)`` for a row-wise ``f`` (row r of each output depends on row
     r of the inputs only, which are arrays of one length along their first
