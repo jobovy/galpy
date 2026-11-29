@@ -12152,12 +12152,42 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             y0 = xp.clip(frac_sg, ylo + 0.02 * (yhi - ylo), yhi - 0.02 * (yhi - ylo))
             start = xp.stack([0.5 * (xlo + xhi) + 0.0 * y0, y0])
         state = iterate_to_fixed_point(step, stop_gradient(start), 60)
+        G = G_and_J(state[0], state[1], jtot_sg, frac_sg, ell_sg)[0]
+        miss = ~(xp.max(xp.abs(stop_gradient(G)), axis=0) < 1e-12)
+
+        def restart():
+            # (as numpy and _bk_interp_coords: the tori not converged restart
+            # from the best point of a coarse scan)
+            xs, ys_ = numpy.meshgrid(
+                numpy.linspace(xlo + 0.05 * (xhi - xlo), xhi, 12),
+                numpy.linspace(ylo, yhi, 12),
+            )
+            xs, ys_ = like(jtot_sg, xs.ravel()), like(jtot_sg, ys_.ravel())
+            n, m = jtot_sg.shape[0], xs.shape[0]
+            v = self._A_ip.ev4_rows(
+                xp.reshape(xp.broadcast_to(xs[:, None], (m, n)), (-1,)),
+                xp.reshape(xp.broadcast_to(ys_[:, None], (m, n)), (-1,)),
+                xp.reshape(xp.broadcast_to(ell_sg[None, :], (m, n)), (-1,)),
+            )[0]
+            jrz = stop_gradient(xp.stack([jr, jz], axis=-1))
+            res = xp.sum(xp.abs(xp.reshape(v[:, :2], (m, n, 2)) - jrz), axis=-1)
+            kbest = xp.argmin(stop_gradient(res), axis=0)
+            again = iterate_to_fixed_point(
+                step, xp.stack([xp.take(xs, kbest), xp.take(ys_, kbest)]), 60
+            )
+            return xp.where(miss[None, :], again, state)
+
+        anymiss = xp.any(miss)
+        if has_concrete_truth_value(anymiss):
+            state = restart() if concretely_true(anymiss) else state
+        else:
+            state = lazy_cond(xp, anymiss, restart, lambda: state)
         # the implicit-function step, with the live tables and actions
         x0, y0 = stop_gradient(state[0]), stop_gradient(state[1])
         G, Gx, Gy = G_and_J(x0, y0, jtot, frac, ell)
         bad = None
-        if not under_trace(G):
-            bad = as_numpy(xp.max(xp.abs(stop_gradient(G)), axis=0)) >= 1e-12
+        if not under_trace(G):  # (nan too)
+            bad = ~(as_numpy(xp.max(xp.abs(stop_gradient(G)), axis=0)) < 1e-12)
         det = Gx[0] * Gy[1] - Gy[0] * Gx[1]
         return (
             x0 - (Gy[1] * G[0] - Gy[0] * G[1]) / det,

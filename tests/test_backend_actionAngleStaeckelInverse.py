@@ -1364,6 +1364,55 @@ def test_tori_unconverged_angles_jit():
     assert numpy.allclose(xb[:6], xn[:6], rtol=0.0, atol=1e-9)
 
 
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+@pytest.mark.parametrize("jit", [False, True])
+def test_interp_coords_restart(jit):
+    # tori whose grid coordinates the vectorized 2-D Newton iteration misses
+    # from its default start (high J_z on a MWPotential2014 family whose focal
+    # length follows its tori) restart from the best point of a coarse scan,
+    # as numpy and the one-torus path do: under jax.jit, which has no
+    # one-torus path, they were nan
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    aA = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        u0="torus",
+        setup_interp=True,
+        Rmin=0.125,
+        Rmax=3.0,
+        Rinf=6.0,
+        mm_npt=32,
+        nE=4,
+        nLz=4,
+        nI3=4,
+        progressbar=False,
+    )
+    pts = numpy.array(
+        [
+            [0.0331, 1.5969, 0.1114, 4.6419, 2.837, 3.012],
+            [0.05257, 1.8222, 0.12004, 1.3, 0.4, 5.1],
+            [0.02643, 2.0306, 0.11131, 3.9, 1.7, 0.6],
+        ]
+    ).T
+    x, y, bad = aA._bk_interp_coords_rows(
+        jnp, *(jnp.asarray(t) for t in (pts[0], pts[2], pts[1]))
+    )
+    assert not numpy.any(bad)
+
+    def ev(*a):
+        return jnp.concatenate([jnp.ravel(o) for o in aA.xvFreqs(*a)])
+
+    f = jax.jit(ev) if jit else ev
+    numpy.testing.assert_allclose(
+        numpy.asarray(f(*(jnp.asarray(t) for t in pts))),
+        _flat(aA.xvFreqs(*pts)),
+        rtol=0.0,
+        atol=1e-9,
+    )
+
+
 @pytest.mark.skipif(torch is None, reason="torch not installed")
 def test_tori_from_actions_native_fine_anomalies():
     # many tori on a fine anomaly grid: the native solve first on a coarser
