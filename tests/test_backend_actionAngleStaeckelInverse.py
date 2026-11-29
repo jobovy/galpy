@@ -491,8 +491,9 @@ def test_jax_parameter_derivatives_match_torch():
     gj = jax.jit(
         jax.jacrev(lambda p: _param_out(_param_family(p, "explicit"), "explicit"))
     )(jnp.asarray(4.0))
-    # two backends' round-off through the construction: 1.8e-11 on CI
-    numpy.testing.assert_allclose(numpy.asarray(gj), g, rtol=0.0, atol=5e-11)
+    # two backends' round-off through the construction: up to 7e-11 on CI,
+    # by runner (finite differences resolve 3e-9)
+    numpy.testing.assert_allclose(numpy.asarray(gj), g, rtol=0.0, atol=2e-10)
 
 
 # ---------- jit, vmap, compile, float32
