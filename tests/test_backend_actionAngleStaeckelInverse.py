@@ -559,6 +559,40 @@ def test_jax_jit_and_vmap(interp, explicit):
         )
 
 
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_jax_vmap_fallback(interp):
+    # vmap over tori turns the angle solve's fallback (cond) into a select
+    # that every torus runs: with maxiter=0 it is the result, and its
+    # bracket grid, evaluated in chunks, adds little memory per torus
+    fb = copy.copy(interp)
+    fb._maxiter = 0
+    f = jax.jit(jax.vmap(lambda jr, jz, a: fb.xvFreqs(jr, 1.0, jz, a, 1.0, 2.0)[:6]))
+    rng = numpy.random.default_rng(3)
+    temp = []
+    for nb in (4, 12):
+        ins = tuple(
+            jnp.asarray(x)
+            for x in (
+                rng.uniform(0.01, 0.08, nb),
+                rng.uniform(0.01, 0.12, nb),
+                rng.uniform(0.0, 2.0 * numpy.pi, nb),
+            )
+        )
+        c = f.lower(*ins).compile()
+        temp.append(c.memory_analysis().temp_size_in_bytes)
+    out = c(*ins)
+    for k in range(nb):
+        jr, jz, a = (float(x[k]) for x in ins)
+        numpy.testing.assert_allclose(
+            _flat([o[k] for o in out]),
+            _flat(interp.xvFreqs(jr, 1.0, jz, a, 1.0, 2.0)[:6]),
+            rtol=0.0,
+            atol=1e-9,
+        )
+    # (all 2304 grid nodes at once: 2.7 MB per torus)
+    assert (temp[1] - temp[0]) / 8 < 5e5
+
+
 @pytest.mark.skipif(torch is None, reason="torch not installed")
 def test_torch_compile(explicit):
     # the evaluation runs under torch.compile (an explicit torus)

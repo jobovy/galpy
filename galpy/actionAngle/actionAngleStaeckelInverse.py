@@ -11713,9 +11713,23 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 asarray_on_device(xp, q.flatten(), device_of(xc))
                 for q in numpy.meshgrid(g, g)
             )
-            Ts = self._bk_torus_at(xp, GU, GV, aux_sg, cu_sg, cv_sg)
-            sR = xp.max(xp.abs(Ts["thetaAr"] + Ts["comps"][0] - GU)) + 6.3 + 0.0 * xc
-            sz = xp.max(xp.abs(Ts["thetaAz"] + Ts["comps"][1] - GV)) + 6.3 + 0.0 * xc
+
+            def spread(gu, gv):
+                Ts = self._bk_torus_at(xp, gu, gv, aux_sg, cu_sg, cv_sg)
+                return (
+                    xp.abs(Ts["thetaAr"] + Ts["comps"][0] - gu),
+                    xp.abs(Ts["thetaAz"] + Ts["comps"][1] - gv),
+                )
+
+            # traced, a grid row at a time: under vmap over the tori, every
+            # torus's harmonics at all 2304 nodes at once are GBs per 1e4 tori
+            dR, dz = (
+                map_row_chunks(xp, spread, (GU, GV), 48)
+                if under_trace(xc)
+                else spread(GU, GV)
+            )
+            sR = xp.max(dR) + 6.3 + 0.0 * xc
+            sz = xp.max(dz) + 6.3 + 0.0 * xc
 
             def fz(yy, xx_):
                 T = self._bk_torus_at(xp, xx_, yy, aux_sg, cu_sg, cv_sg)
