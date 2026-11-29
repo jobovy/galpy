@@ -1349,21 +1349,24 @@ def test_pericenter_stripping_pdf_backend_parity(backend_name):
 
 
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
-@pytest.mark.parametrize("trigger", ["pot", "ic"])
+@pytest.mark.parametrize("trigger", ["pot", "ic", "tdisrupt"])
 def test_pericenter_stripping_pdf_backend_triggers(backend_name, trigger):
     # Not only a backend sigma: a backend pot PARAMETER (spotted by the forced-numpy force
-    # probe) or a backend progenitor IC also makes the helper return a composable backend
-    # pdf, so it works whenever the caller is already in backend-land.
+    # probe), a backend progenitor IC or a backend tdisrupt also makes the helper return a
+    # composable backend pdf, so it works whenever the caller is already in backend-land.
     from galpy.df import pericenter_stripping_pdf
 
     xp = jax.numpy if backend_name == "jax" else torch
     ic = xp.asarray(_PROG_IC) if trigger == "ic" else _PROG_IC
     amp = xp.asarray(1.0) if trigger == "pot" else 1.0
+    td = xp.asarray(_PERI_TD) if trigger == "tdisrupt" else _PERI_TD
     pdf = pericenter_stripping_pdf(
-        Orbit(ic), LogarithmicHaloPotential(amp=amp, q=0.9), _PERI_TD, _PERI_SIGMA
+        Orbit(ic), LogarithmicHaloPotential(amp=amp, q=0.9), td, _PERI_SIGMA
     )
     v = pdf(xp.asarray(numpy.linspace(-_PERI_TD, 0.0, 40)))
-    assert is_backend_array(v)  # numpy sigma, but backend pot/IC -> backend pdf
+    assert is_backend_array(
+        v
+    )  # numpy sigma, but backend pot/IC/tdisrupt -> backend pdf
     assert numpy.all(numpy.isfinite(as_numpy(v)))
 
 
