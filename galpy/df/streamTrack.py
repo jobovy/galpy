@@ -1024,10 +1024,10 @@ class StreamTrack:
         vo : float or Quantity, optional
             Circular velocity scale (km/s). Same semantics as ``ro``.
         zo : float or Quantity, optional
-            Sun's height above the midplane (kpc). Default None.
+            Sun's height above the midplane (kpc). Default 0.0208, as ``Orbit``.
         solarmotion : str, numpy.ndarray or Quantity, optional
             ``'hogg'``, ``'dehnen'``, ``'schoenrich'``, or ``[-U, V, W]``
-            in km/s. Default None.
+            in km/s. Default ``'schoenrich'``, as ``Orbit``.
         """
         self._tp_grid = numpy.asarray(tp_grid, dtype=float).copy()
         self._track_xyz = numpy.asarray(track_xyz, dtype=float).copy()
@@ -1063,8 +1063,9 @@ class StreamTrack:
         else:
             self._vo = conversion.parse_velocity_kms(vo)
             self._voSet = True
-        self._zo = zo
-        self._solarmotion = solarmotion
+        # Orbit's defaults
+        self._zo = conversion.parse_length_kpc(0.0208 if zo is None else zo)
+        self._solarmotion = conversion.parse_solarmotion(solarmotion)
 
         # Cubic-spline interpolators on the 6D track (mean only — cov() is
         # interpolated linearly entry-by-entry for cheap PSD enforcement).
@@ -1170,19 +1171,16 @@ class StreamTrack:
             Rotation from equatorial to a custom sky frame. Forwarded to
             the base ``__init__``.
         ro : float or Quantity, optional
-            Distance scale (kpc). Default ``None`` — the resulting
-            StreamTrack falls back onto the progenitor orbit's ``ro``
-            value (and inherits its ``_roSet`` flag). Pass an explicit
-            value only if the track should override the progenitor's.
+            Distance scale (kpc). Default ``None``: the configuration's, with
+            physical output off, as ``Orbit``. ``streamspraydf.streamTrack``
+            passes the progenitor's ``ro``, ``vo``, ``zo`` and ``solarmotion``.
         vo : float or Quantity, optional
-            Velocity scale (km/s). Default ``None`` — same fallback to
-            the progenitor as for ``ro``.
+            Velocity scale (km/s). Default ``None``, as for ``ro``.
         zo : float or Quantity, optional
-            Sun's height above the midplane (kpc). Default ``None`` —
-            falls back to the progenitor orbit's ``zo``.
+            Sun's height above the midplane (kpc). Default 0.0208, as ``Orbit``.
         solarmotion : str, numpy.ndarray or Quantity, optional
             ``'hogg'``, ``'dehnen'``, ``'schoenrich'``, or ``[-U, V, W]``
-            in km/s. Default ``None`` — falls back to the progenitor's.
+            in km/s. Default ``'schoenrich'``, as ``Orbit``.
         method : {'pspline', 'binned'}, optional
             ``'pspline'`` (default) projects each particle continuously onto
             the progenitor orbit and fits its offsets with a weighted cubic
@@ -1576,7 +1574,7 @@ class StreamTrack:
     def _helio_xv(self, tp):
         """Compute heliocentric XYZ, vxvyvz at tp using ro/vo/zo/solarmotion."""
         xyzvxyz = self._eval_cart(numpy.atleast_1d(tp))  # (6, len)
-        zo_kpc = self._zo if self._zo is not None else 0.0
+        zo_kpc = self._zo
         xyz_helio = coords.galcenrect_to_XYZ(
             xyzvxyz[0] * self._ro,
             xyzvxyz[1] * self._ro,
@@ -2271,7 +2269,7 @@ class StreamTrack:
             ro = float(self._ro) if self._ro is not None else 1.0
         else:
             ro = float(ro)
-        zo = float(self._zo) if self._zo is not None else 0.0
+        zo = float(self._zo)
         # (1) galcenrect → heliocentric XYZ.
         J1 = coords.galcenrect_to_XYZ_jac(x, y, z, vx, vy, vz, Xsun=ro, Zsun=zo)
         # Evaluate the mean in heliocentric Cartesian for downstream chains.

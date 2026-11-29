@@ -628,6 +628,28 @@ def parse_velocity_kms(x):
     )
 
 
+# the named solar motions [-U, V, W] (km/s)
+_SOLARMOTION_KMS = {
+    "hogg": [-10.1, 4.0, 6.7],
+    "dehnen": [-10.0, 5.25, 7.17],
+    "schoenrich": [-11.1, 12.24, 7.25],
+}
+
+
+def parse_solarmotion(solarmotion):
+    """The solar motion [-U, V, W] in km/s from 'hogg', 'dehnen', 'schoenrich' (None
+    is 'schoenrich'), or a value in km/s or a Quantity"""
+    if solarmotion is None:
+        solarmotion = "schoenrich"
+    if isinstance(solarmotion, str) and solarmotion.lower() in _SOLARMOTION_KMS:
+        return numpy.array(_SOLARMOTION_KMS[solarmotion.lower()])
+    return numpy.array(
+        parse_velocity_kms(
+            numpy.array(solarmotion) if isinstance(solarmotion, list) else solarmotion
+        )
+    )
+
+
 @check_parser_input_type
 def parse_angle(x):
     return x.to(units.rad).value if _APY_LOADED and isinstance(x, units.Quantity) else x

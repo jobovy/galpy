@@ -585,23 +585,8 @@ class Orbit:
             sc_solarmotion[1] -= vo
             if solarmotion is None:
                 solarmotion = sc_solarmotion
-        # If at this point solarmotion not set, use default
-        if solarmotion is None:
-            solarmotion = "schoenrich"
-        if isinstance(solarmotion, str) and solarmotion.lower() == "hogg":
-            vsolar = numpy.array([-10.1, 4.0, 6.7])
-        elif isinstance(solarmotion, str) and solarmotion.lower() == "dehnen":
-            vsolar = numpy.array([-10.0, 5.25, 7.17])
-        elif isinstance(solarmotion, str) and solarmotion.lower() == "schoenrich":
-            vsolar = numpy.array([-11.1, 12.24, 7.25])
-        else:
-            vsolar = numpy.array(
-                conversion.parse_velocity_kms(
-                    numpy.array(solarmotion)
-                    if isinstance(solarmotion, list)
-                    else solarmotion
-                )
-            )
+        # If at this point solarmotion not set, the default
+        vsolar = conversion.parse_solarmotion(solarmotion)
         # If both vxvv SkyCoord with vsun and solarmotion set, check the same
         if (
             _APY_COORD_LOADED

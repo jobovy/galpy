@@ -725,6 +725,49 @@ at release.]
   in (E, I_3, L_z), all from the torus alone), so that the map's
   derivatives in the actions at the torus are the true family's.
 
+- ``StreamTrack`` (e.g., from ``StreamTrack.from_particles``) defaults
+  ``zo`` and ``solarmotion`` as ``Orbit`` does, and takes them as strings or
+  Quantities; before, its sky coordinates raised unless ``solarmotion`` was
+  given as numbers, and ``zo`` defaulted to zero.
+
+- [slot 40]
+
+- [slot 41]
+
+- [slot 42]
+
+- [slot 43]
+
+- [slot 44]
+
+- [slot 45]
+
+- [slot 46]
+
+- [slot 47]
+
+- [slot 48]
+
+- [slot 49]
+
+- [slot 50]
+
+- [slot 51]
+
+- [slot 52]
+
+- [slot 53]
+
+- [slot 54]
+
+- [slot 55]
+
+- [slot 56]
+
+- [slot 57]
+
+- [slot 58]
+
 v1.12.1 (2026-11-02)
 ====================
 
