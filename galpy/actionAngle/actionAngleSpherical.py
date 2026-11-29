@@ -836,8 +836,9 @@ class actionAngleSpherical(actionAngle):
         integrated across a window of r for a small orbit. Returns (rperi, rap,
         rad, epi) with rad(x) = 2 [E_rel - Phi_eff,rel(x)] anchored to vanish at
         the turning points, and epi = _epicycle_backend's tuple."""
+        from ..backend._namespaces import stop_gradient
         from ..backend.optimize import brentq as _backend_brentq
-        from ..backend.optimize import iterate_bracket
+        from ..backend.optimize import iterate_to_fixed_point
 
         xp = get_namespace(r)
         force = self._radial_force()
@@ -879,13 +880,18 @@ class actionAngleSpherical(actionAngle):
         at_apo = at_turn & ~outward
         # the pericentre is the centre below main's floor, a fraction of r
         floor = 10.0**-12.0 * r
-        rstart = iterate_bracket(
-            lambda rs: xp.where((f(rs) > 0.0) & (rs > floor), rs / 2.0, rs),
-            r / 2.0,
+        # (ladders that stop where no point moves, also traced)
+        rstart = iterate_to_fixed_point(
+            lambda rs: stop_gradient(
+                xp.where((f(rs) > 0.0) & (rs > floor), rs / 2.0, rs)
+            ),
+            stop_gradient(r / 2.0),
             80,
         )
-        rend = iterate_bracket(
-            lambda re: xp.where(f(re) > 0.0, re * 2.0, re), 2.0 * r, 80
+        rend = iterate_to_fixed_point(
+            lambda re: stop_gradient(xp.where(f(re) > 0.0, re * 2.0, re)),
+            stop_gradient(2.0 * r),
+            80,
         )
         plunge = rstart <= floor
         # bracket offsets inside the libration: a fraction of its half-width
