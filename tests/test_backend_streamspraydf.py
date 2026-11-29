@@ -963,6 +963,63 @@ def test_sample_jit_grad_fd_prog_ic():
     assert best < 1e-3, f"jit sample prog-IC grad-vs-FD best REL={best:.2e}"
 
 
+@pytest.mark.skipif(jax is None, reason="jax required for jit tests")
+@pytest.mark.parametrize("stripping", [False, True])
+def test_sample_jit_grad_fd_tdisrupt(stripping):
+    # jax.jit over a traced tdisrupt: the progenitor's time grid (and a stripping
+    # pdf's) is tdisrupt times a fixed grid, integrated in-backend; the stripping
+    # times scale with it, as does a mass history that depends on it
+    jnp = jax.numpy
+    key = grandom.key(_SEED, backend="jax")
+
+    def loss(td):
+        spdf = fardal15spraydf(
+            lambda t: _JIT_MASS * (1.0 + 0.5 * t / td),
+            progenitor=Orbit(_JIT_IC),
+            pot=LogarithmicHaloPotential(amp=1.0, q=0.9),
+            tdisrupt=td,
+            stripping_pdf=(lambda t: jnp.exp(t / (0.5 * td))) if stripping else None,
+            integrate_kwargs={"rtol": 1e-11, "atol": 1e-11},
+        )
+        return spdf.sample(_JIT_N, return_orbit=False, tail="leading", key=key)[0].sum()
+
+    if not stripping:  # traced and eager-backend agree
+        ref = float(loss(jnp.asarray(_JIT_TD)))
+        assert abs(float(jax.jit(loss)(jnp.asarray(_JIT_TD))) - ref) < 1e-10 * abs(ref)
+    g, best = _jit_grad_hconv(loss, _JIT_TD)
+    assert numpy.isfinite(g) and abs(g) > 0
+    assert best < 1e-6, f"jit sample d/d(tdisrupt) grad-vs-FD best REL={best:.2e}"
+
+
+@pytest.mark.skipif(torch is None, reason="torch required")
+def test_sample_torch_grad_fd_tdisrupt():
+    # torch autograd in a differentiated tdisrupt (the progenitor's time grid on
+    # torch, integrated in-backend; tdisrupt the only backend input) agrees with
+    # central differences
+    key = grandom.key(_SEED, backend="torch")
+
+    def loss(td):
+        spdf = fardal15spraydf(
+            _JIT_MASS,
+            progenitor=Orbit(_JIT_IC),
+            pot=LogarithmicHaloPotential(amp=1.0, q=0.9),
+            tdisrupt=td,
+            integrate_kwargs={"rtol": 1e-10, "atol": 1e-10},
+        )
+        return spdf.sample(20, return_orbit=False, tail="leading", key=key)[0].sum()
+
+    td = torch.tensor(_JIT_TD, dtype=torch.float64, requires_grad=True)
+    loss(td).backward()
+    h = 1e-4
+    fd = (
+        float(loss(torch.tensor(_JIT_TD + h, dtype=torch.float64)))
+        - float(loss(torch.tensor(_JIT_TD - h, dtype=torch.float64)))
+    ) / (2 * h)
+    assert abs(float(td.grad) - fd) < 1e-6 * abs(fd), (
+        f"torch d/d(tdisrupt) {float(td.grad)} vs FD {fd}"
+    )
+
+
 # --------------------------------------------------------------------------
 # Differentiable stream track w.r.t. the PROGENITOR MASS. A backend (jax/torch)
 # progenitor mass -- a constant M or a time-varying M(t) -- traces the tidal radius

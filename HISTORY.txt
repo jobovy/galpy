@@ -296,7 +296,8 @@ at release.]
   Quantities; before, its sky coordinates raised unless ``solarmotion`` was
   given as numbers, and ``zo`` defaulted to zero.
 
-- [slot 31]
+- ``fardal15spraydf`` and ``chen24spraydf``: ``tdisrupt`` can be traced
+  (``jax.jit``) and differentiated, like the progenitor's mass.
 
 - [slot 32]
 

@@ -8,6 +8,8 @@ from scipy.signal import find_peaks
 from ..backend import (
     as_backend_constant,
     as_numpy,
+    asarray_on_device,
+    device_of,
     float64_default_if_torch_args,
     get_namespace,
     is_backend_array,
@@ -143,7 +145,7 @@ class basestreamspraydf(df):
         self._orig_progenitor = progenitor  # Store so we can use its ro/vo/etc.
         self._progenitor = progenitor()
         self._progenitor.turn_physical_off()
-        self._progenitor_times = numpy.linspace(0.0, -self._tdisrupt, 10001)
+        self._progenitor_times = self._time_grid(0.0, -1.0, 10001)
         self._integrate_progenitor()
         # Set up center orbit if given
         if not center is None:
@@ -663,7 +665,10 @@ class basestreamspraydf(df):
         else:
             # A differentiable stripping_pdf returns a backend array; keep it on the
             # backend (no numpy coercion) so the inverse-CDF traces the pdf parameters.
-            _pdf_backend = is_backend_array(stripping_pdf(-0.5 * self._tdisrupt))
+            # (a backend tdisrupt puts the pdf's grid on the backend too)
+            _pdf_backend = is_backend_array(self._tdisrupt) or is_backend_array(
+                stripping_pdf(-0.5 * self._tdisrupt)
+            )
             if _pdf_backend:
 
                 def pdf_internal(t):
@@ -680,7 +685,8 @@ class basestreamspraydf(df):
             # differentiable in the pdf parameters via the CDF values). This is the
             # differentiable counterpart of the scipy k=1 spline below.
             xp = get_namespace(pdf_internal(-0.5 * self._tdisrupt))
-            t_grid = xp.asarray(numpy.linspace(-self._tdisrupt, 0.0, 10001))
+            t_grid = self._time_grid(-1.0, 0.0, 10001)
+            t_grid = t_grid if is_backend_array(t_grid) else xp.asarray(t_grid)
             pdf_vals = pdf_internal(t_grid)
             dtg = t_grid[1:] - t_grid[:-1]
             # clip increments >= 0 so the CDF is monotonic even if the pdf dips slightly
@@ -707,6 +713,18 @@ class basestreamspraydf(df):
         self._stripping_inv_cdf = InterpolatedUnivariateSpline(
             cdf_vals[unique_idx], t_grid[unique_idx], k=1, ext=3
         )
+
+    def _time_grid(self, lo, hi, n):
+        """``numpy.linspace(lo * tdisrupt, hi * tdisrupt, n)``, on the backend as
+        ``tdisrupt`` times a NumPy grid when ``tdisrupt`` is a backend array (a
+        traced or differentiated time since disruption)"""
+        if is_backend_array(self._tdisrupt):
+            xp = get_namespace(self._tdisrupt)
+            g = asarray_on_device(
+                xp, numpy.linspace(lo, hi, n), device_of(self._tdisrupt)
+            )
+            return self._tdisrupt * g
+        return numpy.linspace(lo * self._tdisrupt, hi * self._tdisrupt, n)
 
     def _draw_stripping_dt(self, n, key=None):
         """Draw n stripping-time offsets ``dt >= 0``.
@@ -799,6 +817,11 @@ class basestreamspraydf(df):
         stripping_backend = self._stripping_cdf is not None
         if stripping_backend and xp is None:
             xp = get_namespace(self._stripping_cdf[0])
+        # A backend tdisrupt puts the progenitor's time grid on the backend
+        # (_time_grid), which only the in-backend ODE integrates
+        tdisrupt_backend = is_backend_array(self._tdisrupt)
+        if tdisrupt_backend and xp is None:
+            xp = get_namespace(self._tdisrupt)
         # numpy/C path (byte-identical): a pure-numpy spdf, OR a backend theta/mass/
         # stripping seen under a merely-FORCED context -- the all-backend suite runs a
         # plain-numpy test under `use(backend, force=True)`, which coerces plain inputs
@@ -808,10 +831,13 @@ class basestreamspraydf(df):
         # force does not, so `get_namespace(numpy.zeros(1)) is not numpy` isolates it.
         # A differentiated (traced / grad-tracking) trigger is real under force too.
         _forced = get_namespace(numpy.zeros(1)) is not numpy
-        _backend_trig = theta_backend or mass_backend or stripping_backend
+        _backend_trig = (
+            theta_backend or mass_backend or stripping_backend or tdisrupt_backend
+        )
         _trig_vals = (
             _mass_probe,
             self._stripping_cdf[0] if stripping_backend else None,
+            self._tdisrupt,
         )
         _differentiated = (
             param_grad_array(self._pot) is not None
@@ -845,7 +871,11 @@ class basestreamspraydf(df):
         # CONCRETE (eager, preserving the #1102 mechanism); a TRACED IC (under jit)
         # falls to the in-backend ODE (C is not traceable). Concreteness is detected
         # by whether the IC coerces to numpy (the _ic_backend_concrete idiom).
-        if theta_backend or ((mass_backend or stripping_backend) and not ic_backend):
+        if (
+            theta_backend
+            or tdisrupt_backend
+            or ((mass_backend or stripping_backend) and not ic_backend)
+        ):
             # A backend mass / stripping_pdf alone leaves the progenitor curve unchanged,
             # but its sample orbits trace it (rtide / stripping times) and are queried
             # under jit -> the progenitor must be a backend orbit too, integrate in-backend.
