@@ -67,6 +67,7 @@ from ..potential import (
     evaluatePotentials,
     evaluateR2derivs,
     evaluateRforces,
+    evaluateRzderivs,
     evaluatez2derivs,
     evaluatezforces,
     rl,
@@ -77,6 +78,7 @@ from ..potential.Potential import (
     _check_potential_list_and_deprecate,
     _evaluatePotentials,
     _evaluateRforces,
+    _evaluatezforces,
     _pot_grad_namespace,
 )
 from ..util import conversion, coords, galpyWarning
@@ -203,6 +205,27 @@ def _bk_cut_cols(xp, cols):
     return {k: cut(v) for k, v in cols.items()}
 
 
+def _quintic_hermite_coeffs(xp, h, y, yp, ypp):
+    """The coefficients (6, ..., intervals) of the quintic Hermite
+    interpolant through (y, yp, ypp) at nodes spaced h along the last axis,
+    of every interval's polynomial in the distance from its first node,
+    highest power first (scipy's PPoly layout), in namespace xp"""
+    Mq = HermiteFamily2D._Mq if xp is numpy else like(y, HermiteFamily2D._Mq)
+    # (the unit-interval quintic through (f, f', f'') at both ends)
+    S = xp.stack(
+        [
+            y[..., :-1],
+            h * yp[..., :-1],
+            h**2 * ypp[..., :-1],
+            y[..., 1:],
+            h * yp[..., 1:],
+            h**2 * ypp[..., 1:],
+        ]
+    )
+    a = xp.reshape(Mq @ xp.reshape(S, (6, -1)), S.shape)
+    return xp.stack([a[k] / h**k for k in range(5, -1, -1)])
+
+
 def _hermite_table(x, y, yp, ypp=None):
     """A function tabulated with its slope at the nodes x, as its cubic
     Hermite interpolant, or with its second derivative ypp too, as its
@@ -211,12 +234,18 @@ def _hermite_table(x, y, yp, ypp=None):
     first node, highest power first (scipy's PPoly layout)"""
     h = numpy.diff(x)
     if ypp is not None:
-        # (the unit-interval quintic through (f, f', f'') at both ends)
-        a = HermiteFamily2D._Mq @ numpy.stack(
-            [y[:-1], h * yp[:-1], h**2 * ypp[:-1], y[1:], h * yp[1:], h**2 * ypp[1:]]
-        )
-        return x, numpy.stack([a[k] / h**k for k in range(5, -1, -1)])
+        return x, _quintic_hermite_coeffs(numpy, h, y, yp, ypp)
     return x, cubic_hermite_coeffs(numpy, y, yp, h)
+
+
+# the per-torus tables of V(v) on the backends (_bk_Vtable): nodes on [0, pi/2]
+# at pi/2 - pi/2 sinh(a t) / sinh(a) for uniform t, denser toward the midplane,
+# where a thin disc's potential varies fastest along v (measured on
+# MWPotential2014: V to round-off, V' and V'' to their own evaluation's noise)
+_VTAB_N, _VTAB_GRADE = 257, 6.0
+_VTAB_V = 0.5 * numpy.pi - 0.5 * numpy.pi * numpy.sinh(
+    _VTAB_GRADE * numpy.linspace(1.0, 0.0, _VTAB_N)
+) / numpy.sinh(_VTAB_GRADE)
 
 
 def _hermite_eval(tab, x, deriv=False):
@@ -7776,7 +7805,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         dR = -4.0 * d**3 * ch**2 * (Lz**2 / R**2 - RdPhi) / R / d2Wush
         return [(dR - sh) / (d * ch)]
 
-    def _bk_Vfun(self, u0):
+    def _bk_Vfun(self, u0, tab=None):
         """V(v) and its first two derivatives (k = 1, 2) on the v of n tori
         (shape (n,) or (n, m)): in the family's wrapper, or, with a rule for
         the reference curve, in each torus's own (u0 of shape (n,)), where
@@ -7791,20 +7820,99 @@ class actionAngleStaeckelInverse(actionAngleInverse):
 
             return V
         D = self._delta if self._bk_Dt is None else self._bk_Dt
-        ws = {
-            1: OblateStaeckelWrapperPotential(pot=self._chart_pot, delta=D, u0=u0),
-            2: OblateStaeckelWrapperPotential(
-                pot=self._chart_pot,
-                delta=D if self._bk_Dt is None else D[:, None],
-                u0=u0[:, None],
-            ),
-        }
+        xp = get_namespace(u0)
+        if tab is None:
+            tab = self._bk_Vtable(xp, u0, D)
+        ws = {}
 
         def V(v, k=0):
-            wv = ws[v.ndim]
-            return (wv._V, wv._dVdv, wv._d2Vdv2, wv._dVdu0)[k](v)
+            if k < 3:
+                return self._bk_Vtable_eval(xp, tab, v, k)
+            # (dV/du0: exact, in wrappers made when first asked for)
+            if v.ndim not in ws:
+                ws[v.ndim] = OblateStaeckelWrapperPotential(
+                    pot=self._chart_pot,
+                    delta=D if v.ndim == 1 or self._bk_Dt is None else D[:, None],
+                    u0=u0 if v.ndim == 1 else u0[:, None],
+                )
+            return ws[v.ndim]._dVdu0(v)
 
+        V.vtab = tab  # (for tori taken again, _bk_reach_faces)
         return V
+
+    def _bk_Vtable(self, xp, u0, D):
+        """The quintic Hermite tables in v of the V(v) of n tori, each on its
+        own reference curve u0 (and focal length D, a number or (n,)), on
+        the nodes _VTAB_V, from V, V' and V'' there (one evaluation of the
+        potential and its first and second derivatives): the coefficients
+        (6, n, _VTAB_N - 1) (see _quintic_hermite_coeffs)"""
+        vn = like(u0, _VTAB_V)
+        D = D[:, None] if is_backend_array(D) and D.ndim else D
+        sh, ch = xp.sinh(u0)[:, None], xp.cosh(u0)[:, None]
+        sn, cs = xp.sin(vn), xp.cos(vn)
+        R, z = D * sh * sn, D * ch * cs
+        Rv, zv = D * sh * cs, -D * ch * sn
+        P, Pv, Pvv = sh**2 + sn**2, 2.0 * sn * cs, 2.0 * xp.cos(2.0 * vn)
+        pot, shape = self._chart_pot, R.shape
+        Rf, zf = xp.reshape(R, (-1,)), xp.reshape(z, (-1,))
+
+        def at(f, *a, **kw):
+            return xp.reshape(f(pot, Rf, zf, *a, **kw), shape)
+
+        Phi = at(_evaluatePotentials)
+        PR, Pz = -at(_evaluateRforces), -at(_evaluatezforces)
+        PRR = at(evaluateR2derivs, use_physical=False)
+        PRz = at(evaluateRzderivs, use_physical=False)
+        Pzz = at(evaluatez2derivs, use_physical=False)
+        R0 = xp.reshape(D * sh, (-1,))
+        Phi0 = _evaluatePotentials(pot, R0, 0.0 * R0)[:, None]
+        Phiv = PR * Rv + Pz * zv
+        Phivv = PRR * Rv**2 + 2.0 * PRz * Rv * zv + Pzz * zv**2 - R * PR - z * Pz
+        return _quintic_hermite_coeffs(
+            xp,
+            like(u0, numpy.diff(_VTAB_V)),
+            ch**2 * Phi0 - P * Phi,
+            -Pv * Phi - P * Phiv,
+            -Pvv * Phi - 2.0 * Pv * Phiv - P * Phivv,
+        )
+
+    @staticmethod
+    def _bk_Vtable_eval(xp, tab, v, k):
+        """V(v) (k = 0) or its k-th derivative in v from the n tori's tables
+        of _bk_Vtable, at v of shape (n,) or (n, m) (each row on its torus),
+        folded onto [0, pi/2] (V is even about pi/2)"""
+        n, nc = tab.shape[1], tab.shape[2]
+        if v.shape[0] != n:  # (the same v for every torus)
+            v = xp.broadcast_to(v, (n,) + tuple(v.shape[1:]))
+        shape = v.shape
+        vf = xp.reshape(
+            xp.clip(0.5 * numpy.pi - xp.abs(0.5 * numpy.pi - v), 0.0, 0.5 * numpy.pi),
+            (-1,),
+        )
+        # (the interval of the graded nodes, by inverting their map)
+        t = xp.asinh((1.0 - vf / (0.5 * numpy.pi)) * numpy.sinh(_VTAB_GRADE)) / (
+            _VTAB_GRADE
+        )
+        j = xp.clip(xp.astype(xp.floor((1.0 - t) * nc), xp.int64), 0, nc - 1)
+        dx = vf - xp.take(like(v, _VTAB_V), j, axis=0)
+        rows = xp.reshape(
+            like(v, numpy.arange(n, dtype="float"))[
+                (slice(None),) + (None,) * (v.ndim - 1)
+            ]
+            + 0.0 * v,
+            (-1,),
+        )
+        idx = xp.astype(rows, xp.int64) * nc + j
+        c = xp.take(xp.reshape(tab, (6, -1)), idx, axis=1)
+        val, d1, d2 = c[0], 0.0 * dx, 0.0 * dx
+        for q in range(1, 6):
+            d2 = d2 * dx + 2.0 * d1
+            d1 = d1 * dx + val
+            val = val * dx + c[q]
+        out = (val, d1, d2)[k]
+        if k == 1:  # (odd about pi/2)
+            out = xp.where(xp.reshape(v, (-1,)) > 0.5 * numpy.pi, -out, out)
+        return xp.reshape(out, shape)
 
     def _bk_u_turning(self, xp, E, Lz, I3, ush, bars):
         """The inner and outer turning points of the u libration of n tori
@@ -7981,7 +8089,10 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         D = self._bk_Dt
         with self._bk_in_models(two(D)):
             cols2 = {k: two(v) for k, v in cols.items() if k != "V"}
-            cols2["V"] = self._bk_Vfun(cols2["u0"])
+            tab = getattr(cols["V"], "vtab", None)
+            cols2["V"] = self._bk_Vfun(
+                cols2["u0"], tab=None if tab is None else xp.concat([tab, tab], axis=1)
+            )
             lam, dlam = self._bk_axis_reach(
                 xp,
                 f64,
@@ -10538,22 +10649,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 pot, Rk, 0.0 * Rk, use_physical=False
             )
             hb = asarray_on_device(xp, lnR[1:] - lnR[:-1], dev)
-            Mq = asarray_on_device(xp, HermiteFamily2D._Mq, dev)
-            a = Mq @ xp.stack(
-                [
-                    Phi[:-1],
-                    hb * dPhi[:-1],
-                    hb**2 * d2Phi[:-1],
-                    Phi[1:],
-                    hb * dPhi[1:],
-                    hb**2 * d2Phi[1:],
-                ]
-            )
-            tab = (
-                lnR,
-                xp.stack([a[k] / hb**k for k in range(5, -1, -1)]),
-                step,
-            )
+            tab = (lnR, _quintic_hermite_coeffs(xp, hb, Phi, dPhi, d2Phi), step)
         self._bk_midtab = (par, d, tab)
         return tab
 
