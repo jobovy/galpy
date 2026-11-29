@@ -225,13 +225,55 @@ def _bk_bracket_fixed_point(xp, g, need, x, scan=_MODEL_SCAN, undefined=False):
         x0 = stop_gradient(x[0])
         dev = device_of(x0)
         sc = asarray_on_device(xp, numpy.asarray(scan, dtype="float"), dev)
+        frac = asarray_on_device(xp, numpy.arange(1, _MODEL_NSECT) / _MODEL_NSECT, dev)[
+            None, :
+        ]
+        nsect = -(-_MODEL_NBISECT // int(numpy.log2(_MODEL_NSECT)))
+        if under_jax_trace(x0) and len(scan) <= _MODEL_NSECT - 1:
+            # (traced: the grid and the sections in one loop, so that the rule
+            # is traced once: its first iteration evaluates the grid, padded
+            # with its last node, which brackets nothing, to the sections'
+            # number of nodes; every later one a section; no sections when no
+            # point in need has a bracket on the grid)
+            pad = numpy.concatenate(
+                [scan, numpy.full(_MODEL_NSECT - 1 - len(scan), scan[-1])]
+            )
+            grid = asarray_on_device(xp, pad, dev)[None, :] + 0.0 * x0[:, None]
+
+            def step(st):
+                lo, hi, glo, ghi, count, has = (st[k] for k in range(6))
+                init = count == 0.0
+                inner = lo[:, None] + (hi - lo)[:, None] * frac
+                at = xp.where(init[:, None], grid, inner)
+                vals = evaluate(at)
+                h0, *g0 = first_crossing(at, vals)
+                g0[0] = xp.where(h0, g0[0], sc[0])
+                g0[1] = xp.where(h0, g0[1], sc[1])
+                ok, *new = first_crossing(
+                    xp.concat([lo[:, None], at, hi[:, None]], axis=1),
+                    xp.concat([glo[:, None], vals, ghi[:, None]], axis=1),
+                )
+                out = [
+                    xp.where(init, a, xp.where(ok, t, o))
+                    for a, t, o in zip(g0, new, (lo, hi, glo, ghi))
+                ]
+                hs = xp.where(init, xp.astype(h0, lo.dtype), has)
+                return xp.stack([*out, count + 1.0, hs])
+
+            def done(st):
+                count = xp.max(st[4])
+                return (count > nsect) | ((count > 0.0) & ~xp.any((st[5] > 0.0) & need))
+
+            st0 = xp.stack([x0, x0, x0, x0, 0.0 * x0, 0.0 * x0])
+            st = iterate_to_fixed_point(step, st0, 1 + nsect, done=done)
+            has = (st[5] > 0.0) & xp.any((st[5] > 0.0) & need)
+            return xp.where(
+                has & (st[2] - st[3] < _MODEL_JUMP), 0.5 * (st[0] + st[1]), numpy.nan
+            )
         nodes = sc[None, :] + 0.0 * x0[:, None]
         has, lo, hi, glo, ghi = first_crossing(nodes, evaluate(nodes))
         lo = xp.where(has, lo, sc[0])
         hi = xp.where(has, hi, sc[1])
-        frac = asarray_on_device(xp, numpy.arange(1, _MODEL_NSECT) / _MODEL_NSECT, dev)[
-            None, :
-        ]
 
         def step(st):
             lo, hi, glo, ghi = st[0], st[1], st[2], st[3]
@@ -240,8 +282,6 @@ def _bk_bracket_fixed_point(xp, g, need, x, scan=_MODEL_SCAN, undefined=False):
             vals = xp.concat([glo[:, None], evaluate(inner), ghi[:, None]], axis=1)
             ok, *new = first_crossing(nodes, vals)
             return xp.stack([xp.where(ok, t, o) for t, o in zip(new, st)])
-
-        nsect = -(-_MODEL_NBISECT // int(numpy.log2(_MODEL_NSECT)))
 
         def sections():
             st = iterate_bracket(step, xp.stack([lo, hi, glo, ghi]), nsect)
@@ -351,16 +391,54 @@ def _staeckel_setup(xp, R, vR, vT, z, vz, pot, delta, u0=None):
     coshux, sinhux = xp.cosh(ux), xp.sinh(ux)
     pux = delta * (vR * coshux * sinvx + vz * sinhux * cosvx)
     pvx = delta * (vR * sinhux * cosvx - vz * coshux * sinvx)
-    E, Lz = calcELStaeckel(R, vR, vT, z, vz, pot)
-    if u0 is None:
-        u0 = ux  # u0 does not matter for a single action evaluation
+    v0u = numpy.pi / 2.0
+    if xp is numpy or u0 is None:
+        E, Lz = calcELStaeckel(R, vR, vT, z, vz, pot)
+        if u0 is None:
+            u0 = ux  # u0 does not matter for a single action evaluation
+        else:
+            E = (
+                (
+                    coshux**2.0 * potentialStaeckel(ux, numpy.pi / 2.0, pot, delta)
+                    - xp.cosh(u0) ** 2.0
+                    * potentialStaeckel(u0, numpy.pi / 2.0, pot, delta)
+                    + (xp.sinh(u0) ** 2.0 + sinvx**2.0)
+                    * potentialStaeckel(u0, vx, pot, delta)
+                )
+                / (sinhux**2.0 + sinvx**2.0)
+                + vR**2.0 / 2.0
+                + vT**2.0 / 2.0
+                + vz**2.0 / 2.0
+            )
+        phi_x = potentialStaeckel(ux, v0u, pot, delta)
+        phi_0 = potentialStaeckel(u0, v0u, pot, delta)
+        phi_0x = potentialStaeckel(u0, vx, pot, delta)
     else:
+        # (on a backend with a reference curve: the potential at the three
+        # points that the model's energy and integrals read, in ONE
+        # evaluation, a single call site under a trace; the energy is the
+        # model's, so that of the potential is not needed)
+        Lz = R * vT
+        uu = xp.stack(xp.broadcast_arrays(ux, u0 + 0.0 * ux, u0 + 0.0 * ux))
+        vv = xp.stack(xp.broadcast_arrays(v0u + 0.0 * ux, v0u + 0.0 * ux, vx))
+        shp = uu.shape
+        phi = xp.reshape(
+            potentialStaeckel(
+                xp.reshape(uu, (-1,)),
+                xp.reshape(vv, (-1,)),
+                pot,
+                xp.reshape(delta + 0.0 * uu, (-1,))
+                if getattr(delta, "ndim", 0)
+                else delta,
+            ),
+            shp,
+        )
+        phi_x, phi_0, phi_0x = phi[0], phi[1], phi[2]
         E = (
             (
-                coshux**2.0 * potentialStaeckel(ux, numpy.pi / 2.0, pot, delta)
-                - xp.cosh(u0) ** 2.0 * potentialStaeckel(u0, numpy.pi / 2.0, pot, delta)
-                + (xp.sinh(u0) ** 2.0 + sinvx**2.0)
-                * potentialStaeckel(u0, vx, pot, delta)
+                coshux**2.0 * phi_x
+                - xp.cosh(u0) ** 2.0 * phi_0
+                + (xp.sinh(u0) ** 2.0 + sinvx**2.0) * phi_0x
             )
             / (sinhux**2.0 + sinvx**2.0)
             + vR**2.0 / 2.0
@@ -368,22 +446,19 @@ def _staeckel_setup(xp, R, vR, vT, z, vz, pot, delta, u0=None):
             + vz**2.0 / 2.0
         )
     sinh2u0 = xp.sinh(u0) ** 2.0
-    v0u = numpy.pi / 2.0
     sin2v0u = numpy.sin(v0u) ** 2.0
-    potu0v0 = potentialStaeckel(u0, v0u, pot, delta)
+    potu0v0 = phi_0
     I3U = (
         E * sinhux**2.0
         - pux**2.0 / 2.0 / delta**2.0
         - Lz**2.0 / 2.0 / delta**2.0 / sinhux**2.0
-        - (sinhux**2.0 + sin2v0u) * potentialStaeckel(ux, v0u, pot, delta)
+        - (sinhux**2.0 + sin2v0u) * phi_x
         + (sinh2u0 + sin2v0u) * potu0v0
     )
     cosh2u0v = xp.cosh(u0) ** 2.0
     sinh2u0v = sinh2u0
-    potupi2 = potentialStaeckel(u0, numpy.pi / 2.0, pot, delta)
-    dV = cosh2u0v * potupi2 - (sinh2u0v + sinvx**2.0) * potentialStaeckel(
-        u0, vx, pot, delta
-    )
+    potupi2 = phi_0
+    dV = cosh2u0v * potupi2 - (sinh2u0v + sinvx**2.0) * phi_0x
     I3V = (
         -E * sinvx**2.0
         + pvx**2.0 / 2.0 / delta**2.0
@@ -454,8 +529,79 @@ def _stackable(xp, func, args, ref):
     return f
 
 
+def _staeckel_uminumax_traced(xp, s, pot, delta):
+    """_staeckel_uminumax under a jax trace, with the integrand evaluated at
+    the points of the two turning points stacked: one call site each for the
+    probes at ux, the two ladders (one loop, each with its own number of
+    rungs), the probes at their ends, the two bisections (one loop) and the
+    two refinements, instead of one per turning point (each call site is a
+    full evaluation of the potential in the compiled program); the same
+    values as the separate ones"""
+    args = _staeckel_jr_args(s, pot, delta)
+    f = _stackable(xp, _JRStaeckelIntegrandSquared, args, s["ux"])
+    ux, eps = s["ux"], 1e-8
+    p0, peps, meps = (q for q in f(xp.stack([ux, ux + eps, ux - eps])))
+    at_turn = (xp.abs(s["pux"]) < 1e-7) | (xp.abs(p0) < 1e-10)
+    at_umin = at_turn & (peps > 0.0) & (meps < 0.0)
+    at_umax = at_turn & (peps < 0.0) & (meps > 0.0)
+    circular = at_turn & ~at_umin & ~at_umax
+    # (the two ladders of _staeckel_uminumax in one loop: below ux by 0.9 for
+    # at most 220 rungs while f >= 0 above 1e-10, above it by 1.1 for at most
+    # 80 while f >= 0 below 100; a row's rung count only advances with it)
+    fac = asarray_on_device(xp, numpy.array([[0.9], [1.1]]), device_of(ux))
+    cap = asarray_on_device(xp, numpy.array([[220.0], [80.0]]), device_of(ux))
+
+    def ladder(st):
+        x, k = st[:2], st[2:]
+        lim = xp.stack([x[0] > 1e-10, x[1] < 100.0])
+        go = (f(x) >= 0.0) & lim & (k < cap)
+        return stop_gradient(
+            xp.concat([xp.where(go, x * fac, x), k + xp.astype(go, x.dtype)])
+        )
+
+    st = iterate_to_fixed_point(
+        ladder, stop_gradient(xp.stack([ux * 0.9, ux * 1.1, 0.0 * ux, 0.0 * ux])), 220
+    )
+    lo, hi = st[0], st[1]
+    flo, f100 = (q for q in f(xp.stack([lo, 100.0 * xp.ones_like(ux)])))
+    reaches_axis = flo >= 0.0
+    unbound = (f100 >= 0.0) & ~(at_umax | circular)
+    u_lo_umax = xp.where(at_umin, ux + eps, ux)
+    u_hi_umin = xp.where(at_umax, ux - eps, ux)
+    u_lo_umax = xp.where(hi > 1.15 * ux, hi / 1.1, u_lo_umax)
+    u_hi_umin = xp.where(lo < 0.85 * ux, lo / 0.9, u_hi_umin)
+    um = bisect_root(
+        f,
+        xp.stack([lo, u_lo_umax]),
+        xp.stack([u_hi_umin, hi]),
+        xp,
+        xtol=1e-13,
+        maxiter=200,
+        stacked=True,
+    )
+    umin = xp.where(at_umin | circular, ux, um[0])
+    umax = xp.where(at_umax | circular, ux, um[1])
+    unresolved = at_turn & ((umax - umin) < 1e-6 * umax)
+    umin = xp.where(unresolved, ux, umin)
+    umax = xp.where(unresolved, ux, umax)
+    circular = circular | unresolved
+    umin = xp.where(reaches_axis, xp.zeros_like(umin), umin)
+    df = _stackable(xp, _dJRStaeckelIntegrandSquareddu, args, s["ux"])
+    um = _refine_tp(
+        xp,
+        f,
+        df,
+        xp.stack([umin, umax]),
+        skip=xp.stack([reaches_axis | circular, circular]),
+    )
+    return um[0], um[1], unbound
+
+
 def _staeckel_uminumax(xp, s, pot, delta):
-    """Vectorised (umin, umax): bracket-and-bisect roots of the J_R integrand^2."""
+    """Vectorised (umin, umax): bracket-and-bisect roots of the J_R integrand^2
+    (under a jax trace: _staeckel_uminumax_traced)."""
+    if xp is not numpy and under_jax_trace(s["ux"]):
+        return _staeckel_uminumax_traced(xp, s, pot, delta)
     args = _staeckel_jr_args(s, pot, delta)
     f = _stackable(xp, _JRStaeckelIntegrandSquared, args, s["ux"])
     ux, eps = s["ux"], 1e-8
@@ -522,8 +668,15 @@ def _staeckel_vmin(xp, s, pot, delta):
     # searched from its mirror image, which the lower turning point is below)
     vx, eps = xp.minimum(s["vx"], numpy.pi - s["vx"]), 1e-8
     f = _stackable(xp, _JzStaeckelIntegrandSquared, args, vx)
-    at_turn = (xp.abs(s["pvx"]) < 1e-7) | (xp.abs(f(vx)) < 1e-10)
-    at_vmin = at_turn & (f(vx + eps) > 0.0) & (f(vx - eps) < 0.0)
+    if xp is not numpy and under_jax_trace(vx):
+        # (the three probes in one call site under a trace)
+        p0, peps, meps = (q for q in f(xp.stack([vx, vx + eps, vx - eps])))
+    else:
+        p0, peps, meps = f(vx), None, None
+    at_turn = (xp.abs(s["pvx"]) < 1e-7) | (xp.abs(p0) < 1e-10)
+    if peps is None:
+        peps, meps = f(vx + eps), f(vx - eps)
+    at_vmin = at_turn & (peps > 0.0) & (meps < 0.0)
     # step below vx by factors of 0.9 until f < 0 (220 steps reach ~1e-10, so
     # the turning point of an orbit with very little angular momentum, which
     # comes close to the symmetry axis, is straddled) and bisect the last step;
@@ -2059,7 +2212,17 @@ class actionAngleStaeckel(actionAngle):
         return tuple(o[:n] for o in out)
 
     def _inverse_model(
-        self, R, vR, vT, z, vz, c=True, deriv=True, flag_unbound=False, npts=None
+        self,
+        R,
+        vR,
+        vT,
+        z,
+        vz,
+        c=True,
+        deriv=True,
+        flag_unbound=False,
+        npts=None,
+        held=False,
     ):
         """The focal length and reference curve of the Staeckel model of
         the torus of the inverse through each phase-space point. A reference
@@ -2071,8 +2234,9 @@ class actionAngleStaeckel(actionAngle):
         handed nan to start from the point's own u) or, with c False, here;
         on jax/torch by _bk_inverse_model (where flag_unbound models unbound
         points as C does, on a bound stand-in, and only the first npts points
-        count in its warning). A point without a fixed point is on no torus:
-        its u0 is nan"""
+        count in its warning; held: a model that the caller holds, without a
+        derivative in the point). A point without a fixed point is on no
+        torus: its u0 is nan"""
         aAI = self._inverse
         delta = aAI._delta
         xp = get_namespace(R, vR, vT, z, vz)
@@ -2082,7 +2246,7 @@ class actionAngleStaeckel(actionAngle):
             return delta, numpy.full(numpy.shape(R), aAI._staeckelwrap._u0), None
         if xp is not numpy:
             return self._bk_inverse_model(
-                xp, R, vR, vT, z, vz, delta, deriv, flag_unbound, npts
+                xp, R, vR, vT, z, vz, delta, deriv, flag_unbound, npts, held
             )
         R, vR, vT, z, vz = (
             a.copy()
@@ -2402,12 +2566,24 @@ class actionAngleStaeckel(actionAngle):
         return delta, u0, ddelta[:, [0, 2, 1]].T
 
     def _bk_inverse_model(
-        self, xp, R, vR, vT, z, vz, delta, deriv=True, flag_unbound=False, npts=None
+        self,
+        xp,
+        R,
+        vR,
+        vT,
+        z,
+        vz,
+        delta,
+        deriv=True,
+        flag_unbound=False,
+        npts=None,
+        held=False,
     ):
         """_inverse_model's fixed point on jax/torch: the same Aitken schedule
         at fixed shape on derivative-free inputs (a point is frozen once its
         step is below _MODEL_TOL), then the implicit-function step, so that
-        the reference curve carries its derivative in the phase-space point"""
+        the reference curve carries its derivative in the phase-space point
+        (not for a held model)"""
         pot = _staeckel_pot(xp, self._pot)
         x = tuple(xp.broadcast_arrays(R, vR, vT, z, vz))
 
@@ -2431,9 +2607,9 @@ class actionAngleStaeckel(actionAngle):
 
         xs = tuple(stop_gradient(a) for a in x)
         if self._inverse._delta_rule is not None:
-            return self._bk_inverse_model_delta(xp, x, xs, rule, pot, deriv, npts)
-        u0 = self._bk_solve_u0(xp, rule, xs, delta)
-        return delta, fixed_point_implicit_step(rule, stop_gradient(u0), x), None
+            return self._bk_inverse_model_delta(xp, x, xs, rule, pot, deriv, npts, held)
+        u0 = stop_gradient(self._bk_solve_u0(xp, rule, xs, delta))
+        return delta, u0 if held else fixed_point_implicit_step(rule, u0, x), None
 
     @staticmethod
     def _bk_solve_u0(xp, rule, xs, delta, u0=None):
@@ -2446,28 +2622,38 @@ class actionAngleStaeckel(actionAngle):
         for a point that no torus of the rule passes through"""
         own = xp.asinh(xs[0] / delta)
         u0 = own if u0 is None else xp.where(xp.isfinite(u0), u0, own)
-        u0 = stop_gradient(rule(u0, *xs, delta=delta))
 
         def aitken(s):
-            # (s: u0 and the mask of the points that are still iterated)
-            u0, live = s[0], s[1] > 0.0
-            u1 = rule(u0, *xs, delta=delta)
-            u2 = rule(u1, *xs, delta=delta)
-            den = u2 - 2.0 * u1 + u0
+            # (one step of the rule per iteration, so that it is traced once:
+            # the first step (phase 2), then Aitken's two steps in turn (phase
+            # 0: u1 of u0; phase 1: u2 of u1 and the extrapolation); s: u0,
+            # u1, the phase and the mask of the points that are still iterated)
+            u0, u1, phase, live = s[0], s[1], s[2], s[3] > 0.0
+            u = rule(xp.where(phase == 1.0, u1, u0), *xs, delta=delta)
+            den = u - 2.0 * u1 + u0
             ok = den != 0.0
-            acc = u2 - (u2 - u1) ** 2 / xp.where(ok, den, 1.0)
-            left = _fixed_point_error(u0, u1, u2)
-            u0 = xp.where(live, xp.where(ok & xp.isfinite(acc), acc, u2), u0)
-            live = live & (left > _MODEL_TOL)
-            return stop_gradient(xp.stack([u0, xp.astype(live, u0.dtype)]))
+            acc = u - (u - u1) ** 2 / xp.where(ok, den, 1.0)
+            left = _fixed_point_error(u0, u1, u)
+            fin = phase == 1.0
+            new0 = xp.where(
+                phase == 2.0,
+                u,
+                xp.where(fin & live, xp.where(ok & xp.isfinite(acc), acc, u), u0),
+            )
+            new1 = xp.where(phase == 0.0, u, u1)
+            live = xp.where(fin, live & (left > _MODEL_TOL), live)
+            phase = xp.where(phase == 0.0, 1.0, 0.0)
+            return stop_gradient(
+                xp.stack([new0, new1, phase, xp.astype(live, u0.dtype)])
+            )
 
         s = iterate_to_fixed_point(
             aitken,
-            xp.stack([u0, 1.0 + 0.0 * u0]),
-            _MODEL_MAXITER,
-            done=lambda s: ~xp.any(s[1] > 0.0),
+            stop_gradient(xp.stack([u0, u0, 2.0 + 0.0 * u0, 1.0 + 0.0 * u0])),
+            2 * _MODEL_MAXITER + 1,
+            done=lambda s: ~xp.any(s[3] > 0.0),
         )
-        u0, live = s[0], s[1] > 0.0
+        u0, live = s[0], s[3] > 0.0
         # the points that this does not converge for (a first model in which
         # the point is unbound, or a cycle between two models): by bracketing
         # (not those without a focal length, as main's, which solves only
@@ -2485,7 +2671,9 @@ class actionAngleStaeckel(actionAngle):
             u0,
         )
 
-    def _bk_inverse_model_delta(self, xp, x, xs, rule, pot, deriv, npts=None):
+    def _bk_inverse_model_delta(
+        self, xp, x, xs, rule, pot, deriv, npts=None, held=False
+    ):
         """_inverse_model_delta on jax/torch: main's iteration in the focal
         length and the reference curve together, at fixed shape on the
         derivative-free inputs xs, then the implicit-function step of the
@@ -2564,37 +2752,64 @@ class actionAngleStaeckel(actionAngle):
         if direct and aAI._delta_fit is not None:
             e0 = aAI._bk_delta_edges(xs[0] * xs[2])
         delta = self._delta * 1.0 + 0.0 * xs[0]
-        u0, delta, _ = step(xp.asinh(xs[0] / delta), delta, *xs, edges=e0)
 
         def aitken(s):
-            # (s: u0, delta and the mask of the points that are still iterated)
-            u0, delta, live = s[0], s[1], s[2] > 0.0
-            u1, d1, _ = step(u0, delta, *xs, edges=e0)
-            d1 = xp.where(xp.isfinite(d1), d1, delta)
-            u2, d2, _ = step(u1, d1, *xs, edges=e0)
+            # (one step per iteration, so that it is traced once: the first
+            # step (phase 2), then Aitken's two steps in turn (phase 0: the
+            # iterate 1 of 0; phase 1: 2 of 1 and the extrapolation); s: u0,
+            # delta, u1, d1, the phase and the mask of the points that are
+            # still iterated)
+            u0, delta, u1, d1, phase, live = s[0], s[1], s[2], s[3], s[4], s[5] > 0.0
+            fin = phase == 1.0
+            u, d, _ = step(
+                xp.where(fin, u1, u0), xp.where(fin, d1, delta), *xs, edges=e0
+            )
+            # (iterate 1's focal length is held where it is not defined)
+            d = xp.where((phase == 0.0) & ~xp.isfinite(d), delta, d)
             left = xp.maximum(
-                _fixed_point_error(u0, u1, u2), _fixed_point_error(delta, d1, d2) / d1
+                _fixed_point_error(u0, u1, u), _fixed_point_error(delta, d1, d) / d1
             )
             new = []
-            for old, x1, x2 in ((u0, u1, u2), (delta, d1, d2)):
+            for old, x1, x2 in ((u0, u1, u), (delta, d1, d)):
                 den = x2 - 2.0 * x1 + old
                 ok = den != 0.0
                 acc = x2 - (x2 - x1) ** 2 / xp.where(ok, den, 1.0)
                 new.append(
-                    xp.where(live, xp.where(ok & xp.isfinite(acc), acc, x2), old)
+                    xp.where(
+                        phase == 2.0,
+                        x2,
+                        xp.where(
+                            fin & live, xp.where(ok & xp.isfinite(acc), acc, x2), old
+                        ),
+                    )
                 )
-            live = live & (left > _MODEL_TOL)
-            return stop_gradient(xp.stack([*new, xp.astype(live, u0.dtype)]))
+            live = xp.where(
+                phase == 2.0,
+                xp.isfinite(d),
+                xp.where(fin, live & (left > _MODEL_TOL), live),
+            )
+            return stop_gradient(
+                xp.stack(
+                    [
+                        *new,
+                        xp.where(phase == 0.0, u, u1),
+                        xp.where(phase == 0.0, d, d1),
+                        xp.where(phase == 0.0, 1.0, 0.0),
+                        xp.astype(live, u0.dtype),
+                    ]
+                )
+            )
 
+        u00 = xp.asinh(xs[0] / delta)
         s = iterate_to_fixed_point(
             aitken,
             stop_gradient(
-                xp.stack([u0, delta, xp.astype(xp.isfinite(delta), delta.dtype)])
+                xp.stack([u00, delta, u00, delta, 2.0 + 0.0 * delta, 1.0 + 0.0 * delta])
             ),
-            _MODEL_MAXITER,
-            done=lambda s: ~xp.any(s[2] > 0.0),
+            2 * _MODEL_MAXITER + 1,
+            done=lambda s: ~xp.any(s[5] > 0.0),
         )
-        u0, delta, live = s[0], s[1], s[2] > 0.0
+        u0, delta, live = s[0], s[1], s[5] > 0.0
         if direct and aAI._delta_fit is not None:
             # the points that this does not converge for, or that it takes to
             # a focal length where the rule is not defined: by bracketing over
@@ -2628,9 +2843,9 @@ class actionAngleStaeckel(actionAngle):
             u, d, _ = step(q[0], q[1], R, vR, vT, z, vz, solve=False)
             return xp.stack([u, d])
 
-        q = fixed_point_implicit_step(
-            G, stop_gradient(xp.stack([u0, delta])), x, vector=True
-        )
+        q = stop_gradient(xp.stack([u0, delta]))
+        if not held:
+            q = fixed_point_implicit_step(G, q, x, vector=True)
         u0, delta = q[0], q[1]
         # (a point without a focal length has no model at all)
         u0 = xp.where(xp.isfinite(delta), u0, numpy.nan)
