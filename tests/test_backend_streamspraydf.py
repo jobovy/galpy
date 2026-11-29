@@ -1399,6 +1399,41 @@ def test_sample_jit_grad_fd_pericenter_traced():
     assert best < 1e-5, f"jit pericenter-stripping grad-vs-FD best REL={best:.2e}"
 
 
+@pytest.mark.skipif(torch is None, reason="torch required")
+def test_sample_torch_grad_fd_pericenter():
+    # torch autograd of a spray with pericenter stripping in a differentiated
+    # tdisrupt and sigma agrees with central differences
+    from galpy.df import pericenter_stripping_pdf
+
+    key = grandom.key(_SEED, backend="torch")
+    pot = LogarithmicHaloPotential(amp=1.0, q=0.9)
+
+    def loss(td, sig):
+        spdf = fardal15spraydf(
+            _JIT_MASS * (1.0 + 0.0 * td),
+            progenitor=Orbit(_PROG_IC),
+            pot=pot,
+            tdisrupt=td,
+            stripping_pdf=pericenter_stripping_pdf(Orbit(_PROG_IC), pot, td, sig),
+            integrate_kwargs={"rtol": 1e-10, "atol": 1e-10},
+        )
+        return spdf.sample(20, return_orbit=False, tail="leading", key=key)[0].sum()
+
+    def t(x):
+        return torch.tensor(x, dtype=torch.float64)
+
+    td = torch.tensor(_PERI_TD, dtype=torch.float64, requires_grad=True)
+    sig = torch.tensor(_PERI_SIGMA, dtype=torch.float64, requires_grad=True)
+    loss(td, sig).backward()
+    h = 1e-4
+    for g, a, b in (
+        (td.grad, (_PERI_TD + h, _PERI_SIGMA), (_PERI_TD - h, _PERI_SIGMA)),
+        (sig.grad, (_PERI_TD, _PERI_SIGMA + h), (_PERI_TD, _PERI_SIGMA - h)),
+    ):
+        fd = (float(loss(*map(t, a))) - float(loss(*map(t, b)))) / (2 * h)
+        assert abs(float(g) - fd) < 1e-6 * abs(fd), f"torch {float(g)} vs FD {fd}"
+
+
 @pytest.mark.skipif(jax is None, reason="jax required")
 def test_pericenter_stripping_pdf_backend_raises():
     # eagerly, the backend pdf raises as numpy's for an orbit without pericenters,
