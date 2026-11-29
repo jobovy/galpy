@@ -1310,21 +1310,23 @@ def test_sample_both_tails_dt_grad_vs_fd(mode, forced, both_tails_dt_fd):
 
 
 # --------------------------------------------------------------------------
-# Differentiable stream track w.r.t. the PERICENTER-STRIPPING width. The built-in
+# Differentiable stream track w.r.t. the PERICENTER-STRIPPING pdf. The built-in
 # pericenter_stripping_pdf helper builds a Gaussian mixture centered on the progenitor's
-# pericenter passages; a backend `sigma` (or a backend pot/IC) makes it return a BACKEND
-# pdf that composes with the backend inverse-CDF above, so the whole stream is jittable and
-# differentiable in the stripping WIDTH. The pericenter TIMES are found concretely (a
-# find_peaks discrete op) and frozen as a backend constant.
+# pericenter passages; a backend `sigma`, tdisrupt, pot or IC makes it return a BACKEND
+# pdf that composes with the backend inverse-CDF above, with the pericenter times found
+# on the in-backend orbit (where v_r turns positive), so the whole stream is jittable and
+# differentiable in all of them.
 # --------------------------------------------------------------------------
 _PERI_TD, _PERI_SIGMA = 12.0, 2.0  # internal units: ~3 pericenter passages of _PROG_IC
 
 
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
 def test_pericenter_stripping_pdf_backend_parity(backend_name):
-    # A backend sigma -> a backend Gaussian-mixture pericenter pdf whose VALUES match the
-    # numpy pdf (same concrete pericenter times) and which is a backend array (composes with
-    # the backend inverse-CDF). Fast (no track) -> the torch coverage of the helper.
+    # A backend sigma -> a backend Gaussian-mixture pericenter pdf, a backend array
+    # (composes with the backend inverse-CDF), with numpy's pericenters and values
+    # (the same algorithm; the orbits integrated in-backend and in C agree to
+    # ~1e-10), here with one pericenter in the weights' smooth step before the
+    # window. Fast (no track) -> the torch coverage of the helper.
     from galpy.df import pericenter_stripping_pdf
 
     xp = jax.numpy if backend_name == "jax" else torch
@@ -1334,6 +1336,10 @@ def test_pericenter_stripping_pdf_backend_parity(backend_name):
         Orbit(_PROG_IC), pot, _PERI_TD, xp.asarray(_PERI_SIGMA)
     )
     assert not is_backend_array(pdf_np(-0.5 * _PERI_TD))
+    for a in ("pericenter_times", "pericenter_weights"):
+        numpy.testing.assert_allclose(
+            as_numpy(getattr(pdf_b, a)), getattr(pdf_np, a), rtol=1e-8, atol=1e-10
+        )
     tg = numpy.linspace(-_PERI_TD, 0.0, 60)
     vb = pdf_b(xp.asarray(tg))
     assert is_backend_array(vb)
@@ -1343,29 +1349,122 @@ def test_pericenter_stripping_pdf_backend_parity(backend_name):
 
 
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
-@pytest.mark.parametrize("trigger", ["pot", "ic"])
+@pytest.mark.parametrize("trigger", ["pot", "ic", "tdisrupt"])
 def test_pericenter_stripping_pdf_backend_triggers(backend_name, trigger):
     # Not only a backend sigma: a backend pot PARAMETER (spotted by the forced-numpy force
-    # probe) or a backend progenitor IC also makes the helper return a composable backend
-    # pdf, so it works whenever the caller is already in backend-land.
+    # probe), a backend progenitor IC or a backend tdisrupt also makes the helper return a
+    # composable backend pdf, so it works whenever the caller is already in backend-land.
     from galpy.df import pericenter_stripping_pdf
 
     xp = jax.numpy if backend_name == "jax" else torch
     ic = xp.asarray(_PROG_IC) if trigger == "ic" else _PROG_IC
     amp = xp.asarray(1.0) if trigger == "pot" else 1.0
+    td = xp.asarray(_PERI_TD) if trigger == "tdisrupt" else _PERI_TD
     pdf = pericenter_stripping_pdf(
-        Orbit(ic), LogarithmicHaloPotential(amp=amp, q=0.9), _PERI_TD, _PERI_SIGMA
+        Orbit(ic), LogarithmicHaloPotential(amp=amp, q=0.9), td, _PERI_SIGMA
     )
     v = pdf(xp.asarray(numpy.linspace(-_PERI_TD, 0.0, 40)))
-    assert is_backend_array(v)  # numpy sigma, but backend pot/IC -> backend pdf
+    assert is_backend_array(
+        v
+    )  # numpy sigma, but backend pot/IC/tdisrupt -> backend pdf
     assert numpy.all(numpy.isfinite(as_numpy(v)))
+
+
+@pytest.mark.skipif(jax is None, reason="jax required for jit tests")
+def test_sample_jit_grad_fd_pericenter_traced():
+    # jax.jit(jax.grad) of a spray with pericenter stripping along a direction that
+    # moves the potential, the progenitor, tdisrupt and sigma together: the pericenter
+    # times follow the traced orbit, and the one before the window (at -15.3, inside
+    # the weight's smooth step from -tdisrupt - 2 sigma) carries its weight's slope
+    from galpy.df import pericenter_stripping_pdf
+
+    jnp = jax.numpy
+    key = grandom.key(_SEED, backend="jax")
+
+    def loss(s):
+        ic = jnp.stack(
+            [_PROG_IC[0] + 0.05 * s, *(jnp.asarray(x) for x in _PROG_IC[1:])]
+        )
+        pot = LogarithmicHaloPotential(amp=1.0 + 0.1 * s, q=0.9)
+        td, sig = _PERI_TD + s, _PERI_SIGMA + 0.1 * s
+        spdf = fardal15spraydf(
+            _JIT_MASS,
+            progenitor=Orbit(ic),
+            pot=pot,
+            tdisrupt=td,
+            stripping_pdf=pericenter_stripping_pdf(Orbit(ic), pot, td, sig),
+            integrate_kwargs={"rtol": 1e-11, "atol": 1e-11},
+        )
+        return spdf.sample(_JIT_N, return_orbit=False, tail="leading", key=key)[0].sum()
+
+    g, best = _jit_grad_hconv(loss, 0.0)
+    assert numpy.isfinite(g) and abs(g) > 0
+    assert best < 1e-5, f"jit pericenter-stripping grad-vs-FD best REL={best:.2e}"
+
+
+@pytest.mark.skipif(torch is None, reason="torch required")
+def test_sample_torch_grad_fd_pericenter():
+    # torch autograd of a spray with pericenter stripping in a differentiated
+    # tdisrupt and sigma agrees with central differences
+    from galpy.df import pericenter_stripping_pdf
+
+    key = grandom.key(_SEED, backend="torch")
+    pot = LogarithmicHaloPotential(amp=1.0, q=0.9)
+
+    def loss(td, sig):
+        spdf = fardal15spraydf(
+            _JIT_MASS * (1.0 + 0.0 * td),
+            progenitor=Orbit(_PROG_IC),
+            pot=pot,
+            tdisrupt=td,
+            stripping_pdf=pericenter_stripping_pdf(Orbit(_PROG_IC), pot, td, sig),
+            integrate_kwargs={"rtol": 1e-10, "atol": 1e-10},
+        )
+        return spdf.sample(20, return_orbit=False, tail="leading", key=key)[0].sum()
+
+    def t(x):
+        return torch.tensor(x, dtype=torch.float64)
+
+    td = torch.tensor(_PERI_TD, dtype=torch.float64, requires_grad=True)
+    sig = torch.tensor(_PERI_SIGMA, dtype=torch.float64, requires_grad=True)
+    loss(td, sig).backward()
+    h = 1e-4
+    for g, a, b in (
+        (td.grad, (_PERI_TD + h, _PERI_SIGMA), (_PERI_TD - h, _PERI_SIGMA)),
+        (sig.grad, (_PERI_TD, _PERI_SIGMA + h), (_PERI_TD, _PERI_SIGMA - h)),
+    ):
+        fd = (float(loss(*map(t, a))) - float(loss(*map(t, b)))) / (2 * h)
+        assert abs(float(g) - fd) < 1e-6 * abs(fd), f"torch {float(g)} vs FD {fd}"
+
+
+@pytest.mark.skipif(jax is None, reason="jax required")
+def test_pericenter_stripping_pdf_backend_raises():
+    # eagerly, the backend pdf raises as numpy's for an orbit without pericenters,
+    # and for more pericenters than max_pericenters
+    from galpy.df import pericenter_stripping_pdf
+
+    jnp = jax.numpy
+    with pytest.raises(ValueError, match="No pericenter passages"):
+        pericenter_stripping_pdf(
+            Orbit([1.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
+            LogarithmicHaloPotential(normalize=1.0, q=1.0),
+            _PERI_TD,
+            jnp.asarray(_PERI_SIGMA),
+        )
+    with pytest.raises(ValueError, match="max_pericenters"):
+        pericenter_stripping_pdf(
+            Orbit(_PROG_IC),
+            LogarithmicHaloPotential(amp=1.0, q=0.9),
+            _PERI_TD,
+            jnp.asarray(_PERI_SIGMA),
+            max_pericenters=2,
+        )
 
 
 @pytest.mark.skipif(jax is None, reason="jax required for jit tests")
 def test_streamtrack_jit_grad_fd_pericenter_sigma():
     # d(track)/d(stripping-burst-width sigma) through the backend pericenter pdf + the
-    # backend inverse-CDF: the pericenter TIMES are frozen (find_peaks is discrete), the
-    # Gaussian width flows. Reassignment-invariant functional -> grad-vs-FD.
+    # backend inverse-CDF. Reassignment-invariant functional -> grad-vs-FD.
     from galpy.df import pericenter_stripping_pdf
 
     jnp = jax.numpy
