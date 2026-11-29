@@ -293,7 +293,8 @@ at release.]
 
 - [slot 30]
 
-- [slot 31]
+- ``fardal15spraydf`` and ``chen24spraydf``: ``tdisrupt`` can be traced
+  (``jax.jit``) and differentiated, like the progenitor's mass.
 
 - [slot 32]
 
