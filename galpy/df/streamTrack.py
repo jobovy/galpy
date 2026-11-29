@@ -35,6 +35,7 @@ from ..backend.interpolate import (
     interp_linear,
 )
 from ..backend.linalg import psd_project
+from ..orbit import Orbit
 from ..util import config, conversion, coords, galpyWarning
 from ..util._optional_deps import _APY_LOADED, _APY_UNITS
 from ..util.conversion import physical_conversion
@@ -1450,7 +1451,7 @@ class StreamTrack:
             self._voSet = True
         # Orbit's defaults
         self._zo = conversion.parse_length_kpc(0.0208 if zo is None else zo)
-        self._solarmotion = conversion.parse_solarmotion(solarmotion)
+        self._solarmotion = Orbit._parse_solarmotion(solarmotion)
 
         # Cubic-spline interpolators on the 6D track (mean only — cov() is
         # interpolated linearly entry-by-entry for cheap PSD enforcement). The

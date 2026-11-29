@@ -757,6 +757,30 @@ class Orbit:
             self._zo = None
             self._solarmotion = None
 
+    # the named solar motions [-U, V, W] (km/s)
+    _SOLARMOTIONS = {
+        "hogg": [-10.1, 4.0, 6.7],
+        "dehnen": [-10.0, 5.25, 7.17],
+        "schoenrich": [-11.1, 12.24, 7.25],
+    }
+
+    @classmethod
+    def _parse_solarmotion(cls, solarmotion):
+        """The solar motion [-U, V, W] in km/s from 'hogg', 'dehnen',
+        'schoenrich' (None is 'schoenrich'), or a value in km/s or a Quantity
+        (also used by StreamTrack)"""
+        if solarmotion is None:
+            solarmotion = "schoenrich"
+        if isinstance(solarmotion, str) and solarmotion.lower() in cls._SOLARMOTIONS:
+            return numpy.array(cls._SOLARMOTIONS[solarmotion.lower()])
+        return numpy.array(
+            conversion.parse_velocity_kms(
+                numpy.array(solarmotion)
+                if isinstance(solarmotion, list)
+                else solarmotion
+            )
+        )
+
     def _setup_parse_coordtransform(self, vxvv, ro, vo, zo, solarmotion, radec, lb):
         # Parse coordinate-transformation inputs with units
         ro = conversion.parse_length_kpc(ro)
@@ -859,7 +883,7 @@ class Orbit:
             if solarmotion is None:
                 solarmotion = sc_solarmotion
         # If at this point solarmotion not set, the default
-        vsolar = conversion.parse_solarmotion(solarmotion)
+        vsolar = self._parse_solarmotion(solarmotion)
         # If both vxvv SkyCoord with vsun and solarmotion set, check the same
         if (
             _APY_COORD_LOADED
