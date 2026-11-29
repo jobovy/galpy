@@ -11,6 +11,7 @@
 ###############################################################################
 import contextlib
 import copy
+import functools
 import importlib
 
 import numpy
@@ -1264,17 +1265,16 @@ def test_tori_from_actions_native(rule, u0):
     )
 
 
-def _unconverged_tori():
-    # two near-axis tori of a fitted rule at angles whose vectorized Newton
-    # iteration for the anomalies does not converge within two steps
-    # (maxiter=2, which the tests pass to the backend's tori): the keywords
-    # that set them up, the angles, and numpy's points
+@functools.cache
+def _fitted_rule():
+    # the focal-length rule of a small MWPotential2014 family with
+    # delta='fit', built on numpy
     from galpy import backend as gb
     from galpy.actionAngle import actionAngleStaeckelInverse
     from galpy.potential import MWPotential2014
 
     with gb.use("numpy", force=True):
-        fam = actionAngleStaeckelInverse(
+        return actionAngleStaeckelInverse(
             pot=MWPotential2014,
             delta="fit",
             u0="torus",
@@ -1287,10 +1287,20 @@ def _unconverged_tori():
             nI3=4,
             mm_npt=32,
             progressbar=False,
-        )
+        ).delta
+
+
+def _unconverged_tori():
+    # two near-axis tori of a fitted rule at angles whose vectorized Newton
+    # iteration for the anomalies does not converge within two steps
+    # (maxiter=2, which the tests pass to the backend's tori): the keywords
+    # that set them up, the angles, and numpy's points
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
     kw = dict(
         pot=MWPotential2014,
-        delta=fam.delta,
+        delta=_fitted_rule(),
         u0="torus",
         mm_npt=128,
         progressbar=False,
@@ -2603,3 +2613,59 @@ def test_bracket_compaction_on_backends():
         numpy.isfinite(out[:, :-1])
     )
     numpy.testing.assert_allclose(out, ref, rtol=0.0, atol=1e-8)
+
+
+@pytest.mark.parametrize("backend", ["torch", "jax"])
+def test_rule_tori_warm_secant(backend, monkeypatch):
+    # explicit tori under a fitted family's rule: the secant iteration in
+    # their focal lengths starts each step's solve for the integrals from the
+    # last step's solution, and takes the rule's own focal length where it
+    # has no secant yet (numpy's 0/0 on repeating its first solve exactly; a
+    # warm solve repeats it only to round-off, which made that secant the
+    # same focal length again, held: on torch the energies are perturbed at
+    # that level, every solve differently); numpy's tori
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    if (torch if backend == "torch" else jax) is None:
+        pytest.skip(f"{backend} not installed")
+    mod = importlib.import_module("galpy.actionAngle.actionAngleStaeckelInverse")
+    jrs = numpy.array([0.13735, 0.0091477, 1.4081, 0.064482])
+    Lzs = numpy.array([0.028531, 0.033139, 0.035566, 0.007408])
+    jzs = numpy.array([0.52503, 0.36963, 0.20384, 1.1804])
+    ang = ([0.4, 2.0, 3.1, 5.0], [0.0, 0.1, 0.2, 0.3], [1.3, 0.2, 4.4, 2.5])
+    kw = dict(
+        pot=MWPotential2014,
+        delta=_fitted_rule(),
+        u0="torus",
+        mm_npt=32,
+        progressbar=False,
+    )
+    xn = _flat(
+        actionAngleStaeckelInverse(jrs=jrs, Lzs=Lzs, jzs=jzs, **kw).xvFreqs(
+            jrs, Lzs, jzs, *(numpy.array(a) for a in ang)
+        )
+    )
+    if backend == "torch":
+        many, calls = mod.actionAngleStaeckelInverse._bk_integrals_many, [0]
+
+        def jittered(self, xp, *args, **kwargs):
+            out = many(self, xp, *args, **kwargs)
+            calls[0] += 1
+            return (out[0] * (1.0 + 1e-15 * calls[0]), *out[1:])
+
+        monkeypatch.setattr(
+            mod.actionAngleStaeckelInverse, "_bk_integrals_many", jittered
+        )
+        jr = torch.tensor(jrs, requires_grad=True)
+        Lz, jz = torch.tensor(Lzs), torch.tensor(jzs)
+        aA = actionAngleStaeckelInverse(jrs=jr, Lzs=Lz, jzs=jz, **kw)
+        xb = _flat(aA.xvFreqs(jr, Lz, jz, *(torch.tensor(a) for a in ang)))
+    else:
+
+        def f(jr, Lz, jz, *a):
+            aA = actionAngleStaeckelInverse(jrs=jr, Lzs=Lz, jzs=jz, **kw)
+            return jnp.concatenate([jnp.ravel(o) for o in aA.xvFreqs(jr, Lz, jz, *a)])
+
+        xb = numpy.asarray(jax.jit(f)(*(jnp.asarray(t) for t in (jrs, Lzs, jzs, *ang))))
+    numpy.testing.assert_allclose(xb, xn, rtol=0.0, atol=1e-9)

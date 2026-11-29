@@ -3347,39 +3347,54 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         )
         return s[0], s[1], s[4], s[11:], s[5] < s[7]
 
-    def _bk_integrals_many(self, xp, jr, ell, jz, delta=None, u0s=None):
+    def _bk_integrals_many(
+        self, xp, jr, ell, jz, delta=None, u0s=None, active=None, warm=None, more=False
+    ):
         """_integrals_many in jax/torch, for all of the tori at once, in
         chunks (a lax.map under jax.jit): (E, I_3), which of the actions are
         those of a torus, and the rows of _tori_many (where p_u^2 has two
         maxima, the u libration that has the actions); delta and u0s: the
         focal length and reference curve of each torus, where they differ
-        (u0s: held, not a rule's)"""
+        (u0s: held, not a rule's); active: the tori solved for (the others'
+        results are not used); warm: (E, f, inner, side) to start each
+        torus's Newton iteration from (nan: from the ladder); more: also
+        returns those of the solution"""
         sg = stop_gradient
         tot = jr + jz
         circ = tot <= 1e-10 * ell
         # (stand-ins for the circular tori, which are not solved for)
         jrc, jzc = (xp.where(circ, 1e-3 * ell, j) for j in (jr, jz))
         opt = [t for t in (delta, u0s) if t is not None]
+        deriv = under_trace(jrc, ell, jzc, *opt) or requires_backend_grad(
+            jrc, ell, jzc, *opt
+        )
+        if active is not None:
+            opt.append(xp.astype(sg(active), jr.dtype))
+        if warm is not None:
+            opt.append(xp.permute_dims(sg(warm), (1, 0)))
         args = (jrc, ell, jzc, *opt)
-        deriv = under_trace(*args) or requires_backend_grad(*args)
 
         def solve(jr, ell, jz, *o):
             o = iter(o)
             d = None if delta is None else next(o)
             u = None if u0s is None else sg(next(o))
+            a = None if active is None else next(o) > 0.5
+            w = None if warm is None else xp.permute_dims(next(o), (1, 0))
             E, I3, ok, rows, f, inner = self._bk_integrals_chunk(
                 xp,
                 *(sg(t) for t in (jr, ell, jz)),
                 delta=None if d is None else sg(d),
                 u0s=u,
+                active=a,
+                warm=w,
             )
             if deriv:
                 E, I3 = self._bk_integrals_step(
                     xp, E, I3, ok, f, inner, jr, ell, jz, d, u0s=u
                 )
-            return E, I3, ok, rows.T
+            return E, I3, ok, rows.T, f, xp.astype(inner, f.dtype)
 
-        E, I3, ok, rows = map_row_chunks(
+        E, I3, ok, rows, f, inner = map_row_chunks(
             xp,
             solve,
             args,
@@ -3387,12 +3402,13 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         )
         d2 = (self._delta if delta is None else delta) ** 2
         Ec = self._circular_many(ell)[0]
-        return (
+        out = (
             xp.where(circ, Ec, E),
             xp.where(circ, ell**2 / (2.0 * d2) - Ec, I3),
             ok | circ,
             rows.T,
         )
+        return (*out, f, inner) if more else out
 
     def _bk_integrals_rule(self, xp, jr, ell, jz):
         """_integrals_rule in jax/torch, for all of the tori at once: the
@@ -3417,9 +3433,13 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             raise ValueError("the callable delta= has to return positive focal lengths")
 
         def secant(s):
+            # (each step's solve from the last one's solution, where found)
             d, dold, hold, act = s[0], s[1], s[2], s[3] > 0.5
-            E, I3, found = self._bk_integrals_many(xp, jr0, ell0, jz0, delta=d)[:3]
+            E, I3, found, rows, fw, iw = self._bk_integrals_many(
+                xp, jr0, ell0, jz0, delta=d, active=act, warm=s[5:9], more=True
+            )
             act = act & found
+            warm = xp.where(found[None, :], xp.stack([E, fw, iw, rows[5]]), numpy.nan)
             E = xp.where(found, E, Ec + 0.5 * (E0 - Ec))
             # the rule takes the fraction of the way to the shell orbit's
             # I_3, that of the highest maximum of p_u^2 (_rule_fraction)
@@ -3432,16 +3452,24 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             h = new - d
             conv = act & (xp.abs(h) <= 1e-12 * d)
             sec = d - h * (d - dold) / (h - hold)
+            # (no secant before a step: the rule's own, which numpy takes a
+            # step later, its first secant 0/0 on repeating the first solve)
             near = (sec > 0.5 * xp.minimum(d, new)) & (sec < 2.0 * xp.maximum(d, new))
+            near = near & (d != dold)
             go = act & ~conv
             return sg(
-                xp.stack(
+                xp.concat(
                     [
-                        xp.where(go, xp.where(near, sec, new), d),
-                        xp.where(go, d, dold),
-                        xp.where(go, h, hold),
-                        xp.astype(go, d.dtype),
-                        xp.where(conv, 1.0, s[4]),
+                        xp.stack(
+                            [
+                                xp.where(go, xp.where(near, sec, new), d),
+                                xp.where(go, d, dold),
+                                xp.where(go, h, hold),
+                                xp.astype(go, d.dtype),
+                                xp.where(conv, 1.0, s[4]),
+                            ]
+                        ),
+                        xp.where(s[3][None, :] > 0.5, warm, s[5:9]),
                     ]
                 )
             )
@@ -3469,29 +3497,36 @@ class actionAngleStaeckelInverse(actionAngleInverse):
 
             def run():
                 z = 0.0 * d0
+                st = [d0, d0, z + numpy.inf, xp.astype(todo, d0.dtype), z]
                 t = iterate_to_fixed_point(
                     secant,
-                    sg(xp.stack([d0, d0, z + numpy.inf, xp.astype(todo, d0.dtype), z])),
+                    sg(xp.stack(st + [z + numpy.nan] * 4)),
                     40,
                     done=lambda t: ~xp.any(t[3] > 0.5),
                 )
                 ok = t[4] > 0.5
-                return xp.where(ok, t[0], d), xp.where(ok, 1.0, s[1])
+                return (
+                    xp.where(ok, t[0], d),
+                    xp.where(ok, 1.0, s[1]),
+                    xp.where(ok[None, :], t[5:9], s[3:7]),
+                )
 
-            dn, cn = lazy_cond(xp, xp.any(todo), run, lambda: (d, s[1]))
-            return sg(xp.stack([dn, cn, k + 1.0]))
+            dn, cn, wn = lazy_cond(xp, xp.any(todo), run, lambda: (d, s[1], s[3:7]))
+            return sg(xp.concat([xp.stack([dn, cn, k + 1.0]), wn]))
 
         z = 0.0 * E0
         s = iterate_to_fixed_point(
             attempt,
-            xp.stack([starts[0], z, z]),
+            xp.stack([starts[0], z, z] + [z + numpy.nan] * 4),
             starts.shape[0],
             done=lambda s: xp.all(s[1] > 0.5) | (s[2][0] > starts.shape[0] - 0.5),
         )
         delta, conv = s[0], s[1] > 0.5
-        # (a torus not found: in the model of the first start)
+        # (a torus not found: in the model of the first start, not solved)
         delta = xp.where(conv, delta, starts[0])
-        E, I3, found, rows = self._bk_integrals_many(xp, jr, ell, jz, delta=sg(delta))
+        E, I3, found, rows = self._bk_integrals_many(
+            xp, jr, ell, jz, delta=sg(delta), active=conv
+        )
         return E, I3, found & conv, rows, delta
 
     def _bk_integrals_step(self, xp, E, I3, ok, f, inner, jr, ell, jz, delta, u0s=None):
@@ -3543,13 +3578,16 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             xp.where(ok, Ipl + fs * (Ish - Ipl), numpy.nan),
         )
 
-    def _bk_integrals_chunk(self, xp, jr, ell, jz, delta=None, u0s=None):
+    def _bk_integrals_chunk(
+        self, xp, jr, ell, jz, delta=None, u0s=None, active=None, warm=None
+    ):
         """_integrals_chunk in jax/torch, on fixed shapes (none of the tori
         the circular orbit): the ladder's rungs one at a time for every
         torus until all have a torus on one, the Newton iteration on all of
         them, and each scan for the tori that it leaves on all of them, one
         energy at a time, while any is left (loops that jax.jit keeps
-        rolled)"""
+        rolled); only the active tori (all if None), each from warm (E, f,
+        inner, side) where that is finite, not from the ladder"""
         n = jr.shape[0]
         tot = jr + jz
         Ec, kappa, nu = self._circular_many(ell)
@@ -3580,6 +3618,13 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             jr, 2.0 ** -numpy.arange(16.0)
         )
 
+        # (the tori that do not start from the ladder: inactive or warm)
+        wok = None if warm is None else xp.isfinite(warm[0])
+        pre = 0.0 * jr
+        for m in (None if active is None else ~active, wok):
+            if m is not None:
+                pre = xp.where(m, 1.0, pre)
+
         def rung(s):
             E, hit, k = s[0], s[1] > 0.5, s[2]
             Ek = column(lad, k)
@@ -3595,11 +3640,14 @@ class actionAngleStaeckelInverse(actionAngleInverse):
 
         s = iterate_to_fixed_point(
             rung,
-            stop_gradient(xp.stack([lad[:, -1], 0.0 * jr, 0.0 * jr])),
+            stop_gradient(xp.stack([lad[:, -1], pre, 0.0 * jr])),
             16,
             done=lambda s: xp.all(s[1] > 0.5) | (s[2][0] > 15.5),
         )
         Elad = s[0]
+        Es0, fs0 = Elad, f0
+        if wok is not None:
+            Es0, fs0 = xp.where(wok, warm[0], Elad), xp.where(wok, warm[1], f0)
         Es = Ec[:, None] + (kappa * jr + nu * jz)[:, None] * like(
             jr, 2.0 ** numpy.arange(-8.0, 14.0)
         )
@@ -3664,13 +3712,15 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             rows, ok, inner, p = st[7:], ok > 0.5, inner > 0.5, p[0]
             first = p < 0.5
             left = ~ok | first
+            if active is not None:
+                left = left & active
             pi = xp.reshape(xp.astype(p, xp.int64), (1,))
             inner = xp.where(left, xp.take(inns, pi) > 0.5, inner)
             side = xp.where(left, xp.take(sds, pi), side)
             Eb, fb = lazy_cond(
                 xp,
                 first,
-                lambda: (Elad, f0),
+                lambda: (Es0, fs0),
                 lambda: scan(E, f, inner, side),
             )
             E2, f2, I32, rows2, ok2 = self._bk_newton_many(
@@ -3713,11 +3763,12 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             )
 
         z = 0.0 * jr
+        idle = (z > 0.0) if active is None else ~active  # (not solved for)
         st = iterate_to_fixed_point(
             one_pass,
             stop_gradient(xp.stack([Elad, f0, z, z, z, z, z] + [z + numpy.nan] * 8)),
             5,
-            done=lambda st: xp.all(st[3] > 0.5) | (st[6][0] > 4.5),
+            done=lambda st: xp.all((st[3] > 0.5) | idle) | (st[6][0] > 4.5),
         )
         E, f, I3, ok, inner = st[0], st[1], st[2], st[3] > 0.5, st[4] > 0.5
         side, rows = xp.astype(st[5], hold.dtype), st[7:]
