@@ -34,7 +34,7 @@ from ..backend import (
 from ..backend._namespaces import stop_gradient, under_jax_trace
 from ..backend.interpolate import interp_linear
 from ..backend.optimize import brentq as _backend_brentq
-from ..backend.optimize import iterate_bracket, iterate_to_fixed_point
+from ..backend.optimize import iterate_to_fixed_point
 from ..potential import (
     IsochronePotential,
     epifreq,
@@ -1914,14 +1914,20 @@ class actionAngleSphericalInverse(actionAngleInverse):
 
         # the turning points: the bracket expanded from the circular radius
         # by factors of 1.3 (as _turning_points), then brentq
-        rlo = iterate_bracket(
-            lambda r: xp.where((pr2(r, Es_s, Ls) > 0.0) & (r > 1e-12), r / 1.3, r),
-            rc,
+        # (ladders that stop where no torus moves, also traced)
+        E_sg, L_sg = stop_gradient(Es_s), stop_gradient(Ls)
+        rlo = iterate_to_fixed_point(
+            lambda r: stop_gradient(
+                xp.where((pr2(r, E_sg, L_sg) > 0.0) & (r > 1e-12), r / 1.3, r)
+            ),
+            stop_gradient(rc),
             160,
         )
-        rhi = iterate_bracket(
-            lambda r: xp.where((pr2(r, Es_s, Ls) > 0.0) & (r < 1e12), r * 1.3, r),
-            rc,
+        rhi = iterate_to_fixed_point(
+            lambda r: stop_gradient(
+                xp.where((pr2(r, E_sg, L_sg) > 0.0) & (r < 1e12), r * 1.3, r)
+            ),
+            stop_gradient(rc),
             160,
         )
         unbound = lib & (pr2(rhi, Es_s, Ls) > 0.0)
