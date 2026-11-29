@@ -730,7 +730,9 @@ at release.]
   Quantities; before, its sky coordinates raised unless ``solarmotion`` was
   given as numbers, and ``zo`` defaulted to zero.
 
-- [slot 40]
+- ``pericenter_stripping_pdf``: pericenters are interpolated between the
+  integration steps, and a pericenter just before ``-tdisrupt`` enters with a
+  smooth weight, so that the PDF is continuous in ``tdisrupt``.
 
 - [slot 41]
 
