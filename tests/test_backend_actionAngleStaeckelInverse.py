@@ -612,6 +612,92 @@ def test_torch_compile(explicit):
     numpy.testing.assert_allclose(as_numpy(got), ref, rtol=0.0, atol=1e-12)
 
 
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_torch_compile_interp(interp):
+    # an interpolated family's evaluation under torch.compile (run eagerly
+    # inside the compiled program), with its gradient
+    ref = _flat(interp.xvFreqs(0.05, 1.0, 0.06, _ANGLES, 1.0, 2.0))
+
+    def f(a):
+        return torch.cat(
+            [
+                torch.atleast_1d(o).ravel()
+                for o in interp.xvFreqs(
+                    torch.tensor(0.05), 1.0, torch.tensor(0.06), a, 1.0, 2.0
+                )
+            ]
+        )
+
+    a = torch.tensor(_ANGLES, requires_grad=True)
+    got = torch.compile(f, backend="eager")(a)
+    numpy.testing.assert_allclose(as_numpy(got), ref, rtol=0.0, atol=1e-12)
+    (g,) = torch.autograd.grad(got.sum(), a)
+    a2 = torch.tensor(_ANGLES, requires_grad=True)
+    (g2,) = torch.autograd.grad(f(a2).sum(), a2)
+    numpy.testing.assert_allclose(as_numpy(g), as_numpy(g2), rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_torch_vmap(interp, explicit):
+    # torch.func.vmap over tori, and torch.func.grad and jvp through it
+    rng = numpy.random.default_rng(3)
+    nb = 4
+    jr, jz, a = (
+        torch.tensor(x)
+        for x in (
+            rng.uniform(0.01, 0.08, nb),
+            rng.uniform(0.01, 0.12, nb),
+            rng.uniform(0.0, 2.0 * numpy.pi, nb),
+        )
+    )
+
+    def one(j1, j2, an):
+        return torch.stack(
+            [o.reshape(()) for o in interp.xvFreqs(j1, 1.0, j2, an, 1.0, 2.0)[:6]]
+        )
+
+    out = torch.func.vmap(one)(jr, jz, a)
+    for k in range(nb):
+        numpy.testing.assert_allclose(
+            as_numpy(out[k]),
+            _flat(
+                interp.xvFreqs(float(jr[k]), 1.0, float(jz[k]), float(a[k]), 1.0, 2.0)[
+                    :6
+                ]
+            ),
+            rtol=0.0,
+            atol=1e-12,
+        )
+    # an explicit torus at a vector of angles
+    J = (explicit._jrs[0], explicit._Lzs[0], explicit._jzs[0])
+    outx = torch.func.vmap(
+        lambda an: torch.stack(
+            [
+                torch.as_tensor(o).reshape(())
+                for o in explicit.xvFreqs(*J, an, 1.0, 2.0)[:6]
+            ]
+        )
+    )(a)
+    numpy.testing.assert_allclose(
+        as_numpy(outx[1]),
+        _flat(explicit.xvFreqs(*J, float(a[1]), 1.0, 2.0)[:6]),
+        rtol=0.0,
+        atol=1e-12,
+    )
+
+    def loss(j1):
+        return (torch.func.vmap(one)(j1, jz, a)[:, :5] ** 2).sum()
+
+    e = torch.zeros(nb, dtype=torch.float64)
+    e[2] = 1.0
+    g = torch.func.grad(loss)(jr)
+    _, jv = torch.func.jvp(loss, (jr,), (e,))
+    h = 1e-6
+    fd = (float(loss(jr + h * e)) - float(loss(jr - h * e))) / (2 * h)
+    assert abs(float(g[2]) - fd) < 1e-6 * abs(fd)
+    assert abs(float(jv) - float(g[2])) < 1e-10 * abs(fd)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_float32_in_float32_out(backend, interp):
     # computed in float64, returned in the dtype of float32 inputs

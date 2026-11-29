@@ -323,7 +323,11 @@ class compilable_singledispatchmethod(singledispatchmethod):
 
 
 def untraceable_setup(method):
-    """Mark a lazy SETUP/table builder so a tracer never traces it.
+    """Mark a lazy SETUP/table builder -- or a backend computation that
+    ``torch.compile`` cannot trace and gains nothing from compiling (the
+    Staeckel inverse's evaluation, whose numpy-built tables and graph breaks
+    inside its root finders' autograd leave dynamo tensors it cannot resume
+    with) -- so a tracer never traces it.
 
     The table-backed potentials build their constant backend tables lazily and
     memoize them on the instance, so numpy-only users never pay for the build.
@@ -594,7 +598,18 @@ def as_numpy(x):
     if not is_backend_array(x):
         return x
     if hasattr(x, "detach"):  # torch (possibly CUDA)
-        return x.detach().cpu().numpy()
+        import torch
+
+        F = torch._C._functorch
+        if not F.is_functorch_wrapped_tensor(x):
+            return x.detach().cpu().numpy()
+        # (a torch.func grad/jvp wrapper holds no storage: the values it wraps,
+        # read with functorch's dispatch off, which would wrap them again; a
+        # vmap-batched tensor stays, holding many values, and raises)
+        while F.is_functorch_wrapped_tensor(x) and not F.is_batchedtensor(x):
+            x = F.get_unwrapped(x)
+        with torch._C._DisableFuncTorch():
+            return x.detach().cpu().numpy()
     return numpy.asarray(x)
 
 
@@ -800,6 +815,18 @@ def searchsorted(xp, a, v, side="left"):
         if device_type(v) != "cpu":
             return xp.searchsorted(a, v, side=side, method="scan_unrolled")
     return xp.searchsorted(a, v, side=side)
+
+
+def sign(xp, x):
+    """``xp.sign(x)``; on torch, with NaN kept by ``torch.where`` rather than
+    array-api-compat's boolean-mask assignment, which ``torch.func.vmap``
+    cannot batch"""
+    if name_of_namespace(xp) == "torch":
+        import torch
+
+        if torch.is_tensor(x) and x.is_floating_point():
+            return torch.where(torch.isnan(x), x, torch.sign(x))
+    return xp.sign(x)
 
 
 class _ModuleRef(str):
