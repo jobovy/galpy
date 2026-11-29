@@ -291,7 +291,10 @@ at release.]
   order needs (as ``PowerSphericalPotentialwCutoff``'s): ``MWPotential2014``
   compiles and evaluates about a third faster under ``jax.jit``.
 
-- [slot 30]
+- ``StreamTrack`` (e.g., from ``StreamTrack.from_particles``) defaults
+  ``zo`` and ``solarmotion`` as ``Orbit`` does, and takes them as strings or
+  Quantities; before, its sky coordinates raised unless ``solarmotion`` was
+  given as numbers, and ``zo`` defaulted to zero.
 
 - [slot 31]
 

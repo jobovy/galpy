@@ -1090,6 +1090,29 @@ def test_streamTrack_precomputed_init_and_parameter_kind(_simple_spdf):
         )
 
 
+def _orbit_track(**kw):
+    # an orbit and the StreamTrack through its points (cubic: exact at the nodes)
+    o = Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.3], ro=8.0, vo=220.0, **kw)
+    ts = numpy.linspace(0.0, 2.0, 101)
+    o.integrate(ts, MWPotential2014)
+    xyz, vxyz = (
+        numpy.column_stack([getattr(o, c)(ts, use_physical=False) for c in cs])
+        for cs in (("x", "y", "z"), ("vx", "vy", "vz"))
+    )
+    return o, StreamTrack(ts, xyz, vxyz, ro=8.0, vo=220.0, **kw), ts
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [{}, {"solarmotion": "hogg", "zo": 0.01}, {"solarmotion": [-10.0, 10.0, 7.0]}],
+)
+def test_streamTrack_sky_defaults_as_orbit(kw):
+    # zo and solarmotion default (and parse) as Orbit's
+    o, tr, ts = _orbit_track(**kw)
+    for c in ("ll", "bb", "dist", "pmll", "pmbb", "vlos"):
+        numpy.testing.assert_allclose(getattr(tr, c)(ts), getattr(o, c)(ts), rtol=1e-10)
+
+
 def test_streamTrack_particles_attr(_simple_spdf):
     # track.particles exposes the raw xv array the fit saw — same format
     # that ``spraydf.streamTrack(particles=...)`` accepts. Verify shape,
