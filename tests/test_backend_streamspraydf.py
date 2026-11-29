@@ -994,12 +994,13 @@ def test_sample_jit_grad_fd_tdisrupt(stripping):
 @pytest.mark.skipif(torch is None, reason="torch required")
 def test_sample_torch_grad_fd_tdisrupt():
     # torch autograd in a differentiated tdisrupt (the progenitor's time grid on
-    # torch, integrated in-backend) agrees with central differences
+    # torch, integrated in-backend; tdisrupt the only backend input) agrees with
+    # central differences
     key = grandom.key(_SEED, backend="torch")
 
     def loss(td):
         spdf = fardal15spraydf(
-            _JIT_MASS * (1.0 + 0.0 * td),
+            _JIT_MASS,
             progenitor=Orbit(_JIT_IC),
             pot=LogarithmicHaloPotential(amp=1.0, q=0.9),
             tdisrupt=td,
