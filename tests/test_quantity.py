@@ -20969,6 +20969,32 @@ def test_time_dependent_quantity_density_warning():
 # (spray takes ~10 s to build) at module scope.
 
 
+def test_streamTrack_zo_solarmotion_quantity():
+    # zo and solarmotion as Quantities, as Orbit
+    from galpy.df.streamTrack import StreamTrack
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    kw = dict(zo=10.0 * units.pc, solarmotion=[-10.0, 10.0, 7.0] * units.km / units.s)
+    o = Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.3], ro=8.0, vo=220.0, **kw)
+    ts = numpy.linspace(0.0, 2.0, 101)
+    o.integrate(ts, MWPotential2014)
+    xyz, vxyz = (
+        numpy.column_stack([getattr(o, c)(ts, use_physical=False) for c in cs])
+        for cs in (("x", "y", "z"), ("vx", "vy", "vz"))
+    )
+    cov = numpy.tile(1e-4 * numpy.eye(6), (len(ts), 1, 1))
+    tr = StreamTrack(ts, xyz, vxyz, cov_xyz=cov, ro=8.0, vo=220.0, **kw)
+    for c in ("ll", "bb", "dist", "pmll", "pmbb", "vlos"):
+        got, want = (as_numpy(getattr(x, c)(ts, quantity=False)) for x in (tr, o))
+        assert numpy.all(numpy.fabs(got - want) < 1e-10 * numpy.fabs(want)), (
+            f"StreamTrack.{c} with Quantity zo/solarmotion differs from Orbit"
+        )
+    assert numpy.all(
+        numpy.isfinite(as_numpy(tr.cov(ts[50], basis="sky", quantity=False)))
+    )
+
+
 def _build_streamtrack(ro=8.0, vo=220.0):
     """Minimal fixture: a small fardal15spraydf streamTrack used by all
     the StreamTrack quantity tests. Uses the canonical Bovy-2014 setup."""
