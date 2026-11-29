@@ -113,10 +113,14 @@ def brentq_backend(
 
 
 def _in_functorch():
-    """True inside a torch.func transform (vmap, grad, jvp, ...)"""
+    """True inside a torch.func transform (vmap, grad, jvp, ...), not while
+    torch.compile traces (which takes the autograd path)"""
     import torch
 
-    return torch._C._functorch.peek_interpreter_stack() is not None
+    return (
+        not torch.compiler.is_compiling()
+        and torch._C._functorch.peek_interpreter_stack() is not None
+    )
 
 
 def _f_and_slope(f, x):
