@@ -27,6 +27,7 @@ from ..backend import (
     at_least_float64,
     backend,
     concretely_true,
+    cotangent_cut,
     device_of,
     get_namespace,
     has_concrete_truth_value,
@@ -177,6 +178,28 @@ def _solve_increasing(f, fp, lo, hi):
         if done:
             break
     return x
+
+
+def _bk_gather_to(xp, t, shape):
+    """t broadcast to shape by a gather (backends): in a reverse pass its
+    transpose is a scatter-add, where a broadcast's is a reduction into
+    which XLA fuses every cotangent summed into it, a fusion that LLVM
+    takes minutes to compile when the broadcast array has many uses"""
+    idx = numpy.broadcast_to(numpy.arange(numpy.prod(t.shape)).reshape(t.shape), shape)
+    idx = asarray_on_device(xp, numpy.ascontiguousarray(idx).ravel(), device_of(t))
+    return xp.reshape(xp.take(xp.reshape(t, (-1,)), idx, axis=0), shape)
+
+
+def _bk_cut_cols(xp, cols):
+    """cotangent_cut on every array of a dict of columns (lists of arrays
+    too; functions and None as they are)"""
+
+    def cut(v):
+        if isinstance(v, list):
+            return [cut(w) for w in v]
+        return v if v is None or callable(v) else cotangent_cut(xp, v)
+
+    return {k: cut(v) for k, v in cols.items()}
 
 
 def _hermite_table(x, y, yp, ypp=None):
@@ -614,14 +637,20 @@ def _bisect(fn, lo, hi, n=40):
     return 0.5 * (c[0] + c[1])
 
 
-def _golden(fn, lo, hi, n=40):
+def _golden(fn, lo, hi, n=40, axis=None):
     """The minima of fn between the arrays lo and hi, where it has one
     each, by n golden-section steps of all of them at once (numpy or a
-    backend's arrays; a lax.fori_loop under a jax trace: iterate_bracket)"""
+    backend's arrays; a lax.fori_loop under a jax trace: iterate_bracket);
+    on a backend, fn takes the first two points stacked along axis (0 or
+    -1) in one evaluation when axis is given"""
     xp = get_namespace(lo, hi)
     g = 0.5 * (numpy.sqrt(5.0) - 1.0)
     a, b = hi - g * (hi - lo), lo + g * (hi - lo)
-    fa, fb = fn(a), fn(b)
+    if axis is None or xp is numpy:
+        fa, fb = fn(a), fn(b)
+    else:
+        fab = fn(xp.stack([a, b], axis=axis))
+        fa, fb = (fab[k] if axis == 0 else fab[..., k] for k in (0, 1))
 
     def step(c):
         lo, hi, a, b, fa, fb = (c[k] for k in range(6))
@@ -667,17 +696,27 @@ def _focal_tori(pot, E, Lz, f, delta, Rm, Rp, rule):
 
     d2 = delta**2
 
-    def w(R):
-        P = Phi(R)
+    def w(R, P=None):
+        P = Phi(R) if P is None else P
         return (R**2 * (col(E, R) - P) - col(d2, R) * P) / col(d2, R) - col(
             Lz, R
         ) ** 2 / (2.0 * R**2)
 
-    Rsh = _golden(lambda R: -w(R), Rm, Rp, n=30)
+    Rsh = _golden(lambda R: -w(R), Rm, Rp, n=30, axis=-1)
     Ipl, Ish = Lz**2 / (2.0 * d2) - E, w(Rsh)
     I3 = Ipl + f * (Ish - Ipl)
-    R1 = _bisect(lambda R: w(R) - I3, Rm, Rsh)
-    R2 = _bisect(lambda R: I3 - w(R), Rsh, Rp)
+    if xp is numpy:
+        R1 = _bisect(lambda R: w(R) - I3, Rm, Rsh)
+        R2 = _bisect(lambda R: I3 - w(R), Rsh, Rp)
+    else:
+        # (both in one bisection: I3 - w = -(w - I3) exactly)
+        sgn = asarray_on_device(xp, numpy.array([1.0, -1.0]), device_of(E))
+        R12 = _bisect(
+            lambda R: sgn * (w(R) - I3[..., None]),
+            xp.stack([Rm, Rsh], axis=-1),
+            xp.stack([Rsh, Rp], axis=-1),
+        )
+        R1, R2 = R12[..., 0], R12[..., 1]
 
     def vlib(R0, I):
         sh0 = R0 / delta
@@ -690,10 +729,11 @@ def _focal_tori(pot, E, Lz, f, delta, Rm, Rp, rule):
                 col(delta * sh0, v) * sn, col(delta * ch0, v) * xp.cos(v)
             )
 
-        def Wv(v):
+        def Wv(v, Vv=None):
             sn2 = xp.sin(v) ** 2
+            Vv = V(v) if Vv is None else Vv
             return (
-                2.0 * col(d2, v) * (col(E, v) * sn2 + V(v) + col(I, v))
+                2.0 * col(d2, v) * (col(E, v) * sn2 + Vv + col(I, v))
                 - col(Lz, v) ** 2 / sn2
             )
 
@@ -729,19 +769,20 @@ def _focal_spread(pot, E, Lz, f, delta, Rm, Rp, rule="torus", n=16):
     u = (0.5 * (u1 + u2))[..., None] - wu[..., None] * xp.cos(tu)
     v = 0.5 * numpy.pi - wv[..., None] * xp.cos(tv)
     Ru = delta[..., None] * xp.sinh(u)
+    PRu, Vv = Phi(Ru), V(v)
     gu = (
         wu[..., None]
         * xp.sin(tu)
-        / xp.sqrt(floor(2.0 * delta[..., None] ** 2 * (w(Ru) - I3[..., None])))
+        / xp.sqrt(floor(2.0 * delta[..., None] ** 2 * (w(Ru, PRu) - I3[..., None])))
     )
-    gv = wv[..., None] * xp.sin(tv) / xp.sqrt(floor(Wv(v)))
-    U = xp.cosh(u) ** 2 * Phi(Ru)
+    gv = wv[..., None] * xp.sin(tv) / xp.sqrt(floor(Wv(v, Vv)))
+    U = xp.cosh(u) ** 2 * PRu
     sh2, sn2 = xp.sinh(u)[..., :, None] ** 2, xp.sin(v)[..., None, :] ** 2
     dd = delta[..., None, None]
     dH = Phi(
         dd * xp.sinh(u)[..., :, None] * xp.sin(v)[..., None, :],
         dd * xp.cosh(u)[..., :, None] * xp.cos(v)[..., None, :],
-    ) - (U[..., :, None] - V(v)[..., None, :]) / (sh2 + sn2)
+    ) - (U[..., :, None] - Vv[..., None, :]) / (sh2 + sn2)
     wt = (sh2 + sn2) * gu[..., :, None] * gv[..., None, :]
     norm = xp.sum(wt, axis=(-2, -1))
     mean = xp.sum(wt * dH, axis=(-2, -1)) / norm
@@ -770,7 +811,7 @@ def _focal_fit(pot, E, Lz, f, Rm, Rp, rule="torus", nscan=12):
         steps, pick = (asarray_on_device(xp, t, device_of(E)) for t in (steps, pick))
     grid = lo + (hi - lo) * steps[:, None]
     k = xp.clip(xp.argmin(spread(grid), axis=0), 1, nscan - 2)
-    return xp.exp(_golden(spread, grid[k - 1, pick], grid[k + 1, pick], n=20))
+    return xp.exp(_golden(spread, grid[k - 1, pick], grid[k + 1, pick], n=20, axis=0))
 
 
 class actionAngleStaeckelInverse(actionAngleInverse):
@@ -7770,21 +7811,32 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         has more than one maximum, from the barriers next to it (bars, as
         _bk_ushell returns them); the caller passes bounded stand-ins for
         the degenerate tori and masks them"""
+        E, Lz, I3 = (cotangent_cut(xp, t) for t in (E, Lz, I3))
         d2 = self._bk_dl() ** 2
 
         def Wu(u, EE, LL, II):
             return _bk_mom_u(xp, d2, u, EE, LL, II, self._bk_U(u))
 
         lo0, hi0 = (xp.where(xp.isnan(b), ush, b) for b in bars)
-        ulo = iterate_bracket(
-            lambda u: xp.where(Wu(u, E, Lz, I3) > 0.0, 0.7 * u, u), lo0, 200
+        # (both ladders in one loop and both roots in one brentq, along a
+        # last axis: a per-torus focal length broadcasts along the first;
+        # the ladders stop where none moves, as eagerly, also traced)
+        E2, L2, I2 = (stop_gradient(t)[..., None] for t in (E, Lz, I3))
+        fac = asarray_on_device(xp, numpy.array([0.7, 1.3]), device_of(lo0))
+        ends = iterate_to_fixed_point(
+            lambda u: stop_gradient(xp.where(Wu(u, E2, L2, I2) > 0.0, fac * u, u)),
+            stop_gradient(xp.stack([lo0, hi0], axis=-1)),
+            200,
         )
-        uhi = iterate_bracket(
-            lambda u: xp.where(Wu(u, E, Lz, I3) > 0.0, 1.3 * u, u), hi0, 200
+        E2, L2, I2 = (t[..., None] for t in (E, Lz, I3))
+        r = _backend_brentq(
+            Wu,
+            xp.stack([ends[..., 0], ush], axis=-1),
+            xp.stack([ush, ends[..., 1]], axis=-1),
+            args=(E2, L2, I2),
+            xtol=1e-14,
         )
-        umin = _backend_brentq(Wu, ulo, ush, args=(E, Lz, I3), xtol=1e-14)
-        umax = _backend_brentq(Wu, ush, uhi, args=(E, Lz, I3), xtol=1e-14)
-        return umin, umax
+        return r[..., 0], r[..., 1]
 
     def _bk_u0_grad_at(self, xp, f64, E, Lz, I3):
         """_u0_grad at the (E, L_z, I_3) of n tori (none circular), with
@@ -7819,6 +7871,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         shell u, the faces' I_3 and their derivatives in (E, L_z), and the
         Staeckel model of the planar orbit of (E, L_z), with, for a rule,
         the planar orbit's u0 partials folded as _axis_reach folds them"""
+        # (each of these calls sums its own cotangents: cotangent_cut)
+        E, Lz = cotangent_cut(xp, E), cotangent_cut(xp, Lz)
         d2, U = self._bk_dl() ** 2, self._bk_U
         ush, _, (blo, bhi) = self._bk_ushell(xp, f64, False, E, Lz, bars=True)
         sh2 = xp.sinh(ush) ** 2
@@ -7843,6 +7897,19 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             "V": self._bk_Vfun(u0),
             "g": None,
         }
+        # the derivatives of Q_u on the shell face and of Q_v on the planar
+        # face (their harmonic limits), which do not depend on I_3
+        K = 64.0 * d2 / (-0.5 * cols["d2Wush"] * xp.sinh(2.0 * ush) ** 2)
+        cols["dQu_face"] = K[:, None] * xp.stack(
+            [-sh2, 1.0 + 0.0 * sh2, Lz / (d2 * sh2)] + [-w for w in dIshD],
+            axis=-1,
+        )
+        vmid = 0.5 * numpy.pi + 0.0 * E
+        Kv = 2.0 * d2 / (-0.5 * _bk_d2mom_v(xp, d2, vmid, E, Lz, cols["V"](vmid, 2)))
+        cols["dQv_face"] = Kv[:, None] * xp.stack(
+            [1.0 + 0.0 * Kv, 1.0 + 0.0 * Kv, -Lz / d2] + [-w for w in dIplD],
+            axis=-1,
+        )
         if self._adaptive:
             g = stop_gradient(self._bk_u0_grad_at(xp, f64, E, Lz, Ipl))
             cols["g"] = xp.stack(
@@ -7856,8 +7923,10 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         """_axis_reach for n tori (none circular), given their columns'
         _bk_reach_columns: Lambda = Q_u + Q_v and its partials in (E, I_3,
         L_z), the v part in the model of the planar orbit of (E, L_z)"""
+        E, Lz, I3 = (cotangent_cut(xp, t) for t in (E, Lz, I3))
+        cols = _bk_cut_cols(xp, cols)
         d2, U, V = self._bk_dl() ** 2, self._bk_U, cols["V"]
-        ush, sh2, Ipl, Ish = (cols[k] for k in ("ush", "sh2", "Ipl", "Ish"))
+        ush, Ipl, Ish = (cols[k] for k in ("ush", "Ipl", "Ish"))
         tol = 1e-12 * (1.0 + xp.abs(Ipl) + xp.abs(Ish))
         udeg, vdeg = I3 >= Ish - tol, I3 <= Ipl + tol
         mid = 0.5 * (Ipl + Ish)
@@ -7873,13 +7942,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             dumax / xp.sinh(2.0 * umax)[:, None] - dumin / xp.sinh(2.0 * umin)[:, None]
         )
         root = xp.sqrt(1.0 + rho**2)
-        K = 64.0 * d2 / (-0.5 * cols["d2Wush"] * xp.sinh(2.0 * ush) ** 2)
-        dQu_face = K[:, None] * xp.stack(
-            [-sh2, 1.0 + 0.0 * sh2, Lz / (d2 * sh2)] + [-w for w in cols["dIshD"]],
-            axis=-1,
-        )
         Qu = xp.where(udeg, 0.0, -(rho**2) / (1.0 + root))
-        dQu = xp.where(udeg[:, None], dQu_face, -(rho / root)[:, None] * drho)
+        dQu = xp.where(udeg[:, None], cols["dQu_face"], -(rho / root)[:, None] * drho)
         # the v libration: Q_v = -2 ln sin v_min; on the planar face its
         # harmonic limit
         vmin = self._bk_v_turning(xp, f64, E, Lz, xp.where(vdeg, mid, I3), V)
@@ -7894,39 +7958,44 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         if cols["g"] is not None:
             # the planar orbit's model moves with (E, L_z) along its curve
             dvmin = dvmin - (2.0 * d2 * V(vmin, 3) / dW)[:, None] * cols["g"]
-        Kv = (
-            2.0
-            * d2
-            / (
-                -0.5
-                * _bk_d2mom_v(
-                    xp,
-                    d2,
-                    0.5 * numpy.pi + 0.0 * E,
-                    E,
-                    Lz,
-                    V(0.5 * numpy.pi + 0.0 * E, 2),
-                )
-            )
-        )
-        dQv_face = Kv[:, None] * xp.stack(
-            [1.0 + 0.0 * Kv, 1.0 + 0.0 * Kv, -Lz / d2] + [-w for w in cols["dIplD"]],
-            axis=-1,
-        )
         Qv = xp.where(vdeg, 0.0, -2.0 * xp.log(xp.sin(vmin)))
-        dQv = xp.where(vdeg[:, None], dQv_face, -(2.0 / xp.tan(vmin))[:, None] * dvmin)
+        dQv = xp.where(
+            vdeg[:, None], cols["dQv_face"], -(2.0 / xp.tan(vmin))[:, None] * dvmin
+        )
         return Qu + Qv, dQu + dQv
 
     def _bk_reach_faces(self, xp, f64, cols, E, Lz):
         """_axis_reach_faces for n tori: the axis reach on the planar and
-        the shell face and its derivatives along each face in (E, L_z)"""
+        the shell face and its derivatives along each face in (E, L_z), both
+        faces in one _bk_axis_reach of the tori taken twice"""
+        n = E.shape[0]
+
+        def two(t):
+            if t is None:
+                return None
+            if isinstance(t, list):
+                return [two(w) for w in t]
+            return xp.concat([t, t], axis=0)
+
+        D = self._bk_Dt
+        with self._bk_in_models(two(D)):
+            cols2 = {k: two(v) for k, v in cols.items() if k != "V"}
+            cols2["V"] = self._bk_Vfun(cols2["u0"])
+            lam, dlam = self._bk_axis_reach(
+                xp,
+                f64,
+                cols2,
+                two(E),
+                two(Lz),
+                xp.concat([cols["Ipl"], cols["Ish"]], axis=0),
+            )
         out = {}
-        for k, I in (("pl", cols["Ipl"]), ("sh", cols["Ish"])):
-            lam, dlam = self._bk_axis_reach(xp, f64, cols, E, Lz, I)
-            out["l" + k] = lam
+        for i, k in enumerate(("pl", "sh")):
+            lk, dk = lam[i * n : (i + 1) * n], dlam[i * n : (i + 1) * n]
+            out["l" + k] = lk
             # (E, L_z and, per torus, the focal length) along the face
-            keep = [0, 2] + [3] * (dlam.shape[-1] == 4)
-            out["dl" + k] = dlam[:, keep] + dlam[:, 1:2] * cols["dI" + k]
+            keep = [0, 2] + [3] * (dk.shape[-1] == 4)
+            out["dl" + k] = dk[:, keep] + dk[:, 1:2] * cols["dI" + k]
         return out
 
     def _bk_y_of_I3(self, xp, f64, cols, faces, E, Lz, I3):
@@ -8037,6 +8106,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         (mask, labels), a family raises where p_v^2 does not fall
         monotonically to that root (split tori) among the masked tori,
         naming the first by its labels"""
+        E, Lz, I3 = (cotangent_cut(xp, t) for t in (E, Lz, I3))
         d2 = self._bk_dl() ** 2
 
         def Wv(v, EE, LL, II):
@@ -8060,9 +8130,11 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 raise _split_v_error(
                     *(float(as_numpy(stop_gradient(t[i]))) for t in check[1])
                 )
-        vlo_out = iterate_bracket(
-            lambda v: xp.where(Wv(v, E, Lz, I3) > 0.0, 0.7 * v, v),
-            vs[-1] + 0.0 * E,
+        # (the ladder stops where none moves, as eagerly, also traced)
+        Es, Ls, Is = (stop_gradient(t) for t in (E, Lz, I3))
+        vlo_out = iterate_to_fixed_point(
+            lambda v: stop_gradient(xp.where(Wv(v, Es, Ls, Is) > 0.0, 0.7 * v, v)),
+            stop_gradient(vs[-1] + 0.0 * E),
             200,
         )
         k = xp.clip(npos, 1, 47)
@@ -8235,6 +8307,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         the mask of the unbound ones; with bars, also the u of the barriers
         of p_u^2 next to the shell u below and above it, NaN where p_u^2 has
         no other maximum on that side (as _ushell remembers them)"""
+        E, Lz = cotangent_cut(xp, E), cotangent_cut(xp, Lz)
         d2 = self._bk_dl() ** 2
         us = f64(numpy.geomspace(1e-4, 20.0, 400))
         sh2 = xp.sinh(us) ** 2
@@ -8723,6 +8796,10 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             else IsochronePotential(amp=self._GM, b=self._b)
         )
         self._aAIinv = actionAngleIsochroneInverse(ip=self.auxiliary)
+
+        # (each stage sums its own cotangents of the tori's integrals:
+        # cotangent_cut)
+        Es, Es_s, Lzs, ell = (cotangent_cut(xp, t) for t in (Es, Es_s, Lzs, ell))
         # ----- the lifts (as _lift_u and _lift_v)
         L_u = jz + ell
         a, e = self._aAIinv._orbital_params(jr_s, L_u)
@@ -8782,6 +8859,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         )
         sinth = xp.sqrt(1.0 - cc * xp.cos(zeta) ** 2)
         pAv = ftv * sinth / (xp.sqrt(cc) * xp.sin(zeta) * dzeta)
+        Es, Es_s, Lzs, ell = (cotangent_cut(xp, t) for t in (Es, Es_s, Lzs, ell))
         # ----- the node tables (as _node_tables): the period matrix by regular
         # quadrature, the harmonic limits of a degenerate libration, the
         # turning points' derivatives by the level-set rule
@@ -8916,6 +8994,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         sgnL = xp.stack(
             [0.0 * Lzs, 0.0 * Lzs, xp.sign(Lzs)] + [0.0 * Lzs] * (ndir - 3), axis=-1
         )
+        Es, Es_s, Lzs, ell = (cotangent_cut(xp, t) for t in (Es, Es_s, Lzs, ell))
         # the u map's slopes (as _map_slopes_u)
         dWdu = dWu(u, col(Es_s), col(Lzs), U1s[:, 5:])
         dWda = (
@@ -8968,6 +9047,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         dDmu_s = _sine_galerkin_xp(
             xp, fAeta, xp.permute_dims(rhs, (1, 2, 0)), self._nforDm, nkeep=nkeep_u
         )
+        Es, Es_s, Lzs, ell = (cotangent_cut(xp, t) for t in (Es, Es_s, Lzs, ell))
         # the v map's slopes (as _map_slopes_v; with a rule, a fourth
         # direction along u0, in which p_v^2 varies by 2 delta^2 dV/du0)
         dWdv = dWv(v, col(Es_s), col(Lzs), V1s[:, 3:])
@@ -9251,11 +9331,19 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         # the shell u and the faces' third integrals at every (E, L_z) node;
         # the circular row's from the circular orbit
         row0 = f64((numpy.arange(nE) == 0) & (wEs[0] == 0.0))[:, None] > 0.5
-        Lg = Lzgrid[None, :] + 0.0 * Etab
-        Ecg = Ec[None, :] + 0.0 * Etab
-        Esg = xp.where(row0, Ecg + 0.02 * (Lg / Rc[None, :]) ** 2, Etab)
         shp = (nE, nI3, nLz)
-        yg = f64(ys)[None, :, None] + 0.0 * Esg[:, None, :]
+
+        # (an L_z row to the grid and an (E, L_z) table to the nodes, by
+        # gathers: _bk_gather_to)
+        def grid(t):
+            return _bk_gather_to(xp, t[None, :], Etab.shape) + 0.0 * Etab
+
+        def nodes(t):
+            return _bk_gather_to(xp, t[:, None, :], shp)
+
+        Lg, Ecg = grid(Lzgrid), grid(Ec)
+        Esg = xp.where(row0, Ecg + 0.02 * (Lg / Rc[None, :]) ** 2, Etab)
+        yg = f64(ys)[None, :, None] + 0.0 * nodes(Esg)
         rule = None
         if self._delta_rule is not None:
             # a focal length that follows the tori: each node in its own model
@@ -9276,7 +9364,9 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 xp, f64, concrete, xp.reshape(Esg, (-1,)), xp.reshape(Lg, (-1,))
             )
             ush = xp.where(
-                row0, xp.asinh(Rc / self._bk_dl())[None, :], xp.reshape(ush, Etab.shape)
+                row0,
+                _bk_gather_to(xp, xp.asinh(Rc / self._bk_dl())[None, :], Etab.shape),
+                xp.reshape(ush, Etab.shape),
             )
             sh2 = xp.sinh(ush) ** 2
             Ipl = Lg**2 / (2.0 * d2) - xp.where(row0, Ecg, Etab)
@@ -9290,17 +9380,17 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             I3n, dIn = self._bk_I3_of_y(
                 xp,
                 f64,
-                xp.reshape(Esg[:, None, :] + 0.0 * yg, (-1,)),
-                xp.reshape(Lg[:, None, :] + 0.0 * yg, (-1,)),
+                xp.reshape(nodes(Esg) + 0.0 * yg, (-1,)),
+                xp.reshape(nodes(Lg) + 0.0 * yg, (-1,)),
                 xp.reshape(yg, (-1,)),
             )
             I3g = xp.where(
-                row0[:, None, :], Ipl[:, None, :] + 0.0 * yg, xp.reshape(I3n, shp)
+                row0[:, None, :], nodes(Ipl) + 0.0 * yg, xp.reshape(I3n, shp)
             )
             dIg = xp.where(row0[:, None, :, None], 0.0, xp.reshape(dIn, shp + (3,)))
 
         def per_torus(t):  # an (nE, nLz) table to the tori
-            return xp.reshape(t[:, None, :] + 0.0 * I3g, (-1,))
+            return xp.reshape(nodes(t) + 0.0 * I3g, (-1,))
 
         iE, iI = numpy.meshgrid(numpy.arange(nE), numpy.arange(nI3), indexing="ij")
         circ = (iE == 0) & (wEs[0] == 0.0)
@@ -9313,7 +9403,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             "Lzs": per_torus(Lg),
             "I3s": xp.reshape(I3g, (-1,)),
             "Ec": per_torus(Ecg),
-            "Rc": per_torus(Rc[None, :] + 0.0 * Etab),
+            "Rc": per_torus(grid(Rc)),
             "circ": rep(circ),
             "udeg": rep(udeg),
             "vdeg": rep(vdeg),
@@ -9644,8 +9734,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         sg = stop_gradient
         shp = tuple(yg.shape)
 
-        def node(t):  # an (nE, nL) table to the nodes
-            return t[:, None, :] + 0.0 * yg
+        def node(t):  # an (nE, nL) table to the nodes (_bk_gather_to)
+            return _bk_gather_to(xp, t[:, None, :], shp) + 0.0 * yg
 
         def flat(t):
             return xp.reshape(t, (-1,))
@@ -12062,26 +12152,29 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             bad,
         )
 
-    def _bk_face_coords_rows(self, xp, jr, jz, ell, face):
-        """The grid coordinates of many tori on the degenerate face "u" (J_R
-        = 0) or "v" (J_z = 0): the backend brentq in w_E of _bk_interp_coords,
-        vectorized; the actions are clipped to the face's covered range (the
-        caller passes stand-ins for the tori that are not on it)"""
+    def _bk_face_coords_rows(self, xp, jr, jz, ell, on_u):
+        """The grid coordinates of many tori on a degenerate face, "u" (J_R
+        = 0) where on_u and "v" (J_z = 0) elsewhere: the backend brentq in
+        w_E of _bk_interp_coords, vectorized; the actions are clipped to the
+        face's covered range (the caller passes stand-ins for the tori that
+        are on neither)"""
         wEs = self._wEs
-        k, f = (1, 1.0) if face == "u" else (0, 0.0)
-        jother = jz if face == "u" else jr
-        xlo, xhi = wEs[0] ** 2, wEs[-1] ** 2
-        top = self._A_ip.ev4_rows(xhi + 0.0 * ell, f + 0.0 * ell, ell)[0][:, k]
-        bottom = self._A_ip.ev4_rows(xlo + 0.0 * ell, f + 0.0 * ell, ell)[0][:, k]
+        f = xp.where(on_u, 1.0, 0.0) + 0.0 * ell
+        jother = xp.where(on_u, jz, jr)
+
+        def A(x, LL, ff):
+            v = self._A_ip.ev4_rows(x, ff, LL)[0]
+            return xp.where(ff == 1.0, v[:, 1], v[:, 0])
+
+        top = A(wEs[-1] ** 2 + 0.0 * ell, ell, f)
+        bottom = A(wEs[0] ** 2 + 0.0 * ell, ell, f)
         jo = xp.where(jother < bottom, bottom, xp.where(jother > top, top, jother))
         one = 0.0 * ell + 1.0
         wE = _backend_brentq(
-            lambda ww, jj, LL: (
-                self._A_ip.ev4_rows(ww * ww, f + 0.0 * LL, LL)[0][:, k] - jj
-            ),
+            lambda ww, jj, LL, ff: A(ww * ww, LL, ff) - jj,
             one * wEs[0],
             one * wEs[-1],
-            args=(jo, ell),
+            args=(jo, ell, f),
             xtol=1e-15,
             bracket_width=float(wEs[-1] - wEs[0]),
         )
@@ -12127,28 +12220,27 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         x, y, _ = self._bk_interp_coords_rows(
             xp, xp.where(inner, mid[:, 0], jr), xp.where(inner, mid[:, 1], jz), ell
         )
-        # (the face solves only when some torus is on a face)
-        if ys[-1] == 1.0:
+        # (the face solve only when some torus is on a face; tori on neither
+        # take stand-in actions on the face the grid has, "u" if both)
+        fu, fv = ys[-1] == 1.0, ys[0] == 0.0
+        if fu or fv:
+            face_u = on_u if fu else xp.zeros_like(on_u)
+            face_v = (on_v & ~on_u) if fv else xp.zeros_like(on_v)
+            on_face = face_u | face_v
 
-            def face_u():
-                xu, yu = self._bk_face_coords_rows(
-                    xp, 0.0 * jr, xp.where(on_u, jz, Amid(1.0)[:, 1]), ell, "u"
+            def face():
+                stand = Amid(1.0)[:, 1] if fu else Amid(0.0)[:, 0]
+                u = face_u | (~face_v if fu else face_u)
+                xf, yf = self._bk_face_coords_rows(
+                    xp,
+                    xp.where(face_v, jr, stand),
+                    xp.where(face_u, jz, stand),
+                    ell,
+                    u,
                 )
-                return xp.where(on_u, xu, x), xp.where(on_u, yu, y)
+                return xp.where(on_face, xf, x), xp.where(on_face, yf, y)
 
-            x, y = lazy_cond(xp, xp.any(on_u), face_u, lambda: (x, y))
-        if ys[0] == 0.0:
-
-            def face_v():
-                xv, yv = self._bk_face_coords_rows(
-                    xp, xp.where(on_v, jr, Amid(0.0)[:, 0]), 0.0 * jz, ell, "v"
-                )
-                return (
-                    xp.where(on_v & ~on_u, xv, x),
-                    xp.where(on_v & ~on_u, yv, y),
-                )
-
-            x, y = lazy_cond(xp, xp.any(on_v & ~on_u), face_v, lambda: (x, y))
+            x, y = lazy_cond(xp, xp.any(on_face), face, lambda: (x, y))
         tab = self._bk_tables_rows(xp, x, y, ell, Lz, on_u, on_v)
         tab["bad"] = None
         return tab
