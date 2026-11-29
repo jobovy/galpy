@@ -20986,13 +20986,13 @@ def test_streamTrack_zo_solarmotion_quantity():
     cov = numpy.tile(1e-4 * numpy.eye(6), (len(ts), 1, 1))
     tr = StreamTrack(ts, xyz, vxyz, cov_xyz=cov, ro=8.0, vo=220.0, **kw)
     for c in ("ll", "bb", "dist", "pmll", "pmbb", "vlos"):
-        assert numpy.all(
-            numpy.fabs(
-                getattr(tr, c)(ts, quantity=False) - getattr(o, c)(ts, quantity=False)
-            )
-            < 1e-10 * numpy.fabs(getattr(o, c)(ts, quantity=False))
-        ), f"StreamTrack.{c} with Quantity zo/solarmotion differs from Orbit"
-    assert numpy.all(numpy.isfinite(tr.cov(ts[50], basis="sky", quantity=False)))
+        got, want = (as_numpy(getattr(x, c)(ts, quantity=False)) for x in (tr, o))
+        assert numpy.all(numpy.fabs(got - want) < 1e-10 * numpy.fabs(want)), (
+            f"StreamTrack.{c} with Quantity zo/solarmotion differs from Orbit"
+        )
+    assert numpy.all(
+        numpy.isfinite(as_numpy(tr.cov(ts[50], basis="sky", quantity=False)))
+    )
 
 
 def _build_streamtrack(ro=8.0, vo=220.0):
