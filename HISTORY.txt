@@ -296,8 +296,11 @@ at release.]
 - ``fardal15spraydf`` and ``chen24spraydf``: ``tdisrupt`` can be traced
   (``jax.jit``) and differentiated, like the progenitor's mass.
 
-- ``pericenter_stripping_pdf`` on the JAX and PyTorch backends traces and
-  differentiates in the potential, the progenitor, ``tdisrupt`` and ``sigma``.
+- ``pericenter_stripping_pdf``: pericenters are interpolated between the
+  integration steps, and a pericenter just before ``-tdisrupt`` enters with a
+  smooth weight (the PDF is continuous in ``tdisrupt``); on the JAX and PyTorch
+  backends it traces and differentiates in the potential, the progenitor,
+  ``tdisrupt`` and ``sigma``.
 
 - [slot 33]
 

@@ -3,7 +3,6 @@ import warnings
 import numpy
 from scipy.integrate import cumulative_trapezoid
 from scipy.interpolate import InterpolatedUnivariateSpline
-from scipy.signal import find_peaks
 
 from ..backend import (
     as_backend_constant,
@@ -1737,28 +1736,39 @@ class streamspraydf(fardal15spraydf):
         return None
 
 
-def _pericenter_pdf_backend(xp, progenitor, pot, tdisrupt, sigma, ngrid, kmax):
-    """pericenter_stripping_pdf on a backend, traceable and smooth in the
-    progenitor, the potential's parameters, tdisrupt and sigma (see its
-    Notes): the pericenters of the orbit integrated in-backend over
-    [-tdisrupt - 2 sigma, 0], at most kmax of them (a static size)"""
+def _pericenter_pdf(xp, progenitor, pot, tdisrupt, sigma, ngrid, kmax):
+    """pericenter_stripping_pdf's mixture (see its Notes) in numpy, or on a
+    backend, traceable and smooth in the progenitor, the potential's
+    parameters, tdisrupt and sigma: the pericenters of the orbit integrated
+    (in-backend) over [-tdisrupt - 2 sigma, 0], on a backend at most kmax of
+    them (a static size)"""
     ref = sigma if is_backend_array(sigma) else tdisrupt
     dev = device_of(ref) if is_backend_array(ref) else None
     ic = getattr(progenitor, "_ic_backend", None)
-    if not is_backend_array(ic):
+    if xp is numpy:
+        o = progenitor()
+        kmax = None  # (no static size)
+    elif is_backend_array(ic):
+        o = Orbit(ic)
+    else:
         p = progenitor()
         p.turn_physical_off()
-        ic = asarray_on_device(
-            xp,
-            numpy.array([float(f()) for f in (p.R, p.vR, p.vT, p.z, p.vz, p.phi)]),
-            dev,
+        o = Orbit(
+            asarray_on_device(
+                xp,
+                numpy.array([float(f()) for f in (p.R, p.vR, p.vT, p.z, p.vz, p.phi)]),
+                dev,
+            )
         )
     text = tdisrupt + 2.0 * sigma
     # ascending times, -text ... 0
-    ts = text * asarray_on_device(xp, numpy.linspace(-1.0, 0.0, ngrid), device_of(ic))
-    o = Orbit(ic)
+    unit = numpy.linspace(-1.0, 0.0, ngrid)
+    ts = text * (unit if xp is numpy else asarray_on_device(xp, unit, dev))
     o.turn_physical_off()
-    o.integrate(xp.flip(ts, axis=0), pot, method=inbackend_ode_method(xp))
+    if xp is numpy:
+        o.integrate(ts[::-1], pot)
+    else:
+        o.integrate(xp.flip(ts, axis=0), pot, method=inbackend_ode_method(xp))
     orb = o.orbit
     orb = xp.flip(orb[0] if orb.ndim == 3 else orb, axis=0)  # (ngrid, 6), ascending
     R, vR, vT, z, vz = (orb[:, k] for k in range(5))
@@ -1771,25 +1781,27 @@ def _pericenter_pdf_backend(xp, progenitor, pot, tdisrupt, sigma, ngrid, kmax):
     cand = (vr[:-1] < 0.0) & (vr[1:] >= 0.0) & excursion
     dv = xp.where(cand, vr[1:] - vr[:-1], 1.0)
     tp = ts[:-1] - vr[:-1] / dv * (ts[1:] - ts[:-1])
-    # the latest kmax candidates, from the present back as numpy's (a static
-    # size)
+    # the pericenters from the present back: traced, the latest kmax
+    # candidates (a static size), else all of them
     cand, tp = xp.flip(cand, axis=0), xp.flip(tp, axis=0)
-    order = xp.argsort(xp.where(cand, 0, 1), stable=True)[:kmax]
-    on, tp = xp.take(cand, order, axis=0), xp.take(tp, order, axis=0)
-    if not under_trace(on):
-        nper = int(as_numpy(xp.sum(cand)))
-        if nper == 0:
+    traced = under_trace(cand)
+    if not traced:
+        kmax_ = kmax
+        kmax = int(as_numpy(xp.sum(cand)))
+        if kmax == 0:
             raise ValueError(
                 "No pericenter passages found over [-tdisrupt, 0]. The orbit "
                 "may be nearly circular; supply a custom stripping_pdf instead."
             )
-        if nper > kmax:
+        if kmax_ is not None and kmax > kmax_:
             raise ValueError(
-                f"{nper} pericenter passages over [-tdisrupt, 0], more than "
-                f"max_pericenters={kmax}; increase it"
+                f"{kmax} pericenter passages over [-tdisrupt, 0], more than "
+                f"max_pericenters={kmax_}; increase it"
             )
-    # each Gaussian's weight: one from -tdisrupt on, as with find_peaks, down
-    # to zero at -tdisrupt - 2 sigma by a smooth step
+    order = xp.argsort(xp.where(cand, 0, 1), stable=True)[:kmax]
+    on, tp = xp.take(cand, order, axis=0), xp.take(tp, order, axis=0)
+    # each Gaussian's weight: one from -tdisrupt on, down to zero at
+    # -tdisrupt - 2 sigma by a smooth step
     x = xp.clip((tp + tdisrupt + 2.0 * sigma) / (2.0 * sigma), 0.0, 1.0)
     w = xp.where(on, x * x * x * (10.0 - 15.0 * x + 6.0 * x * x), 0.0)
     norm = 1.0 / (xp.sum(w) * sigma * float(numpy.sqrt(2.0 * numpy.pi)))
@@ -1799,9 +1811,11 @@ def _pericenter_pdf_backend(xp, progenitor, pot, tdisrupt, sigma, ngrid, kmax):
         dx = (t_arr[:, None] - tp[None, :]) / sigma
         out = norm * xp.sum(w * xp.exp(-0.5 * dx * dx), axis=-1)
         out = xp.where((t_arr >= -tdisrupt) & (t_arr <= 0.0), out, 0.0 * out)
-        return out[0] if getattr(t, "ndim", 0) == 0 else out
+        if getattr(t, "ndim", 0) != 0:
+            return out
+        return float(out[0]) if xp is numpy else out[0]
 
-    if under_trace(on):
+    if traced:
         pdf.pericenter_times, pdf.pericenter_weights = tp, w
     else:
         keep = as_numpy(w) > 0.0
@@ -1824,10 +1838,10 @@ def pericenter_stripping_pdf(
     """
     Build a stripping-time PDF from a progenitor's pericenter passages.
 
-    The returned PDF is an equal-height sum of Gaussians centered on every
-    pericenter passage of the progenitor over the interval ``[-tdisrupt, 0]``
-    (``t=0`` is the present day, ``t<0`` the past) and truncated to that
-    same interval. Useful for ``stripping_pdf=`` of
+    The returned PDF is a sum of Gaussians centered on the pericenter
+    passages of the progenitor, of equal height for those in the interval
+    ``[-tdisrupt, 0]`` (``t=0`` is the present day, ``t<0`` the past), and
+    truncated to that same interval (see Notes). Useful for ``stripping_pdf=`` of
     :class:`galpy.df.streamspraydf.basestreamspraydf` subclasses, capturing
     the well-known enhancement of tidal stripping at pericenter passages.
 
@@ -1843,8 +1857,9 @@ def pericenter_stripping_pdf(
     sigma : float or Quantity
         Width (standard deviation) of each Gaussian.
     ngrid : int, optional
-        Number of grid points used to integrate the progenitor and locate
-        pericenter passages. Default 10001.
+        Number of times at which the progenitor's orbit is integrated, over
+        ``[-tdisrupt - 2 sigma, 0]``, to locate its pericenter passages.
+        Default 10001.
     ro : float or Quantity, optional
         Distance scale (defaults to ``progenitor``'s ``ro``).
     vo : float or Quantity, optional
@@ -1859,9 +1874,11 @@ def pericenter_stripping_pdf(
         Function ``pdf(t)`` returning the PDF at ``t``. When ``sigma`` is a
         ``Quantity``, the returned PDF expects ``t`` as a ``Quantity`` and
         returns ``Quantity`` values with units ``1/Gyr``; otherwise it works
-        in internal units. The callable carries an attribute
-        ``pdf.pericenter_times`` (1D array, internal units) listing the
-        pericenter times.
+        in internal units. The callable carries the attributes
+        ``pdf.pericenter_times`` (1D array, internal units), the pericenter
+        times from the present back, and ``pdf.pericenter_weights``, their
+        Gaussians' weights (under a JAX trace, ``max_pericenters`` of each,
+        the unused ones of weight zero).
 
     Raises
     ------
@@ -1873,14 +1890,14 @@ def pericenter_stripping_pdf(
 
     Notes
     -----
-    On the JAX and PyTorch backends (a backend ``sigma``, ``tdisrupt``,
-    progenitor or potential parameter), the PDF is traceable and smooth in
-    all of them: the pericenter times are where the radial velocity of the
-    progenitor's orbit, integrated over ``[-tdisrupt - 2 sigma, 0]``, turns
-    from negative to positive (interpolated between the integration times),
-    and each Gaussian's weight, one for a pericenter in ``[-tdisrupt, 0]``,
-    falls smoothly to zero at ``-tdisrupt - 2 sigma``, so that a pericenter
-    entering the window is not a jump.
+    The pericenter times are where the radial velocity of the progenitor's
+    orbit, integrated over ``[-tdisrupt - 2 sigma, 0]``, turns from negative
+    to positive (interpolated between the integration times). Each
+    Gaussian's weight, one for a pericenter in ``[-tdisrupt, 0]``, falls
+    smoothly to zero at ``-tdisrupt - 2 sigma``, so that a pericenter
+    entering the window is not a jump. On the JAX and PyTorch backends (a
+    backend ``sigma``, ``tdisrupt``, progenitor or potential parameter), the
+    PDF is traceable and smooth in all of them.
     """
     sigma_is_quantity = _APY_LOADED and isinstance(sigma, units.Quantity)
     # Inherit ro/vo from the progenitor if not given; otherwise check
@@ -1903,7 +1920,7 @@ def pericenter_stripping_pdf(
     sigma_internal = (
         sigma if is_backend_array(sigma) else conversion.parse_time(sigma, ro=ro, vo=vo)
     )
-    _peri_xp = None
+    _peri_xp = numpy
     if not sigma_is_quantity:
         if is_backend_array(sigma):
             _peri_xp = get_namespace(sigma)
@@ -1914,44 +1931,17 @@ def pericenter_stripping_pdf(
         else:
             # a backend pot parameter, read off its structure as in
             # _integrate_progenitor
-            _peri_xp = _pot_backend_namespace(pot)
-    if _peri_xp is not None:
-        return _pericenter_pdf_backend(
-            _peri_xp,
-            progenitor,
-            _check_potential_list_and_deprecate(pot),
-            tdisrupt_internal,
-            sigma_internal,
-            ngrid,
-            int(max_pericenters),
-        )
-    # Integrate the progenitor and locate pericenter passages on the grid.
-    # The prominence threshold rejects numerical-noise oscillations on
-    # near-circular orbits.
-    prog_copy = progenitor()
-    prog_copy.turn_physical_off()
-    ts = numpy.linspace(0.0, -tdisrupt_internal, ngrid)
-    prog_copy.integrate(ts, _check_potential_list_and_deprecate(pot))
-    r_vals = as_numpy(prog_copy.r(ts))  # scipy find_peaks is numpy-only
-    peaks, _ = find_peaks(-r_vals, prominence=1e-6 * float(numpy.mean(r_vals)))
-    if peaks.size == 0:
-        raise ValueError(
-            "No pericenter passages found over [-tdisrupt, 0]. The orbit "
-            "may be nearly circular; supply a custom stripping_pdf instead."
-        )
-    peri_times = ts[peaks]
-    # Normalized Gaussian mixture, truncated to [-tdisrupt, 0].
-    norm = 1.0 / (peri_times.size * sigma_internal * numpy.sqrt(2.0 * numpy.pi))
-
-    def _pdf_internal(t):
-        t_arr = numpy.atleast_1d(numpy.asarray(t, dtype=float))
-        dx = (t_arr[:, None] - peri_times[None, :]) / sigma_internal
-        out = norm * numpy.sum(numpy.exp(-0.5 * dx * dx), axis=-1)
-        out = numpy.where((t_arr >= -tdisrupt_internal) & (t_arr <= 0.0), out, 0.0)
-        return float(out[0]) if numpy.ndim(t) == 0 else out
-
+            _peri_xp = _pot_backend_namespace(pot) or numpy
+    _pdf_internal = _pericenter_pdf(
+        _peri_xp,
+        progenitor,
+        _check_potential_list_and_deprecate(pot),
+        tdisrupt_internal,
+        sigma_internal,
+        ngrid,
+        int(max_pericenters),
+    )
     if not sigma_is_quantity:
-        _pdf_internal.pericenter_times = peri_times
         return _pdf_internal
 
     time_in_gyr = conversion.time_in_Gyr(vo, ro)
@@ -1961,5 +1951,6 @@ def pericenter_stripping_pdf(
             time_in_gyr * units.Gyr
         )
 
-    pdf.pericenter_times = peri_times
+    pdf.pericenter_times = _pdf_internal.pericenter_times
+    pdf.pericenter_weights = _pdf_internal.pericenter_weights
     return pdf

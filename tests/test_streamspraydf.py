@@ -1143,6 +1143,21 @@ def test_pericenter_stripping_pdf_cuts_off_at_tdisrupt():
     assert pdf(pdf.pericenter_times[0]) > 0.0
 
 
+def test_pericenter_stripping_pdf_smooth_in_tdisrupt():
+    # a pericenter entering [-tdisrupt, 0] is not a jump: the pdf at a fixed time
+    # changes smoothly as tdisrupt passes it (with equal weights in a hard window,
+    # the pdf would drop by ~1/4 as a fourth pericenter enters)
+    from galpy.df import pericenter_stripping_pdf
+
+    pot = LogarithmicHaloPotential(amp=1.0, q=0.9)
+    o = Orbit([1.0, 0.1, 1.1, 0.05, 0.03, 0.2])
+    tds = numpy.linspace(15.0, 15.6, 31)  # a pericenter at -15.29
+    vals = numpy.array([pericenter_stripping_pdf(o, pot, td, 2.0)(-5.0) for td in tds])
+    assert numpy.all(numpy.fabs(numpy.diff(vals)) < 5e-3 * vals[:-1])
+    w = pericenter_stripping_pdf(o, pot, 15.2, 2.0).pericenter_weights
+    assert numpy.all(w[:-1] == 1.0) and 0.0 < w[-1] < 1.0
+
+
 def test_pericenter_stripping_pdf_inherits_rovo_from_progenitor():
     # When the progenitor Orbit has ro/vo set and the caller omits them,
     # the helper must inherit from the progenitor (mirroring
