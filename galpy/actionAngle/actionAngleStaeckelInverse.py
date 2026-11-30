@@ -53,7 +53,6 @@ from ..backend._namespaces import (
     under_trace,
     untraceable_setup,
 )
-from ..backend.interpolate import cubic_hermite_coeffs, quintic_hermite_coeffs
 from ..backend.optimize import brentq as _backend_brentq
 from ..backend.optimize import (
     columnwise_jacobian,
@@ -82,7 +81,13 @@ from ..potential.Potential import (
     _pot_grad_namespace,
 )
 from ..util import conversion, coords, galpyWarning
-from ..util._hermite import HermiteFamily2D, HermiteFamily3D, slope_at_zero
+from ..util._hermite import (
+    HermiteFamily2D,
+    HermiteFamily3D,
+    cubic_hermite_coeffs,
+    quintic_hermite_coeffs,
+    slope_at_zero,
+)
 from ..util._optional_deps import _TQDM_LOADED
 from ..util.conversion import actionAngleInverse_physical_input
 from .actionAngleInverse import actionAngleInverse
@@ -213,11 +218,7 @@ def _hermite_table(x, y, yp, ypp=None):
     first node, highest power first (scipy's PPoly layout)"""
     h = numpy.diff(x)
     if ypp is not None:
-        # (the unit-interval quintic through (f, f', f'') at both ends)
-        a = HermiteFamily2D._Mq @ numpy.stack(
-            [y[:-1], h * yp[:-1], h**2 * ypp[:-1], y[1:], h * yp[1:], h**2 * ypp[1:]]
-        )
-        return x, numpy.stack([a[k] / h**k for k in range(5, -1, -1)])
+        return x, quintic_hermite_coeffs(numpy, y, yp, ypp, h)
     return x, cubic_hermite_coeffs(numpy, y, yp, h)
 
 

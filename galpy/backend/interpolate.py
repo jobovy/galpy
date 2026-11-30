@@ -273,40 +273,6 @@ def cubic_ppoly_cumulative_integral(xp, c, h):
     )
 
 
-def cubic_hermite_coeffs(xp, y, d, h):
-    """Power-basis coefficients (4, n-1, ...), highest power first, of the cubic
-    Hermite interpolant of the values ``y`` and slopes ``d`` (leading axis: the
-    n knots, any trailing axes carried) at knots with interval widths ``h`` --
-    scipy's ``CubicHermiteSpline(x, y, d, axis=0).c``. Linear in (y, d), so
-    differentiable through them and through the knots."""
-    h = xp.reshape(h, (-1,) + (1,) * (y.ndim - 1))
-    y0, y1, d0, d1 = y[:-1], y[1:], d[:-1], d[1:]
-    slope = (y1 - y0) / h
-    return xp.stack(
-        [(d0 + d1 - 2.0 * slope) / h**2, (3.0 * slope - 2.0 * d0 - d1) / h, d0, y0]
-    )
-
-
-def quintic_hermite_coeffs(xp, v, d, a, h):
-    """Power-basis coefficients (6, n-1, ...), highest power first, of the C2
-    quintic Hermite interpolant of the value ``v``, first ``d`` and second ``a``
-    derivative (leading axis: the n knots, any trailing axes carried) at knots
-    with interval widths ``h`` -- the piecewise polynomial scipy's
-    ``BPoly.from_derivatives`` builds from those three constraints, in the
-    layout of ``PPoly.from_bernstein_basis`` of it. Linear in (v, d, a), so
-    differentiable through them."""
-    h = xp.reshape(h, (-1,) + (1,) * (v.ndim - 1))
-    v0, v1, d0, d1, a0, a1 = v[:-1], v[1:], d[:-1], d[1:], a[:-1], a[1:]
-    c5 = (12.0 * (v1 - v0) - 6.0 * (d1 + d0) * h - (a0 - a1) * h**2) / (2.0 * h**5)
-    c4 = (
-        30.0 * (v0 - v1) + (14.0 * d1 + 16.0 * d0) * h + (3.0 * a0 - 2.0 * a1) * h**2
-    ) / (2.0 * h**4)
-    c3 = (20.0 * (v1 - v0) - (8.0 * d1 + 12.0 * d0) * h - (3.0 * a0 - a1) * h**2) / (
-        2.0 * h**3
-    )
-    return xp.stack([c5, c4, c3, a0 / 2.0, d0, v0])
-
-
 def cubic_spline_coeffs(xp, x, y, bc="natural"):
     """Build piecewise-cubic power-basis coefficients from ``(x, y)`` in ``xp``.
 

@@ -26,6 +26,42 @@ from ..backend.interpolate import cubic_spline_coeffs
 _BK_ROWS = 1 << 25
 
 
+def cubic_hermite_coeffs(xp, y, d, h):
+    """Power-basis coefficients (4, n-1, ...), highest power first, of the cubic
+    Hermite interpolant of the values ``y`` and slopes ``d`` (leading axis: the
+    n knots, any trailing axes carried) at knots with interval widths ``h`` --
+    scipy's ``CubicHermiteSpline(x, y, d, axis=0).c``. Linear in (y, d), so
+    differentiable through them and through the knots; ``xp``: the array
+    namespace."""
+    h = xp.reshape(h, (-1,) + (1,) * (y.ndim - 1))
+    y0, y1, d0, d1 = y[:-1], y[1:], d[:-1], d[1:]
+    slope = (y1 - y0) / h
+    return xp.stack(
+        [(d0 + d1 - 2.0 * slope) / h**2, (3.0 * slope - 2.0 * d0 - d1) / h, d0, y0]
+    )
+
+
+def quintic_hermite_coeffs(xp, v, d, a, h):
+    """Power-basis coefficients (6, n-1, ...), highest power first, of the C2
+    quintic Hermite interpolant of the value ``v``, first ``d`` and second ``a``
+    derivative (leading axis: the n knots, any trailing axes carried) at knots
+    with interval widths ``h`` -- the piecewise polynomial of scipy's
+    ``BPoly.from_derivatives`` from those three constraints, in its
+    ``PPoly.from_bernstein_basis`` layout -- from the unit-interval quintic
+    through (f, f', f'') at both ends (the most accurate of the forms
+    tried). Linear in (v, d, a), so differentiable through them; ``xp``: the
+    array namespace."""
+    h = xp.reshape(h, (-1,) + (1,) * (v.ndim - 1))
+    S = xp.stack([v[:-1], h * d[:-1], h**2 * a[:-1], v[1:], h * d[1:], h**2 * a[1:]])
+    Mq = (
+        HermiteFamily2D._Mq
+        if xp is numpy
+        else asarray_on_device(xp, HermiteFamily2D._Mq, device_of(v))
+    )
+    c = xp.reshape(Mq @ xp.reshape(S, (6, -1)), S.shape)
+    return xp.stack([c[k] / h**k for k in range(5, -1, -1)])
+
+
 def slope_at_zero(js, ys, dys, xp=numpy):
     """Slope at J = 0 of the polynomial with value 0 there and the given
     values and slopes at the (one or two) actions js; ys may be 2D with the

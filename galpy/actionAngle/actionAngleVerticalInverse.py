@@ -30,11 +30,7 @@ from ..backend import (
     use,
 )
 from ..backend._namespaces import has_concrete_truth_value, stop_gradient
-from ..backend.interpolate import (
-    cubic_hermite_coeffs,
-    eval_ppoly,
-    spline_to_ppoly,
-)
+from ..backend.interpolate import eval_ppoly, spline_to_ppoly
 from ..backend.interpolate import map_coordinates as _backend_map_coordinates
 from ..backend.optimize import brentq as _backend_brentq
 from ..potential import evaluatelinearForces, evaluatelinearPotentials
@@ -44,7 +40,7 @@ from ..potential.Potential import (
     _pot_grad_namespace,
 )
 from ..util import conversion, galpyWarning
-from ..util._hermite import LinearHermite, slope_at_zero
+from ..util._hermite import LinearHermite, cubic_hermite_coeffs, slope_at_zero
 from .actionAngleInverseUtil import _chunked, _harmonics_xp, _sdot
 
 if conversion._APY_LOADED:

@@ -2167,7 +2167,7 @@ def test_cubic_hermite_coeffs(backend):
     # cubic_hermite_coeffs == scipy CubicHermiteSpline(axis=0), scalar- and
     # vector-valued (compare the polynomial: the leading coefficient carries
     # 1/h^2 rounding)
-    from galpy.backend.interpolate import cubic_hermite_coeffs
+    from galpy.util._hermite import cubic_hermite_coeffs
 
     xp = _xp(backend)
     r = numpy.geomspace(1e-2, 20.0, 41)
@@ -2200,8 +2200,8 @@ def test_quintic_hermite_and_cubic_ppoly_helpers(backend):
     from galpy.backend.interpolate import (
         cubic_ppoly_cumulative_integral,
         cubic_ppoly_knot_derivative,
-        quintic_hermite_coeffs,
     )
+    from galpy.util._hermite import quintic_hermite_coeffs
 
     xp = _xp(backend)
     r = numpy.geomspace(1e-2, 20.0, 61)
