@@ -1,4 +1,4 @@
-v1.12.2 (expected around 2027-03-01)
+v1.12.3 (expected around 2027-03-01)
 ====================
 
 [New entries: just before opening the pull request (a slot is taken only once
@@ -185,11 +185,6 @@ at release.]
   before the node, and with the slope of the vertical momentum function
   at an estimate of the turning point, off by up to ~1e-5 relative; these
   derivatives enter the family's derivative tables).
-
-- ``Orbit.from_name`` also falls back on the SIMBAD mirror at IDIA (South
-  Africa), which astroquery <= 0.4.11 does not list, after the mirrors that
-  astroquery knows (during CDS's outage of November 2026, the Harvard mirror
-  could not be reached either).
 
 - New ``actionAngleAdiabaticApprox``: actions, frequencies, and angles in any
   potential, computed by integrating each phase-space point while the
@@ -583,9 +578,6 @@ at release.]
   ...) failed to evaluate their forces and second derivatives, and with them
   epifreq, at an array of R with a scalar z.
 
-- Fixed the check for a new galpy version on PyPI, which silently stopped
-  working with recent pip versions; it now uses PyPI's JSON API.
-
 - Orbit.integrate and Orbit.integrate_dxdv now raise a clear TypeError when
   the times are given as a list (use an array); lists of times were documented
   as supported, but had stopped working.
@@ -739,8 +731,7 @@ at release.]
   have more than one solution, different points): increase ``nE``,
   ``nLz``, and ``nI3``.
 
-- ``Orbit.from_name`` works with astroquery 0.4.12, which made the SIMBAD
-  URL read-only (galpy set it, to the https URL that it already was).
+- [slot 42]
 
 - [slot 43]
 
@@ -773,6 +764,20 @@ at release.]
 - [slot 57]
 
 - [slot 58]
+
+v1.12.2 (2026-11-30)
+====================
+
+- Fixed the check for a new galpy version on PyPI, which silently stopped
+  working with recent pip versions; it now uses PyPI's JSON API.
+
+- ``Orbit.from_name`` works with astroquery 0.4.12, which made the SIMBAD
+  URL read-only (galpy set it, to the https URL that it already was).
+
+- ``Orbit.from_name`` also falls back on the SIMBAD mirror at IDIA (South
+  Africa), which astroquery <= 0.4.11 does not list, after the mirrors that
+  astroquery knows (during CDS's outage of November 2026, the Harvard mirror
+  could not be reached either).
 
 v1.12.1 (2026-11-02)
 ====================
