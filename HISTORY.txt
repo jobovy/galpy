@@ -303,7 +303,8 @@ at release.]
   integration steps, and a pericenter just before ``-tdisrupt`` enters with a
   smooth weight (the PDF is continuous in ``tdisrupt``); on the JAX and PyTorch
   backends it traces and differentiates in the potential, the progenitor,
-  ``tdisrupt`` and ``sigma``.
+  ``tdisrupt`` and ``sigma`` (``integrate_kwargs=`` reaches its integration,
+  e.g., ``{"adjoint": "forward"}`` for ``jax.jvp``).
 
 - [slot 33]
 

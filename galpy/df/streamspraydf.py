@@ -1736,7 +1736,9 @@ class streamspraydf(fardal15spraydf):
         return None
 
 
-def _pericenter_pdf(xp, progenitor, pot, tdisrupt, sigma, ngrid, kmax):
+def _pericenter_pdf(
+    xp, progenitor, pot, tdisrupt, sigma, ngrid, kmax, integrate_kwargs=None
+):
     """pericenter_stripping_pdf's mixture (see its Notes) in numpy, or on a
     backend, traceable and smooth in the progenitor, the potential's
     parameters, tdisrupt and sigma: the pericenters of the orbit integrated
@@ -1768,7 +1770,14 @@ def _pericenter_pdf(xp, progenitor, pot, tdisrupt, sigma, ngrid, kmax):
     if xp is numpy:
         o.integrate(ts[::-1], pot)
     else:
-        o.integrate(xp.flip(ts, axis=0), pot, method=inbackend_ode_method(xp))
+        o.integrate(
+            xp.flip(ts, axis=0),
+            pot,
+            method=inbackend_ode_method(xp),
+            **(
+                {"inbackend_kwargs": dict(integrate_kwargs)} if integrate_kwargs else {}
+            ),
+        )
     orb = o.orbit
     orb = xp.flip(orb[0] if orb.ndim == 3 else orb, axis=0)  # (ngrid, 6), ascending
     R, vR, vT, z, vz = (orb[:, k] for k in range(5))
@@ -1834,6 +1843,7 @@ def pericenter_stripping_pdf(
     ro=None,
     vo=None,
     max_pericenters=100,
+    integrate_kwargs=None,
 ):
     """
     Build a stripping-time PDF from a progenitor's pericenter passages.
@@ -1867,6 +1877,11 @@ def pericenter_stripping_pdf(
     max_pericenters : int, optional
         On the JAX and PyTorch backends, the most pericenter passages the PDF
         holds (a static size, so that it traces). Default 100.
+    integrate_kwargs : dict, optional
+        On the JAX and PyTorch backends, options for the in-backend
+        integration of the progenitor, as the spray DFs' ``integrate_kwargs``
+        (e.g., ``{"adjoint": "forward"}`` for forward-mode derivatives,
+        ``jax.jvp``). The NumPy/C integration takes none.
 
     Returns
     -------
@@ -1940,6 +1955,7 @@ def pericenter_stripping_pdf(
         sigma_internal,
         ngrid,
         int(max_pericenters),
+        integrate_kwargs,
     )
     if not sigma_is_quantity:
         return _pdf_internal
