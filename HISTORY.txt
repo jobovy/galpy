@@ -4,6 +4,9 @@ v1.12.2 (expected around 2027-03-01)
 - Fixed the check for a new galpy version on PyPI, which silently stopped
   working with recent pip versions; it now uses PyPI's JSON API.
 
+- ``Orbit.from_name`` works with astroquery 0.4.12, which made the SIMBAD
+  URL read-only (galpy set it, to the https URL that it already was).
+
 v1.12.1 (2026-11-02)
 ====================
 
