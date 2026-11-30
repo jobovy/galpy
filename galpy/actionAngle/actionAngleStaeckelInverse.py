@@ -36,7 +36,13 @@ from ..potential import (
 )
 from ..potential.Potential import _check_potential_list_and_deprecate
 from ..util import conversion, coords, galpyWarning
-from ..util._hermite import HermiteFamily2D, HermiteFamily3D, slope_at_zero
+from ..util._hermite import (
+    HermiteFamily2D,
+    HermiteFamily3D,
+    cubic_hermite_coeffs,
+    quintic_hermite_coeffs,
+    slope_at_zero,
+)
 from ..util._optional_deps import _TQDM_LOADED
 from ..util.conversion import actionAngleInverse_physical_input
 from .actionAngleInverse import actionAngleInverse
@@ -125,16 +131,8 @@ def _hermite_table(x, y, yp, ypp=None):
     first node, highest power first (scipy's PPoly layout)"""
     h = numpy.diff(x)
     if ypp is not None:
-        # (the unit-interval quintic through (f, f', f'') at both ends)
-        a = HermiteFamily2D._Mq @ numpy.stack(
-            [y[:-1], h * yp[:-1], h**2 * ypp[:-1], y[1:], h * yp[1:], h**2 * ypp[1:]]
-        )
-        return x, numpy.stack([a[k] / h**k for k in range(5, -1, -1)])
-    y0, y1, d0, d1 = y[:-1], y[1:], yp[:-1], yp[1:]
-    slope = (y1 - y0) / h
-    return x, numpy.stack(
-        [(d0 + d1 - 2.0 * slope) / h**2, (3.0 * slope - 2.0 * d0 - d1) / h, d0, y0]
-    )
+        return x, quintic_hermite_coeffs(numpy, y, yp, ypp, h)
+    return x, cubic_hermite_coeffs(numpy, y, yp, h)
 
 
 def _hermite_eval(tab, x, deriv=False):

@@ -17,6 +17,7 @@ from scipy.interpolate import (
 )
 
 from ..util import conversion, coords
+from ..util._hermite import quintic_hermite_coeffs
 from ..util._optional_deps import _APY_LOADED
 from ..util.special import compute_legendre, sph_harm_normalization
 from .Potential import Potential
@@ -1040,40 +1041,12 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
         -----
         - 2026-03-27 - Written - Bovy (UofT)
         """
-        from math import comb
-
-        # Extract left/right values for each interval
-        f_L = vals[..., :-1]  # (..., Nr-1)
-        f_R = vals[..., 1:]
-        fp_L = derivs[..., :-1]
-        fp_R = derivs[..., 1:]
-        fpp_L = derivs2[..., :-1]
-        fpp_R = derivs2[..., 1:]
-        h = dx  # (Nr-1,); broadcasts with (..., Nr-1) batch dims via numpy rules
-        # Bernstein coefficients for quintic (degree 5) Hermite interpolant
-        b = numpy.empty(f_L.shape[:-1] + (6,) + f_L.shape[-1:])
-        b[..., 0, :] = f_L
-        b[..., 1, :] = f_L + h * fp_L / 5
-        b[..., 2, :] = f_L + 2 * h * fp_L / 5 + h**2 * fpp_L / 20
-        b[..., 3, :] = f_R - 2 * h * fp_R / 5 + h**2 * fpp_R / 20
-        b[..., 4, :] = f_R - h * fp_R / 5
-        b[..., 5, :] = f_R
-        # Convert Bernstein to power basis using the exact same accumulation
-        # as scipy's PPoly.from_bernstein_basis:
-        #   c_s = sum_{a=0}^{s} (-1)^(a+s) C(5,a) C(5-a,s-a) b_a / h^s
-        # where c_s is the coefficient of (x - x_i)^(5-s)
-        c = numpy.zeros_like(b)
-        for a in range(6):
-            sign_a = (-1) ** a * comb(5, a)
-            for s in range(a, 6):
-                sign_as = sign_a * ((-1) ** s) * comb(5 - a, s - a)
-                c[..., 5 - s, :] += sign_as * b[..., a, :] / dx**s
-        # Flatten to interval-major: (..., Nr-1, 6) -> (..., 6*(Nr-1))
-        # Move coefficient axis to last, then reshape
-        # c is (..., 6, Nr-1), need (..., Nr-1, 6) for interval-major
-        c_transposed = numpy.moveaxis(c, -2, -1)  # (..., Nr-1, 6)
-        batch_shape = c_transposed.shape[:-2]
-        return c_transposed.reshape(batch_shape + (6 * (c_transposed.shape[-2]),))
+        c = quintic_hermite_coeffs(
+            numpy, *(numpy.moveaxis(t, -1, 0) for t in (vals, derivs, derivs2)), dx
+        )  # (6, Nr-1, ...)
+        # interval-major: (..., Nr-1, 6) -> (..., 6*(Nr-1))
+        c = numpy.moveaxis(c, (0, 1), (-1, -2))
+        return c.reshape(c.shape[:-2] + (6 * c.shape[-2],))
 
     def _precompute_radial_integrals(self):
         """
