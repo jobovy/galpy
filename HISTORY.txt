@@ -736,7 +736,8 @@ at release.]
 
 - [slot 41]
 
-- [slot 42]
+- ``Orbit.from_name`` works with astroquery 0.4.12, which made the SIMBAD
+  URL read-only (galpy set it, to the https URL that it already was).
 
 - [slot 43]
 
