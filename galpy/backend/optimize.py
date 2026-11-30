@@ -400,13 +400,16 @@ def iterate_bracket(step, x0, n):
     return x0
 
 
-def iterate_to_fixed_point(step, x0, n, done=None):
+def iterate_to_fixed_point(step, x0, n, done=None, done_first=False):
     """Run ``x = step(x)`` until a step leaves ``x`` unchanged, at most ``n``
     times -- for an iteration whose ``step`` freezes the converged elements
     (``xp.where(converged, x, update)``), so that the fixed point is reached
     exactly once every element has converged. With ``done``, until
     ``done(x)`` holds instead (a state that carries its own convergence mask:
-    no step to confirm the fixed point).
+    no step to confirm the fixed point); with ``done_first`` also before the
+    first step, so that none runs when ``done(x0)`` holds (under
+    ``jax.vmap``, where a ``cond`` would run its branch for every element,
+    a loop whose test fails for all of them runs no step at all).
 
     Unlike :func:`iterate_bracket`, whose traced form runs all ``n`` steps (a
     ``lax.fori_loop``), this one stops at convergence under a jax trace too (a
@@ -420,8 +423,10 @@ def iterate_to_fixed_point(step, x0, n, done=None):
     if under_jax_trace(x0):
         from ._jax.optimize import iterate_to_fixed_point as _bk
 
-        return _bk(step, x0, n, done)
+        return _bk(step, x0, n, done, done_first)
     xp = namespace_from_arrays((x0,)) or numpy
+    if done_first and concretely_true(done(x0)):
+        return x0
     for _ in range(n):
         x1 = step(x0)
         if concretely_true(xp.all(x1 == x0) if done is None else done(x1)):

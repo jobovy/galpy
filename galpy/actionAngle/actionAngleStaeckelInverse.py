@@ -12572,12 +12572,15 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         g = numpy.linspace(0.0, 2.0 * numpy.pi, 48, endpoint=False)
         GU, GV = (q.flatten() for q in numpy.meshgrid(g, g))
 
-        def wide(idx, k):
+        def wide(idx, k, zc=0.0):
             # the points idx (k of them) from their requested angles within
             # brackets as wide as their angle relations can need: how far
-            # those stray from the anomalies on a grid, plus 2 pi
+            # those stray from the anomalies on a grid, plus 2 pi (zc: a zero
+            # that ties the grid to a loop's state)
             rep = xp.reshape(xp.broadcast_to(idx[:, None], (k, len(GU))), (-1,))
-            gu, gv = (asarray_on_device(xp, numpy.tile(q, k), dev) for q in (GU, GV))
+            gu, gv = (
+                asarray_on_device(xp, numpy.tile(q, k), dev) + zc for q in (GU, GV)
+            )
             Ts = self._bk_torus_at(xp, gu, gv, *subs(aux_sg, cu_sg, cv_sg, rep))
             wR, wz = (
                 xp.max(xp.reshape(xp.abs(T - q), (k, -1)), axis=1) + 6.3
@@ -12598,14 +12601,24 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             K = min(8, n)
             ar = xp.arange(n)
 
-            def step(state):
+            def needs(state):
                 x, y, done = state[0], state[1], state[2]
                 r = residual(x, y, aux_sg, cu_sg, cv_sg, thR_sg, thz_sg)
-                need = (r >= 1e-6) & (done < 0.5)
+                return (r >= 1e-6) & (done < 0.5), r
+
+            def step(state):
+                x, y, done = state[0], state[1], state[2]
+                need, r = needs(state)
 
                 def solve():
+                    # (a zero from the loop's state, in idx and the grid: with
+                    # one point, as under jax.vmap over stars, idx is constant
+                    # and XLA would otherwise hoist the solve out of the loop,
+                    # to run always)
+                    zc = xp.sum(0.0 * done)
                     idx = xp.argsort(-xp.where(need, r, -1.0))[:K]
-                    wR, wz = wide(idx, K)
+                    idx = idx + xp.astype(zc, idx.dtype)
+                    wR, wz = wide(idx, K, zc)
                     tR_k, tz_k = sub(thR_sg, idx), sub(thz_sg, idx)
                     tu_k, tv_k = nested(
                         *subs(aux_sg, cu_sg, cv_sg, idx),
@@ -12629,10 +12642,16 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                         xp.stack([put(tu_k, x), put(tv_k, y), xp.where(got, 1.0, done)])
                     )
 
-                return lazy_cond(xp, xp.any(need), solve, lambda: state)
+                return solve()
 
+            # (a loop on whether any point needs it, tested first: under
+            # jax.vmap a cond would run the solve for every point)
             state = iterate_to_fixed_point(
-                step, stop_gradient(xp.stack([xc, yc, 0.0 * xc])), -(-n // K) + 1
+                step,
+                stop_gradient(xp.stack([xc, yc, 0.0 * xc])),
+                -(-n // K),
+                done=lambda st: ~xp.any(needs(st)[0]),
+                done_first=True,
             )
             tu, tv = self._bk_polish_angles(
                 xp, state[0], state[1], thR, thz, aux, chains_u, chains_v

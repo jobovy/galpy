@@ -113,9 +113,10 @@ def _bisect_root(f, a, b, xp, *, xtol, maxiter, width=None):
     return 0.5 * (lo + hi)
 
 
-def iterate_to_fixed_point(step, x0, n, done=None):
+def iterate_to_fixed_point(step, x0, n, done=None, done_first=False):
     """jax half of optimize.iterate_to_fixed_point: a lax.while_loop that stops
-    once a step leaves x unchanged, or done(x) holds (or after n steps)."""
+    once a step leaves x unchanged, or done(x) holds (or after n steps;
+    done_first: done(x0) is tested before the first step)."""
     import jax
     import jax.numpy as jnp
 
@@ -124,9 +125,8 @@ def iterate_to_fixed_point(step, x0, n, done=None):
         x1 = step(x)
         return i + 1, x1, jnp.all(x1 == x) if done is None else done(x1)
 
-    _, x, _ = jax.lax.while_loop(
-        lambda c: (c[0] < n) & ~c[2], body, (0, x0, jnp.asarray(False))
-    )
+    start = done(x0) if done_first else jnp.asarray(False)
+    _, x, _ = jax.lax.while_loop(lambda c: (c[0] < n) & ~c[2], body, (0, x0, start))
     return x
 
 
