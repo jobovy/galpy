@@ -288,12 +288,14 @@ def cubic_hermite_coeffs(xp, y, d, h):
 
 
 def quintic_hermite_coeffs(xp, v, d, a, h):
-    """Power-basis coefficients (6, n-1), highest power first, of the C2 quintic
-    Hermite interpolant of the value ``v``, first ``d`` and second ``a``
-    derivative at the n knots (interval widths ``h``) -- the piecewise
-    polynomial scipy's ``BPoly.from_derivatives`` builds from those three
-    constraints, in the layout of ``PPoly.from_bernstein_basis`` of it. Linear
-    in (v, d, a), so differentiable through them."""
+    """Power-basis coefficients (6, n-1, ...), highest power first, of the C2
+    quintic Hermite interpolant of the value ``v``, first ``d`` and second ``a``
+    derivative (leading axis: the n knots, any trailing axes carried) at knots
+    with interval widths ``h`` -- the piecewise polynomial scipy's
+    ``BPoly.from_derivatives`` builds from those three constraints, in the
+    layout of ``PPoly.from_bernstein_basis`` of it. Linear in (v, d, a), so
+    differentiable through them."""
+    h = xp.reshape(h, (-1,) + (1,) * (v.ndim - 1))
     v0, v1, d0, d1, a0, a1 = v[:-1], v[1:], d[:-1], d[1:], a[:-1], a[1:]
     c5 = (12.0 * (v1 - v0) - 6.0 * (d1 + d0) * h - (a0 - a1) * h**2) / (2.0 * h**5)
     c4 = (
