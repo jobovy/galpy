@@ -571,11 +571,15 @@ _JIT_IC = [1.2, 0.15, 0.85, 0.08, 0.05, 0.0]
 _JIT_MASS, _JIT_TD, _JIT_N = 3e-5, 2.0, 40
 
 
-def _jit_grad_hconv(loss, x0):
-    # AD gradient + best relative error vs a central FD over a spread of h. The jitted
-    # value function is compiled once and reused across the FD points (jit caches).
+def _jit_grad_hconv(loss, x0, forward=False):
+    # AD gradient (forward: jax.jvp) + best relative error vs a central FD over a
+    # spread of h. The jitted value function is compiled once and reused across the
+    # FD points (jit caches).
     jnp = jax.numpy
-    g = float(jax.jit(jax.grad(loss))(jnp.asarray(x0)))
+    if forward:
+        g = float(jax.jit(lambda x: jax.jvp(loss, (x,), (1.0 + 0.0 * x,))[1])(x0 + 0.0))
+    else:
+        g = float(jax.jit(jax.grad(loss))(jnp.asarray(x0)))
     lj = jax.jit(loss)
     best = min(
         abs(
@@ -1371,15 +1375,20 @@ def test_pericenter_stripping_pdf_backend_triggers(backend_name, trigger):
 
 
 @pytest.mark.skipif(jax is None, reason="jax required for jit tests")
-def test_sample_jit_grad_fd_pericenter_traced():
+@pytest.mark.parametrize("forward", [False, True])
+def test_sample_jit_grad_fd_pericenter_traced(forward):
     # jax.jit(jax.grad) of a spray with pericenter stripping along a direction that
     # moves the potential, the progenitor, tdisrupt and sigma together: the pericenter
     # times follow the traced orbit, and the one before the window (at -15.3, inside
-    # the weight's smooth step from -tdisrupt - 2 sigma) carries its weight's slope
+    # the weight's smooth step from -tdisrupt - 2 sigma) carries its weight's slope;
+    # also jax.jvp, with adjoint="forward" given to the pdf's integration too
     from galpy.df import pericenter_stripping_pdf
 
     jnp = jax.numpy
     key = grandom.key(_SEED, backend="jax")
+    ikw = {"rtol": 1e-11, "atol": 1e-11}
+    if forward:
+        ikw["adjoint"] = "forward"
 
     def loss(s):
         ic = jnp.stack(
@@ -1392,12 +1401,14 @@ def test_sample_jit_grad_fd_pericenter_traced():
             progenitor=Orbit(ic),
             pot=pot,
             tdisrupt=td,
-            stripping_pdf=pericenter_stripping_pdf(Orbit(ic), pot, td, sig),
-            integrate_kwargs={"rtol": 1e-11, "atol": 1e-11},
+            stripping_pdf=pericenter_stripping_pdf(
+                Orbit(ic), pot, td, sig, integrate_kwargs=ikw if forward else None
+            ),
+            integrate_kwargs=ikw,
         )
         return spdf.sample(_JIT_N, return_orbit=False, tail="leading", key=key)[0].sum()
 
-    g, best = _jit_grad_hconv(loss, 0.0)
+    g, best = _jit_grad_hconv(loss, 0.0, forward=forward)
     assert numpy.isfinite(g) and abs(g) > 0
     assert best < 1e-5, f"jit pericenter-stripping grad-vs-FD best REL={best:.2e}"
 
