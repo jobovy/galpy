@@ -57,6 +57,7 @@ from ._namespaces import (
     name_of_namespace,
     namespace_from_arrays,
     prefer_backend_namespace,
+    sign,
     stop_gradient,
     to_host,
     under_jax_trace,
@@ -312,7 +313,7 @@ def newton_step_bracketed(f_and_slope, x, lo, hi, xp):
     conv = (xp.abs(fx) < 8.0 * eps * (1.0 + xp.abs(x))) | (
         xp.abs(step) <= 4.0 * eps * (1.0 + xp.abs(x))
     )
-    below = fx * xp.sign(dfx) < 0.0  # root is above x
+    below = fx * sign(xp, dfx) < 0.0  # root is above x
     lo = xp.where(below, x, lo)
     hi = xp.where(below, hi, x)
     new = x - step
@@ -367,7 +368,7 @@ def bisect_step(lo, hi, slo, f, xp):
     arithmetic.
     """
     mid = 0.5 * (lo + hi)
-    same = xp.sign(f(mid)) == slo
+    same = sign(xp, f(mid)) == slo
     return xp.where(same, mid, lo), xp.where(same, hi, mid)
 
 
@@ -499,8 +500,8 @@ def section_root(f, a, b, xp, *, xtol, maxiter, width=None, sections=_SECTIONS):
         pts = lo + (hi - lo) * frac
         fv = xp.reshape(f(xp.reshape(pts, (-1,) + shape)), (-1,))
         if slo is None:
-            slo = xp.sign(fv[0])
-        same = xp.astype(xp.sign(fv) == slo, xp.int64)
+            slo = sign(xp, fv[0])
+        same = xp.astype(sign(xp, fv) == slo, xp.int64)
         # the first point past the sign change (the last point if none is)
         j = xp.clip(xp.sum(xp.cumprod(same, axis=0)), 1, sections)
         lo, hi, flo, fhi = pts[j - 1], pts[j], fv[j - 1], fv[j]
@@ -524,7 +525,7 @@ def bisect_levels(lo, hi, slo, f, xp, levels, walk=None):
         for left, right in zip(nodes[:-1], nodes[1:]):
             finer += [0.5 * (left + right), right]
         nodes = finer
-    same = xp.sign(f(xp.stack(nodes[1:-1]))) == slo
+    same = sign(xp, f(xp.stack(nodes[1:-1]))) == slo
     stacked = xp.stack(nodes)
     k = 2**levels
     idx = like(lo, numpy.arange(k + 1.0).reshape((-1,) + (1,) * lo.ndim))
@@ -578,7 +579,7 @@ def bisect_root(f, a, b, xp, *, xtol, maxiter, width=None, stacked=False):
     # that requires a gradient)
     lo = (a if is_backend_array(a) else xp.asarray(a)) * 1.0
     hi = (b if is_backend_array(b) else xp.asarray(b)) * 1.0
-    slo = xp.sign(f(lo))  # sign of f at the low endpoint
+    slo = sign(xp, f(lo))  # sign of f at the low endpoint
     n = n_bisect_steps(a, b, xtol, maxiter, width=width)
     levels = 1
     if stacked and is_backend_array(lo) and not under_trace(lo):

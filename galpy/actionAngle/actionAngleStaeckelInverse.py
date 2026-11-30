@@ -51,6 +51,7 @@ from ..backend._namespaces import (
     stop_gradient,
     under_jax_trace,
     under_trace,
+    untraceable_setup,
 )
 from ..backend.interpolate import cubic_hermite_coeffs
 from ..backend.optimize import brentq as _backend_brentq
@@ -11901,6 +11902,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             tab["udeg"], tab["vdeg"] = bool(tab["udeg"]), bool(tab["vdeg"])
         return tab
 
+    @untraceable_setup
     def _bk_xvFreqs(self, xp, jr, jphi, jz, angler, anglephi, anglez):
         """_xvFreqs in jax/torch: actions and angles that broadcast against
         each other by numpy's rules; a single torus returns its frequencies
@@ -12917,6 +12919,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             for k in range(len(pieces[0][1]))
         )
 
+    @untraceable_setup
     def _bk_actions_from_integrals(self, xp, E, Lz, I3):
         """_actions_from_integrals in jax/torch"""
         ins, (E, Lz, I3) = self._bk_inputs(xp, E, Lz, I3)

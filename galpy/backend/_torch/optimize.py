@@ -54,6 +54,11 @@ def brentq_backend(
     else:
         x0 = _newton_root(f, a, b, guess, xp, newton_steps)
     x0 = x0.detach()
+    if _in_functorch():
+        # (inside torch.func transforms, which forbid requires_grad_ and
+        # autograd.grad: df/dx by torch.func.vjp, which composes with them)
+        fx0, dfdx = _f_and_slope(f, x0)
+        return x0 if polished else newton_polish(x0, fx0, dfdx, xp)
     # f(x0) carries f's PARAMETER grad-dependence (x0 is a constant w.r.t. them).
     # When no parameter requires grad -- the plain forward, e.g. the existing
     # numpy-input test suite run under a forced backend -- there is nothing to
@@ -107,6 +112,26 @@ def brentq_backend(
     return newton_polish(x0, fxr, dfdx, xp)
 
 
+def _in_functorch():
+    """True inside a torch.func transform (vmap, grad, jvp, ...), not while
+    torch.compile traces (which takes the autograd path)"""
+    import torch
+
+    return (
+        not torch.compiler.is_compiling()
+        and torch._C._functorch.peek_interpreter_stack() is not None
+    )
+
+
+def _f_and_slope(f, x):
+    """f(x) and the elementwise df/dx of an elementwise f, by torch.func.vjp
+    (inside torch.func transforms, which compose with it)"""
+    import torch
+
+    fx, pull = torch.func.vjp(f, x)
+    return fx, pull(torch.ones_like(fx))[0]
+
+
 def _newton_root(f, a, b, guess, xp, steps):
     """Safeguarded Newton from ``guess`` (see optimize.newton_step_bracketed),
     df/dx by autograd on a detached x (the iterate carries no graph)."""
@@ -116,6 +141,8 @@ def _newton_root(f, a, b, guess, xp, steps):
     from ..optimize import newton_step_bracketed
 
     def fs(x):
+        if _in_functorch():
+            return _f_and_slope(f, x.detach())
         with torch.enable_grad():
             xr = x.detach().requires_grad_(True)
             fx = f(xr)

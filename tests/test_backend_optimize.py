@@ -593,3 +593,29 @@ def test_numpy_array_bracket_vectorises():
     )
     assert numpy.all(numpy.abs(got - ref) < 2e-12), got - ref
     assert numpy.all(numpy.abs(got - numpy.sqrt(c)) < 2e-12)
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_torch_guess_root_under_functorch():
+    # inside torch.func transforms, which forbid autograd.grad, the safeguarded
+    # Newton iteration from a guess takes df/dx by torch.func.vjp: the roots
+    # sqrt(c) under vmap, and their derivative 1 / (2 sqrt(c)) under grad
+    def root(c):
+        return brentq(
+            lambda x, c: x * x - c,
+            0.0 * c + 0.1,
+            0.0 * c + 4.0,
+            args=(c,),
+            guess=0.0 * c + 1.0,
+            newton_steps=24,
+        )
+
+    c = torch.tensor([2.0, 3.0, 5.0])
+    numpy.testing.assert_allclose(
+        _to_np(torch.func.vmap(root)(c)), numpy.sqrt([2.0, 3.0, 5.0]), rtol=1e-12
+    )
+    numpy.testing.assert_allclose(
+        _to_np(torch.func.vmap(torch.func.grad(root))(c)),
+        0.5 / numpy.sqrt([2.0, 3.0, 5.0]),
+        rtol=1e-10,
+    )
