@@ -53,7 +53,7 @@ from ..backend._namespaces import (
     under_trace,
     untraceable_setup,
 )
-from ..backend.interpolate import cubic_hermite_coeffs
+from ..backend.interpolate import cubic_hermite_coeffs, quintic_hermite_coeffs
 from ..backend.optimize import brentq as _backend_brentq
 from ..backend.optimize import (
     columnwise_jacobian,
@@ -205,27 +205,6 @@ def _bk_cut_cols(xp, cols):
     return {k: cut(v) for k, v in cols.items()}
 
 
-def _quintic_hermite_coeffs(xp, h, y, yp, ypp):
-    """The coefficients (6, ..., intervals) of the quintic Hermite
-    interpolant through (y, yp, ypp) at nodes spaced h along the last axis,
-    of every interval's polynomial in the distance from its first node,
-    highest power first (scipy's PPoly layout), in namespace xp"""
-    Mq = HermiteFamily2D._Mq if xp is numpy else like(y, HermiteFamily2D._Mq)
-    # (the unit-interval quintic through (f, f', f'') at both ends)
-    S = xp.stack(
-        [
-            y[..., :-1],
-            h * yp[..., :-1],
-            h**2 * ypp[..., :-1],
-            y[..., 1:],
-            h * yp[..., 1:],
-            h**2 * ypp[..., 1:],
-        ]
-    )
-    a = xp.reshape(Mq @ xp.reshape(S, (6, -1)), S.shape)
-    return xp.stack([a[k] / h**k for k in range(5, -1, -1)])
-
-
 def _hermite_table(x, y, yp, ypp=None):
     """A function tabulated with its slope at the nodes x, as its cubic
     Hermite interpolant, or with its second derivative ypp too, as its
@@ -234,7 +213,11 @@ def _hermite_table(x, y, yp, ypp=None):
     first node, highest power first (scipy's PPoly layout)"""
     h = numpy.diff(x)
     if ypp is not None:
-        return x, _quintic_hermite_coeffs(numpy, h, y, yp, ypp)
+        # (the unit-interval quintic through (f, f', f'') at both ends)
+        a = HermiteFamily2D._Mq @ numpy.stack(
+            [y[:-1], h * yp[:-1], h**2 * ypp[:-1], y[1:], h * yp[1:], h**2 * ypp[1:]]
+        )
+        return x, numpy.stack([a[k] / h**k for k in range(5, -1, -1)])
     return x, cubic_hermite_coeffs(numpy, y, yp, h)
 
 
@@ -7845,7 +7828,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         own reference curve u0 (and focal length D, a number or (n,)), on
         the nodes _VTAB_V, from V, V' and V'' there (one evaluation of the
         potential and its first and second derivatives): the coefficients
-        (6, n, _VTAB_N - 1) (see _quintic_hermite_coeffs)"""
+        (6, n, _VTAB_N - 1) (quintic_hermite_coeffs along v)"""
         vn = like(u0, _VTAB_V)
         D = D[:, None] if is_backend_array(D) and D.ndim else D
         sh, ch = xp.sinh(u0)[:, None], xp.cosh(u0)[:, None]
@@ -7868,13 +7851,19 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         Phi0 = _evaluatePotentials(pot, R0, 0.0 * R0)[:, None]
         Phiv = PR * Rv + Pz * zv
         Phivv = PRR * Rv**2 + 2.0 * PRz * Rv * zv + Pzz * zv**2 - R * PR - z * Pz
-        return _quintic_hermite_coeffs(
+        c = quintic_hermite_coeffs(
             xp,
+            *(
+                xp.permute_dims(t, (1, 0))
+                for t in (
+                    ch**2 * Phi0 - P * Phi,
+                    -Pv * Phi - P * Phiv,
+                    -Pvv * Phi - 2.0 * Pv * Phiv - P * Phivv,
+                )
+            ),
             like(u0, numpy.diff(_VTAB_V)),
-            ch**2 * Phi0 - P * Phi,
-            -Pv * Phi - P * Phiv,
-            -Pvv * Phi - 2.0 * Pv * Phiv - P * Phivv,
         )
+        return xp.permute_dims(c, (0, 2, 1))
 
     @staticmethod
     def _bk_Vtable_eval(xp, tab, v, k):
@@ -10649,7 +10638,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 pot, Rk, 0.0 * Rk, use_physical=False
             )
             hb = asarray_on_device(xp, lnR[1:] - lnR[:-1], dev)
-            tab = (lnR, _quintic_hermite_coeffs(xp, hb, Phi, dPhi, d2Phi), step)
+            tab = (lnR, quintic_hermite_coeffs(xp, Phi, dPhi, d2Phi, hb), step)
         self._bk_midtab = (par, d, tab)
         return tab
 
