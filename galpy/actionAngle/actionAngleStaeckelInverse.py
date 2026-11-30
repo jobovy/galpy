@@ -11782,36 +11782,35 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             sR = xp.max(dR) + 6.3 + 0.0 * xc
             sz = xp.max(dz) + 6.3 + 0.0 * xc
 
+            # (the relations themselves, not wrapped onto [-pi, pi): their
+            # jumps there would be sign changes, and brentq "roots", as numpy)
             def fz(yy, xx_):
                 T = self._bk_torus_at(xp, xx_, yy, aux_sg, cu_sg, cv_sg)
-                return wrap(T["thetaAz"] + T["comps"][1] - thz_sg)
+                return T["thetaAz"] + T["comps"][1] - thz_sg
 
             def tv_of(xx):
-                return _backend_brentq(
-                    fz, y0 - sz, y0 + sz, args=(xx,), guess=y0, newton_steps=ns
-                )
+                return _backend_brentq(fz, y0 - sz, y0 + sz, args=(xx,), maxiter=ns)
 
             def fR(xx):
                 T = self._bk_torus_at(xp, xx, tv_of(xx), aux_sg, cu_sg, cv_sg)
-                return wrap(T["thetaAr"] + T["comps"][0] - thR_sg)
+                return T["thetaAr"] + T["comps"][0] - thR_sg
 
-            tu = _backend_brentq(fR, x0 - sR, x0 + sR, guess=x0, newton_steps=ns)
+            tu = _backend_brentq(fR, x0 - sR, x0 + sR, maxiter=ns)
             return stop_gradient(tu), stop_gradient(tv_of(tu))
 
-        if has_concrete_truth_value(xc[0]):
-            # unconverged within maxiter: the safeguarded steps from the
-            # requested angles (as the numpy fallback)
-            xs, ys = fallback(thR_sg * 1.0, thz_sg * 1.0, 24)
-        else:
-            # traced: from the iterate, on the angles that need it
-            xs, ys = lazy_cond(
-                xp,
-                xp.any(~conv),
-                lambda: tuple(
-                    xp.where(conv, q, f) for q, f in zip((xc, yc), fallback(xc, yc, 24))
-                ),
-                lambda: (xc, yc),
+        def unconverged():
+            # the angles that the iteration leaves unconverged, from their
+            # requested angles, within whose brackets the relations change
+            # sign (as numpy); the converged keep the iterate
+            return tuple(
+                xp.where(conv, q, f)
+                for q, f in zip((xc, yc), fallback(thR_sg * 1.0, thz_sg * 1.0, 60))
             )
+
+        if has_concrete_truth_value(xc[0]):
+            xs, ys = unconverged()
+        else:  # (traced: only when some angle needs it)
+            xs, ys = lazy_cond(xp, xp.any(~conv), unconverged, lambda: (xc, yc))
         return self._bk_polish_angles(xp, xs, ys, thR, thz, aux, chains_u, chains_v)
 
     def _bk_aux(self, xp, jr, jz, Lz, tab):
@@ -12418,20 +12417,19 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             return xp.remainder(f + numpy.pi, 2.0 * numpy.pi) - numpy.pi
 
         def nested(a, cu, cv, tR, tz, x0, y0, sR, sz, ns):
+            # (the relations themselves, not wrapped: see _bk_solve_angles)
             def fz(yy, xx_):
                 T = self._bk_torus_at(xp, xx_, yy, a, cu, cv)
-                return wrap(T["thetaAz"] + T["comps"][1] - tz)
+                return T["thetaAz"] + T["comps"][1] - tz
 
             def tv_of(xx):
-                return _backend_brentq(
-                    fz, y0 - sz, y0 + sz, args=(xx,), guess=y0, newton_steps=ns
-                )
+                return _backend_brentq(fz, y0 - sz, y0 + sz, args=(xx,), maxiter=ns)
 
             def fR(xx):
                 T = self._bk_torus_at(xp, xx, tv_of(xx), a, cu, cv)
-                return wrap(T["thetaAr"] + T["comps"][0] - tR)
+                return T["thetaAr"] + T["comps"][0] - tR
 
-            tu = _backend_brentq(fR, x0 - sR, x0 + sR, guess=x0, newton_steps=ns)
+            tu = _backend_brentq(fR, x0 - sR, x0 + sR, maxiter=ns)
             return tu, tv_of(tu)
 
         def residual(tu, tv, a, cu, cv, tR, tz):
@@ -12499,7 +12497,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                         tz_k * 1.0,
                         wR,
                         wz,
-                        24,
+                        60,
                     )
                     hit = (ar[:, None] == idx[None, :]) & sub(need, idx)[None, :]
                     got = xp.any(hit, axis=1)
@@ -12553,7 +12551,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             stop_gradient(tz_b) * 1.0,
             wR,
             wz,
-            24,
+            60,
         )
         perm = numpy.arange(len(bad))
         perm[ib] = len(bad) + numpy.arange(len(ib))

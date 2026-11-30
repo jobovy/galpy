@@ -1335,7 +1335,7 @@ def test_tori_unconverged_angles_vectorized(monkeypatch):
     brentq = mod._backend_brentq
 
     def spy(*args, **kwargs):
-        steps.append(kwargs.get("newton_steps"))
+        steps.append(kwargs.get("maxiter"))
         return brentq(*args, **kwargs)
 
     def per_torus(*args, **kwargs):
@@ -1351,7 +1351,7 @@ def test_tori_unconverged_angles_vectorized(monkeypatch):
             )
         ]
     )
-    assert 24 in steps, "the points were not solved from their requested angles"
+    assert 60 in steps, "the points were not solved from their requested angles"
     assert numpy.allclose(xb[:6], xn[:6], rtol=0.0, atol=1e-9)
 
 
@@ -2395,6 +2395,62 @@ def test_delta_fit_family_native(backend):
         numpy.array([0.2, 0.7]),
     )
     numpy.testing.assert_allclose(bk.delta(E, Lz, y), aA.delta(E, Lz, y), atol=1e-12)
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+@pytest.mark.parametrize("jit", [False, True])
+def test_delta_fit_angle_fallback(jit):
+    # a MWPotential2014 family whose focal length follows its tori (its angle
+    # relations coupled by the dilation) evaluated on jax with every angle
+    # left to the fallback (maxiter=0): the bracketed solve of the relations
+    # themselves finds numpy's anomalies (a guessed Newton start and a final
+    # step outside the bracket wandered off by up to 0.9 in R at these
+    # points), for many tori and for one torus at many angles
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    aA = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        u0="torus",
+        setup_interp=True,
+        Rmin=0.125,
+        Rmax=3.0,
+        Rinf=6.0,
+        mm_npt=32,
+        nE=4,
+        nLz=4,
+        nI3=4,
+        progressbar=False,
+    )
+    fb = copy.copy(aA)
+    fb._maxiter = 0
+    pts = numpy.array(
+        [
+            [0.0744, 1.5474, 0.0477, 5.7282, 6.1145, 4.7781],
+            [0.0602, 1.6788, 0.1165, 0.3079, 2.9321, 3.4198],
+            [0.0844, 1.567, 0.017, 5.7922, 4.8932, 1.9894],
+        ]
+    ).T
+    one = 5.7922 + numpy.linspace(-0.3, 0.3, 7)
+
+    def ev(*a):
+        return jnp.concatenate([jnp.ravel(o) for o in fb.xvFreqs(*a)])
+
+    f = jax.jit(ev) if jit else ev
+    numpy.testing.assert_allclose(
+        numpy.asarray(f(*(jnp.asarray(t) for t in pts))),
+        _flat(aA.xvFreqs(*pts)),
+        rtol=0.0,
+        atol=1e-9,
+    )
+    J = (jnp.asarray(0.0844), 1.567, jnp.asarray(0.017))
+    numpy.testing.assert_allclose(
+        numpy.asarray(f(*J, jnp.asarray(one), 4.8932, jnp.asarray(one[::-1]))),
+        _flat(aA.xvFreqs(0.0844, 1.567, 0.017, one, 4.8932, one[::-1])),
+        rtol=0.0,
+        atol=1e-9,
+    )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
