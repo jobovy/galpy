@@ -12569,14 +12569,18 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 [tuple(sub(t, idx) for t in c) for c in cv],
             )
 
-        g = numpy.linspace(0.0, 2.0 * numpy.pi, 48, endpoint=False)
-        GU, GV = (q.flatten() for q in numpy.meshgrid(g, g))
+        def grid(m):
+            g = numpy.linspace(0.0, 2.0 * numpy.pi, m, endpoint=False)
+            return tuple(q.flatten() for q in numpy.meshgrid(g, g))
 
-        def wide(idx, k, zc=0.0):
+        def wide(idx, k, zc=0.0, m=48):
             # the points idx (k of them) from their requested angles within
             # brackets as wide as their angle relations can need: how far
-            # those stray from the anomalies on a grid, plus 2 pi (zc: a zero
-            # that ties the grid to a loop's state)
+            # those stray from the anomalies on an m x m grid, plus 2 pi (the
+            # most the periodic part of an increasing relation can vary, so
+            # that any grid bounds them; zc: a zero that ties the grid to a
+            # loop's state)
+            GU, GV = grid(m)
             rep = xp.reshape(xp.broadcast_to(idx[:, None], (k, len(GU))), (-1,))
             gu, gv = (
                 asarray_on_device(xp, numpy.tile(q, k), dev) + zc for q in (GU, GV)
@@ -12618,7 +12622,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                     zc = xp.sum(0.0 * done)
                     idx = xp.argsort(-xp.where(need, r, -1.0))[:K]
                     idx = idx + xp.astype(zc, idx.dtype)
-                    wR, wz = wide(idx, K, zc)
+                    # (a coarse grid and 30 halvings: the final steps polish)
+                    wR, wz = wide(idx, K, zc, 12)
                     tR_k, tz_k = sub(thR_sg, idx), sub(thz_sg, idx)
                     tu_k, tv_k = nested(
                         *subs(aux_sg, cu_sg, cv_sg, idx),
@@ -12628,7 +12633,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                         tz_k * 1.0,
                         wR,
                         wz,
-                        60,
+                        30,
                     )
                     hit = (ar[:, None] == idx[None, :]) & sub(need, idx)[None, :]
                     got = xp.any(hit, axis=1)
