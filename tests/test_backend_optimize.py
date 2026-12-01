@@ -619,3 +619,36 @@ def test_torch_guess_root_under_functorch():
         0.5 / numpy.sqrt([2.0, 3.0, 5.0]),
         rtol=1e-10,
     )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_iterate_to_fixed_point_done_first(backend):
+    # with done_first, done(x0) is tested before the first step: no step runs
+    # when it holds (eagerly and under jax.jit), and otherwise the iteration
+    # runs until done as without it
+    from galpy.backend.optimize import iterate_to_fixed_point
+
+    xp = _xp(backend)
+    steps = []
+
+    def step(x):
+        steps.append(1)
+        return x + 1.0
+
+    def done(x):
+        return x >= 3.0
+
+    for x0, want, nsteps in ((5.0, 5.0, 0), (0.0, 3.0, 3)):
+        steps.clear()
+        got = iterate_to_fixed_point(
+            step, xp.asarray(x0), 10, done=done, done_first=True
+        )
+        assert float(_to_np(got)) == want
+        if backend != "jax":  # (eager: each step counted)
+            assert len(steps) == nsteps
+    if backend == "jax":
+        f = jax.jit(
+            lambda x: iterate_to_fixed_point(step, x, 10, done=done, done_first=True)
+        )
+        assert float(f(jnp.asarray(5.0))) == 5.0
+        assert float(f(jnp.asarray(0.0))) == 3.0

@@ -11840,15 +11840,16 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         if concretely_true(xp.all(conv)):
             return self._bk_polish_angles(xp, xc, yc, thR, thz, aux, chains_u, chains_v)
 
-        def fallback(x0, y0, ns):
-            # the nested brentq on the derivative-free tables, within
-            # brackets as wide as the angle relations can need: the extremes
-            # on a grid can miss the true ones, but by less than 2 pi, by
-            # which the periodic part of an increasing angle relation can
-            # vary at most (as numpy)
+        def fallback(tR, tz, ns, zc=0.0):
+            # the nested brentq on the derivative-free tables for the angles
+            # (tR, tz), within brackets as wide as the angle relations can
+            # need: the extremes on a grid can miss the true ones, but by
+            # less than 2 pi, by which the periodic part of an increasing
+            # angle relation can vary at most (as numpy; zc: a zero that ties
+            # the grid to a loop's state)
             g = numpy.linspace(0.0, 2.0 * numpy.pi, 48, endpoint=False)
             GU, GV = (
-                asarray_on_device(xp, q.flatten(), device_of(xc))
+                asarray_on_device(xp, q.flatten(), device_of(xc)) + zc
                 for q in numpy.meshgrid(g, g)
             )
 
@@ -11866,38 +11867,68 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 if under_trace(xc)
                 else spread(GU, GV)
             )
-            sR = xp.max(dR) + 6.3 + 0.0 * xc
-            sz = xp.max(dz) + 6.3 + 0.0 * xc
+            sR = xp.max(dR) + 6.3 + 0.0 * tR
+            sz = xp.max(dz) + 6.3 + 0.0 * tR
 
             # (the relations themselves, not wrapped onto [-pi, pi): their
             # jumps there would be sign changes, and brentq "roots", as numpy)
             def fz(yy, xx_):
                 T = self._bk_torus_at(xp, xx_, yy, aux_sg, cu_sg, cv_sg)
-                return T["thetaAz"] + T["comps"][1] - thz_sg
+                return T["thetaAz"] + T["comps"][1] - tz
 
             def tv_of(xx):
-                return _backend_brentq(fz, y0 - sz, y0 + sz, args=(xx,), maxiter=ns)
+                return _backend_brentq(fz, tz - sz, tz + sz, args=(xx,), maxiter=ns)
 
             def fR(xx):
                 T = self._bk_torus_at(xp, xx, tv_of(xx), aux_sg, cu_sg, cv_sg)
-                return T["thetaAr"] + T["comps"][0] - thR_sg
+                return T["thetaAr"] + T["comps"][0] - tR
 
-            tu = _backend_brentq(fR, x0 - sR, x0 + sR, maxiter=ns)
+            tu = _backend_brentq(fR, tR - sR, tR + sR, maxiter=ns)
             return stop_gradient(tu), stop_gradient(tv_of(tu))
 
-        def unconverged():
-            # the angles that the iteration leaves unconverged, from their
-            # requested angles, within whose brackets the relations change
-            # sign (as numpy); the converged keep the iterate
-            return tuple(
-                xp.where(conv, q, f)
-                for q, f in zip((xc, yc), fallback(thR_sg * 1.0, thz_sg * 1.0, 60))
-            )
-
+        # the angles that the iteration leaves unconverged alone, from their
+        # requested angles, within whose brackets the relations change sign
+        # (as numpy); the converged keep the iterate
+        n, dev = xc.shape[0], device_of(xc)
         if has_concrete_truth_value(xc[0]):
-            xs, ys = unconverged()
-        else:  # (traced: only when some angle needs it)
-            xs, ys = lazy_cond(xp, xp.any(~conv), unconverged, lambda: (xc, yc))
+            idx = numpy.flatnonzero(~as_numpy(conv))
+            ii = asarray_on_device(xp, idx, dev)
+            fx, fy = fallback(xp.take(thR_sg, ii), xp.take(thz_sg, ii), 60)
+            pos = numpy.arange(n)
+            pos[idx] = n + numpy.arange(len(idx))
+            back = asarray_on_device(xp, pos, dev)
+            xs, ys = (xp.take(xp.concat([q, f]), back) for q, f in ((xc, fx), (yc, fy)))
+        else:
+            # (traced: K at a time, in a loop that runs only when some angle
+            # needs it, 30 halvings before the final step's polish; a zero
+            # from the loop's state keeps XLA from hoisting the solve out)
+            K = min(n, max(1024, n // 1024))
+
+            def step(st):
+                todo, zc = st[2] > 0.5, xp.sum(0.0 * st[2])
+                order = xp.argsort(xp.where(todo, 0.0, 1.0))
+                inv = xp.argsort(order)  # (each angle's place in order)
+                idx = order[:K] + xp.astype(zc, order.dtype)
+                fx, fy = fallback(xp.take(thR_sg, idx), xp.take(thz_sg, idx), 30, zc)
+                got, k = todo & (inv < K), xp.clip(inv, 0, K - 1)
+                return stop_gradient(
+                    xp.stack(
+                        [
+                            xp.where(got, xp.take(fx, k), st[0]),
+                            xp.where(got, xp.take(fy, k), st[1]),
+                            xp.astype(todo & ~got, st.dtype),
+                        ]
+                    )
+                )
+
+            st = iterate_to_fixed_point(
+                step,
+                stop_gradient(xp.stack([xc, yc, xp.astype(~conv, xc.dtype)])),
+                -(-n // K),
+                done=lambda st: ~xp.any(st[2] > 0.5),
+                done_first=True,
+            )
+            xs, ys = st[0], st[1]
         return self._bk_polish_angles(xp, xs, ys, thR, thz, aux, chains_u, chains_v)
 
     def _bk_aux(self, xp, jr, jz, Lz, tab):
@@ -12294,33 +12325,58 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         G = G_and_J(state[0], state[1], jtot_sg, frac_sg, ell_sg)[0]
         miss = ~(xp.max(xp.abs(stop_gradient(G)), axis=0) < 1e-12)
 
-        def restart():
+        xs, ys_ = numpy.meshgrid(
+            numpy.linspace(xlo + 0.05 * (xhi - xlo), xhi, 12),
+            numpy.linspace(ylo, yhi, 12),
+        )
+        xs, ys_ = like(jtot_sg, xs.ravel()), like(jtot_sg, ys_.ravel())
+        jrz = stop_gradient(xp.stack([jr, jz], axis=-1))
+
+        def restart(st):
             # (as numpy and _bk_interp_coords: the tori not converged restart
-            # from the best point of a coarse scan)
-            xs, ys_ = numpy.meshgrid(
-                numpy.linspace(xlo + 0.05 * (xhi - xlo), xhi, 12),
-                numpy.linspace(ylo, yhi, 12),
+            # from the best point of a coarse scan, scanned a point at a time
+            # (memory of order n), in a loop that runs only when some torus
+            # missed; a zero from its state keeps XLA from hoisting it out)
+            zc, z = xp.sum(0.0 * st[2]), 0.0 * ell_sg
+
+            def scan(c):
+                k = xp.reshape(xp.astype(c[2][0], xp.int64), (1,))
+                v = self._A_ip.ev4_rows(
+                    xp.take(xs, k) + zc + z, xp.take(ys_, k) + zc + z, ell_sg
+                )[0]
+                res = xp.sum(xp.abs(v[:, :2] - jrz), axis=-1)
+                better = res < c[0]  # (the first of the smallest)
+                return stop_gradient(
+                    xp.stack(
+                        [
+                            xp.where(better, res, c[0]),
+                            xp.where(better, c[2], c[1]),
+                            c[2] + 1.0,
+                        ]
+                    )
+                )
+
+            m = xs.shape[0]
+            c = iterate_to_fixed_point(
+                scan,
+                xp.stack([z + numpy.inf, z, z]),
+                m,
+                done=lambda c: c[2][0] > m - 0.5,
             )
-            xs, ys_ = like(jtot_sg, xs.ravel()), like(jtot_sg, ys_.ravel())
-            n, m = jtot_sg.shape[0], xs.shape[0]
-            v = self._A_ip.ev4_rows(
-                xp.reshape(xp.broadcast_to(xs[:, None], (m, n)), (-1,)),
-                xp.reshape(xp.broadcast_to(ys_[:, None], (m, n)), (-1,)),
-                xp.reshape(xp.broadcast_to(ell_sg[None, :], (m, n)), (-1,)),
-            )[0]
-            jrz = stop_gradient(xp.stack([jr, jz], axis=-1))
-            res = xp.sum(xp.abs(xp.reshape(v[:, :2], (m, n, 2)) - jrz), axis=-1)
-            kbest = xp.argmin(stop_gradient(res), axis=0)
+            kbest = xp.astype(c[1], xp.int64)
             again = iterate_to_fixed_point(
                 step, xp.stack([xp.take(xs, kbest), xp.take(ys_, kbest)]), 60
             )
-            return xp.where(miss[None, :], again, state)
+            new = xp.where((st[2] > 0.5)[None, :], again, st[:2])
+            return stop_gradient(xp.concat([new, 0.0 * st[2:]]))
 
-        anymiss = xp.any(miss)
-        if has_concrete_truth_value(anymiss):
-            state = restart() if concretely_true(anymiss) else state
-        else:
-            state = lazy_cond(xp, anymiss, restart, lambda: state)
+        state = iterate_to_fixed_point(
+            restart,
+            stop_gradient(xp.concat([state, xp.astype(miss, state.dtype)[None, :]])),
+            1,
+            done=lambda st: ~xp.any(st[2] > 0.5),
+            done_first=True,
+        )[:2]
         # the implicit-function step, with the live tables and actions
         x0, y0 = stop_gradient(state[0]), stop_gradient(state[1])
         G, Gx, Gy = G_and_J(x0, y0, jtot, frac, ell)
@@ -12569,15 +12625,22 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 [tuple(sub(t, idx) for t in c) for c in cv],
             )
 
-        g = numpy.linspace(0.0, 2.0 * numpy.pi, 48, endpoint=False)
-        GU, GV = (q.flatten() for q in numpy.meshgrid(g, g))
+        def grid(m):
+            g = numpy.linspace(0.0, 2.0 * numpy.pi, m, endpoint=False)
+            return tuple(q.flatten() for q in numpy.meshgrid(g, g))
 
-        def wide(idx, k):
+        def wide(idx, k, zc=0.0, m=48):
             # the points idx (k of them) from their requested angles within
             # brackets as wide as their angle relations can need: how far
-            # those stray from the anomalies on a grid, plus 2 pi
+            # those stray from the anomalies on an m x m grid, plus 2 pi (the
+            # most the periodic part of an increasing relation can vary, so
+            # that any grid bounds them; zc: a zero that ties the grid to a
+            # loop's state)
+            GU, GV = grid(m)
             rep = xp.reshape(xp.broadcast_to(idx[:, None], (k, len(GU))), (-1,))
-            gu, gv = (asarray_on_device(xp, numpy.tile(q, k), dev) for q in (GU, GV))
+            gu, gv = (
+                asarray_on_device(xp, numpy.tile(q, k), dev) + zc for q in (GU, GV)
+            )
             Ts = self._bk_torus_at(xp, gu, gv, *subs(aux_sg, cu_sg, cv_sg, rep))
             wR, wz = (
                 xp.max(xp.reshape(xp.abs(T - q), (k, -1)), axis=1) + 6.3
@@ -12598,14 +12661,25 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             K = min(8, n)
             ar = xp.arange(n)
 
-            def step(state):
+            def needs(state):
                 x, y, done = state[0], state[1], state[2]
                 r = residual(x, y, aux_sg, cu_sg, cv_sg, thR_sg, thz_sg)
-                need = (r >= 1e-6) & (done < 0.5)
+                return (r >= 1e-6) & (done < 0.5), r
+
+            def step(state):
+                x, y, done = state[0], state[1], state[2]
+                need, r = needs(state)
 
                 def solve():
+                    # (a zero from the loop's state, in idx and the grid: with
+                    # one point, as under jax.vmap over stars, idx is constant
+                    # and XLA would otherwise hoist the solve out of the loop,
+                    # to run always)
+                    zc = xp.sum(0.0 * done)
                     idx = xp.argsort(-xp.where(need, r, -1.0))[:K]
-                    wR, wz = wide(idx, K)
+                    idx = idx + xp.astype(zc, idx.dtype)
+                    # (a coarse grid and 30 halvings: the final steps polish)
+                    wR, wz = wide(idx, K, zc, 12)
                     tR_k, tz_k = sub(thR_sg, idx), sub(thz_sg, idx)
                     tu_k, tv_k = nested(
                         *subs(aux_sg, cu_sg, cv_sg, idx),
@@ -12615,7 +12689,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                         tz_k * 1.0,
                         wR,
                         wz,
-                        60,
+                        30,
                     )
                     hit = (ar[:, None] == idx[None, :]) & sub(need, idx)[None, :]
                     got = xp.any(hit, axis=1)
@@ -12629,10 +12703,16 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                         xp.stack([put(tu_k, x), put(tv_k, y), xp.where(got, 1.0, done)])
                     )
 
-                return lazy_cond(xp, xp.any(need), solve, lambda: state)
+                return solve()
 
+            # (a loop on whether any point needs it, tested first: under
+            # jax.vmap a cond would run the solve for every point)
             state = iterate_to_fixed_point(
-                step, stop_gradient(xp.stack([xc, yc, 0.0 * xc])), -(-n // K) + 1
+                step,
+                stop_gradient(xp.stack([xc, yc, 0.0 * xc])),
+                -(-n // K),
+                done=lambda st: ~xp.any(needs(st)[0]),
+                done_first=True,
             )
             tu, tv = self._bk_polish_angles(
                 xp, state[0], state[1], thR, thz, aux, chains_u, chains_v
