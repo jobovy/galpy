@@ -6356,6 +6356,44 @@ def test_ExpTruncNFW_smallr_series_c():
     return None
 
 
+def test_gsl_special_functions_c():
+    # GSL >= 2.9 reports as errors (which abort) what the C potentials met as
+    # values before: the upper incomplete gamma function's underflow far
+    # outside the core of PowerSphericalPotentialwCutoff and
+    # EinastoPotential, and NaN arguments (also of Ci in
+    # FDMDynamicalFrictionForce): the C potentials agree with the Python ones
+    # far out, and NaN gives NaN
+    from galpy.orbit import Orbit
+    from galpy.potential.interpRZPotential import eval_force_c, eval_potential_c
+
+    R = numpy.array([0.5, 2.0, 10.0, 100.0])
+    z = 0.3 * R
+    Rn, zn = numpy.array([numpy.nan, 1.0]), numpy.array([0.1, numpy.nan])
+    for p in (
+        potential.PowerSphericalPotentialwCutoff(alpha=1.8, rc=0.05),
+        potential.EinastoPotential(h=0.05, n=0.5),
+    ):
+        pc = eval_potential_c(p, R, z)[0]
+        assert numpy.all(
+            numpy.fabs(pc / potential.evaluatePotentials(p, R, z) - 1.0) < 1e-12
+        ), f"{type(p).__name__}'s C potential far outside its core is incorrect"
+        for out in (
+            eval_potential_c(p, Rn, zn)[0],
+            eval_force_c(p, Rn, zn)[0],
+            eval_force_c(p, Rn, zn, zforce=True)[0],
+        ):
+            assert numpy.all(numpy.isnan(out)), (
+                f"{type(p).__name__}'s C potential or force at NaN is not NaN"
+            )
+    nfw = potential.NFWPotential(amp=2.0, a=3.0)
+    fdm = potential.FDMDynamicalFrictionForce(GMs=0.01, rhm=0.1, dens=nfw, m=1e-99)
+    o = Orbit([numpy.nan, 0.1, 1.0, 0.1, 0.0, 0.0])
+    ts = numpy.linspace(0.0, 1.0, 11)
+    o.integrate(ts, nfw + fdm, method="rk4_c")
+    assert numpy.all(numpy.isnan(o.R(ts))), "C orbit from NaN with FDM friction"
+    return None
+
+
 def test_ExpTruncNFW_from_nfw():
     # The from_nfw classmethod truncates an existing NFWPotential, inheriting
     # amp and a (so the inner profile is unchanged), with the truncation set by

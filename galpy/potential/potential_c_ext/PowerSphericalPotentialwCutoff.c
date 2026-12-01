@@ -7,7 +7,7 @@
 //PowerSphericalPotentialwCutoff
 //5  arguments: amp, alpha, rc, cached_r2, cached_force
 double mass(double r2,double alpha, double rc){
-  return 2. * M_PI * pow ( rc , 3. - alpha ) * ( gsl_sf_gamma ( 1.5 - 0.5 * alpha ) * gsl_sf_gamma_inc_P ( 1.5 - 0.5 * alpha , r2 / rc / rc ) );
+  return 2. * M_PI * pow ( rc , 3. - alpha ) * ( gsl_sf_gamma ( 1.5 - 0.5 * alpha ) * galpy_gamma_inc_P ( 1.5 - 0.5 * alpha , r2 / rc / rc ) );
 }
 double PowerSphericalPotentialwCutoffEval(double R,double Z, double phi,
 					  double t,
@@ -20,7 +20,7 @@ double PowerSphericalPotentialwCutoffEval(double R,double Z, double phi,
   //Radius
   double r2= R*R+Z*Z;
   double r= sqrt(r2);
-  return amp * 2. * M_PI * pow(rc,3.-alpha) / r * ( r / rc * ( gsl_sf_gamma ( 1. - 0.5 * alpha ) - gsl_sf_gamma_inc ( 1. - 0.5 * alpha , r2 / rc / rc ) ) - ( gsl_sf_gamma ( 1.5 - 0.5 * alpha ) - gsl_sf_gamma_inc ( 1.5 - 0.5 * alpha , r2 / rc / rc) ) );
+  return amp * 2. * M_PI * pow(rc,3.-alpha) / r * ( r / rc * ( gsl_sf_gamma ( 1. - 0.5 * alpha ) - galpy_gamma_inc ( 1. - 0.5 * alpha , r2 / rc / rc ) ) - ( gsl_sf_gamma ( 1.5 - 0.5 * alpha ) - galpy_gamma_inc ( 1.5 - 0.5 * alpha , r2 / rc / rc) ) );
 }
 double PowerSphericalPotentialwCutoffRforce(double R,double Z, double phi,
 					    double t,
