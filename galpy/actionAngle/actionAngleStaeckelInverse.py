@@ -10342,22 +10342,23 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             "Phiinf": grid["Phiinf"],
         }
         Lzn = grid["Lzgrid"]
-        self._A_ip = HermiteFamily3D(f64(xs), f64(ys), Lzn, A_tab, A_dx, A_dy, A_dL)
+        # (the grid's numpy nodes as they are: values also under a trace)
+        self._A_ip = HermiteFamily3D(xs, ys, Lzn, A_tab, A_dx, A_dy, A_dL)
         flip = lambda a: xp.flip(a, axis=1)  # noqa: E731
         utabs = [flip(a) for a in (U_tab, *U_d)]
         vtabs = [V_tab, *V_d]
         # a node keeps the harmonics of its maps as in _rebuild_interp (a
         # backend family is evaluated with all of them, exactly zero beyond)
         self._U_ip = HermiteFamily3D(
-            f64(wEs),
-            f64(sus[::-1].copy()),
+            wEs,
+            sus[::-1].copy(),
             Lzn,
             *utabs,
             nkeep=1 + _bk_harmonics_needed_nodes(xp, utabs),
         )
         self._V_ip = HermiteFamily3D(
-            f64(wEs),
-            f64(svs),
+            wEs,
+            svs,
             Lzn,
             *vtabs,
             nkeep=1 + _bk_harmonics_needed_nodes(xp, vtabs),

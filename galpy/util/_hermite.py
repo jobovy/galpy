@@ -11,12 +11,15 @@ from scipy.interpolate import CubicSpline
 
 from ..backend import asarray_on_device, device_of, is_backend_array, map_row_chunks
 from ..backend._namespaces import (
+    as_numpy,
     namespace_from_arrays,
     picklable_state,
+    requires_backend_grad,
     restore_state,
     searchsorted,
     stop_gradient,
     under_jax_trace,
+    under_trace,
 )
 from ..backend.interpolate import cubic_spline_coeffs
 
@@ -216,6 +219,8 @@ class HermiteFamily2D:
         potential's parameters); the second partials come from not-a-knot
         cubic splines, scipy CubicSpline's default"""
         dev = device_of(x, y, f, fx, fy)
+        # (from the knots as given: numpy ones stay values under a trace)
+        Dx, Dy = (_knot_slope_matrix(xp, t, dev) for t in (x, y))
         x, y, f, fx, fy = (
             t if is_backend_array(t) else asarray_on_device(xp, t, dev) * 1.0
             for t in (x, y, f, fx, fy)
@@ -226,9 +231,9 @@ class HermiteFamily2D:
             f, fx, fy = f[..., None], fx[..., None], fy[..., None]
         nx, ny, k = f.shape
         if nkeep is None:
-            fxy = _spline_knot_slopes(xp, y, fx, axis=1)
-            fxx = _spline_knot_slopes(xp, x, fx, axis=0)
-            fxxy = _spline_knot_slopes(xp, x, fxy, axis=0)
+            fxy = _spline_knot_slopes(xp, y, fx, 1, Dy)
+            fxx = _spline_knot_slopes(xp, x, fx, 0, Dx)
+            fxxy = _spline_knot_slopes(xp, x, fxy, 0, Dx)
         else:  # as in __init__, a node's tables beyond nkeep are zero
             nkeep = (
                 nkeep
@@ -241,9 +246,9 @@ class HermiteFamily2D:
                 return xp.where(keep, t, 0.0 * t)
 
             f, fx, fy = (_kept(t) for t in (f, fx, fy))
-            fxy = _kept(_spline_knot_slopes(xp, y, fx, axis=1))
-            fxx = _kept(_spline_knot_slopes(xp, x, fx, axis=0))
-            fxxy = _kept(_spline_knot_slopes(xp, x, fxy, axis=0))
+            fxy = _kept(_spline_knot_slopes(xp, y, fx, 1, Dy))
+            fxx = _kept(_spline_knot_slopes(xp, x, fx, 0, Dx))
+            fxxy = _kept(_spline_knot_slopes(xp, x, fxy, 0, Dx))
         hx = (x[1:] - x[:-1])[:, None, None]
         hy = (y[1:] - y[:-1])[None, :, None]
         # the rows (f, hx f_x, hx^2 f_xx) at x_i then at x_{i+1}, and the
@@ -515,6 +520,8 @@ class HermiteFamily3D:
         in the grid; the estimated partials from not-a-knot cubic splines,
         scipy CubicSpline's default"""
         dev = device_of(x, y, z, f, fx, fy, fz)
+        # (from the knots as given: numpy ones stay values under a trace)
+        Dx, Dy, Dz = (_knot_slope_matrix(xp, t, dev) for t in (x, y, z))
         x, y, z, f, fx, fy, fz = (
             t if is_backend_array(t) else asarray_on_device(xp, t, dev) * 1.0
             for t in (x, y, z, f, fx, fy, fz)
@@ -540,17 +547,17 @@ class HermiteFamily3D:
 
         f, fx, fy, fz = (_kept(t) for t in (f, fx, fy, fz))
 
-        def d(tabs, axis, nodes):
+        def d(tabs, axis, nodes, D):
             # the tables' splines along one axis in one solve (stacked on
             # the last axis, the stack's)
             k = tabs[0].shape[-1]
             cat = getattr(xp, "concat", None) or xp.concatenate
-            out = _spline_knot_slopes(xp, nodes, cat(tabs, axis=-1), axis)
+            out = _spline_knot_slopes(xp, nodes, cat(tabs, axis=-1), axis, D)
             return [_kept(out[..., i * k : (i + 1) * k]) for i in range(len(tabs))]
 
-        (fxy,) = d([fx], 1, y)
-        fxz, fyz, fxyz = d([fx, fy, fxy], 2, z)
-        fxx, fxxy, fxxz, fxxyz = d([fx, fxy, fxz, fxyz], 0, x)
+        (fxy,) = d([fx], 1, y, Dy)
+        fxz, fyz, fxyz = d([fx, fy, fxy], 2, z, Dz)
+        fxx, fxxy, fxxz, fxxyz = d([fx, fxy, fxz, fxyz], 0, x, Dx)
         self._nodes = xp.stack(
             [f, fx, fxx, fy, fxy, fxxy, fz, fxz, fxxz, fyz, fxyz, fxxyz], axis=3
         )
@@ -771,12 +778,38 @@ def _ns(*args):
     return namespace_from_arrays(bk) if bk else numpy
 
 
-def _spline_knot_slopes(xp, x, t, axis):
+def _knot_slope_matrix(xp, x, dev):
+    """The matrix D of the knot slopes of the not-a-knot cubic splines on the
+    knots x (D @ t for tables t along their first axis), from scipy, on
+    device dev, when x is a value (numpy, or a backend array neither traced
+    nor carrying a derivative), else None"""
+    if is_backend_array(x):
+        if under_trace(x) or requires_backend_grad(x):
+            return None
+        if hasattr(x, "detach"):
+            import torch
+
+            if torch._C._functorch.is_functorch_wrapped_tensor(x):
+                return None
+        x = as_numpy(x)
+    xn = numpy.asarray(x, dtype="float")
+    return asarray_on_device(xp, CubicSpline(xn, numpy.eye(xn.shape[0]))(xn, 1), dev)
+
+
+def _spline_knot_slopes(xp, x, t, axis, D=None):
     """The first derivative at the knots x of the not-a-knot cubic spline of
     the table t along the given axis (scipy's CubicSpline(x, t,
-    axis=axis)(x, 1)), in jax/torch: every other axis is a separate spline"""
+    axis=axis)(x, 1)), in jax/torch: every other axis is a separate spline;
+    D: their _knot_slope_matrix, if the caller has it"""
     tt = xp.moveaxis(t, axis, 0)
     shp = tuple(tt.shape)
+    if D is None:
+        D = _knot_slope_matrix(xp, x, device_of(x))
+    if D is not None:
+        # (knots that are values: one product, instead of a solve whose many
+        # programs eager jax compiles for every new shape and jit stages)
+        d = xp.astype(D, tt.dtype) @ xp.reshape(tt, (shp[0], -1))
+        return xp.moveaxis(xp.reshape(d, shp), 0, axis)
     c = cubic_spline_coeffs(xp, x, xp.reshape(tt, (shp[0], -1)), bc="not-a-knot")
     h = xp.reshape(x[1:] - x[:-1], (-1, 1))
     last = 3.0 * c[0][-1:] * h[-1:] ** 2 + 2.0 * c[1][-1:] * h[-1:] + c[2][-1:]
