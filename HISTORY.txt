@@ -742,7 +742,9 @@ at release.]
 - ``Orbit.from_name`` works with astroquery 0.4.12, which made the SIMBAD
   URL read-only (galpy set it, to the https URL that it already was).
 
-- [slot 43]
+- ``streamTrack`` and ``StreamTrack.from_particles`` put each particle on the arm
+  of its closest point on the whole progenitor orbit, so particles that wrapped
+  past the progenitor no longer land on a later pass of their arm's orbit.
 
 - [slot 44]
 
