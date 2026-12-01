@@ -58,7 +58,7 @@ double FDMDynamicalFrictionForceFDMvsCDM(double R,double z,
 
     if(kr<M_sigma)
     { // Zero-dispersion regime
-      FDMfactor = M_EULER + log ( kr ) - gsl_sf_Ci(kr) + sin (kr) / (kr) - 1.0;
+      FDMfactor = M_EULER + log ( kr ) - galpy_Ci(kr) + sin (kr) / (kr) - 1.0;
     }
     else if(kr>4* M_sigma)
     {
@@ -67,7 +67,7 @@ double FDMDynamicalFrictionForceFDMvsCDM(double R,double z,
     } else {
       // Intermediate regime between zero-velocity and dispersion regimes
       // Re-evaluating FDM zero-velocity regime at kr = M_sigma/2 and FDM dispersion regime at kr = 2 * M_sigma
-      C_fdm = M_EULER + log ( M_sigma ) - gsl_sf_Ci( M_sigma ) + sin ( M_sigma ) / ( M_sigma ) - 1.0;
+      C_fdm = M_EULER + log ( M_sigma ) - galpy_Ci( M_sigma ) + sin ( M_sigma ) / ( M_sigma ) - 1.0;
       C_fdm_disp = log( 4.0 ) * Xfactor;
       // Interpolating between zero-velocity and dispersion regimes
       mu = (2*M_sigma - kr/2)/(2*M_sigma-M_sigma/2);
@@ -386,7 +386,7 @@ void FDMDynamicalFrictionForceRectDissipativeForceJacobian(
     double FDMfactor,dFDMfactordr,dFDMfactordv;
     if ( kr < M_sigma ) { // zero-velocity regime
       double sinckr= sin ( kr ) / kr;
-      FDMfactor= M_EULER + log ( kr ) - gsl_sf_Ci ( kr ) + sinckr - 1.;
+      FDMfactor= M_EULER + log ( kr ) - galpy_Ci ( kr ) + sinckr - 1.;
       double dFDMfactordkr= ( 1. - sinckr ) / kr;
       dFDMfactordr= dFDMfactordkr * dkrdr;
       dFDMfactordv= dFDMfactordkr * dkrdv;
@@ -401,7 +401,7 @@ void FDMDynamicalFrictionForceRectDissipativeForceJacobian(
     }
     else { // intermediate regime
       double sincM= sin ( M_sigma ) / M_sigma;
-      double C_fdm= M_EULER + log ( M_sigma ) - gsl_sf_Ci ( M_sigma )
+      double C_fdm= M_EULER + log ( M_sigma ) - galpy_Ci ( M_sigma )
 	+ sincM - 1.;
       double dC_fdmdM= ( 1. - sincM ) / M_sigma;
       double C_fdm_disp= log ( 4.0 ) * Xfactor;

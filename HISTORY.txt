@@ -19,6 +19,10 @@ v1.12.2 (2026-11-30)
   astroquery knows (during CDS's outage of November 2026, the Harvard mirror
   could not be reached either).
 
+- With GSL >= 2.9, galpy's C potentials and forces no longer abort far outside
+  the core of ``PowerSphericalPotentialwCutoff`` (as in ``MWPotential2014``) or
+  ``EinastoPotential``, or at NaN (e.g., ``actionAngleStaeckel(c=True)``).
+
 v1.12.1 (2026-11-02)
 ====================
 
