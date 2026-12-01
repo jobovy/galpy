@@ -17866,7 +17866,8 @@ def test_actionAngleStaeckelInverse_fold_warning():
     # its nodes, so that their angle maps fold (the Jacobian determinant of
     # the anomalies -> angles map negative somewhere: some angles have more
     # than one solution), warns when it is set up; a finer one does not.
-    # The check is NumPy's: a family built on a backend is not scanned
+    # Built on NumPy here, as these families are slow to build on a backend
+    # eagerly; test_backend_actionAngleStaeckelInverse checks backend families
     import re
     import warnings
 

@@ -2860,3 +2860,47 @@ def test_rule_tori_warm_secant(backend, monkeypatch):
 
         xb = numpy.asarray(jax.jit(f)(*(jnp.asarray(t) for t in (jrs, Lzs, jzs, *ang))))
     numpy.testing.assert_allclose(xb, xn, rtol=0.0, atol=1e-9)
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_fold_warning_backend_family():
+    # A family built on a backend warns of the folded tori between its nodes
+    # as numpy's does: its check runs on a numpy copy of its tables (on
+    # torch: an eager jax build of this family takes minutes, and the copy
+    # is the same for jax's arrays)
+    import re
+    import warnings
+
+    from galpy import backend as gb
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    kw = dict(
+        pot=MWPotential2014,
+        delta=0.45,
+        u0="torus",
+        setup_interp=True,
+        Rmin=0.125,
+        Rmax=3.0,
+        Rinf=6.0,
+        mm_npt=16,
+        progressbar=False,
+        nE=4,
+        nLz=4,
+        nI3=4,
+    )
+
+    def folds():
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            actionAngleStaeckelInverse(**kw)
+        return [
+            m.group(0)
+            for x in w
+            if (m := re.search(r"\d+ of the \d+ tori sampled", str(x.message)))
+        ]
+
+    ref = folds()
+    assert ref, "The numpy family does not warn of its folded tori"
+    with gb.use("torch", force=True):
+        assert folds() == ref, "A backend family's fold warning is not numpy's"

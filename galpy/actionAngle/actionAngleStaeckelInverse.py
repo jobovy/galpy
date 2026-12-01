@@ -1442,6 +1442,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             for k in ("_delta_tab", "_ddelta_tab", "_delta_col"):
                 self.__dict__.pop(k, None)
             self._forget_delta_rule()
+            if self._interp:
+                self._check_folds()
             return None
         if setup_interp:
             self._setup_grid(
@@ -1478,7 +1480,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 self._deltas, self._ddeltas = self._delta_tab, self._ddelta_tab
             del self._delta_tab, self._ddelta_tab, self._delta_col
         self._forget_delta_rule()
-        if self._interp and getattr(self, "_bk", None) is None:
+        if self._interp:
             self._check_folds()
         return None
 
@@ -7328,7 +7330,17 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         most cells of them, spread evenly). Some angles then have more than
         one solution of the angle relations, different points: the grid is
         too coarse for those tori, whose tables (the maps' derivatives
-        along the action chains above all) interpolate poorly"""
+        along the action chains above all) interpolate poorly; a family
+        built on a backend is checked on a numpy copy of its tables, when
+        they are concrete (not under a trace)"""
+        if getattr(self, "_bk", None) is not None:
+            if not hasattr(self, "_A_tab"):
+                return None
+            host = host_copy(self)
+            host._bk = None
+            with use("numpy", force=True):
+                host._rebuild_interp()
+                return host._check_folds(m=m, cells=cells)
         wc = 0.5 * (self._wEs[1:] + self._wEs[:-1])
         yc = 0.5 * (self._ys[1:] + self._ys[:-1])
         lc = 0.5 * (self._Lzgrid[1:] + self._Lzgrid[:-1])
