@@ -17865,11 +17865,13 @@ def test_actionAngleStaeckelInverse_fold_warning():
     # a family whose grid is too coarse for the tori it interpolates between
     # its nodes, so that their angle maps fold (the Jacobian determinant of
     # the anomalies -> angles map negative somewhere: some angles have more
-    # than one solution), warns when it is set up; a finer one does not
+    # than one solution), warns when it is set up; a finer one does not.
+    # The check is NumPy's: a family built on a backend is not scanned
     import re
     import warnings
 
     from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.backend import use
     from galpy.potential import MWPotential2014
 
     kw = dict(
@@ -17883,22 +17885,23 @@ def test_actionAngleStaeckelInverse_fold_warning():
         mm_npt=128,
         progressbar=False,
     )
-    with pytest.warns(galpyWarning, match="folded angle maps"):
-        coarse = actionAngleStaeckelInverse(nE=4, nLz=4, nI3=4, **kw)
-    # (at most cells of the 27 cells' centres, spread evenly)
-    with warnings.catch_warnings(record=True) as w:
-        warnings.simplefilter("always")
-        coarse._check_folds(cells=9)
-    sampled = [
-        int(m.group(1))
-        for x in w
-        if (m := re.search(r"of the (\d+) tori sampled", str(x.message)))
-    ]
-    assert all(k <= 9 for k in sampled)
-    with warnings.catch_warnings(record=True) as w:
-        warnings.simplefilter("always")
-        actionAngleStaeckelInverse(nE=6, nLz=6, nI3=6, **kw)
-    assert not any("folded angle maps" in str(x.message) for x in w)
+    with use("numpy", force=True):
+        with pytest.warns(galpyWarning, match="folded angle maps"):
+            coarse = actionAngleStaeckelInverse(nE=4, nLz=4, nI3=4, **kw)
+        # (at most cells of the 27 cells' centres, spread evenly)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            coarse._check_folds(cells=9)
+        sampled = [
+            int(m.group(1))
+            for x in w
+            if (m := re.search(r"of the (\d+) tori sampled", str(x.message)))
+        ]
+        assert all(k <= 9 for k in sampled)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            actionAngleStaeckelInverse(nE=6, nLz=6, nI3=6, **kw)
+        assert not any("folded angle maps" in str(x.message) for x in w)
 
 
 def test_actionAngleStaeckel_inverse_single_model():
