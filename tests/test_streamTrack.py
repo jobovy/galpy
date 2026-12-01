@@ -1059,15 +1059,7 @@ def test_streamTrack_tp_max(method, arm_sign):
     numpy.testing.assert_array_equal(st_near.tp_grid(), g)
     tq = arm_sign * numpy.linspace(0.05 * P, 0.15 * P, 5)
     numpy.testing.assert_allclose(st_near(tq), st(tq), rtol=0.0, atol=2e-3)
-    # as a Quantity
-    from astropy import units
-
-    st_q = StreamTrack.from_particles(
-        xv_particles=xv,
-        tp_max=0.3 * P * conversion.time_in_Gyr(220.0, 8.0) * units.Gyr,
-        **kw,
-    )
-    numpy.testing.assert_allclose(st_q.tp_grid(), g, rtol=1e-12, atol=1e-12)
+    # (as a Quantity in tests/test_quantity.py)
     # beyond the reference orbit's arm, or not positive
     for bad in (1.6 * P, 0.0):
         with pytest.raises(ValueError, match="tp_max"):
