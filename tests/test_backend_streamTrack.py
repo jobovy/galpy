@@ -402,9 +402,8 @@ def _frozen_track_path(xv, prog_cart, tg):
         tp = numpy.atleast_1d(tp)
         return numpy.column_stack([s(tp) for s in ps])
 
-    sign_mask = tg >= 0
-    mask = numpy.broadcast_to(sign_mask[None, :], (pc_np.shape[0], sign_mask.size))
-    ta = _closest_point_on_curve(pc_np, prog_cart, tg, mask=mask, velocity_weight=1.0)
+    # (the leading arm: particles closest to the trailing one at tp=0)
+    ta = numpy.clip(_closest_point_on_curve(pc_np, prog_cart, tg), 0.0, None)
     interior = numpy.abs(ta - tg[-1]) > 1e-3 * abs(tg[-1] - tg[0])
     ta, pc_np = ta[interior], pc_np[interior]
     tp_hi = float(numpy.percentile(ta, 99.0))
@@ -557,10 +556,8 @@ def test_fit_track_endtoend_torch_grad():
     # GCV-frozen-structure closure track_xv(xv) = fit(cyl_to_rect(xv)), structure
     # (interior mask, tp grids) + GCV smoothers frozen from the base run.
     full_pc = coords.galcencyl_to_galcenrect(*xv)
-    sign = numpy.broadcast_to((tg >= 0)[None, :], (full_pc.shape[0], tg.size))
-    ta_f = _closest_point_on_curve(
-        full_pc, prog_cart, tg, mask=sign, velocity_weight=1.0
-    )
+    # (the leading arm: particles closest to the trailing one at tp=0)
+    ta_f = numpy.clip(_closest_point_on_curve(full_pc, prog_cart, tg), 0.0, None)
     interior = numpy.abs(ta_f - tg[-1]) > 1e-3 * abs(tg[-1] - tg[0])
     ta = ta_f[interior]
     tp_hi = float(numpy.percentile(ta, 99.0))
@@ -678,9 +675,8 @@ def _frozen_prog_path(xv, prog_cart, tg):
     from galpy.backend.interpolate import cubic_spline_coeffs, eval_cubic
 
     pc_np = coords.galcencyl_to_galcenrect(*xv)
-    sign_mask = tg >= 0
-    mask = numpy.broadcast_to(sign_mask[None, :], (pc_np.shape[0], sign_mask.size))
-    ta = _closest_point_on_curve(pc_np, prog_cart, tg, mask=mask, velocity_weight=1.0)
+    # (the leading arm: particles closest to the trailing one at tp=0)
+    ta = numpy.clip(_closest_point_on_curve(pc_np, prog_cart, tg), 0.0, None)
     interior = numpy.abs(ta - tg[-1]) > 1e-3 * abs(tg[-1] - tg[0])
     ta, pc_np = ta[interior], pc_np[interior]
     tp_hi = float(numpy.percentile(ta, 99.0))
@@ -867,9 +863,8 @@ def test_fit_one_pass_backend_forward(backend):
         tp = numpy.atleast_1d(tp)
         return numpy.column_stack([s(tp) for s in ps])
 
-    sign_mask = tg >= 0
-    mask = numpy.broadcast_to(sign_mask[None, :], (pc_np.shape[0], sign_mask.size))
-    ta = _closest_point_on_curve(pc_np, prog_cart, tg, mask=mask, velocity_weight=1.0)
+    # (the leading arm: particles closest to the trailing one at tp=0)
+    ta = numpy.clip(_closest_point_on_curve(pc_np, prog_cart, tg), 0.0, None)
     tp_hi = float(numpy.percentile(ta, 99.0))
     tp_grid = numpy.linspace(0.0, tp_hi, 101)
     tp_nodes = numpy.linspace(0.0, tp_hi, 21)

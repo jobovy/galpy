@@ -356,15 +356,11 @@ def _warn_tp_gap(tp_assign):
             )
 
 
-def _closest_point_on_curve(points, curve, curve_t, mask=None, velocity_weight=1.0):
+def _closest_point_on_curve(points, curve, curve_t, velocity_weight=1.0):
     """For each point in ``points`` (N, D), find the index of the closest
     entry in ``curve`` (M, D) and return the corresponding time
-    ``curve_t[idx]``. Works for any dimensionality D.
-
-    Uses ``scipy.spatial.cKDTree`` for the unmasked case (sublinear
-    per query). When a per-particle ``mask`` of shape (N, M) is given,
-    queries K nearest neighbors and picks the closest allowed one,
-    growing K until every point has a match.
+    ``curve_t[idx]``, with ``scipy.spatial.cKDTree``. Works for any
+    dimensionality D.
 
     ``velocity_weight`` (default 1.0): when D == 6, scale the velocity
     components (last 3 columns) by this factor before computing distances.
@@ -381,34 +377,8 @@ def _closest_point_on_curve(points, curve, curve_t, mask=None, velocity_weight=1
         )
         curve = curve * sc
         points = points * sc
-    tree = cKDTree(curve)
-    if mask is None:
-        _, idx = tree.query(points, k=1)
-        return curve_t[idx]
-    N, M = mask.shape
-    k = min(max(1, M // 64), M)
-    tp_out = numpy.empty(N, dtype=float)
-    remaining = numpy.arange(N)
-    while remaining.size:
-        _, cand = tree.query(points[remaining], k=min(k, M))
-        if cand.ndim == 1:
-            cand = cand[:, None]
-        # Vectorized: look up the per-particle mask at each candidate index,
-        # then take the first allowed candidate. cKDTree returns neighbours
-        # in ascending-distance order, so argmax over the bool row gives the
-        # index of the closest allowed candidate (or 0 if none — filtered by
-        # the any() check below).
-        allowed = mask[remaining[:, None], cand]
-        hit = allowed.any(axis=1)
-        first = allowed.argmax(axis=1)
-        chosen = cand[numpy.arange(remaining.size), first]
-        tp_out[remaining[hit]] = curve_t[chosen[hit]]
-        remaining = remaining[~hit]
-        if k >= M:
-            tp_out[remaining] = 0.0
-            break
-        k = min(k * 4, M)
-    return tp_out
+    _, idx = cKDTree(curve).query(points, k=1)
+    return curve_t[idx]
 
 
 def _fit_one_pass_backend(
@@ -864,10 +834,9 @@ def _fit_track_pspline(
     vx_p, vy_p, vz_pc = coords.cyl_to_rect_vec(vR_p, vT_p, vz_p, phi_p)
     pts = xp.stack([x_p, y_p, z_pc, vx_p, vy_p, vz_pc], axis=-1)  # (N, 6)
 
-    # the arm of the progenitor's orbit, and the smooth curve through it
+    # the arm of the progenitor's orbit, and the smooth curve through the orbit
     arm = numpy.flatnonzero((track_t_grid * arm_sign) >= 0)
-    t_nodes = asarray_on_device(xp, track_t_grid[arm], dev)
-    c_nodes = xp.take(prog_cart, asarray_on_device(xp, arm, dev), axis=0)
+    t_all = asarray_on_device(xp, track_t_grid, dev)
     t_arm_lo, t_arm_hi = float(track_t_grid[arm[0]]), float(track_t_grid[arm[-1]])
     dt_curve = float(numpy.max(numpy.diff(track_t_grid)))
     if xp is numpy:
@@ -879,8 +848,22 @@ def _fit_track_pspline(
     def prog_at(t, nu=0):
         return prog_spline(t, nu=nu)
 
-    def project(metric, curve, t_nd, c_nd, t_lo, t_hi, dt):
-        return _project_onto_curve(xp, pts, metric, curve, t_nd, c_nd, t_lo, t_hi, dt)
+    def project(metric, curve, c_nd):
+        # the closest point on the whole orbit: a particle closest to the other
+        # arm is at tp=0 of this one, where it is tapered out, also when this
+        # arm's arc passes it again further on (a wrapped particle)
+        t = _project_onto_curve(
+            xp,
+            pts,
+            metric,
+            curve,
+            t_all,
+            c_nd,
+            float(track_t_grid[0]),
+            float(track_t_grid[-1]),
+            dt_curve,
+        )
+        return arm_sign * xp.clip(arm_sign * t, 0.0, None)
 
     ones3 = asarray_on_device(xp, numpy.ones(3), dev)
     if isinstance(velocity_weight, str):
@@ -893,9 +876,7 @@ def _fit_track_pspline(
             # sigma_pos / sigma_vel of the inner half of a weight-1 probe projection
             # (a smooth step at the median |tp|), clipped to [0.1, 10]
             metric1 = asarray_on_device(xp, numpy.ones(6), dev)
-            tpr = project(
-                metric1, prog_at, t_nodes, c_nodes, t_arm_lo, t_arm_hi, dt_curve
-            )
+            tpr = project(metric1, prog_at, prog_cart)
             off = pts - prog_at(tpr)
             a = xp.abs(tpr)
             med = _smooth_quantile(xp, a, 0.5)
@@ -924,7 +905,7 @@ def _fit_track_pspline(
             taper = taper * (x * x * x * (10.0 - 15.0 * x + 6.0 * x * x))
         return taper, _PSPLINE_WEIGHT_FLOOR + (1.0 - _PSPLINE_WEIGHT_FLOOR) * taper
 
-    t = project(metric, prog_at, t_nodes, c_nodes, t_arm_lo, t_arm_hi, dt_curve)
+    t = project(metric, prog_at, prog_cart)
     taper, wts = weights(t)
     if not under_trace(t):
         _warn_tp_gap(as_numpy(stop_gradient(t))[as_numpy(stop_gradient(taper)) > 0.0])
@@ -969,9 +950,7 @@ def _fit_track_pspline(
             # reassign to the closest point on the current track, continued past
             # its fitted range by the orbit (where its offset spline has decayed
             # to zero), so particles beyond its end are not clamped onto it
-            t = project(
-                metric, curve, t_nodes, curve(t_nodes), t_arm_lo, t_arm_hi, dt_curve
-            )
+            t = project(metric, curve, curve(t_all))
             wts = weights(t)[1]
         # trim to the 99th percentile of |tp| (tapered particles count at tp=0)
         tp_unit = _smooth_quantile(xp, arm_sign * t * wts, 0.99)
@@ -1166,10 +1145,11 @@ def _fit_track_from_particles(
         s_user_mean = [float(smoothing)] * 6
         s_user_cov = [None] * 21
 
-    # Initial assignment: 6D closest point on the progenitor orbit,
-    # restricted to the relevant arm (tp >=0 leading, <=0 trailing).
-    sign_mask = (track_t_grid * arm_sign) >= 0
-    mask = numpy.broadcast_to(sign_mask[None, :], (pc_np.shape[0], sign_mask.size))
+    # Initial assignment: 6D closest point on the whole progenitor orbit; a
+    # particle closest to the other arm is at tp=0 of this one, also when this
+    # arm's arc passes it again further on (a wrapped particle)
+    def on_arm(tp):
+        return arm_sign * numpy.clip(arm_sign * tp, 0.0, None)
 
     # Resolve velocity_weight='auto' from a probe pass. Use the inner-half
     # of particles (smaller |tp_assign|) where the assignment is unambiguous,
@@ -1180,7 +1160,7 @@ def _fit_track_from_particles(
             raise ValueError(
                 f"velocity_weight= must be a float or 'auto', got {velocity_weight!r}"
             )
-        probe_tp = _closest_point_on_curve(pc_np, prog_cart_np, track_t_grid, mask=mask)
+        probe_tp = on_arm(_closest_point_on_curve(pc_np, prog_cart_np, track_t_grid))
         abs_probe = numpy.abs(probe_tp)
         # With size >= 20 the inner-half (median split) always has at least
         # 10 entries, so we don't need a separate inner_n < 10 fallback.
@@ -1207,12 +1187,10 @@ def _fit_track_from_particles(
         else:
             velocity_weight = 1.0
 
-    tp_assign = _closest_point_on_curve(
-        pc_np,
-        prog_cart_np,
-        track_t_grid,
-        mask=mask,
-        velocity_weight=velocity_weight,
+    tp_assign = on_arm(
+        _closest_point_on_curve(
+            pc_np, prog_cart_np, track_t_grid, velocity_weight=velocity_weight
+        )
     )
 
     # Drop particles whose closest point hit the far boundary of the searched

@@ -279,8 +279,8 @@ def _frozen_spray_track(xv, base_leaf, pot=None, T=3.0, hd=801, curve=None):
 
     # base curve + frozen structure
     base = as_numpy(_curve(base_leaf, numpy))
-    sign = numpy.broadcast_to((tg >= 0)[None, :], (pc.shape[0], tg.size))
-    ta = _closest_point_on_curve(pc, base, tg, mask=sign, velocity_weight=1.0)
+    # (the leading arm: particles closest to the trailing one at tp=0)
+    ta = numpy.clip(_closest_point_on_curve(pc, base, tg), 0.0, None)
     keep = numpy.abs(ta - tg[-1]) > 1e-3 * abs(tg[-1] - tg[0])
     ta, pc = ta[keep], pc[keep]
     tp_hi = float(numpy.percentile(ta, 99.0))
