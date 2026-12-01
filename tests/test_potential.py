@@ -6356,6 +6356,26 @@ def test_ExpTruncNFW_smallr_series_c():
     return None
 
 
+def test_gamma_inc_underflow_c():
+    # Far outside the core, the upper incomplete gamma function in the C
+    # PowerSphericalPotentialwCutoff and EinastoPotential underflows, which
+    # GSL >= 2.9 reports as an error (an abort): the C potential agrees with
+    # the Python one there
+    from galpy.potential.interpRZPotential import eval_potential_c
+
+    R = numpy.array([0.5, 2.0, 10.0, 100.0])
+    z = 0.3 * R
+    for p in (
+        potential.PowerSphericalPotentialwCutoff(alpha=1.8, rc=0.05),
+        potential.EinastoPotential(h=0.05, n=0.5),
+    ):
+        pc = eval_potential_c(p, R, z)[0]
+        assert numpy.all(
+            numpy.fabs(pc / potential.evaluatePotentials(p, R, z) - 1.0) < 1e-12
+        ), f"{type(p).__name__}'s C potential far outside its core is incorrect"
+    return None
+
+
 def test_ExpTruncNFW_from_nfw():
     # The from_nfw classmethod truncates an existing NFWPotential, inheriting
     # amp and a (so the inner profile is unchanged), with the truncation set by
