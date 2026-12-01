@@ -21,7 +21,7 @@ double EinastoPotentialrevaluate(double r,double t,
       -(4.0 * M_PI * pow(h,2) * n * gsl_sf_gamma(3*n))
       * pow(s,-1)
       * (
-          gsl_sf_gamma_inc_P(3*n, s_1n) + s * (galpy_gamma_inc(2*n, s_1n)) / gsl_sf_gamma(3*n)
+          galpy_gamma_inc_P(3*n, s_1n) + s * (galpy_gamma_inc(2*n, s_1n)) / gsl_sf_gamma(3*n)
       )
   );
 }
@@ -37,7 +37,7 @@ double EinastoPotentialrforce(double r,double t,
   double s = r / h;
 
   double gamma_3n = gsl_sf_gamma(3 * n);
-  double gamma_lower_3n = gsl_sf_gamma_inc_P(3 * n, pow(s, 1.0 / n));
+  double gamma_lower_3n = galpy_gamma_inc_P(3 * n, pow(s, 1.0 / n));
 
   double s_2 = pow(s, -2.0);
 
@@ -60,7 +60,7 @@ double EinastoPotentialr2deriv(double r,double t,
   double s_1n = pow(s,1.0/n);
 
   double gamma_3n = gsl_sf_gamma(3*n);
-  double gamma_lower_3n = gsl_sf_gamma_inc_P(3*n, s_1n);
+  double gamma_lower_3n = galpy_gamma_inc_P(3*n, s_1n);
 
   return (
       - (4.0 * M_PI * n * gamma_3n)
