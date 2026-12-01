@@ -9,19 +9,30 @@ extern "C" {
 #endif
 #include <stdbool.h>
 #include <math.h>
+#include <gsl/gsl_sf_expint.h>
 #include <gsl/gsl_sf_gamma.h>
 #include <interp_2d.h>
 #ifndef M_1_PI
 #define M_1_PI 0.31830988618379069122
 #endif
 typedef double (**tfuncs_type_arr)(double t); // array of functions of time
-// The upper incomplete gamma function Gamma(a,x), 0 where it is below ~1e-304
-// (Gamma(a,x) ~ x^(a-1) e^-x x/(x-a+1) there): GSL >= 2.9 reports its
-// underflow as an error, which aborts with GSL's default error handler
+// GSL special functions with the values GSL <= 2.8 gives where GSL >= 2.9
+// reports an error (which aborts with GSL's default error handler): NaN for
+// NaN (and for Ci, infinite) arguments, and 0 where the upper incomplete
+// gamma function Gamma(a,x) underflows below ~1e-304 (Gamma(a,x) ~ x^(a-1)
+// e^-x x/(x-a+1) there)
 static inline double galpy_gamma_inc(double a, double x){
+  if ( isnan(x) )
+    return x;
   if ( x > a + 1. && ( a - 1. ) * log(x) - x + log(x / (x - a + 1.)) < -700. )
     return 0.;
   return gsl_sf_gamma_inc(a, x);
+}
+static inline double galpy_gamma_inc_P(double a, double x){
+  return isnan(x) ? x : gsl_sf_gamma_inc_P(a, x);
+}
+static inline double galpy_Ci(double x){
+  return isfinite(x) ? gsl_sf_Ci(x) : x - x;
 }
 struct potentialArg{
   double (*potentialEval)(double R, double Z, double phi, double t,
