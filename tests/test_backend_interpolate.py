@@ -5,6 +5,8 @@
 # new capability -- in the table y-VALUES (so gradients flow to the parameters
 # that build a table, e.g. a dynamical-friction sigma_r(r)).
 ###############################################################################
+import warnings
+
 import numpy
 import pytest
 import scipy.interpolate as si
@@ -2281,9 +2283,13 @@ def test_spline_knot_slopes(backend):
         g = xg.grad
         # (torch.func's wrapped knots: the solve too)
         v = rng.normal(size=len(x))
-        _, gj = torch.func.jvp(
-            lambda xx: S(xx, False), (torch.tensor(x),), (torch.tensor(v),)
-        )
+        with warnings.catch_warnings():
+            # torch-internal, under -W error: the first jvp loads its
+            # decompositions with torch.jit.script, which warns on Python 3.14
+            warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+            _, gj = torch.func.jvp(
+                lambda xx: S(xx, False), (torch.tensor(x),), (torch.tensor(v),)
+            )
         numpy.testing.assert_allclose(float(gj), fd @ v, rtol=1e-6)
     numpy.testing.assert_allclose(as_numpy(g), fd, rtol=1e-6, atol=1e-8)
 
