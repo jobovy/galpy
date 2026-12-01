@@ -1442,6 +1442,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             for k in ("_delta_tab", "_ddelta_tab", "_delta_col"):
                 self.__dict__.pop(k, None)
             self._forget_delta_rule()
+            if self._interp:
+                self._check_folds()
             return None
         if setup_interp:
             self._setup_grid(
@@ -1478,6 +1480,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 self._deltas, self._ddeltas = self._delta_tab, self._ddelta_tab
             del self._delta_tab, self._ddelta_tab, self._delta_col
         self._forget_delta_rule()
+        if self._interp:
+            self._check_folds()
         return None
 
     @staticmethod
@@ -7306,6 +7310,77 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 sgn * circ["Omc"],
                 circ["nu"],
             )
+        tab, aux, chains_u, chains_v = self._torus_setup(jr, jz, Lz)
+        L = aux["L"]
+        tu, tv = self._solve_angles(thR, thz, aux, chains_u[:2], chains_v[:2])
+        T = self._torus_at(tu, tv, aux, chains_u, chains_v)
+        Om = tab["Om"]
+        return (
+            *self._point(T, Lz, L, anglephi, aux.get("delta")),
+            Om[0],
+            Om[2],
+            Om[1],
+        )
+
+    def _check_folds(self, m=16, cells=512):
+        """Warn when tori that the family interpolates between its nodes
+        have folded angle maps: the Jacobian determinant of (tau_u, tau_v)
+        -> (theta_R, theta_z) negative somewhere on an m x m grid of the
+        anomalies, for the torus at the centre of each cell of the grid (at
+        most cells of them, spread evenly). Some angles then have more than
+        one solution of the angle relations, different points: the grid is
+        too coarse for those tori, whose tables (the maps' derivatives
+        along the action chains above all) interpolate poorly; a family
+        built on a backend is checked on a numpy copy of its tables, when
+        they are concrete (not under a trace)"""
+        if getattr(self, "_bk", None) is not None:
+            if not hasattr(self, "_A_tab"):
+                return None
+            host = host_copy(self)
+            host._bk = None
+            with use("numpy", force=True):
+                host._rebuild_interp()
+                return host._check_folds(m=m, cells=cells)
+        wc = 0.5 * (self._wEs[1:] + self._wEs[:-1])
+        yc = 0.5 * (self._ys[1:] + self._ys[:-1])
+        lc = 0.5 * (self._Lzgrid[1:] + self._Lzgrid[:-1])
+        X, Y, L = (q.ravel() for q in numpy.meshgrid(wc**2, yc, lc, indexing="ij"))
+        if len(X) > cells:
+            pick = numpy.linspace(0, len(X) - 1, cells).round().astype(int)
+            X, Y, L = X[pick], Y[pick], L[pick]
+        g = numpy.linspace(0.0, 2.0 * numpy.pi, m, endpoint=False)
+        U, V = (q.ravel() for q in numpy.meshgrid(g, g))
+        folded, tried = [], 0
+        for x, y, ell in zip(X, Y, L):
+            # (a cell's centre, off the family's faces; one that the coarse
+            # family cannot match back to its labels is not sampled)
+            jr, jz = self._A_ip(x, y, ell)[0, 0][:2]
+            try:
+                _, aux, cu, cv = self._torus_setup(jr, jz, ell)
+            except ValueError:
+                continue
+            tried += 1
+            a, b, c, d = self._torus_at(U, V, aux, cu, cv, jac=True)["jac"]
+            frac = numpy.mean(a * d - b * c < 0.0)
+            if frac > 0.0:
+                folded.append((frac, jr, ell, jz))
+        if folded:
+            worst = max(folded)
+            warnings.warn(
+                f"{len(folded)} of the {tried} tori sampled between this family's "
+                "nodes have folded angle maps: some of their angles have more than "
+                "one solution of the angle relations, different points (up to "
+                f"{worst[0]:.0%} of a torus, at (J_R, L_z, J_z) = ({worst[1]:.3g}, "
+                f"{worst[2]:.3g}, {worst[3]:.3g}) in internal units); the grid is too "
+                "coarse for those tori: increase nE, nLz, and nI3",
+                galpyWarning,
+            )
+
+    def _torus_setup(self, jr, jz, Lz):
+        """The tables of the (J_R, J_z, L_z) torus, its auxiliary torus and
+        its three action chains (J_R, J_z, J_phi), as _xvFreqs_torus uses
+        them"""
+        sgn = numpy.sign(Lz)
         tab = self._tables(jr, jz, Lz)
         L = jz + numpy.fabs(Lz)
         a, e = self._aAIinv._orbital_params(jr, L)
@@ -7346,15 +7421,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 )
             chains_u.append((da, de, tab["duc"][i], tab["dwu"][i], tab["dDmu"][:, i]))
             chains_v.append((dc[i], tab["dwv"][i], tab["dDmv"][:, i]))
-        tu, tv = self._solve_angles(thR, thz, aux, chains_u[:2], chains_v[:2])
-        T = self._torus_at(tu, tv, aux, chains_u, chains_v)
-        Om = tab["Om"]
-        return (
-            *self._point(T, Lz, L, anglephi, aux.get("delta")),
-            Om[0],
-            Om[2],
-            Om[1],
-        )
+        return tab, aux, chains_u, chains_v
 
     def _point(self, T, Lz, L, anglephi, delta=None):
         """(R, v_R, v_T, z, v_z, phi) from the two librations of _torus_at:

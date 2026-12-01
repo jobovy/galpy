@@ -306,7 +306,10 @@ at release.]
   ``tdisrupt`` and ``sigma`` (``integrate_kwargs=`` reaches its integration,
   e.g., ``{"adjoint": "forward"}`` for ``jax.jvp``).
 
-- [slot 33]
+- ``actionAngleStaeckelInverse`` families warn when the tori they
+  interpolate between their nodes have folded angle maps (some angles then
+  have more than one solution, different points): increase ``nE``,
+  ``nLz``, and ``nI3``.
 
 - ``Orbit.from_name`` works with astroquery 0.4.12, which made the SIMBAD
   URL read-only (galpy set it, to the https URL that it already was).
