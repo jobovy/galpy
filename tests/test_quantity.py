@@ -20387,6 +20387,57 @@ def test_streamspraydf_streamTrack_track_time_range_quantity():
     assert abs(float(track.x(0.0)) - prog_x0) < 0.05
 
 
+def test_streamTrack_tp_max_quantity():
+    # tp_max accepts astropy Quantities, a pair of them in streamTrack
+    from galpy import potential
+    from galpy.df import StreamTrack, fardal15spraydf
+    from galpy.orbit import Orbit
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    tu = conversion.time_in_Gyr(vo, ro)
+    lp = potential.LogarithmicHaloPotential(normalize=1.0, q=0.9)
+    obs = Orbit(
+        [1.56148083, 0.35081535, -1.15481504, 0.88719443, -0.47713334, 0.12019596]
+    )
+    spdf = fardal15spraydf(
+        2 * 10.0**4.0 / conversion.mass_in_msol(vo, ro),
+        progenitor=obs,
+        pot=lp,
+        tdisrupt=4.5 / tu,
+    )
+    numpy.random.seed(20)
+    track = spdf.streamTrack(
+        n=600, tail="both", tp_max=(0.1 * units.Gyr, 150.0 * units.Myr)
+    )
+    assert abs(float(track.leading.tp_grid()[-1]) - 0.1 / tu) < 1e-12
+    assert abs(float(track.trailing.tp_grid()[0]) + 0.15 / tu) < 1e-12
+    # StreamTrack.from_particles, along a circular reference orbit
+    tg = numpy.linspace(-numpy.pi, numpy.pi, 1001)
+    prog = numpy.stack(
+        [numpy.cos(tg), numpy.sin(tg), 0 * tg, -numpy.sin(tg), numpy.cos(tg), 0 * tg],
+        axis=-1,
+    )
+    rng = numpy.random.default_rng(5)
+    n = 300
+    tp = rng.uniform(0.1, 1.5, n)
+    xv = numpy.stack(
+        [1.0 + 0.002 * rng.standard_normal(n), 0.002 * rng.standard_normal(n)]
+        + [1.0 + 0.002 * rng.standard_normal(n)]
+        + [0.002 * rng.standard_normal(n) for _ in range(2)]
+        + [tp]
+    )
+    st = StreamTrack.from_particles(
+        xv_particles=xv,
+        track_prog_cart=prog,
+        track_t_grid=tg,
+        arm_sign=1,
+        tp_max=2.0 * tu * units.Gyr,
+    )
+    assert abs(float(st.tp_grid()[-1]) - 2.0) < 1e-12
+    return None
+
+
 def test_df_inconsistentPotentialUnits_error():
     from galpy.actionAngle import actionAngleAdiabatic
     from galpy.df import quasiisothermaldf, streamdf

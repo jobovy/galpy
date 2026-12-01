@@ -945,6 +945,56 @@ def test_streamtrack_pspline_jit_matches_eager(_pspline_case):
 
 
 @pytest.mark.skipif(jax is None, reason="jax required for jit tests")
+def test_streamtrack_pspline_tp_max_jit(_pspline_case):
+    # a fixed extent (tp_max): the track ends there, is the same eagerly and
+    # jitted, and its forward-mode derivative matches central differences of
+    # the numpy fit
+    jnp = jax.numpy
+
+    def f(th):
+        return _pspline_readout(jnp, _pspline_case, th, _PS_TQ, tp_max=1.2)[0]
+
+    th0 = jnp.asarray(0.0)
+    eager, tr = _pspline_readout(jnp, _pspline_case, th0, _PS_TQ, tp_max=1.2)
+    assert numpy.fabs(tr.tp_grid()[-1] - 1.2) < 1e-12
+    numpy.testing.assert_allclose(
+        numpy.asarray(jax.jit(f)(th0)), numpy.asarray(eager), rtol=1e-11, atol=0.0
+    )
+    g = numpy.asarray(jax.jit(jax.jacfwd(f))(th0))
+    h = 1e-4
+    fd = (
+        _pspline_readout(numpy, _pspline_case, h, _PS_TQ, tp_max=1.2)[0]
+        - _pspline_readout(numpy, _pspline_case, -h, _PS_TQ, tp_max=1.2)[0]
+    ) / (2 * h)
+    numpy.testing.assert_allclose(g, fd, rtol=1e-6, atol=1e-6 * numpy.max(numpy.abs(g)))
+
+
+@pytest.mark.skipif(jax is None, reason="jax required for jit tests")
+def test_streamtrack_jit_tp_max():
+    # jax.jit(streamTrack(tp_max=...)): the automatic track_time_range is traced
+    # (normalized tp), and the fixed extent still ends the track at tp_max
+    jnp = jax.numpy
+    key = grandom.key(_SEED, backend="jax")
+    tq = jnp.asarray([0.035, 0.07, 0.105])
+
+    def readout(amp):
+        spdf = fardal15spraydf(
+            _JIT_MASS,
+            progenitor=Orbit(jnp.asarray(_JIT_IC)),
+            pot=LogarithmicHaloPotential(amp=amp, q=0.9),
+            tdisrupt=_JIT_TD,
+        )
+        tr = spdf.streamTrack(n=_JIT_N, tail="leading", key=key, tp_max=0.2)
+        return jnp.concatenate([tr.tp_grid()[-1:], tr.x(tq, use_physical=False)])
+
+    out = numpy.asarray(jax.jit(readout)(jnp.asarray(1.1)))
+    numpy.testing.assert_allclose(out[0], 0.2, rtol=1e-12)
+    numpy.testing.assert_allclose(
+        out, numpy.asarray(readout(jnp.asarray(1.1))), rtol=1e-10, atol=1e-12
+    )
+
+
+@pytest.mark.skipif(jax is None, reason="jax required for jit tests")
 def test_sample_jit_grad_fd_prog_ic():
     # jax.jit over a BACKEND progenitor IC: the traced IC makes the C path
     # inapplicable, so _integrate_progenitor routes the progenitor (and every

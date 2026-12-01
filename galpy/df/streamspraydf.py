@@ -290,6 +290,7 @@ class basestreamspraydf(df):
         custom_sky_transform=None,
         key=None,
         method="pspline",
+        tp_max=None,
     ):
         """
         Construct a smooth phase-space track through the stream by sampling
@@ -384,6 +385,15 @@ class basestreamspraydf(df):
             bin means; it is not smooth in its inputs, so under a trace
             (``jax.jit``, ``jax.grad``, ``torch.compile``) the track is
             always ``'pspline'``.
+        tp_max : float, Quantity, or a pair of them, optional
+            The track's extent along each arm: ``0 <= tp <= tp_max``
+            (leading) and ``-tp_max <= tp <= 0`` (trailing); a pair sets the
+            leading and the trailing arm's. Default ``None``: the 99th
+            percentile of the particles' ``|tp|``, which moves with the
+            particles; a fixed ``tp_max`` keeps the track's extent fixed as
+            the model changes, and can reach a stream's farthest data (where
+            few particles do, the fit there follows its smoothing). The
+            default ``track_time_range`` grows to cover it.
 
         Returns
         -------
@@ -446,8 +456,28 @@ class basestreamspraydf(df):
                 )
             xv_all = xv_single
 
+        tp_max_arm = {1: None, -1: None}
+        if tp_max is not None:
+            pair = (
+                tuple(tp_max)
+                if isinstance(tp_max, (list, tuple)) or numpy.ndim(tp_max) == 1
+                else (tp_max,) * 2
+            )
+            tp_max_arm = {
+                s: conversion.parse_time(t, ro=self._ro, vo=self._vo)
+                for s, t in zip((1, -1), pair)
+            }
         if track_time_range is None:
             track_time_range = self._auto_track_time_range(xv_all)
+            if tp_max is not None:
+                # (long enough for a fixed track extent)
+                tpm = max(float(t) for t in tp_max_arm.values())
+                try:
+                    track_time_range = max(float(track_time_range), tpm)
+                except Exception:  # noqa: BLE001 -- traced (jit) extent
+                    track_time_range = get_namespace(track_time_range).maximum(
+                        track_time_range, tpm
+                    )
         else:
             track_time_range = conversion.parse_time(
                 track_time_range, ro=self._ro, vo=self._vo
@@ -592,6 +622,7 @@ class basestreamspraydf(df):
                 velocity_weight=velocity_weight,
                 prog_orbit=prog,
                 method=method,
+                tp_max=tp_max_arm[arm_sign],
                 custom_sky_transform=custom_sky_transform,
                 ro=prog_ro,
                 vo=prog_vo,
