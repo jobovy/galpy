@@ -504,6 +504,7 @@ def _fit_track_pspline(
     niter,
     order,
     velocity_weight,
+    tp_max=None,
 ):
     """The ``method='pspline'`` reconstruction, a smooth function of its inputs.
 
@@ -629,9 +630,12 @@ def _fit_track_pspline(
             # to zero), so particles beyond its end are not clamped onto it
             t = project(metric, curve, curve(track_t_grid))
             wts = weights(t)[1]
-        # trim to the 99th percentile of |tp| (tapered particles count at tp=0)
-        tp_unit = _smooth_quantile(arm_sign * t * wts, 0.99)
-        tp_unit = numpy.where(tp_unit > 1e-12, tp_unit, abs(far))
+        if tp_max is None:
+            # trim to the 99th percentile of |tp| (tapered particles count at 0)
+            tp_unit = _smooth_quantile(arm_sign * t * wts, 0.99)
+            tp_unit = numpy.where(tp_unit > 1e-12, tp_unit, abs(far))
+        else:
+            tp_unit = tp_max
         pos = (t / tp_unit - g_lo) * (ntp - 1)
         B = _cubic_bspline_kernel(pos[:, None] - centers[None, :])  # (N, K)
         coef, lam_used = _pspline_fit(
@@ -683,6 +687,7 @@ def _fit_track_from_particles(
     velocity_weight="auto",
     prog_orbit=None,
     method="pspline",
+    tp_max=None,
 ):
     """Run the full closest-point projection + offset smoothing fit.
 
@@ -706,6 +711,9 @@ def _fit_track_from_particles(
 
     ``method`` (``'pspline'``, default, or ``'binned'``): ``'pspline'`` is
     :func:`_fit_track_pspline`, a smooth function of its inputs.
+
+    ``tp_max`` (float, optional): the track's extent ``|tp|`` along the arm,
+    instead of the 99th percentile of the particles' ``|tp|``.
     """
     track_t_grid = numpy.asarray(track_t_grid, dtype=float)
     prog_cart = numpy.asarray(track_prog_cart, dtype=float)
@@ -715,6 +723,14 @@ def _fit_track_from_particles(
 
     if method not in ("binned", "pspline"):
         raise ValueError(f"method= must be 'binned' or 'pspline', got {method!r}")
+    if tp_max is not None:
+        tp_max = float(tp_max)
+        arm_end = float(track_t_grid[-1] if arm_sign > 0 else -track_t_grid[0])
+        if not 0.0 < tp_max <= arm_end:
+            raise ValueError(
+                f"tp_max= must be in (0, {arm_end:g}], the reference orbit's "
+                f"extent along the arm, got {tp_max:g}"
+            )
     if method == "pspline":
         return _fit_track_pspline(
             xv_particles,
@@ -728,6 +744,7 @@ def _fit_track_from_particles(
             niter,
             order,
             velocity_weight,
+            tp_max,
         )
 
     if prog_orbit is not None:
@@ -845,6 +862,8 @@ def _fit_track_from_particles(
     trim_percentile = 99.0
 
     def _trim_grid(tp_assign_arr):
+        if tp_max is not None:
+            return (0.0, tp_max) if arm_sign > 0 else (-tp_max, 0.0)
         if arm_sign > 0:
             tp_lo_ = 0.0
             tp_hi_ = float(numpy.percentile(tp_assign_arr, trim_percentile))
@@ -1076,6 +1095,7 @@ class StreamTrack:
         zo=None,
         solarmotion=None,
         method="pspline",
+        tp_max=None,
     ):
         """Build a StreamTrack by fitting a smooth curve to stream particles.
 
@@ -1164,7 +1184,25 @@ class StreamTrack:
             ``'binned'`` assigns each particle to the closest sample of the
             progenitor orbit, bins the offsets in ``tp`` and smooths the bin
             means.
+        tp_max : float or Quantity, optional
+            The track's extent along the arm: ``0 <= tp <= tp_max`` (leading)
+            or ``-tp_max <= tp <= 0`` (trailing), at most the arm of
+            ``track_t_grid``. Default ``None``: the 99th percentile of the
+            particles' ``|tp|``, which moves with the particles; a fixed
+            ``tp_max`` keeps the track's extent fixed as a model's parameters
+            change, and can reach a stream's farthest data (where few
+            particles do, the fit there follows its smoothing).
         """
+        if tp_max is not None:
+            tp_max = conversion.parse_time(
+                tp_max,
+                ro=config.__config__.getfloat("normalization", "ro")
+                if ro is None
+                else conversion.parse_length_kpc(ro),
+                vo=config.__config__.getfloat("normalization", "vo")
+                if vo is None
+                else conversion.parse_velocity_kms(vo),
+            )
         fit = _fit_track_from_particles(
             xv_particles,
             track_prog_cart,
@@ -1179,6 +1217,7 @@ class StreamTrack:
             velocity_weight=velocity_weight,
             prog_orbit=prog_orbit,
             method=method,
+            tp_max=tp_max,
         )
         inst = cls(
             tp_grid=fit["tp_grid"],

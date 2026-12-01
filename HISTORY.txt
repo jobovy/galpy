@@ -746,7 +746,9 @@ at release.]
   of its closest point on the whole progenitor orbit, so particles that wrapped
   past the progenitor no longer land on a later pass of their arm's orbit.
 
-- [slot 44]
+- ``streamTrack`` and ``StreamTrack.from_particles`` take ``tp_max=``, a fixed
+  extent of the track along each arm (default: the 99th percentile of the
+  particles' ``|tp|``), e.g., to reach a stream's farthest data.
 
 - [slot 45]
 

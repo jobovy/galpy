@@ -246,6 +246,7 @@ class basestreamspraydf(df):
         velocity_weight="auto",
         custom_sky_transform=None,
         method="pspline",
+        tp_max=None,
     ):
         """
         Construct a smooth phase-space track through the stream by sampling
@@ -334,6 +335,15 @@ class basestreamspraydf(df):
             particles. ``'binned'`` assigns particles to the closest sample
             of the progenitor's orbit, bins their offsets in ``tp`` and
             smooths the bin means.
+        tp_max : float, Quantity, or a pair of them, optional
+            The track's extent along each arm: ``0 <= tp <= tp_max``
+            (leading) and ``-tp_max <= tp <= 0`` (trailing); a pair sets the
+            leading and the trailing arm's. Default ``None``: the 99th
+            percentile of the particles' ``|tp|``, which moves with the
+            particles; a fixed ``tp_max`` keeps the track's extent fixed as
+            the model changes, and can reach a stream's farthest data (where
+            few particles do, the fit there follows its smoothing). The
+            default ``track_time_range`` grows to cover it.
 
         Returns
         -------
@@ -376,6 +386,17 @@ class basestreamspraydf(df):
                 xv_single, _ = self._sample_tail(n, True, leading=(tail == "leading"))
             xv_all = xv_single
 
+        tp_max_arm = {1: None, -1: None}
+        if tp_max is not None:
+            pair = (
+                tuple(tp_max)
+                if isinstance(tp_max, (list, tuple)) or numpy.ndim(tp_max) == 1
+                else (tp_max,) * 2
+            )
+            tp_max_arm = {
+                s: conversion.parse_time(t, ro=self._ro, vo=self._vo)
+                for s, t in zip((1, -1), pair)
+            }
         if track_time_range is None:
             # Auto: estimate from the stream's spatial extent in the
             # already-sampled particles, measure the farthest from the
@@ -400,6 +421,10 @@ class basestreamspraydf(df):
             )
             track_time_range = float(
                 numpy.clip(8.0 * _d_max / max(_pv, 1e-6), 1.0, self._tdisrupt)
+            )
+            # (long enough for a fixed track extent)
+            track_time_range = max(
+                [track_time_range] + [t for t in tp_max_arm.values() if t is not None]
             )
         else:
             track_time_range = conversion.parse_time(
@@ -462,6 +487,7 @@ class basestreamspraydf(df):
                 velocity_weight=velocity_weight,
                 prog_orbit=prog,
                 method=method,
+                tp_max=tp_max_arm[arm_sign],
                 custom_sky_transform=custom_sky_transform,
                 ro=prog_ro,
                 vo=prog_vo,

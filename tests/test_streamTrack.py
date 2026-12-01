@@ -1016,6 +1016,76 @@ def test_streamTrack_wrapped_particles(method):
     )
 
 
+@pytest.mark.parametrize("method", ["binned", "pspline"])
+@pytest.mark.parametrize("arm_sign", [1, -1])
+def test_streamTrack_tp_max(method, arm_sign):
+    # a fixed extent along the arm: the track ends at tp_max, also beyond the
+    # particles' 99th percentile, whichever particles reach there
+    P = 2.0 * numpy.pi
+    tg = numpy.linspace(-1.5 * P, 1.5 * P, 3001)
+    R = 1.0 + 0.05 * tg / P
+    prog = numpy.stack(
+        [
+            R * numpy.cos(tg),
+            R * numpy.sin(tg),
+            0.0 * tg,
+            0.05 / P * numpy.cos(tg) - R * numpy.sin(tg),
+            0.05 / P * numpy.sin(tg) + R * numpy.cos(tg),
+            0.0 * tg,
+        ],
+        axis=-1,
+    )
+    rng = numpy.random.default_rng(5)
+    tp = arm_sign * rng.uniform(0.02 * P, 0.25 * P, 400)
+    Rp = 1.005 + 0.05 * tp / P + 0.002 * rng.standard_normal(len(tp))
+    xv = numpy.stack(
+        [
+            Rp,
+            0.05 / P + 0.002 * rng.standard_normal(len(tp)),
+            Rp + 0.002 * rng.standard_normal(len(tp)),
+            0.002 * rng.standard_normal(len(tp)),
+            0.002 * rng.standard_normal(len(tp)),
+            tp,
+        ]
+    )
+    kw = dict(track_prog_cart=prog, track_t_grid=tg, arm_sign=arm_sign, method=method)
+    st = StreamTrack.from_particles(xv_particles=xv, tp_max=0.3 * P, **kw)
+    g = st.tp_grid()
+    assert g[0 if arm_sign > 0 else -1] == 0.0
+    assert numpy.fabs(g[-1 if arm_sign > 0 else 0] - arm_sign * 0.3 * P) < 1e-12
+    # the extent does not depend on the farthest particles
+    near = numpy.argsort(numpy.fabs(tp))[:380]
+    st_near = StreamTrack.from_particles(xv_particles=xv[:, near], tp_max=0.3 * P, **kw)
+    numpy.testing.assert_array_equal(st_near.tp_grid(), g)
+    tq = arm_sign * numpy.linspace(0.05 * P, 0.15 * P, 5)
+    numpy.testing.assert_allclose(st_near(tq), st(tq), rtol=0.0, atol=2e-3)
+    # as a Quantity
+    from astropy import units
+
+    st_q = StreamTrack.from_particles(
+        xv_particles=xv,
+        tp_max=0.3 * P * conversion.time_in_Gyr(220.0, 8.0) * units.Gyr,
+        **kw,
+    )
+    numpy.testing.assert_allclose(st_q.tp_grid(), g, rtol=1e-12, atol=1e-12)
+    # beyond the reference orbit's arm, or not positive
+    for bad in (1.6 * P, 0.0):
+        with pytest.raises(ValueError, match="tp_max"):
+            StreamTrack.from_particles(xv_particles=xv, tp_max=bad, **kw)
+
+
+def test_streamTrack_tp_max_spraydf(_simple_spdf):
+    # streamspraydf.streamTrack: one tp_max for both arms or a (leading,
+    # trailing) pair, the progenitor's orbit integrated far enough for it
+    numpy.random.seed(3)
+    pair = _simple_spdf.streamTrack(n=600, tail="both", tp_max=(1.5, 2.5))
+    assert numpy.fabs(pair.leading.tp_grid()[-1] - 1.5) < 1e-12
+    assert numpy.fabs(pair.trailing.tp_grid()[0] + 2.5) < 1e-12
+    numpy.random.seed(3)
+    lead = _simple_spdf.streamTrack(n=600, tail="leading", tp_max=40.0)
+    assert numpy.fabs(lead.tp_grid()[-1] - 40.0) < 1e-12
+
+
 def test_streamTrack_precomputed_init_and_parameter_kind(_simple_spdf):
     # The base StreamTrack constructor takes a precomputed track. Build a
     # track via from_particles, hand its precomputed state to the base
