@@ -20,7 +20,7 @@ double PowerSphericalPotentialwCutoffEval(double R,double Z, double phi,
   //Radius
   double r2= R*R+Z*Z;
   double r= sqrt(r2);
-  return amp * 2. * M_PI * pow(rc,3.-alpha) / r * ( r / rc * ( gsl_sf_gamma ( 1. - 0.5 * alpha ) - gsl_sf_gamma_inc ( 1. - 0.5 * alpha , r2 / rc / rc ) ) - ( gsl_sf_gamma ( 1.5 - 0.5 * alpha ) - gsl_sf_gamma_inc ( 1.5 - 0.5 * alpha , r2 / rc / rc) ) );
+  return amp * 2. * M_PI * pow(rc,3.-alpha) / r * ( r / rc * ( gsl_sf_gamma ( 1. - 0.5 * alpha ) - galpy_gamma_inc ( 1. - 0.5 * alpha , r2 / rc / rc ) ) - ( gsl_sf_gamma ( 1.5 - 0.5 * alpha ) - galpy_gamma_inc ( 1.5 - 0.5 * alpha , r2 / rc / rc) ) );
 }
 double PowerSphericalPotentialwCutoffRforce(double R,double Z, double phi,
 					    double t,

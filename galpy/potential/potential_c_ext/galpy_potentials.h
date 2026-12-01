@@ -8,11 +8,21 @@
 extern "C" {
 #endif
 #include <stdbool.h>
+#include <math.h>
+#include <gsl/gsl_sf_gamma.h>
 #include <interp_2d.h>
 #ifndef M_1_PI
 #define M_1_PI 0.31830988618379069122
 #endif
 typedef double (**tfuncs_type_arr)(double t); // array of functions of time
+// The upper incomplete gamma function Gamma(a,x), 0 where it is below ~1e-304
+// (Gamma(a,x) ~ x^(a-1) e^-x x/(x-a+1) there): GSL >= 2.9 reports its
+// underflow as an error, which aborts with GSL's default error handler
+static inline double galpy_gamma_inc(double a, double x){
+  if ( x > a + 1. && ( a - 1. ) * log(x) - x + log(x / (x - a + 1.)) < -700. )
+    return 0.;
+  return gsl_sf_gamma_inc(a, x);
+}
 struct potentialArg{
   double (*potentialEval)(double R, double Z, double phi, double t,
 			  struct potentialArg *);

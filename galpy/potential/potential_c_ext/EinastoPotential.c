@@ -21,7 +21,7 @@ double EinastoPotentialrevaluate(double r,double t,
       -(4.0 * M_PI * pow(h,2) * n * gsl_sf_gamma(3*n))
       * pow(s,-1)
       * (
-          gsl_sf_gamma_inc_P(3*n, s_1n) + s * (gsl_sf_gamma_inc(2*n, s_1n)) / gsl_sf_gamma(3*n)
+          gsl_sf_gamma_inc_P(3*n, s_1n) + s * (galpy_gamma_inc(2*n, s_1n)) / gsl_sf_gamma(3*n)
       )
   );
 }

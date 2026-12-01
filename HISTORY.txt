@@ -311,7 +311,9 @@ at release.]
 - ``Orbit.from_name`` works with astroquery 0.4.12, which made the SIMBAD
   URL read-only (galpy set it, to the https URL that it already was).
 
-- [slot 35]
+- With GSL >= 2.9, the C potentials of ``PowerSphericalPotentialwCutoff`` (as
+  in ``MWPotential2014``) and ``EinastoPotential`` no longer abort far outside
+  their core (e.g., in ``actionAngleStaeckel`` with ``c=True``).
 
 - ``actionAngleAdiabaticApprox`` and ``actionAngleAdiabaticApproxInverse``
   run natively on jax and PyTorch and are differentiable, also with
