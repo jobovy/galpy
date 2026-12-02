@@ -273,6 +273,21 @@ class CompositePotential(baseCompositePotential, DissipativeForce, Potential):
             Rforce, phitorque, zforce = Rforce + fR, phitorque + fphi, zforce + fz
         return Rforce, phitorque, zforce
 
+    def _Rz_derivs(self, R, z, phi=0.0, t=0.0, order=2):
+        """(Phi, Rforce, zforce) and, for order 2, (R2deriv, Rzderiv,
+        z2deriv), each summed over the components in their order (as
+        _evaluate, _Rforce, ...); a component computes them from one
+        evaluation when it can"""
+        tot = None
+        for pot in self._potlist:
+            out = pot._Rz_derivs_nodecorator(R, z, phi=phi, t=t, order=order)
+            tot = (
+                [0 + o for o in out]
+                if tot is None
+                else [a + o for a, o in zip(tot, out)]
+            )
+        return tuple(tot)
+
     def _dens(self, R, z, phi=0.0, t=0.0):
         """
         Evaluate the density.

@@ -66,7 +66,6 @@ from ..potential import (
     evaluatePotentials,
     evaluateR2derivs,
     evaluateRforces,
-    evaluateRzderivs,
     evaluatez2derivs,
     evaluatezforces,
     rl,
@@ -75,9 +74,9 @@ from ..potential import (
 )
 from ..potential.Potential import (
     _check_potential_list_and_deprecate,
+    _evaluate_Rz_derivs,
     _evaluatePotentials,
     _evaluateRforces,
-    _evaluatezforces,
     _pot_grad_namespace,
 )
 from ..util import conversion, coords, galpyWarning
@@ -7929,15 +7928,17 @@ class actionAngleStaeckelInverse(actionAngleInverse):
 
         def V(v, k=0):
             if k < 3:
-                return self._bk_Vtable_eval(xp, tab, v, k)
-            # (dV/du0: exact, in wrappers made when first asked for)
+                return self._bk_Vtable_eval(xp, tab[0], v, k)
+            # (dV/du0: exact, in wrappers made when first asked for, with the
+            # midplane crossing's potential and force from the table's nodes)
             if v.ndim not in ws:
                 ws[v.ndim] = OblateStaeckelWrapperPotential(
                     pot=self._chart_pot,
                     delta=D if v.ndim == 1 or self._bk_Dt is None else D[:, None],
                     u0=u0 if v.ndim == 1 else u0[:, None],
                 )
-            return ws[v.ndim]._dVdu0(v)
+            mid = tab[1] if v.ndim == 1 else tab[1][:, :, None]
+            return ws[v.ndim]._dVdu0(v, at_u0=(mid[0], mid[1]))
 
         V.vtab = tab  # (for tori taken again, _bk_reach_faces)
         return V
@@ -7947,7 +7948,9 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         own reference curve u0 (and focal length D, a number or (n,)), on
         the nodes _VTAB_V, from V, V' and V'' there (one evaluation of the
         potential and its first and second derivatives): the coefficients
-        (6, n, _VTAB_N - 1) (quintic_hermite_coeffs along v)"""
+        (6, n, _VTAB_N - 1) (quintic_hermite_coeffs along v), and the
+        potential and radial force at the last node, v = pi/2, where the
+        reference spheroid crosses the midplane (2, n)"""
         vn = like(u0, _VTAB_V)
         D = D[:, None] if is_backend_array(D) and D.ndim else D
         sh, ch = xp.sinh(u0)[:, None], xp.cosh(u0)[:, None]
@@ -7958,16 +7961,12 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         pot, shape = self._chart_pot, R.shape
         Rf, zf = xp.reshape(R, (-1,)), xp.reshape(z, (-1,))
 
-        def at(f, *a, **kw):
-            return xp.reshape(f(pot, Rf, zf, *a, **kw), shape)
-
-        Phi = at(_evaluatePotentials)
-        PR, Pz = -at(_evaluateRforces), -at(_evaluatezforces)
-        PRR = at(evaluateR2derivs, use_physical=False)
-        PRz = at(evaluateRzderivs, use_physical=False)
-        Pzz = at(evaluatez2derivs, use_physical=False)
-        R0 = xp.reshape(D * sh, (-1,))
-        Phi0 = _evaluatePotentials(pot, R0, 0.0 * R0)[:, None]
+        Phi, PR, Pz, PRR, PRz, Pzz = (
+            xp.reshape(t, shape) for t in _evaluate_Rz_derivs(pot, Rf, zf)
+        )
+        PR, Pz = -PR, -Pz
+        # (V(pi/2) = 0: the last node is the midplane crossing, as _V's)
+        Phi0 = Phi[:, -1:]
         Phiv = PR * Rv + Pz * zv
         Phivv = PRR * Rv**2 + 2.0 * PRz * Rv * zv + Pzz * zv**2 - R * PR - z * Pz
         c = quintic_hermite_coeffs(
@@ -7982,7 +7981,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             ),
             like(u0, numpy.diff(_VTAB_V)),
         )
-        return xp.permute_dims(c, (0, 2, 1))
+        return xp.permute_dims(c, (0, 2, 1)), xp.stack([Phi[:, -1], -PR[:, -1]])
 
     @staticmethod
     def _bk_Vtable_eval(xp, tab, v, k):
@@ -8199,7 +8198,10 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             cols2 = {k: two(v) for k, v in cols.items() if k != "V"}
             tab = getattr(cols["V"], "vtab", None)
             cols2["V"] = self._bk_Vfun(
-                cols2["u0"], tab=None if tab is None else xp.concat([tab, tab], axis=1)
+                cols2["u0"],
+                tab=None
+                if tab is None
+                else tuple(xp.concat([t, t], axis=1) for t in tab),
             )
             lam, dlam = self._bk_axis_reach(
                 xp,
