@@ -9167,10 +9167,12 @@ def test_actionAngleIsochroneInverse_noninclinedorbit_azimuth():
         return (dphi + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
 
     for jphi in [1.1, -1.1]:
-        Om = numpy.array(aAII.Freqs(jr, jphi, 0.0))
+        Om = numpy.array([as_numpy(f) for f in aAII.Freqs(jr, jphi, 0.0)]).flatten()
 
         def point(a):
-            return aAII(jr, jphi, 0.0, *[numpy.array([x]) for x in a])
+            return [
+                as_numpy(c) for c in aAII(jr, jphi, 0.0, *[numpy.array([x]) for x in a])
+            ]
 
         R, _, vT, _, _, phi = point(angles)
         dphidt = (
@@ -10653,9 +10655,12 @@ def check_actionAngle_retrograde_planar_rates(aA, pot, vz):
     o = Orbit([1.1, 0.3, -1.2, 0.0, vz, 2.0])
     times = numpy.linspace(0.0, 2.0, 5)
     o.integrate(times, pot, method="dopr54_c")
-    acfs = aA.actionsFreqsAngles(
-        o.R(times), o.vR(times), o.vT(times), o.z(times), o.vz(times), o.phi(times)
-    )
+    acfs = [
+        as_numpy(a)
+        for a in aA.actionsFreqsAngles(
+            o.R(times), o.vR(times), o.vT(times), o.z(times), o.vz(times), o.phi(times)
+        )
+    ]
     for freq, angle, name in zip(
         acfs[3:6], acfs[6:9], ["radial", "azimuthal", "vertical"]
     ):
