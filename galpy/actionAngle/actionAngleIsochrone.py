@@ -311,8 +311,9 @@ class actionAngleIsochrone(actionAngle):
             sinpsi = xp.where((sinpsi < -1.0) & xp.isfinite(sinpsi), -1.0, sinpsi)
             psi = xp.arcsin(sinpsi)
             psi = xp.where(vzindx, numpy.pi - psi, psi)
-            # For non-inclined orbits, we set Omega=0 by convention
-            psi = xp.where(~xp.isfinite(psi), phi, psi)
+            # For non-inclined orbits, we set Omega=0 by convention; psi is
+            # measured along the direction of rotation
+            psi = xp.where(~xp.isfinite(psi), xp.where(Lz < 0.0, -phi, phi), psi)
             psi = psi % (2.0 * numpy.pi)
             anglez = (
                 psi
@@ -356,10 +357,14 @@ class actionAngleIsochrone(actionAngle):
         tan12 = xp.atan2(xp.sqrt(1.0 + e + k2) * hs, xp.sqrt(1.0 - e + k2) * hc)
         # in-plane angle from the ascending node and the node's offset from phi,
         # in the frame where the point sits at phi = 0 (Lx, Ly there); an orbit
-        # the numpy path finds planar (sin i == 0) keeps its Omega = 0 convention
+        # the numpy path finds planar (sin i == 0) keeps its Omega = 0 convention,
+        # with psi along the direction of rotation
         inclined = L**2.0 - Lz**2.0 > 0.0
         ly = xp.where(inclined, -Ly, 1.0)
-        psi = xp.where(inclined, xp.atan2(z * L, R * ly), phi) % twopi
+        psi = (
+            xp.where(inclined, xp.atan2(z * L, R * ly), xp.where(Lz < 0.0, -phi, phi))
+            % twopi
+        )
         u = xp.where(inclined, xp.atan2(-Lx, ly), phi)
         anglez = (
             psi
