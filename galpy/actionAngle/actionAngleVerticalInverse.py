@@ -2361,7 +2361,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
             xgrid[unconv * (xgrid > ptxmaxgrid)] = ptxmaxgrid[
                 unconv * (xgrid > ptxmaxgrid)
             ]
-            xgrid[unconv * (xgrid < -ptxmaxgrid)] = ptxmaxgrid[
+            xgrid[unconv * (xgrid < -ptxmaxgrid)] = -ptxmaxgrid[
                 unconv * (xgrid < -ptxmaxgrid)
             ]
             newta = _anglea(
@@ -3861,7 +3861,8 @@ def _danglea(
     v2[v2 < 1e-15] = 1e-15
     anglea = numpy.arctan2(omega * xa * piprime, vsign * numpy.sqrt(v2))
     return (
-        omega
+        vsign
+        * omega
         * numpy.cos(anglea) ** 2.0
         * v2**-1.5
         * (
