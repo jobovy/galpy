@@ -795,27 +795,35 @@ class Potential(Force):
         """
         return self._dens_nodecorator(R, z, phi=phi, t=t, forcepoisson=forcepoisson)
 
-    def _Rz_derivs_nodecorator(self, R, z, phi=0.0, t=0.0, order=2):
-        """Raw (Phi, Rforce, zforce) and, for order 2, (R2deriv, Rzderiv,
-        z2deriv) at once, for internal use: from one shared evaluation when
-        the class implements _Rz_derivs (amp-free), else the separate
-        methods. Looked up on the class, as _cyl_forces_nodecorator"""
-        if getattr(type(self), "_Rz_derivs", None) is not None:
-            return tuple(
-                scalar_like(out, self._amp) * out
-                for out in self._Rz_derivs(R, z, phi=phi, t=t, order=order)
+    def _quantities_nodecorator(self, R, z, phi=0.0, t=0.0, *, which):
+        """Raw values of the quantities named in which ("Phi", "Rforce",
+        "phitorque", "zforce", "R2deriv", "Rzderiv", "z2deriv", "phi2deriv",
+        "Rphideriv", "phizderiv") at once, for internal use: those the class's
+        _quantities returns (amp-free, from one shared evaluation), the others
+        from the separate methods. Looked up on the class, as
+        _cyl_forces_nodecorator"""
+        shared = (
+            self._quantities(R, z, phi=phi, t=t, which=which)
+            if getattr(type(self), "_quantities", None) is not None
+            else {}
+        )
+        return tuple(
+            (
+                scalar_like(shared[name], self._amp) * shared[name]
+                if name in shared
+                else self._quantity_separate(name, R, z, phi, t)
             )
-        out = (
-            self._call_nodecorator(R, z, phi=phi, t=t),
-            self._Rforce_nodecorator(R, z, phi=phi, t=t),
-            self._zforce_nodecorator(R, z, phi=phi, t=t),
+            for name in which
         )
-        if order == 1:
-            return out
-        return out + tuple(
-            f(R, z, phi=phi, t=t, use_physical=False)
-            for f in (self.R2deriv, self.Rzderiv, self.z2deriv)
-        )
+
+    def _quantity_separate(self, name, R, z, phi, t):
+        # the value _evaluatePotentials, _evaluate*forces or evaluate*derivs
+        # (use_physical=False) gives
+        if name == "Phi":
+            return self._call_nodecorator(R, z, phi=phi, t=t)
+        if name in ("Rforce", "phitorque", "zforce"):
+            return getattr(self, f"_{name}_nodecorator")(R, z, phi=phi, t=t)
+        return getattr(self, name)(R, z, phi=phi, t=t, use_physical=False)
 
     def _dens_nodecorator(self, R, z, phi=0.0, t=0.0, forcepoisson=False):
         """Raw, undecorated density for internal use, like ``_call_nodecorator``
@@ -2697,13 +2705,18 @@ def _evaluatezforces(Pot, R, z, phi=None, t=0.0, v=None):
         return Pot._zforce_nodecorator(R, z, phi=phi, t=t)
 
 
-def _evaluate_Rz_derivs(Pot, R, z, phi=None, t=0.0, order=2):
-    """Raw, undecorated (Phi, Rforce, zforce) and, for order 2, (R2deriv,
-    Rzderiv, z2deriv) for internal use: the values of _evaluatePotentials,
-    _evaluateRforces, _evaluatezforces and evaluateR2derivs,
-    evaluateRzderivs, evaluatez2derivs (use_physical=False), from one shared
-    evaluation where a potential has one"""
-    return Pot._Rz_derivs_nodecorator(R, z, phi=phi, t=t, order=order)
+# Phi and its derivatives in R and z: to first and to second order
+_RZ1 = ("Phi", "Rforce", "zforce")
+_RZ2 = _RZ1 + ("R2deriv", "Rzderiv", "z2deriv")
+
+
+def _evaluate_quantities(Pot, R, z, phi=None, t=0.0, *, which):
+    """Raw, undecorated values of the quantities named in which, in its order,
+    for internal use: "Phi", "Rforce", "phitorque", "zforce", "R2deriv",
+    "Rzderiv", "z2deriv", "phi2deriv", "Rphideriv", "phizderiv", the values of
+    _evaluatePotentials, _evaluate*forces and evaluate*derivs
+    (use_physical=False), from one shared evaluation where a potential has one"""
+    return Pot._quantities_nodecorator(R, z, phi=phi, t=t, which=which)
 
 
 def _evaluate_cyl_forces(Pot, R, z, phi=None, t=0.0, v=None):

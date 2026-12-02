@@ -73,8 +73,9 @@ from ..potential import (
     verticalfreq,
 )
 from ..potential.Potential import (
+    _RZ2,
     _check_potential_list_and_deprecate,
-    _evaluate_Rz_derivs,
+    _evaluate_quantities,
     _evaluatePotentials,
     _evaluateRforces,
     _pot_grad_namespace,
@@ -7962,7 +7963,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         Rf, zf = xp.reshape(R, (-1,)), xp.reshape(z, (-1,))
 
         Phi, PR, Pz, PRR, PRz, Pzz = (
-            xp.reshape(t, shape) for t in _evaluate_Rz_derivs(pot, Rf, zf)
+            xp.reshape(t, shape) for t in _evaluate_quantities(pot, Rf, zf, which=_RZ2)
         )
         PR, Pz = -PR, -Pz
         # (V(pi/2) = 0: the last node is the midplane crossing, as _V's)

@@ -26,7 +26,9 @@ from ..backend._namespaces import namespace_from_arrays
 from ..backend.interpolate import Spline1D
 from .Potential import (
     _APY_LOADED,
-    _evaluate_Rz_derivs,
+    _RZ1,
+    _RZ2,
+    _evaluate_quantities,
     _evaluatePotentials,
     _pot_backend_namespace,
 )
@@ -573,7 +575,9 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
         (u,) = coerce_coords(xp, u)
         Rz0 = coords.uv_to_Rz(u, self._v0, delta=self._delta)
         dRdu, dzdu = self._dRzdu(u)
-        Phi, tRforce, tzforce = _evaluate_Rz_derivs(self._pot, Rz0[0], Rz0[1], order=1)
+        Phi, tRforce, tzforce = _evaluate_quantities(
+            self._pot, Rz0[0], Rz0[1], which=_RZ1
+        )
         return 2.0 * xp.cosh(u) * xp.sinh(u) * Phi - xp.cosh(u) ** 2.0 * (
             tRforce * dRdu + tzforce * dzdu
         )
@@ -585,8 +589,8 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
         (u,) = coerce_coords(xp, u)
         Rz0 = coords.uv_to_Rz(u, self._v0, delta=self._delta)
         dRdu, dzdu = self._dRzdu(u)
-        Phi, tRforce, tzforce, R2, Rz, z2 = _evaluate_Rz_derivs(
-            self._pot, Rz0[0], Rz0[1]
+        Phi, tRforce, tzforce, R2, Rz, z2 = _evaluate_quantities(
+            self._pot, Rz0[0], Rz0[1], which=_RZ2
         )
         # on the axis the in-plane second derivative of a cusped potential
         # diverges (and the formulas evaluate its on-axis limit), so the
@@ -630,11 +634,11 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
         R0z = coords.uv_to_Rz(u0, v, delta=d)
         R0 = d * sh
         Phi0, FR0 = (
-            _evaluate_Rz_derivs(self._pot, R0, 0.0 * R0, order=1)[:2]
+            _evaluate_quantities(self._pot, R0, 0.0 * R0, which=_RZ1)[:2]
             if at_u0 is None
             else at_u0
         )
-        Phi, FR, Fz = _evaluate_Rz_derivs(self._pot, R0z[0], R0z[1], order=1)
+        Phi, FR, Fz = _evaluate_quantities(self._pot, R0z[0], R0z[1], which=_RZ1)
         return (
             2.0 * sh * ch * (Phi0 - Phi)
             - ch**3 * d * FR0
@@ -649,7 +653,9 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
             return self._evalVspline(v, 1)
         (v,) = coerce_coords(xp, v)
         R0z = coords.uv_to_Rz(self._u0, v, delta=self._delta)
-        Phi, tRforce, tzforce = _evaluate_Rz_derivs(self._pot, R0z[0], R0z[1], order=1)
+        Phi, tRforce, tzforce = _evaluate_quantities(
+            self._pot, R0z[0], R0z[1], which=_RZ1
+        )
         return -2.0 * xp.sin(v) * xp.cos(v) * Phi + _staeckel_prefactor(self._u0, v) * (
             tRforce * R0z[0] / xp.tan(v) - tzforce * R0z[1] * xp.tan(v)
         )
@@ -660,8 +666,8 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
             return self._evalVspline(v, 2)
         (v,) = coerce_coords(xp, v)
         R0z = coords.uv_to_Rz(self._u0, v, delta=self._delta)
-        Phi, tRforce, tzforce, R2, Rz, z2 = _evaluate_Rz_derivs(
-            self._pot, R0z[0], R0z[1]
+        Phi, tRforce, tzforce, R2, Rz, z2 = _evaluate_quantities(
+            self._pot, R0z[0], R0z[1], which=_RZ2
         )
         return (
             -2.0 * xp.cos(2.0 * v) * Phi

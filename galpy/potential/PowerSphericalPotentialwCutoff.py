@@ -21,6 +21,9 @@ if _JAX_LOADED:
     import jax.numpy as jnp
     import jax.scipy.special as jspecial
 
+# the second derivatives _quantities computes
+_SECOND_RZ = {"R2deriv", "Rzderiv", "z2deriv"}
+
 
 class PowerSphericalPotentialwCutoff(Potential):
     """Class that implements spherical potentials that are derived from
@@ -170,17 +173,15 @@ class PowerSphericalPotentialwCutoff(Potential):
             )
         )
 
-    def _Rz_derivs(self, R, z, phi=0.0, t=0.0, order=2):
-        # (Phi, F_R, F_z) and, for order 2, the second derivatives, amp-free:
-        # on a backend from one evaluation of the two incomplete gamma
-        # functions (the separate methods each take their own, which a
-        # compiler does not merge); numpy: the separate methods
+    def _quantities(self, R, z, phi=0.0, t=0.0, *, which):
+        # Phi, the forces and the second derivatives in R and z, amp-free: on
+        # a backend from one evaluation of the two incomplete gamma functions
+        # (the separate methods each take their own, which a compiler does
+        # not merge); numpy, and the phi derivatives: the separate methods
         xp = get_namespace(R, z)
-        if xp is numpy:
-            out = (self._evaluate(R, z), self._Rforce(R, z), self._zforce(R, z))
-            if order == 1:
-                return out
-            return out + (self._R2deriv(R, z), self._Rzderiv(R, z), self._z2deriv(R, z))
+        need = set(which)
+        if xp is numpy or not need & {"Phi", "Rforce", "zforce", *_SECOND_RZ}:
+            return {}
         R, z = coerce_coords(xp, R, z)
         a1, a2 = 1.0 - self.alpha / 2.0, 1.5 - self.alpha / 2.0
         r = xp.sqrt(R * R + z * z)
@@ -190,29 +191,34 @@ class PowerSphericalPotentialwCutoff(Potential):
         rs = fill_where(xp, r0 | rinf, r, 1.0)
         x = (rs / self.rc) ** 2.0
         c = 2.0 * numpy.pi * self.rc ** (3.0 - self.alpha)
-        Ga1, Ga2 = scalar_like(r, _gamma(a1)), scalar_like(r, _gamma(a2))
+        Ga2 = scalar_like(r, _gamma(a2))
         G2 = _gammainc(a2, x)
-        Phi = c * (1 / self.rc * Ga1 * _gammainc(a1, x) - Ga2 * G2 / rs)
-        Phi = where(
-            xp,
-            r0,
-            0.0,
-            where(xp, rinf, 2.0 * numpy.pi * self.rc ** (2.0 - self.alpha) * Ga1, Phi),
-        )
         rforce = -c * Ga2 * G2 / r**2.0
-        out = (Phi, rforce * R / r, rforce * z / r)
-        if order == 1:
-            return out
-        mass = where(xp, r0, 0.0, c * Ga2 * where(xp, rinf, 1.0, G2))
-        dterm = (
-            4.0 * numpy.pi * r ** (-2.0 - self.alpha) * xp.exp(-((r / self.rc) ** 2.0))
-        )
-        m5 = mass / r**5.0
-        return out + (
-            dterm * R**2.0 + m5 * (z**2.0 - 2.0 * R**2.0),
-            R * z * (dterm - 3.0 * m5),
-            dterm * z**2.0 + m5 * (R**2.0 - 2.0 * z**2.0),
-        )
+        out = {"Rforce": rforce * R / r, "zforce": rforce * z / r}
+        if "Phi" in need:
+            Ga1 = scalar_like(r, _gamma(a1))
+            Phi = c * (1 / self.rc * Ga1 * _gammainc(a1, x) - Ga2 * G2 / rs)
+            out["Phi"] = where(
+                xp,
+                r0,
+                0.0,
+                where(
+                    xp, rinf, 2.0 * numpy.pi * self.rc ** (2.0 - self.alpha) * Ga1, Phi
+                ),
+            )
+        if need & _SECOND_RZ:
+            mass = where(xp, r0, 0.0, c * Ga2 * where(xp, rinf, 1.0, G2))
+            dterm = (
+                4.0
+                * numpy.pi
+                * r ** (-2.0 - self.alpha)
+                * xp.exp(-((r / self.rc) ** 2.0))
+            )
+            m5 = mass / r**5.0
+            out["R2deriv"] = dterm * R**2.0 + m5 * (z**2.0 - 2.0 * R**2.0)
+            out["Rzderiv"] = R * z * (dterm - 3.0 * m5)
+            out["z2deriv"] = dterm * z**2.0 + m5 * (R**2.0 - 2.0 * z**2.0)
+        return out
 
     def _rforce_jax(self, r):
         if not _JAX_LOADED:  # pragma: no cover
