@@ -1012,7 +1012,9 @@ def test_spherical_edge_case_parity(backend, potname, case, prograde):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("idx,name", [(7, "ap"), (8, "az")])
-def test_spherical_noninclined_angle_grad_vs_fd(backend, idx, name):
+@pytest.mark.parametrize("which", ["spherical", "isochrone"])
+@pytest.mark.parametrize("sgn", [1.0, -1.0])  # prograde + retrograde
+def test_spherical_noninclined_angle_grad_vs_fd(backend, idx, name, which, sgn):
     # d(ap or az)/d vR for a NON-INCLINED (z=0, vz=0) orbit. numpy's psi and
     # longitude-of-ascending-node use z/r/sin(i) and z/R/tan(i), both 0/0 (sin
     # i==0) -> non-finite -> psi=phi / Omega=0. The backend reproduces those
@@ -1021,10 +1023,15 @@ def test_spherical_noninclined_angle_grad_vs_fd(backend, idx, name):
     # gradient stays finite and matches finite-difference (perturbing vR keeps
     # the orbit in-plane, so the angle is smooth there). Guards against the
     # xp.where dead-branch NaN-poisoning that a naive psi=phi guard reintroduces.
-    aAS = actionAngleSpherical(pot=_EDGE_POTS["log"])
-    pot = _EDGE_POTS["log"]
+    # (and the isochrone's atan2 angles, the same conventions)
+    pot = _EDGE_POTS["log"] if which == "spherical" else _EDGE_POTS["isochrone"]
+    aAS = (
+        actionAngleSpherical(pot=pot)
+        if which == "spherical"
+        else actionAngleIsochrone(ip=pot)
+    )
     vc = vcirc(pot, 1.0, use_physical=False)
-    R, vT, z, vz, phi = 1.0, 0.7 * vc, 0.0, 0.0, 0.7  # non-inclined, az mid-range
+    R, vT, z, vz, phi = 1.0, sgn * 0.7 * vc, 0.0, 0.0, 0.7  # non-inclined
 
     def call(vR_val, xp_arr):
         args = (xp_arr(R), vR_val, xp_arr(vT), xp_arr(z), xp_arr(vz), xp_arr(phi))
@@ -1041,6 +1048,81 @@ def test_spherical_noninclined_angle_grad_vs_fd(backend, idx, name):
     g = _grad(backend, f_be, 0.2)
     assert numpy.isfinite(g), f"{name} grad is NaN at non-inclined point ({backend})"
     numpy.testing.assert_allclose(g, fd, rtol=1e-4, atol=1e-6)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("which", ["spherical", "isochrone"])
+@pytest.mark.parametrize("vz", [0.0, 1e-9])  # in the plane, and at round-off
+def test_retrograde_planar_angles_advance_at_freqs(backend, which, vz):
+    # A retrograde orbit in the plane: the three angles advance at the
+    # frequencies (the angle in the orbital plane runs along the rotation), on
+    # the backend as on numpy
+    from galpy.orbit import Orbit
+
+    if which == "spherical":
+        pot = LogarithmicHaloPotential(normalize=1.0, q=1.0)
+        aA = actionAngleSpherical(pot=pot)
+    else:
+        pot = IsochronePotential(normalize=1.0, b=1.2)
+        aA = actionAngleIsochrone(ip=pot)
+    o = Orbit([1.1, 0.3, -1.2, 0.0, vz, 2.0])
+    ts = numpy.linspace(0.0, 2.0, 5)
+    o.integrate(ts, pot, method="dopr54_c")
+    xv = [f(ts) for f in (o.R, o.vR, o.vT, o.z, o.vz, o.phi)]
+    ref = aA._actionsFreqsAngles(*xv)
+    got = [as_numpy(t) for t in aA._actionsFreqsAngles(*[_arr(backend, c) for c in xv])]
+    for k, name in zip(range(6, 9), ["radial", "azimuthal", "vertical"]):
+        rates = ((numpy.diff(got[k]) + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) / (
+            ts[1] - ts[0]
+        )
+        numpy.testing.assert_allclose(
+            rates, got[k - 3][0], rtol=0.0, atol=1e-6, err_msg=name
+        )
+        d = (got[k] - ref[k] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        numpy.testing.assert_allclose(d, 0.0, atol=2e-6, err_msg=name)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("jphi", [1.1, -1.1])
+def test_isochrone_inverse_noninclined_azimuth(backend, jphi):
+    # In the plane, the torus's points follow an orbit in either direction of
+    # rotation, and the azimuth advances with the azimuthal angle
+    from galpy.potential import IsochronePotential
+
+    aAIi = actionAngleIsochroneInverse(ip=IsochronePotential(normalize=2.0, b=1.5))
+    jr, dt = 0.05, 1e-5
+    angles = numpy.array([0.7, 1.9, 0.4])
+
+    def wrap(dphi):
+        return (dphi + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+
+    def point(a):
+        return [
+            numpy.atleast_1d(as_numpy(t))[0]
+            for t in aAIi._xvFreqs(
+                *[_arr(backend, numpy.asarray(j)) for j in (jr, jphi, 0.0)],
+                *[_arr(backend, numpy.array([x])) for x in a],
+            )
+        ]
+
+    out = point(angles)
+    Om = numpy.array(out[6:9])
+    numpy.testing.assert_allclose(
+        out[:6],
+        [
+            float(numpy.asarray(t)[0])
+            for t in aAIi._xvFreqs(jr, jphi, 0.0, *[numpy.array([x]) for x in angles])[
+                :6
+            ]
+        ],
+        rtol=1e-11,
+        atol=1e-11,
+    )
+    R, vT, phi = out[0], out[2], out[5]
+    dphidt = wrap(point(angles + Om * dt)[5] - point(angles - Om * dt)[5]) / 2.0 / dt
+    assert numpy.fabs(dphidt - vT / R) < 1e-6
+    shifted = point(angles + numpy.array([0.0, 0.3, 0.0]))[5]
+    assert numpy.fabs(wrap(shifted - phi) - 0.3) < 1e-10
 
 
 # ====================================================================

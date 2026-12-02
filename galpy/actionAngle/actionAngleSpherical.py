@@ -1143,14 +1143,14 @@ class actionAngleSpherical(actionAngle):
     def _calc_psi_backend(self, z, r, L, Lz, vtheta, phi):
         """Vectorised _calc_psi: the angle in the orbital plane from the node."""
         xp = get_namespace(r)
-        i_incl = xp.arccos(xp.where(xp.abs(Lz / L) < 1.0, Lz / L, xp.sign(Lz / L)))
-        sini = xp.sin(i_incl)
-        # Non-inclined (sin i == 0): numpy's z/r/sin(i) is non-finite -> psi=phi.
-        # Test finiteness on the TRUE division (raw sini, not the safe one) so
-        # sin i==0 is caught; sini_safe is only the arcsin value (no NaN grad).
-        finite = xp.isfinite(z / r / sini)
-        sini_safe = xp.where(sini == 0.0, xp.ones_like(sini), sini)
-        sinpsi = z / r / sini_safe
+        # sin i from the square root, as numpy's: exactly zero in the plane, in
+        # either direction of rotation. Non-inclined: numpy's z/r/sin(i) is
+        # non-finite -> psi=phi along the rotation; the safe value (inside the
+        # square root too) is only the arcsin's, so no NaN reaches the grad.
+        s2 = 1.0 - (Lz / L) ** 2.0
+        noninc = s2 <= 0.0
+        sinpsi = z / r / xp.sqrt(xp.where(noninc, 1.0, s2))
+        finite = ~noninc & xp.isfinite(sinpsi)
         sinpsi_c = xp.where(
             sinpsi > 1.0,
             xp.ones_like(sinpsi),
@@ -1158,20 +1158,19 @@ class actionAngleSpherical(actionAngle):
         )
         psi = xp.arcsin(sinpsi_c)
         psi = xp.where(vtheta > 0.0, numpy.pi - psi, psi)
-        psi = xp.where(finite, psi, phi)  # non-inclined: psi=phi
+        psi = xp.where(finite, psi, xp.where(Lz < 0.0, -phi, phi))
         return psi % (2.0 * numpy.pi)
 
     def _calc_long_asc_backend(self, z, R, vtheta, phi, Lz, L):
         """Vectorised longitude of the ascending node (mirror _calc_long_asc)."""
         xp = get_namespace(R)
-        i = xp.arccos(xp.where(xp.abs(Lz / L) < 1.0, Lz / L, xp.sign(Lz / L)))
-        tani = xp.tan(i)
-        # Non-inclined (tan i == 0): numpy's z/R/tan(i) is non-finite -> Omega=0
-        # (u=phi). Test finiteness on the TRUE division (raw tani); tani_safe is
-        # only the arcsin value, so no NaN enters the where value/grad path.
-        finite = xp.isfinite(z / R / tani)
-        tani_safe = xp.where(tani == 0.0, xp.ones_like(tani), tani)
-        sinu = z / R / tani_safe
+        # 1 / tan i from the square root, as numpy's. Non-inclined: numpy's
+        # sinu is 0 / 0 -> Omega=0 (u=phi); the safe value (inside the square
+        # root too) is only the arcsin's, so no NaN reaches the grad.
+        d2 = L**2.0 - Lz**2.0
+        noninc = d2 <= 0.0
+        sinu = z / R * Lz / xp.sqrt(xp.where(noninc, 1.0, d2))
+        finite = ~noninc & xp.isfinite(sinu)
         sinu = xp.where(
             (sinu > 1.0) & (sinu < 1.0 + 10.0**-7.0), xp.ones_like(sinu), sinu
         )
@@ -1291,15 +1290,17 @@ class actionAngleSpherical(actionAngle):
 
     def _calc_psi(self, z, r, L, Lz, vtheta, phi):
         """The angle in the orbital plane from the ascending node"""
-        i = numpy.arccos(Lz / L)
-        sinpsi = z / r / numpy.sin(i)
+        # sin i from the square root, which is exactly zero for an orbit in
+        # the plane of either direction of rotation
+        sinpsi = z / r / numpy.sqrt(max(1.0 - (Lz / L) ** 2.0, 0.0))
         if numpy.isfinite(sinpsi):
             sinpsi = 1.0 if sinpsi > 1.0 else (-1.0 if sinpsi < -1.0 else sinpsi)
             psi = numpy.arcsin(sinpsi)
             if vtheta > 0.0:
                 psi = numpy.pi - psi
         else:
-            psi = phi
+            # a non-inclined orbit: along the direction of rotation
+            psi = -phi if Lz < 0.0 else phi
         return psi % (2.0 * numpy.pi)
 
     def _calc_rperi_rap(self, r, vr, E, L, w=None, pot=None):
@@ -1532,8 +1533,10 @@ class actionAngleSpherical(actionAngle):
         return I * Or / 2.0 / numpy.pi
 
     def _calc_long_asc(self, z, R, vtheta, phi, Lz, L):
-        i = numpy.arccos(Lz / L)
-        sinu = z / R / numpy.tan(i)
+        # 1 / tan i from the square root, which makes an orbit in the plane
+        # of either direction of rotation the 0 / 0 that the convention below
+        # handles
+        sinu = z / R * Lz / numpy.sqrt(numpy.maximum(L**2.0 - Lz**2.0, 0.0))
         pindx = (sinu > 1.0) * (sinu < (1.0 + 10.0**-7.0))
         sinu[pindx] = 1.0
         pindx = (sinu < -1.0) * numpy.isfinite(sinu)

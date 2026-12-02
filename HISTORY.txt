@@ -332,7 +332,12 @@ at release.]
   extent of the track along each arm (default: the 99th percentile of the
   particles' ``|tp|``), e.g., to reach a stream's farthest data.
 
-- [slot 39]
+- Fixed the angles of retrograde orbits in the plane (zero vertical
+  action): ``actionAngleIsochrone`` and ``actionAngleSpherical`` returned
+  angles that did not advance at the frequencies, and
+  ``actionAngleIsochroneInverse`` (and with it
+  ``actionAngleSphericalInverse``) returned an azimuth that ran against the
+  rotation and ignored the azimuthal angle.
 
 - Fix two latent errors in ``actionAngleVerticalInverse``'s point-transformation
   route: a Newton step below the lower edge of the grid was reset to the upper

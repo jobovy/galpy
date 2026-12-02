@@ -805,6 +805,21 @@ def test_actionAngleIsochrone_noninclinedorbit_linear_angles():
     return None
 
 
+# The angles of a retrograde orbit in the plane also increase linearly: the
+# angle in the orbital plane is measured along the direction of rotation
+def test_actionAngleIsochrone_retrograde_noninclinedorbit_linear_angles():
+    from galpy.actionAngle import actionAngleIsochrone
+    from galpy.orbit import Orbit
+    from galpy.potential import IsochronePotential
+
+    pot = IsochronePotential(normalize=1.0, b=1.2)
+    aA = actionAngleIsochrone(ip=pot)
+    # in the plane, and so close to it that the inclination is at round-off
+    for vz in [0.0, 1e-9]:
+        check_actionAngle_retrograde_planar_rates(aA, pot, vz)
+    return None
+
+
 def test_actionAngleIsochrone_almostnoninclinedorbit_linear_angles():
     from galpy.actionAngle import actionAngleIsochrone
     from galpy.orbit import Orbit
@@ -1260,6 +1275,20 @@ def test_actionAngleSpherical_noninclinedorbit_linear_angles():
             -8.0,
             ntimes=501,
         )  # need fine sampling for de-period
+    return None
+
+
+# Same for a retrograde orbit in the plane
+def test_actionAngleSpherical_retrograde_noninclinedorbit_linear_angles():
+    from galpy.actionAngle import actionAngleSpherical
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, q=1.0)
+    aA = actionAngleSpherical(pot=pot)
+    # in the plane, and so close to it that the inclination is at round-off
+    for vz in [0.0, 1e-9]:
+        check_actionAngle_retrograde_planar_rates(aA, pot, vz)
     return None
 
 
@@ -9123,6 +9152,44 @@ def test_actionAngleIsochroneInverse_wrtIsochrone_noninclinedorbit():
     return None
 
 
+# In the plane, the torus's points follow an orbit in either direction of
+# rotation, and the azimuth advances with the azimuthal angle
+def test_actionAngleIsochroneInverse_noninclinedorbit_azimuth():
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    ip = IsochronePotential(normalize=2.0, b=1.5)
+    aAII = actionAngleIsochroneInverse(ip=ip)
+    jr, dt = 0.05, 1e-5
+    angles = numpy.array([0.7, 1.9, 0.4])
+
+    def wrap(dphi):
+        return (dphi + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+
+    for jphi in [1.1, -1.1]:
+        Om = numpy.array([as_numpy(f) for f in aAII.Freqs(jr, jphi, 0.0)]).flatten()
+
+        def point(a):
+            return [
+                as_numpy(c) for c in aAII(jr, jphi, 0.0, *[numpy.array([x]) for x in a])
+            ]
+
+        R, _, vT, _, _, phi = point(angles)
+        dphidt = (
+            wrap(point(angles + Om * dt)[5][0] - point(angles - Om * dt)[5][0])
+            / 2.0
+            / dt
+        )
+        assert numpy.fabs(dphidt - vT[0] / R[0]) < 1e-6, (
+            "Azimuth of a non-inclined torus does not advance at vT/R"
+        )
+        shifted = point(angles + numpy.array([0.0, 0.3, 0.0]))[5][0]
+        assert numpy.fabs(wrap(shifted - phi[0]) - 0.3) < 1e-10, (
+            "Azimuth of a non-inclined torus does not advance with the azimuthal angle"
+        )
+    return None
+
+
 # Basic sanity checking: close-to-circular orbit should have freq. = epicycle freq.
 def test_actionAngleIsochroneInverse_basic_freqs():
     from galpy.actionAngle import actionAngleIsochroneInverse
@@ -10580,6 +10647,32 @@ def check_actionAngle_conserved_actions(
 
 
 # Test that the angles increase linearly
+def check_actionAngle_retrograde_planar_rates(aA, pot, vz):
+    # the three angles of a retrograde orbit in the plane advance at the
+    # frequencies
+    from galpy.orbit import Orbit
+
+    o = Orbit([1.1, 0.3, -1.2, 0.0, vz, 2.0])
+    times = numpy.linspace(0.0, 2.0, 5)
+    o.integrate(times, pot, method="dopr54_c")
+    acfs = [
+        as_numpy(a)
+        for a in aA.actionsFreqsAngles(
+            o.R(times), o.vR(times), o.vT(times), o.z(times), o.vz(times), o.phi(times)
+        )
+    ]
+    for freq, angle, name in zip(
+        acfs[3:6], acfs[6:9], ["radial", "azimuthal", "vertical"]
+    ):
+        rates = ((numpy.diff(angle) + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) / (
+            times[1] - times[0]
+        )
+        assert numpy.all(numpy.fabs(rates - freq[0]) < 1e-6), (
+            f"The {name} angle of a retrograde orbit in the plane does not advance at its frequency"
+        )
+    return None
+
+
 def check_actionAngle_linear_angles(
     aA,
     obs,
