@@ -5,6 +5,8 @@
 # new capability -- in the table y-VALUES (so gradients flow to the parameters
 # that build a table, e.g. a dynamical-friction sigma_r(r)).
 ###############################################################################
+import warnings
+
 import numpy
 import pytest
 import scipy.interpolate as si
@@ -2230,6 +2232,66 @@ def test_quintic_hermite_and_cubic_ppoly_helpers(backend):
         rtol=1e-15,
         atol=1e-16,
     )
+
+
+@pytest.mark.parametrize("backend", [b for b in BACKENDS if b != "numpy"])
+def test_spline_knot_slopes(backend):
+    # the Hermite families' estimated partials, scipy CubicSpline's knot
+    # slopes: one product with the slope matrix for knots that are values,
+    # the solve for knots that are traced or carry a derivative
+    from galpy.backend import device_of
+    from galpy.util._hermite import _knot_slope_matrix, _spline_knot_slopes
+
+    xp = _xp(backend)
+    rng = numpy.random.default_rng(3)
+    x = numpy.sort(rng.uniform(0.0, 3.0, 9))
+    t = rng.normal(size=(4, 9, 3))
+    w = rng.normal(size=t.shape)
+    ref = si.CubicSpline(x, t, axis=1)(x, 1)
+    tb, dev = _asarray(backend, t), device_of(_asarray(backend, t))
+    for xx in (x, _asarray(backend, x)):
+        assert _knot_slope_matrix(xp, xx, dev) is not None
+        numpy.testing.assert_allclose(
+            as_numpy(_spline_knot_slopes(xp, xx, tb, 1)), ref, rtol=1e-13, atol=1e-13
+        )
+
+    def S(xx, matrix):
+        assert (_knot_slope_matrix(xp, xx, dev) is not None) == matrix
+        return xp.sum(_spline_knot_slopes(xp, xx, tb, 1) * _asarray(backend, w))
+
+    # the derivative in the knots, against finite differences of scipy's
+    fd = numpy.array(
+        [
+            numpy.sum(
+                (
+                    si.CubicSpline(x + 1e-6 * e, t, axis=1)(x + 1e-6 * e, 1)
+                    - si.CubicSpline(x - 1e-6 * e, t, axis=1)(x - 1e-6 * e, 1)
+                )
+                * w
+            )
+            / 2e-6
+            for e in numpy.eye(len(x))
+        ]
+    )
+    if backend == "jax":
+        out = jax.jit(lambda xx: _spline_knot_slopes(xp, xx, tb, 1))(jnp.asarray(x))
+        numpy.testing.assert_allclose(as_numpy(out), ref, rtol=1e-13, atol=1e-13)
+        g = jax.grad(lambda xx: S(xx, False))(jnp.asarray(x))
+    else:
+        xg = _asarray(backend, x, requires_grad=True)
+        S(xg, False).backward()
+        g = xg.grad
+        # (torch.func's wrapped knots: the solve too)
+        v = rng.normal(size=len(x))
+        with warnings.catch_warnings():
+            # torch-internal, under -W error: the first jvp loads its
+            # decompositions with torch.jit.script, which warns on Python 3.14
+            warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+            _, gj = torch.func.jvp(
+                lambda xx: S(xx, False), (torch.tensor(x),), (torch.tensor(v),)
+            )
+        numpy.testing.assert_allclose(float(gj), fd @ v, rtol=1e-6)
+    numpy.testing.assert_allclose(as_numpy(g), fd, rtol=1e-6, atol=1e-8)
 
 
 # --- interp1d_clamped: scipy interp1d with constant fill, backend-agnostic ----
