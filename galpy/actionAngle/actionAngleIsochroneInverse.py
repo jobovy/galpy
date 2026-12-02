@@ -162,8 +162,9 @@ class actionAngleIsochroneInverse(actionAngleInverse):
         # Kepler's-ish equation eta - k sin(eta) = angler, solved for all
         # angles at once.  k = a e / (a + b) < 1, so 1 - k cos(eta) >= 1 - k
         # is bounded away from zero: the left-hand side is strictly
-        # increasing, the root is unique, and Newton started from the usual
-        # eta = angler + k sin(angler) converges for every angle together.
+        # increasing and the root is unique.  Halley's method started from
+        # the usual eta = angler + k sin(angler) converges for every angle
+        # together.
         # Any angle that somehow fails to converge still falls back to the
         # bracketing solve, which cannot fail on 0 <= angler < 2 pi.
         k = a * e / ab

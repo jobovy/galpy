@@ -739,7 +739,10 @@ at release.]
   extent of the track along each arm (default: the 99th percentile of the
   particles' ``|tp|``), e.g., to reach a stream's farthest data.
 
-- [slot 45]
+- Fix two latent errors in ``actionAngleVerticalInverse``'s point-transformation
+  route: a Newton step below the lower edge of the grid was reset to the upper
+  edge, and the derivative of the auxiliary angle had the wrong sign for
+  negative velocities (not used by the class).
 
 - [slot 46]
 
