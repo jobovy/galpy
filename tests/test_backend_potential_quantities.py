@@ -143,9 +143,12 @@ def test_numpy_matches_separate_bitwise(name, which):
 @pytest.mark.parametrize("backend_name", BACKENDS)
 def test_backend_matches_separate(backend_name, name, which):
     pot, wname, which = _pots()[name], which, _WHICH[which]
-    # (compiled: the bulge's shared evaluation, for each set of quantities,
-    # and every potential for all of them)
-    check_jit = backend_name == "jax" and (name == "PowerSphCut" or wname == "all")
+    # (compiled: where the bulge's shared evaluation runs, for each of its
+    # sets and in the composites for all ten; the other potentials take the
+    # separate methods)
+    check_jit = backend_name == "jax" and (
+        name == "PowerSphCut" or (wname == "all" and name.startswith("MWPotential"))
+    )
     with backend.use(backend_name, force=True):
         R, z, phi = (_asarray(backend_name, v) for v in (_R, _Z, _PHI))
         phi = _phi(pot, phi)
