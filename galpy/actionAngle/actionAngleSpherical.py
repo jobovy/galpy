@@ -757,15 +757,17 @@ class actionAngleSpherical(actionAngle):
 
     def _calc_psi(self, z, r, L, Lz, vtheta, phi):
         """The angle in the orbital plane from the ascending node"""
-        i = numpy.arccos(Lz / L)
-        sinpsi = z / r / numpy.sin(i)
+        # sin i from the square root, which is exactly zero for an orbit in
+        # the plane of either direction of rotation
+        sinpsi = z / r / numpy.sqrt(max(1.0 - (Lz / L) ** 2.0, 0.0))
         if numpy.isfinite(sinpsi):
             sinpsi = 1.0 if sinpsi > 1.0 else (-1.0 if sinpsi < -1.0 else sinpsi)
             psi = numpy.arcsin(sinpsi)
             if vtheta > 0.0:
                 psi = numpy.pi - psi
         else:
-            psi = phi
+            # a non-inclined orbit: along the direction of rotation
+            psi = -phi if Lz < 0.0 else phi
         return psi % (2.0 * numpy.pi)
 
     def _calc_rperi_rap(self, r, vr, E, L, w=None, pot=None):
@@ -998,8 +1000,10 @@ class actionAngleSpherical(actionAngle):
         return I * Or / 2.0 / numpy.pi
 
     def _calc_long_asc(self, z, R, vtheta, phi, Lz, L):
-        i = numpy.arccos(Lz / L)
-        sinu = z / R / numpy.tan(i)
+        # 1 / tan i from the square root, which makes an orbit in the plane
+        # of either direction of rotation the 0 / 0 that the convention below
+        # handles
+        sinu = z / R * Lz / numpy.sqrt(numpy.maximum(L**2.0 - Lz**2.0, 0.0))
         pindx = (sinu > 1.0) * (sinu < (1.0 + 10.0**-7.0))
         sinu[pindx] = 1.0
         pindx = (sinu < -1.0) * numpy.isfinite(sinu)

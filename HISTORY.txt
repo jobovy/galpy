@@ -724,7 +724,12 @@ at release.]
   have more than one solution, different points): increase ``nE``,
   ``nLz``, and ``nI3``.
 
-- [slot 42]
+- Fixed the angles of retrograde orbits in the plane (zero vertical
+  action): ``actionAngleIsochrone`` and ``actionAngleSpherical`` returned
+  angles that did not advance at the frequencies, and
+  ``actionAngleIsochroneInverse`` (and with it
+  ``actionAngleSphericalInverse``) returned an azimuth that ran against the
+  rotation and ignored the azimuthal angle.
 
 - ``streamTrack`` and ``StreamTrack.from_particles`` put each particle on the arm
   of its closest point on the whole progenitor orbit, so particles that wrapped

@@ -235,8 +235,10 @@ class actionAngleIsochroneInverse(actionAngleInverse):
         u = numpy.arcsin(sinu)
         u[vtheta < 0.0] = numpy.pi - u[vtheta < 0.0]
         phi = anglephi - numpy.sign(jphi) * anglez + u
-        # For non-inclined orbits, phi == psi
-        phi[True ^ numpy.isfinite(phi)] = psi[True ^ numpy.isfinite(phi)]
+        # For non-inclined orbits the node is undefined and u is the limit of
+        # the general expression: psi along the direction of rotation
+        planar = True ^ numpy.isfinite(phi)
+        phi[planar] = (anglephi - numpy.sign(jphi) * (anglez - psi))[planar]
         phi = phi % (2.0 * numpy.pi)
         phi[phi < 0.0] += 2.0 * numpy.pi
         return (R, vR, jphi / R, z, vz, phi, omegar, numpy.sign(jphi) * omegaz, omegaz)
