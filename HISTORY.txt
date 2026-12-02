@@ -334,7 +334,10 @@ at release.]
 
 - [slot 39]
 
-- [slot 40]
+- Fix two latent errors in ``actionAngleVerticalInverse``'s point-transformation
+  route: a Newton step below the lower edge of the grid was reset to the upper
+  edge, and the derivative of the auxiliary angle had the wrong sign for
+  negative velocities (not used by the class).
 
 - On the jax and PyTorch backends, the construction of an
   ``actionAngleSphericalInverse`` or ``actionAngleStaeckelInverse`` family no
