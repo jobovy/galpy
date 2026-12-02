@@ -26,13 +26,11 @@ from ..backend._namespaces import namespace_from_arrays
 from ..backend.interpolate import Spline1D
 from .Potential import (
     _APY_LOADED,
+    _RZ1,
+    _RZ2,
+    _evaluate_quantities,
     _evaluatePotentials,
-    _evaluateRforces,
-    _evaluatezforces,
     _pot_backend_namespace,
-    evaluateR2derivs,
-    evaluateRzderivs,
-    evaluatez2derivs,
 )
 from .WrapperPotential import parentWrapperPotential
 
@@ -577,11 +575,11 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
         (u,) = coerce_coords(xp, u)
         Rz0 = coords.uv_to_Rz(u, self._v0, delta=self._delta)
         dRdu, dzdu = self._dRzdu(u)
-        return 2.0 * xp.cosh(u) * xp.sinh(u) * _evaluatePotentials(
-            self._pot, Rz0[0], Rz0[1]
-        ) - xp.cosh(u) ** 2.0 * (
-            _evaluateRforces(self._pot, Rz0[0], Rz0[1]) * dRdu
-            + _evaluatezforces(self._pot, Rz0[0], Rz0[1]) * dzdu
+        Phi, tRforce, tzforce = _evaluate_quantities(
+            self._pot, Rz0[0], Rz0[1], which=_RZ1
+        )
+        return 2.0 * xp.cosh(u) * xp.sinh(u) * Phi - xp.cosh(u) ** 2.0 * (
+            tRforce * dRdu + tzforce * dzdu
         )
 
     def _d2Udu2(self, u):
@@ -591,31 +589,24 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
         (u,) = coerce_coords(xp, u)
         Rz0 = coords.uv_to_Rz(u, self._v0, delta=self._delta)
         dRdu, dzdu = self._dRzdu(u)
-        tRforce = _evaluateRforces(self._pot, Rz0[0], Rz0[1])
-        tzforce = _evaluatezforces(self._pot, Rz0[0], Rz0[1])
+        Phi, tRforce, tzforce, R2, Rz, z2 = _evaluate_quantities(
+            self._pot, Rz0[0], Rz0[1], which=_RZ2
+        )
         # on the axis the in-plane second derivative of a cusped potential
         # diverges (and the formulas evaluate its on-axis limit), so the
         # axis node of an ntab= table keeps the finite part, as it always has
-        R2term = xp.where(
-            u > 0.0,
-            evaluateR2derivs(self._pot, Rz0[0], Rz0[1], use_physical=False) * dRdu**2.0,
-            0.0,
-        )
+        R2term = xp.where(u > 0.0, R2 * dRdu**2.0, 0.0)
         if xp is numpy and numpy.ndim(R2term) == 0:
             R2term = float(R2term)
         return (
-            2.0 * xp.cosh(2 * u) * _evaluatePotentials(self._pot, Rz0[0], Rz0[1])
+            2.0 * xp.cosh(2 * u) * Phi
             - 4.0 * xp.cosh(u) * xp.sinh(u) * (tRforce * dRdu + tzforce * dzdu)
             - xp.cosh(u) ** 2.0
             * (
                 -R2term
-                - 2.0
-                * evaluateRzderivs(self._pot, Rz0[0], Rz0[1], use_physical=False)
-                * dRdu
-                * dzdu
+                - 2.0 * Rz * dRdu * dzdu
                 + tRforce * Rz0[0]
-                - evaluatez2derivs(self._pot, Rz0[0], Rz0[1], use_physical=False)
-                * dzdu**2.0
+                - z2 * dzdu**2.0
                 + tzforce * Rz0[1]
             )
         )
@@ -630,32 +621,30 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
             self._pot, R0z[0], R0z[1]
         )
 
-    def _dVdu0(self, v):
+    def _dVdu0(self, v, at_u0=None):
         """The derivative of V(v) with respect to the reference u0 along
         which it is built, from the wrapped potential and its forces on the
         reference spheroid and where that crosses the midplane (exact
-        evaluations, whatever ntab is); it vanishes identically for a
-        potential of Staeckel form in these coordinates"""
+        evaluations, whatever ntab is; at_u0: the potential and radial
+        force at the crossing, when the caller has them); it vanishes
+        identically for a potential of Staeckel form in these coordinates"""
         u0, d = self._u0, self._delta
         xp = get_namespace(v, u0)
         sh, ch = xp.sinh(u0), xp.cosh(u0)
         R0z = coords.uv_to_Rz(u0, v, delta=d)
         R0 = d * sh
+        Phi0, FR0 = (
+            _evaluate_quantities(self._pot, R0, 0.0 * R0, which=_RZ1)[:2]
+            if at_u0 is None
+            else at_u0
+        )
+        Phi, FR, Fz = _evaluate_quantities(self._pot, R0z[0], R0z[1], which=_RZ1)
         return (
-            2.0
-            * sh
-            * ch
-            * (
-                _evaluatePotentials(self._pot, R0, 0.0 * R0)
-                - _evaluatePotentials(self._pot, R0z[0], R0z[1])
-            )
-            - ch**3 * d * _evaluateRforces(self._pot, R0, 0.0 * R0)
+            2.0 * sh * ch * (Phi0 - Phi)
+            - ch**3 * d * FR0
             + _staeckel_prefactor(u0, v)
             * d
-            * (
-                _evaluateRforces(self._pot, R0z[0], R0z[1]) * ch * xp.sin(v)
-                + _evaluatezforces(self._pot, R0z[0], R0z[1]) * sh * xp.cos(v)
-            )
+            * (FR * ch * xp.sin(v) + Fz * sh * xp.cos(v))
         )
 
     def _dVdv(self, v):
@@ -664,11 +653,11 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
             return self._evalVspline(v, 1)
         (v,) = coerce_coords(xp, v)
         R0z = coords.uv_to_Rz(self._u0, v, delta=self._delta)
-        return -2.0 * xp.sin(v) * xp.cos(v) * _evaluatePotentials(
-            self._pot, R0z[0], R0z[1]
-        ) + _staeckel_prefactor(self._u0, v) * (
-            _evaluateRforces(self._pot, R0z[0], R0z[1]) * R0z[0] / xp.tan(v)
-            - _evaluatezforces(self._pot, R0z[0], R0z[1]) * R0z[1] * xp.tan(v)
+        Phi, tRforce, tzforce = _evaluate_quantities(
+            self._pot, R0z[0], R0z[1], which=_RZ1
+        )
+        return -2.0 * xp.sin(v) * xp.cos(v) * Phi + _staeckel_prefactor(self._u0, v) * (
+            tRforce * R0z[0] / xp.tan(v) - tzforce * R0z[1] * xp.tan(v)
         )
 
     def _d2Vdv2(self, v):
@@ -677,26 +666,20 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
             return self._evalVspline(v, 2)
         (v,) = coerce_coords(xp, v)
         R0z = coords.uv_to_Rz(self._u0, v, delta=self._delta)
-        tRforce = _evaluateRforces(self._pot, R0z[0], R0z[1])
-        tzforce = _evaluatezforces(self._pot, R0z[0], R0z[1])
+        Phi, tRforce, tzforce, R2, Rz, z2 = _evaluate_quantities(
+            self._pot, R0z[0], R0z[1], which=_RZ2
+        )
         return (
-            -2.0 * xp.cos(2.0 * v) * _evaluatePotentials(self._pot, R0z[0], R0z[1])
+            -2.0 * xp.cos(2.0 * v) * Phi
             + 2.0
             * xp.sin(2.0 * v)
             * (tRforce * R0z[0] / xp.tan(v) - tzforce * R0z[1] * xp.tan(v))
             + _staeckel_prefactor(self._u0, v)
             * (
-                -evaluateR2derivs(self._pot, R0z[0], R0z[1], use_physical=False)
-                * R0z[0] ** 2.0
-                / xp.tan(v) ** 2.0
-                + 2.0
-                * evaluateRzderivs(self._pot, R0z[0], R0z[1], use_physical=False)
-                * R0z[0]
-                * R0z[1]
+                -R2 * R0z[0] ** 2.0 / xp.tan(v) ** 2.0
+                + 2.0 * Rz * R0z[0] * R0z[1]
                 - tRforce * R0z[0]
-                - evaluatez2derivs(self._pot, R0z[0], R0z[1], use_physical=False)
-                * R0z[1] ** 2.0
-                * xp.tan(v) ** 2.0
+                - z2 * R0z[1] ** 2.0 * xp.tan(v) ** 2.0
                 - tzforce * R0z[1]
             )
         )

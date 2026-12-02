@@ -273,6 +273,20 @@ class CompositePotential(baseCompositePotential, DissipativeForce, Potential):
             Rforce, phitorque, zforce = Rforce + fR, phitorque + fphi, zforce + fz
         return Rforce, phitorque, zforce
 
+    def _quantities(self, R, z, phi=0.0, t=0.0, *, which):
+        """The quantities named in which, each summed over the components in
+        their order (as _evaluate, _Rforce, ...); a component computes them
+        from one evaluation when it can"""
+        tot = None
+        for pot in self._potlist:
+            out = pot._quantities_nodecorator(R, z, phi=phi, t=t, which=which)
+            tot = (
+                [0 + o for o in out]
+                if tot is None
+                else [a + o for a, o in zip(tot, out)]
+            )
+        return dict(zip(which, tot))
+
     def _dens(self, R, z, phi=0.0, t=0.0):
         """
         Evaluate the density.
