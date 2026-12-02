@@ -133,6 +133,9 @@ _EVAL_GROUP_MIN = 128
 # quintic Hermite interpolant is accurate to ~1e-14 of the potential's scale
 # and its slope to ~5e-12 of the slope's (MWPotential2014, Kuzmin-Kutuzov)
 _NMIDPLANE = 2501
+# The step of the central difference for p_u^2's third derivative at the
+# shell u (the 'torus' rule for u0; _u0_torus's hstep)
+_U0_HS = 1e-4
 
 
 def _mid_step(d, xp=numpy):
@@ -8055,17 +8058,17 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         )
         return r[..., 0], r[..., 1]
 
-    def _bk_u0_grad_at(self, xp, f64, E, Lz, I3):
+    def _bk_u0_grad_at(self, xp, f64, E, Lz, I3, shell):
         """_u0_grad at the (E, L_z, I_3) of n tori (none circular), with
-        signed L_z, from their own turning points (_bk_u0_grad)"""
+        signed L_z, from their own turning points (_bk_u0_grad), given the
+        shell u of their (E, L_z), its barriers, I_3 and d^2 p_u^2 / du^2
+        (shell, from _bk_reach_columns)"""
         d2, U = self._bk_dl() ** 2, self._bk_U
         ell = xp.abs(Lz)
         Rc = stop_gradient(self._bk_rc_table(ell))
         Ec = self._bk_Phi(Rc) + ell**2 / (2.0 * Rc**2)
-        ush, _, bars = self._bk_ushell(xp, f64, False, E, Lz, bars=True)
-        sh2 = xp.sinh(ush) ** 2
+        ush, bars, Ish, d2Wush = shell
         Ipl = Lz**2 / (2.0 * d2) - E
-        Ish = E * sh2 - U(ush) - Lz**2 / (2.0 * d2 * sh2)
         udeg = I3 >= Ish - 1e-12 * (1.0 + xp.abs(Ipl) + xp.abs(Ish))
         umin, umax = self._bk_u_turning(
             xp, E, Lz, xp.where(udeg, 0.5 * (Ipl + Ish), I3), ush, bars
@@ -8074,11 +8077,11 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         def tp(uu, EE, U1):
             return _bk_tp_u(xp, d2, uu, EE, Lz, U1, self._bk_dWD(xp, uu, Lz))
 
-        d2Wush = _bk_d2mom_u(xp, d2, ush, E, Lz, U(ush, 2))
         dush = _bk_dush(xp, d2, ush, Lz, d2Wush, self._bk_dush_D(xp, ush, Lz, d2Wush))
+        U1 = U(xp.stack([umin, umax], axis=-1), 1)
         return self._bk_u0_grad(
             xp, f64, E, E, Lz, I3, Ec, Rc, ush, (ush, dush, bars), udeg, umin,
-            umax, tp(umin, E, U(umin, 1)), tp(umax, E, U(umax, 1)), dush, d2Wush,
+            umax, tp(umin, E, U1[:, 0]), tp(umax, E, U1[:, 1]), dush, d2Wush,
             tp, lambda u, EE, L, U2: _bk_d2mom_u(xp, d2, u, EE, L, U2),
         )  # fmt: skip
 
@@ -8128,7 +8131,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             axis=-1,
         )
         if self._adaptive:
-            g = stop_gradient(self._bk_u0_grad_at(xp, f64, E, Lz, Ipl))
+            shell = (ush, (blo, bhi), Ish, cols["d2Wush"])
+            g = stop_gradient(self._bk_u0_grad_at(xp, f64, E, Lz, Ipl, shell))
             cols["g"] = xp.stack(
                 [g[:, 0] - g[:, 1], 0.0 * g[:, 1], g[:, 2] + g[:, 1] * Lz / d2]
                 + [g[:, 3] + g[:, 1] * w for w in dIplD],
@@ -8417,7 +8421,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
 
     def _bk_u0_grad(
         self, xp, f64, E, Es, Lz, I3, Ec, Rc, ush, shell, udeg, umin, umax,
-        d_in, d_out, dush, d2Wush, tp_u, d2Wu,
+        d_in, d_out, dush, d2Wush, tp_u, d2Wu, U2pm=None,
     ):  # fmt: skip
         """_u0_grad for the n tori of a construction (with signed L_z: the
         partials in (E, I_3, L_z)), from its turning points, their partials
@@ -8427,7 +8431,9 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         its partials and the barriers next to it (_bk_ushell), which differ
         from ush, dush only for a torus about another maximum of p_u^2. Es
         and shell are the bounded stand-ins of the circular tori, whose rows
-        the caller discards"""
+        the caller discards. U2pm: U'' at ush -/+ _U0_HS, of shape (n, 2),
+        for the 'torus' rule on the shell face; without it, none of the tori
+        is on it (the planar orbits of tori that are not circular)"""
         ush_s, dush_s, bars = shell
         d, d2 = self._bk_dl(), self._bk_dl() ** 2
         U = self._bk_U
@@ -8451,12 +8457,13 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             return dH / col(d * xp.cosh(u0))
 
         if rule == "torus":
+            if U2pm is None:
+                return level_set(umin, umax, d_in, d_out)
             # on the shell face, the limit through p_u^2's expansion about
             # the shell u to third order (as _u0_torus)
-            hs = 1e-4
+            hs = _U0_HS
             W3 = (
-                d2Wu(ush + hs, E, Lz, U(ush + hs, 2))
-                - d2Wu(ush - hs, E, Lz, U(ush - hs, 2))
+                d2Wu(ush + hs, E, Lz, U2pm[:, 1]) - d2Wu(ush - hs, E, Lz, U2pm[:, 0])
             ) / (2.0 * hs)
             f, fp = d * xp.sinh(ush), d * xp.cosh(ush)
             K = -fp * W3 / (6.0 * d2Wush) + 0.5 * f - fp**2 / f
@@ -9001,7 +9008,15 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         vpts = cat(
             [col(t) for t in (half_pi, vmin, 0.5 * numpy.pi - wv_s)] + [v], axis=-1
         )
-        U1s, U2s = U(upts, 1), U(upts, 2)
+        # (for the 'torus' rule for u0, U'' also at ush -/+ _U0_HS: _bk_u0_grad)
+        pm = self._u0_rule == "torus"
+        uext = cat(
+            [upts] + ([col(ush - _U0_HS), col(ush + _U0_HS)] if pm else []), axis=-1
+        )
+        U1s, U2s = U(uext, 1), U(uext, 2)
+        U2pm = U2s[:, -2:] if pm else None
+        if pm:
+            U1s, U2s = U1s[:, :-2], U2s[:, :-2]
         V1s, V2s = V(vpts, 1), V(vpts, 2)
         # ----- the auxiliary (as _setup_auxiliary and _fit_auxiliary)
         if auxiliary is not None:
@@ -9186,6 +9201,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                         d2Wush,
                         tp_u,
                         d2Wu,
+                        U2pm,
                     )
                 ),
                 0.0,
