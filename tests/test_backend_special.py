@@ -96,6 +96,27 @@ def test_gammainc_value_parity(backend):
             numpy.testing.assert_allclose(got, ref, rtol=rtol, atol=1e-12)
 
 
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+@pytest.mark.parametrize("requires_grad", [False, True])
+def test_gammainc_python_order_takes_argument_dtype(
+    torch_default_float32, requires_grad
+):
+    # a Python-float order (as a potential's exponent) with a float64 argument
+    # at torch's user default float32: the order takes the argument's dtype
+    # (it was rounded to float32, 1e-7 of P at x = 1e-3)
+    x = numpy.array([1e-3, 0.05, 0.86, 3.0])
+    for sp_fn, fn in [
+        (scipy_special.gammainc, gsp.gammainc),
+        (scipy_special.gammaincc, gsp.gammaincc),
+    ]:
+        xt = torch.tensor(x, dtype=torch.float64, requires_grad=requires_grad)
+        got = fn(0.6, xt)
+        assert got.dtype == torch.float64
+        numpy.testing.assert_allclose(
+            got.detach().numpy(), sp_fn(0.6, x), rtol=1e-13, atol=0.0
+        )
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_xlogy_value_parity_incl_zero(backend):
     x = numpy.array([0.0, 0.0, 1.0, 2.5, 0.3])

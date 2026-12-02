@@ -460,12 +460,16 @@ def _dispatch_one(xp, a, x, upper):
         return _JAX_FNS[key](a, x)
     import torch
 
-    # a Python/numpy order lands on the argument tensor's device (torch's default
-    # device can differ: CUDA x with a float order raised in torch.igamma)
+    # a Python/numpy order lands on the argument tensor's device and dtype
+    # (torch's defaults can differ: CUDA x with a float order raised in
+    # torch.igamma, and a float32 default rounded an order of 0.6 by 4e-8,
+    # 1e-7 of P at x = 1e-3)
     ref = x if torch.is_tensor(x) else a
-    dev = ref.device if torch.is_tensor(ref) else None
-    a = torch.as_tensor(a, device=dev)
-    x = torch.as_tensor(x, device=dev)
+    dev, dt = (ref.device, ref.dtype) if torch.is_tensor(ref) else (None, None)
+    a, x = (
+        torch.as_tensor(t, device=dev, dtype=None if torch.is_tensor(t) else dt)
+        for t in (a, x)
+    )
     native = torch.special.gammaincc if upper else torch.special.gammainc
     if not (a.requires_grad or x.requires_grad):
         # Nothing to differentiate: hand straight to the native kernel and skip
