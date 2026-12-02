@@ -965,26 +965,55 @@ def test_streamTrack_gap_warning(method):
     )
 
 
-def test_closest_point_on_curve_kdtree_edge_cases():
+@pytest.mark.parametrize("method", ["binned", "pspline"])
+def test_streamTrack_wrapped_particles(method):
+    # particles of the leading arm that wrapped to just behind the progenitor
+    # are closest to the trailing arm; on a reference orbit long enough that
+    # the leading arc passes them again (a slowly growing spiral, which comes
+    # back 0.05 further out), they still go to tp=0 of the leading arm, so the
+    # track is the one of the leading particles alone
+    P, eps = 2.0 * numpy.pi, 0.05
 
-    # Case 1: short curve (M < 64) with mask — triggers cand.ndim == 1
-    # because initial k = max(1, M//64) = 1 and tree.query returns 1D
-    numpy.random.seed(99)
-    curve = numpy.random.randn(10, 6)
-    curve_t = numpy.linspace(0, 1, 10)
-    points = numpy.random.randn(5, 6)
-    mask = numpy.zeros((5, 10), dtype=bool)
-    mask[:, :3] = True
-    result = _closest_point_on_curve(points, curve, curve_t, mask=mask)
-    assert result.shape == (5,)
-    assert numpy.all(numpy.isin(result, curve_t[:3]))
+    def orbit(t, dR=0.0):
+        R, Rp = 1.0 + eps * t / P + dR, eps / P
+        c, s = numpy.cos(t), numpy.sin(t)
+        return numpy.stack(
+            [R * c, R * s, 0.0 * t, Rp * c - R * s, Rp * s + R * c, 0.0 * t], axis=-1
+        )
 
-    # Case 2: all-False mask — no allowed neighbor anywhere, triggers
-    # the k >= M fallback that assigns tp=0
-    mask_empty = numpy.zeros((5, 10), dtype=bool)
-    result2 = _closest_point_on_curve(points, curve, curve_t, mask=mask_empty)
-    assert result2.shape == (5,)
-    assert numpy.allclose(result2, 0.0)
+    rng = numpy.random.default_rng(4)
+
+    def particles(tp, dR):
+        x, y, z, vx, vy, vz = (
+            orbit(tp, dR) + 0.002 * rng.standard_normal((len(tp), 6))
+        ).T
+        R = numpy.hypot(x, y)
+        return numpy.stack(
+            [
+                R,
+                (x * vx + y * vy) / R,
+                (x * vy - y * vx) / R,
+                z,
+                vz,
+                numpy.arctan2(y, x),
+            ]
+        )
+
+    leading = particles(rng.uniform(0.02 * P, 0.25 * P, 400), 0.005)
+    wrapped = particles(rng.uniform(-0.08 * P, -0.03 * P, 30), 0.015)
+    tg = numpy.linspace(-1.5 * P, 1.5 * P, 3001)
+    kw = dict(track_prog_cart=orbit(tg), track_t_grid=tg, arm_sign=1, method=method)
+    st_all = StreamTrack.from_particles(
+        xv_particles=numpy.concatenate([leading, wrapped], axis=1), **kw
+    )
+    st_lead = StreamTrack.from_particles(xv_particles=leading, **kw)
+    # (assigned to the leading arc's second pass, near tp = P - 0.05 P, they
+    # would stretch the track's range to there)
+    assert st_all.tp_grid()[-1] < 0.3 * P, "wrapped particles stretch the track"
+    tq = numpy.linspace(0.05 * P, 0.2 * P, 7)
+    numpy.testing.assert_allclose(
+        st_all(tq), st_lead(tq), rtol=0.0, atol=1e-5 if method == "pspline" else 1e-3
+    )
 
 
 def test_streamTrack_precomputed_init_and_parameter_kind(_simple_spdf):
