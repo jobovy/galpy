@@ -23,7 +23,7 @@ import numpy
 from packaging.version import Version
 from scipy import integrate, optimize
 
-from ..util import conversion, coords, galpyWarning, plot
+from ..util import conversion, coords, galpyWarning, load_pickle, plot
 from ..util._optional_deps import _APY_LOADED
 from ..util.conversion import (
     freq_in_Gyr,
@@ -2710,9 +2710,9 @@ def plotPotentials(
     if savefilename is not None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        potRz = pickle.load(savefile)
-        Rs = pickle.load(savefile)
-        zs = pickle.load(savefile)
+        potRz = load_pickle(savefile)
+        Rs = load_pickle(savefile)
+        zs = load_pickle(savefile)
         savefile.close()
     else:
         if effective and Lz is None:
@@ -2866,9 +2866,9 @@ def plotDensities(
     if not savefilename == None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        potRz = pickle.load(savefile)
-        Rs = pickle.load(savefile)
-        zs = pickle.load(savefile)
+        potRz = load_pickle(savefile)
+        Rs = load_pickle(savefile)
+        zs = load_pickle(savefile)
         savefile.close()
     else:
         Rs = numpy.linspace(rmin, rmax, nrs)
@@ -3003,9 +3003,9 @@ def plotSurfaceDensities(
     if not savefilename == None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        surfxy = pickle.load(savefile)
-        xs = pickle.load(savefile)
-        ys = pickle.load(savefile)
+        surfxy = load_pickle(savefile)
+        xs = load_pickle(savefile)
+        ys = load_pickle(savefile)
         savefile.close()
     else:
         xs = numpy.linspace(xmin, xmax, nxs)
@@ -3790,8 +3790,8 @@ def plotRotcurve(Pot, *args, **kwargs):
     if not savefilename is None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        rotcurve = pickle.load(savefile)
-        Rs = pickle.load(savefile)
+        rotcurve = load_pickle(savefile)
+        Rs = load_pickle(savefile)
         savefile.close()
     else:
         Rs = numpy.linspace(Rrange[0], Rrange[1], grid)
@@ -3886,8 +3886,8 @@ def plotEscapecurve(Pot, *args, **kwargs):
     if not savefilename == None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        esccurve = pickle.load(savefile)
-        Rs = pickle.load(savefile)
+        esccurve = load_pickle(savefile)
+        Rs = load_pickle(savefile)
         savefile.close()
     else:
         Rs = numpy.linspace(Rrange[0], Rrange[1], grid)

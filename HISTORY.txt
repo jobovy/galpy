@@ -744,7 +744,9 @@ at release.]
   edge, and the derivative of the auxiliary angle had the wrong sign for
   negative velocities (not used by the class).
 
-- [slot 46]
+- Restoring a save file (the ``savefilename`` caches of the potential
+  plotting functions and ``diskdf``'s corrections) now only loads numbers and
+  numpy arrays, so a crafted save file can no longer run code (#1979).
 
 - [slot 47]
 
