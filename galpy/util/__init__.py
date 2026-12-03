@@ -1,5 +1,6 @@
 import os
 import pickle
+import pickletools
 import shutil
 import tempfile
 import warnings
@@ -118,7 +119,7 @@ def load_pickle(savefile):
     Parameters
     ----------
     savefile : file object
-        Open binary file.
+        Open, seekable binary file.
 
     Returns
     -------
@@ -130,6 +131,14 @@ def load_pickle(savefile):
     - Unlike pickle.load, this only loads numbers, strings, containers, and numpy arrays, so a crafted file cannot run code when loaded.
     - 2026-12-02 - Written - Bovy (UofT)
     """
+    # Extension opcodes fetch already-loaded callables without find_class
+    start = savefile.tell()
+    for opcode, _, _ in pickletools.genops(savefile):
+        if opcode.name in ("EXT1", "EXT2", "EXT4"):
+            raise pickle.UnpicklingError(
+                "galpy save files do not use pickle extension codes; refusing to load"
+            )
+    savefile.seek(start)
     return _SavefileUnpickler(savefile).load()
 
 
