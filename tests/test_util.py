@@ -53,6 +53,8 @@ class _RunsCode:
 
 
 def test_load_pickle(tmp_path):
+    import copyreg
+    import io
     import pickle
 
     from galpy.util import load_pickle, save_pickles
@@ -79,6 +81,17 @@ def test_load_pickle(tmp_path):
     with open(tmp_path / "h.sav", "rb") as savefile:
         with pytest.raises(pickle.UnpicklingError, match="builtins.exec"):
             load_pickle(savefile)
+    assert not marker.exists(), "load_pickle ran code from a crafted file"
+    # ... also when it reaches exec through an extension code whose callable
+    # an earlier unpickle cached (code 240 is for private use)
+    copyreg.add_extension("builtins", "exec", 240)
+    try:
+        crafted = pickle.dumps(_RunsCode(marker), 2)
+        pickle.loads(pickle.dumps(exec, 2))
+        with pytest.raises(pickle.UnpicklingError, match="extension codes"):
+            load_pickle(io.BytesIO(crafted))
+    finally:
+        copyreg.remove_extension("builtins", "exec", 240)
     assert not marker.exists(), "load_pickle ran code from a crafted file"
     return None
 
