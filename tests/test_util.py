@@ -1,5 +1,6 @@
 # Test the functions in galpy/util/__init__.py
 import numpy
+import pytest
 
 
 def test_save_pickles():
@@ -39,6 +40,46 @@ def test_save_pickles():
     )
     if os.path.exists(tmp_savefilename):
         os.remove(tmp_savefilename)
+    return None
+
+
+class _RunsCode:
+    # a crafted save file: unpickling it calls exec
+    def __init__(self, marker):
+        self.marker = str(marker)
+
+    def __reduce__(self):
+        return (exec, (f"open({self.marker!r}, 'w').close()",))
+
+
+def test_load_pickle(tmp_path):
+    import pickle
+
+    from galpy.util import load_pickle, save_pickles
+
+    # Round trip: arrays at every protocol galpy writes (save_pickles uses the
+    # highest, the plot caches the default), and the diskdf corrections' lists
+    arrs = [numpy.linspace(0.0, 1.0, 11), numpy.ones((3, 4)).T, numpy.arange(5)]
+    for protocol in range(3, pickle.HIGHEST_PROTOCOL + 1):
+        with open(tmp_path / "f.sav", "wb") as savefile:
+            for a in arrs:
+                pickle.dump(a, savefile, protocol)
+        with open(tmp_path / "f.sav", "rb") as savefile:
+            for a in arrs:
+                b = load_pickle(savefile)
+                assert type(b) is numpy.ndarray and b.dtype == a.dtype
+                assert numpy.array_equal(b, a), "load_pickle changed an array"
+    save_pickles(str(tmp_path / "g.sav"), [[1.0, 2.0], [3.0]])
+    with open(tmp_path / "g.sav", "rb") as savefile:
+        assert load_pickle(savefile) == [[1.0, 2.0], [3.0]]
+    # A crafted file does not run code
+    marker = tmp_path / "ran"
+    with open(tmp_path / "h.sav", "wb") as savefile:
+        pickle.dump(_RunsCode(marker), savefile)
+    with open(tmp_path / "h.sav", "rb") as savefile:
+        with pytest.raises(pickle.UnpicklingError, match="builtins.exec"):
+            load_pickle(savefile)
+    assert not marker.exists(), "load_pickle ran code from a crafted file"
     return None
 
 

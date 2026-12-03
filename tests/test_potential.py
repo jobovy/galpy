@@ -13802,6 +13802,39 @@ def test_plotting_xy_effective_error():
     return None
 
 
+@pytest.mark.parametrize(
+    "plot",
+    [
+        lambda f: potential.plotlinearPotentials(
+            potential.KGPotential(), savefilename=f
+        ),
+        lambda f: potential.plotPotentials(potential.MWPotential2014, savefilename=f),
+        lambda f: potential.plotplanarPotentials(
+            potential.LogarithmicHaloPotential(normalize=1.0).toPlanar(),
+            savefilename=f,
+        ),
+        lambda f: potential.plotRotcurve(potential.MWPotential2014, savefilename=f),
+    ],
+    ids=["linear", "Rz", "planar", "rotcurve"],
+)
+def test_plotting_savefile_does_not_run_code(plot, tmp_path):
+    # gh#1979: a crafted plot save file is refused instead of run
+    import pickle
+
+    marker = tmp_path / "ran"
+
+    class RunsCode:
+        def __reduce__(self):
+            return (exec, (f"open({str(marker)!r}, 'w').close()",))
+
+    with open(tmp_path / "plot.sav", "wb") as savefile:
+        pickle.dump(RunsCode(), savefile)
+    with pytest.raises(pickle.UnpicklingError):
+        plot(str(tmp_path / "plot.sav"))
+    assert not marker.exists(), "Restoring a plot save file ran code from it"
+    return None
+
+
 def test_plotting():
     import tempfile
 

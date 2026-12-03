@@ -14,7 +14,7 @@ from ..backend import (
     to_host,
 )
 from ..backend import quadrature as _bquad
-from ..util import config, conversion, plot
+from ..util import config, conversion, load_pickle, plot
 from ..util.conversion import (
     physical_compatible,
     physical_conversion,
@@ -1376,12 +1376,12 @@ def plotplanarPotentials(Pot, *args, **kwargs):
     if not savefilename is None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        potR = pickle.load(savefile)
+        potR = load_pickle(savefile)
         if nonAxi:
-            xs = pickle.load(savefile)
-            ys = pickle.load(savefile)
+            xs = load_pickle(savefile)
+            ys = load_pickle(savefile)
         else:
-            Rs = pickle.load(savefile)
+            Rs = load_pickle(savefile)
         savefile.close()
     else:
         if nonAxi:

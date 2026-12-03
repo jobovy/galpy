@@ -22,7 +22,6 @@ import copy
 import functools
 import os
 import os.path
-import pickle
 
 import numpy
 import scipy
@@ -65,7 +64,7 @@ from ..backend.sampling import (
 )
 from ..orbit import Orbit
 from ..potential import PowerSphericalPotential
-from ..util import conversion, quadpack, save_pickles
+from ..util import conversion, load_pickle, quadpack, save_pickles
 from ..util.conversion import (
     _APY_LOADED,
     _APY_UNITS,
@@ -3203,7 +3202,7 @@ class DFcorrection:
             self._savefilename = self._createSavefilename(self._niter)
             if os.path.exists(self._savefilename):
                 savefile = open(self._savefilename, "rb")
-                self._corrections = numpy.array(pickle.load(savefile))
+                self._corrections = numpy.array(load_pickle(savefile))
                 savefile.close()
             else:  # Calculate the corrections
                 self._corrections = self._calc_corrections()
@@ -3461,7 +3460,7 @@ class DFcorrection:
             trySavefilename = self._createSavefilename(searchIter)
             if os.path.exists(trySavefilename):
                 trySavefile = open(trySavefilename, "rb")
-                corrections = numpy.array(pickle.load(trySavefile))
+                corrections = numpy.array(load_pickle(trySavefile))
                 trySavefile.close()
                 break
             else:
