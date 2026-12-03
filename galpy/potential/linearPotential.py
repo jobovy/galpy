@@ -6,7 +6,7 @@ import pickle
 import numpy
 
 from ..backend import backend_input, coerce_coords, get_namespace, scalar_like
-from ..util import config, conversion, plot
+from ..util import config, conversion, load_pickle, plot
 from ..util.conversion import (
     physical_compatible,
     physical_conversion,
@@ -393,8 +393,8 @@ class linearPotential:
         if not savefilename == None and os.path.exists(savefilename):
             print("Restoring savefile " + savefilename + " ...")
             savefile = open(savefilename, "rb")
-            potx = pickle.load(savefile)
-            xs = pickle.load(savefile)
+            potx = load_pickle(savefile)
+            xs = load_pickle(savefile)
             savefile.close()
         else:
             xs = numpy.linspace(min, max, ns)
@@ -563,8 +563,8 @@ def plotlinearPotentials(Pot, t=0.0, min=-15.0, max=15, ns=21, savefilename=None
     if not savefilename == None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        potx = pickle.load(savefile)
-        xs = pickle.load(savefile)
+        potx = load_pickle(savefile)
+        xs = load_pickle(savefile)
         savefile.close()
     else:
         xs = numpy.linspace(min, max, ns)

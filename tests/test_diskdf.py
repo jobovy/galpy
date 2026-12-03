@@ -2693,6 +2693,33 @@ def test_dehnendf_flat_DFcorrection_setup():
     return None
 
 
+def test_DFcorrection_savefile_does_not_run_code(tmp_path):
+    # gh#1979: a crafted corrections file in savedir is refused instead of run
+    import pickle
+
+    kwargs = dict(
+        beta=0.0,
+        profileParams=(1.0 / 4.0, 1.0, 0.2),
+        correct=True,
+        niter=1,
+        npoints=21,
+        savedir=str(tmp_path),
+    )
+    savefilename = dehnendf(**kwargs)._corr._savefilename
+    marker = tmp_path / "ran"
+
+    class RunsCode:
+        def __reduce__(self):
+            return (exec, (f"open({str(marker)!r}, 'w').close()",))
+
+    with open(savefilename, "wb") as savefile:
+        pickle.dump(RunsCode(), savefile)
+    with pytest.raises(pickle.UnpicklingError):
+        dehnendf(**kwargs)
+    assert not marker.exists(), "Restoring a DF-corrections file ran code from it"
+    return None
+
+
 def test_dehnendf_flat_DFcorrection_mag():
     # Test that the call is not too different from before
     tcorr = ddf_correct2_flat._corr.correct(1.1, log=True)

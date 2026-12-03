@@ -344,6 +344,48 @@ at release.]
   edge, and the derivative of the auxiliary angle had the wrong sign for
   negative velocities (not used by the class).
 
+- Restoring a save file (the ``savefilename`` caches of the potential
+  plotting functions and ``diskdf``'s corrections) now only loads numbers and
+  numpy arrays, so a crafted save file can no longer run code (#1979).
+
+- [slot 42]
+
+- [slot 43]
+
+- [slot 44]
+
+- [slot 45]
+
+- [slot 46]
+
+- [slot 47]
+
+- [slot 48]
+
+- [slot 49]
+
+- [slot 50]
+
+- [slot 51]
+
+- [slot 52]
+
+- [slot 53]
+
+- [slot 54]
+
+- [slot 55]
+
+- [slot 56]
+
+- [slot 57]
+
+- [slot 58]
+
+- [slot 59]
+
+- [slot 60]
+
 - On the jax and PyTorch backends, the construction of an
   ``actionAngleSphericalInverse`` or ``actionAngleStaeckelInverse`` family no
   longer runs the anomaly matching of all its tori to the 200-step cap when
