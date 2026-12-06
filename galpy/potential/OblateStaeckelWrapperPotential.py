@@ -30,6 +30,8 @@ from .Potential import (
     _RZ2,
     _evaluate_quantities,
     _evaluatePotentials,
+    _evaluateRforces,
+    _evaluatezforces,
     _pot_backend_namespace,
 )
 from .WrapperPotential import parentWrapperPotential
@@ -575,11 +577,13 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
         (u,) = coerce_coords(xp, u)
         Rz0 = coords.uv_to_Rz(u, self._v0, delta=self._delta)
         dRdu, dzdu = self._dRzdu(u)
-        Phi, tRforce, tzforce = _evaluate_quantities(
-            self._pot, Rz0[0], Rz0[1], which=_RZ1
-        )
-        return 2.0 * xp.cosh(u) * xp.sinh(u) * Phi - xp.cosh(u) ** 2.0 * (
-            tRforce * dRdu + tzforce * dzdu
+        # (separate calls: these are the forces' derivatives, and under
+        # jax.jit _evaluate_quantities' shared bulge evaluation runs slower)
+        return 2.0 * xp.cosh(u) * xp.sinh(u) * _evaluatePotentials(
+            self._pot, Rz0[0], Rz0[1]
+        ) - xp.cosh(u) ** 2.0 * (
+            _evaluateRforces(self._pot, Rz0[0], Rz0[1]) * dRdu
+            + _evaluatezforces(self._pot, Rz0[0], Rz0[1]) * dzdu
         )
 
     def _d2Udu2(self, u):
@@ -653,11 +657,12 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
             return self._evalVspline(v, 1)
         (v,) = coerce_coords(xp, v)
         R0z = coords.uv_to_Rz(self._u0, v, delta=self._delta)
-        Phi, tRforce, tzforce = _evaluate_quantities(
-            self._pot, R0z[0], R0z[1], which=_RZ1
-        )
-        return -2.0 * xp.sin(v) * xp.cos(v) * Phi + _staeckel_prefactor(self._u0, v) * (
-            tRforce * R0z[0] / xp.tan(v) - tzforce * R0z[1] * xp.tan(v)
+        # (separate calls, as _dUdu's)
+        return -2.0 * xp.sin(v) * xp.cos(v) * _evaluatePotentials(
+            self._pot, R0z[0], R0z[1]
+        ) + _staeckel_prefactor(self._u0, v) * (
+            _evaluateRforces(self._pot, R0z[0], R0z[1]) * R0z[0] / xp.tan(v)
+            - _evaluatezforces(self._pot, R0z[0], R0z[1]) * R0z[1] * xp.tan(v)
         )
 
     def _d2Vdv2(self, v):
