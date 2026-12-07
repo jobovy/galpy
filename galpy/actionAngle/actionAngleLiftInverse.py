@@ -8,14 +8,17 @@
 #   the Staeckel approximation (actionAngleStaeckelInverse). In the frame of
 #   the torus's tangent vectors and their symplectic conjugates, a Newton
 #   step is two equations of the form Omega . du/dtheta = v, which are
-#   diagonal in Fourier space, so that a step costs one evaluation of the
+#   diagonal in the Fourier modes of the angles, so that a step costs one evaluation of the
 #   forces and of the second derivatives of the potential on the torus's
 #   grid and a few FFTs; the actions are held fixed and the frequencies are
-#   part of the solution.
+#   part of the solution. The torus is stored as a Fourier series in the
+#   vertical angle and in a Kepler-like anomaly of the radial angle, in
+#   which the series of an eccentric torus is short.
 ###############################################################################
 import warnings
 
 import numpy
+from scipy import linalg
 
 from ..potential import (
     evaluateR2derivs,
@@ -33,50 +36,80 @@ from .actionAngleStaeckelInverse import actionAngleStaeckelInverse
 
 
 class _TorusGrid:
-    """The grid of a torus, uniform in (theta_R, theta_z): derivatives,
-    torus averages, the truncation to the modes that the torus holds, and
-    the solve of Omega . du/dtheta = v"""
+    """The grid of a torus, uniform in (tau, theta_z) with the radial angle
+    theta_R = tau - e sin(tau): a Kepler-like anomaly that keeps the Fourier
+    series of an eccentric torus short (e = 0 is the angle itself).
+    Derivatives with respect to the angles, torus averages, the truncation
+    to the modes that the torus holds, and the solve of
+    Omega . du/dtheta = v"""
 
-    def __init__(self, nmodes, oversample):
+    def __init__(self, nmodes, oversample, e=0.0):
         self.Mr, self.Mz = nmodes
         self.Nr, self.Nz = oversample[0] * self.Mr, oversample[1] * self.Mz
-        self.tr, self.tz = numpy.meshgrid(
+        self.e = e
+        tau, self.tz = numpy.meshgrid(
             2.0 * numpy.pi * numpy.arange(self.Nr) / self.Nr,
             2.0 * numpy.pi * numpy.arange(self.Nz) / self.Nz,
             indexing="ij",
         )
+        self.tr = tau - e * numpy.sin(tau)
+        self.c = 1.0 - e * numpy.cos(tau)  # dtheta_R / dtau
         self.nr = numpy.fft.fftfreq(self.Nr, 1.0 / self.Nr)[:, None]
         self.nz = numpy.fft.fftfreq(self.Nz, 1.0 / self.Nz)[None, :]
         # the modes that the torus holds, and those of a correction: twice
         # as many, because a correction multiplies the frame
         self.keep = (numpy.fabs(self.nr) <= self.Mr) & (numpy.fabs(self.nz) <= self.Mz)
-        self.solved = (numpy.fabs(self.nr) <= 2 * self.Mr) & (
-            numpy.fabs(self.nz) <= 2 * self.Mz
+        self._ir = numpy.argsort(self.nr[:, 0])[
+            self.Nr // 2 - 2 * self.Mr : self.Nr // 2 + 2 * self.Mr + 1
+        ]
+        self._iz = numpy.flatnonzero(numpy.fabs(self.nz[0]) <= 2 * self.Mz)
+        # In (tau, theta_z) the equation Omega . du/dtheta = v is
+        # Omega_R du/dtau + Omega_z c du/dtheta_z = c v: for the Fourier
+        # modes (n, m), i (Omega_R N + m Omega_z C) u = C v, with N the
+        # diagonal matrix of the n and C the tridiagonal matrix of the
+        # multiplication by c. The generalized eigenvectors X of (N, C),
+        # N X = C X diag(lam) with X^T C X = 1, diagonalize it for every m
+        # and every Omega: they are the modes of the radial angle itself,
+        # with mode numbers lam
+        nsolve = len(self._ir)
+        C = numpy.eye(nsolve) - 0.5 * e * (
+            numpy.eye(nsolve, k=1) + numpy.eye(nsolve, k=-1)
         )
+        self._lam, self._X = linalg.eigh(numpy.diag(self.nr[self._ir, 0]), C)
 
     def d(self, f):
         """(df/dtheta_R, df/dtheta_z)"""
         F = numpy.fft.fft2(f)
         return (
-            numpy.fft.ifft2(1j * self.nr * F).real,
+            numpy.fft.ifft2(1j * self.nr * F).real / self.c,
             numpy.fft.ifft2(1j * self.nz * F).real,
         )
+
+    def mean(self, f):
+        """The average of f[..., Nr, Nz] over the torus, uniform in the angles"""
+        return (f * self.c).mean(axis=(-2, -1))
 
     def trunc(self, f):
         """f with only the modes that the torus holds"""
         return numpy.fft.ifft2(numpy.where(self.keep, numpy.fft.fft2(f), 0.0)).real
 
     def solve(self, v, Om, cut):
-        """u with Omega . du/dtheta = v - <v> and <u> = 0; modes whose
-        divisor n . Omega is below cut |Omega| are left out"""
-        div = self.nr * Om[0] + self.nz * Om[1]
-        ok = self.solved & (numpy.fabs(div) > cut * numpy.hypot(*Om))
-        return numpy.fft.ifft2(
-            numpy.where(ok, numpy.fft.fft2(v) / numpy.where(ok, 1j * div, 1.0), 0.0)
-        ).real
+        """u with Omega . du/dtheta = v - <v> and <u> = 0; modes of the
+        angles whose divisor is below cut |Omega| are left out"""
+        W = numpy.fft.fft2(self.c * (v - self.mean(v)))[
+            self._ir[:, None], self._iz[None, :]
+        ]
+        div = Om[0] * self._lam[:, None] + Om[1] * self.nz[:, self._iz]
+        ok = numpy.fabs(div) > cut * numpy.hypot(*Om)
+        U = numpy.zeros((self.Nr, self.Nz), dtype="complex")
+        U[self._ir[:, None], self._iz[None, :]] = self._X @ numpy.where(
+            ok, (self._X.T @ W) / numpy.where(ok, 1j * div, 1.0), 0.0
+        )
+        u = numpy.fft.ifft2(U).real
+        return u - self.mean(u)
 
     def coefficients(self, f):
-        """The Fourier coefficients of the kept modes of f[..., Nr, Nz], as
+        """The Fourier coefficients in (tau, theta_z) of the kept modes of f[..., Nr, Nz], as
         [..., 2 Mr + 1, 2 Mz + 1] in the order of fftfreq"""
         F = numpy.fft.fft2(f) / (self.Nr * self.Nz)
         ir = numpy.flatnonzero(numpy.fabs(self.nr[:, 0]) <= self.Mr)
@@ -120,20 +153,24 @@ class _LiftedTorus:
     def actions(self, K):
         """(J_R, J_z) = <p . dq/dtheta>"""
         D = self.tangent(K)
-        return numpy.array([(K[2] * D[0, i] + K[3] * D[1, i]).mean() for i in range(2)])
+        return numpy.array(
+            [self.G.mean(K[2] * D[0, i] + K[3] * D[1, i]) for i in range(2)]
+        )
 
     def frequencies(self, K):
         """The frequencies that minimize the invariance error of K"""
         D, X = self.tangent(K), self.flow(K)
-        A = numpy.einsum("ciab,cjab->ij", D, D)
-        return numpy.linalg.solve(A, numpy.einsum("ciab,cab->i", D, X))
+        A = numpy.einsum("ciab,cjab,ab->ij", D, D, self.G.c)
+        return numpy.linalg.solve(A, numpy.einsum("ciab,cab,ab->i", D, X, self.G.c))
 
     def error(self, K, Om):
         """rms of the kept modes of X_H(K) - Omega . dK/dtheta, relative to
         the rms flow"""
         D, X = self.tangent(K), self.flow(K)
         E = self.G.trunc(X - Om[0] * D[:, 0] - Om[1] * D[:, 1])
-        return numpy.sqrt((E**2).sum(axis=0).mean() / (X**2).sum(axis=0).mean())
+        return numpy.sqrt(
+            self.G.mean((E**2).sum(axis=0)) / self.G.mean((X**2).sum(axis=0))
+        )
 
     def step(self, K, Om, J, cut):
         """One Newton step at the actions J -> the corrections of K and of
@@ -181,7 +218,7 @@ class _LiftedTorus:
         eta = numpy.array([G.solve(EN[i], Om, cut) for i in range(2)])
         eta += (J - self.actions(K))[:, None, None]
         rhs = numpy.einsum("ij...,j...->i...", T, eta) + ED
-        dOm = rhs.mean(axis=(-2, -1))
+        dOm = G.mean(rhs)
         xi = numpy.array([G.solve(rhs[i], Om, cut) for i in range(2)])
         dK = numpy.einsum("ci...,i...->c...", D, xi) + numpy.einsum(
             "ci...,i...->c...", N, eta
@@ -214,7 +251,7 @@ class _LiftedTorus:
     def azimuth(self, K, Om, cut):
         """Omega_phi = <L_z / R^2> and the periodic part of phi - theta_phi"""
         rate = self.Lz / K[0] ** 2
-        return rate.mean(), self.G.solve(rate, Om, cut)
+        return self.G.mean(rate), self.G.solve(rate, Om, cut)
 
 
 class actionAngleLiftInverse(actionAngleInverse):
@@ -308,7 +345,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             self._staeckel = True
         except OSError:
             self._staeckel = False
-        self._grid = _TorusGrid(nmodes, oversample)
+        self._nmodes, self._oversample = nmodes, oversample
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
         self._tori = [
             self._setup_torus(*args)
@@ -345,19 +382,24 @@ class actionAngleLiftInverse(actionAngleInverse):
 
     def _setup_torus(self, jr, Lz, jz, delta):
         """Lift one torus -> its Fourier series, frequencies, and record"""
-        G = self._grid
+        coarse = _TorusGrid((8, 4), (4, 4))
         if delta is None and not self._staeckel:
             # the focal length that the potential has along the torus of
             # the Staeckel approximation, starting from that of the circular
             # orbit's neighbourhood
             Rc = rl(self._pot, numpy.fabs(Lz), use_physical=False)
-            coarse = _TorusGrid((8, 4), (4, 4))
             delta = estimateDeltaStaeckel(
                 self._pot, Rc * numpy.array([0.9, 1.1]), Rc * numpy.array([0.1, 0.2])
             )
             for _ in range(2):
                 K0 = self._staeckel_torus(jr, Lz, jz, delta, coarse)
                 delta = estimateDeltaStaeckel(self._pot, K0[0].ravel(), K0[1].ravel())
+        # the eccentricity of the radial anomaly, from the range of the
+        # torus in spherical radius
+        r = numpy.hypot(*self._staeckel_torus(jr, Lz, jz, delta, coarse)[:2])
+        G = _TorusGrid(
+            self._nmodes, self._oversample, (r.max() - r.min()) / (r.max() + r.min())
+        )
         torus = _LiftedTorus(self._pot, Lz, G)
         K0 = self._staeckel_torus(jr, Lz, jz, delta, G)
         J = numpy.array([jr, jz])
@@ -376,6 +418,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             coeffs=coeffs,
             nr=nr,
             nz=nz,
+            e=G.e,
             Om=(Om[0], Omphi, Om[1]),
             errors=errs,
         )
@@ -428,7 +471,13 @@ class actionAngleLiftInverse(actionAngleInverse):
         for k, ii in enumerate(tori):
             sel = inv == k
             t = self._tori[ii]
-            er = numpy.exp(1j * t["nr"][None, :] * thr[sel, None])
+            # the anomaly at the radial angles (Kepler's equation)
+            tau = thr[sel] + t["e"] * numpy.sin(thr[sel])
+            for _ in range(50):
+                tau -= (tau - t["e"] * numpy.sin(tau) - thr[sel]) / (
+                    1.0 - t["e"] * numpy.cos(tau)
+                )
+            er = numpy.exp(1j * t["nr"][None, :] * tau[:, None])
             ez = numpy.exp(1j * t["nz"][None, :] * thz[sel, None])
             R, z, pR, pz, dphi = numpy.einsum("cij,ti,tj->ct", t["coeffs"], er, ez).real
             out[:6, sel] = (R, pR, self._Lzs[ii] / R, z, pz, thp[sel] + dphi)
