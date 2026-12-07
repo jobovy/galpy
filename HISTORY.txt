@@ -748,7 +748,12 @@ at release.]
   plotting functions and ``diskdf``'s corrections) now only loads numbers and
   numpy arrays, so a crafted save file can no longer run code (#1979).
 
-- [slot 47]
+- Added actionAngleLiftInverse, the inverse action-angle transformation for
+  the tori of a general axisymmetric potential themselves: the torus with
+  given actions is found by Newton's method on the invariance equation (the
+  flow of the potential moves along the torus at constant frequencies),
+  started from the torus of the Staeckel approximation
+  (actionAngleStaeckelInverse); explicit tori from their actions.
 
 - [slot 48]
 

@@ -10,6 +10,7 @@ from . import (
     actionAngleIsochrone,
     actionAngleIsochroneApprox,
     actionAngleIsochroneInverse,
+    actionAngleLiftInverse,
     actionAngleSpherical,
     actionAngleSphericalInverse,
     actionAngleStaeckel,
@@ -49,6 +50,7 @@ actionAngleIsochroneApprox = actionAngleIsochroneApprox.actionAngleIsochroneAppr
 actionAngleSpherical = actionAngleSpherical.actionAngleSpherical
 actionAngleSphericalInverse = actionAngleSphericalInverse.actionAngleSphericalInverse
 actionAngleStaeckelInverse = actionAngleStaeckelInverse.actionAngleStaeckelInverse
+actionAngleLiftInverse = actionAngleLiftInverse.actionAngleLiftInverse
 actionAngleTorus = actionAngleTorus.actionAngleTorus
 actionAngleIsochroneInverse = actionAngleIsochroneInverse.actionAngleIsochroneInverse
 actionAngleHarmonic = actionAngleHarmonic.actionAngleHarmonic
