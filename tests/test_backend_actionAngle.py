@@ -625,6 +625,32 @@ def test_isochrone_inverse_roundtrip(backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_isochrone_inverse_SOS(backend):
+    # The surface of section of tori on a backend is numpy's (z = 0, a
+    # constant R, and an R that the tori do not reach, for arrays of
+    # actions), and a crossing's derivative in an action is the finite
+    # difference's, also under jax.jit
+    aAIi = actionAngleIsochroneInverse(b=1.2)
+    jr, lz, jz = numpy.array([0.05, 0.1]), 0.9, numpy.array([0.04, 0.02])
+    for R in (None, 1.0, 2.5):
+        ref = aAIi.SOS(jr, lz, jz, ntheta=21, R=R)
+        got = aAIi.SOS(_arr(backend, jr), lz, _arr(backend, jz), ntheta=21, R=R)
+        for r, g in zip(ref, got):
+            assert _is_backend_array(backend, g) and g.shape == (2, 21)
+            numpy.testing.assert_allclose(as_numpy(g), r, rtol=1e-12, atol=1e-12)
+
+    def f(j):
+        return aAIi.SOS(j, lz, 0.04, ntheta=11)[0][3]
+
+    fd = _fd(lambda j: float(f(j)), 0.05)
+    numpy.testing.assert_allclose(_grad(backend, f, 0.05), fd, rtol=1e-6, atol=1e-8)
+    if backend == "jax":
+        numpy.testing.assert_allclose(
+            float(jax.jit(f)(0.05)), float(f(0.05)), rtol=1e-14, atol=1e-14
+        )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_isochrone_inverse_grad_vs_fd(backend):
     # d(sum R)/d jr through the Kepler root-find: AD (implicit-function theorem) vs FD.
     aAIi = actionAngleIsochroneInverse(b=1.2)

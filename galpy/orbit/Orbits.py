@@ -7396,7 +7396,8 @@ class Orbit:
                 self.y(self.t, use_physical=False),
                 self.vy(self.t, use_physical=False),
             )
-        if numpy.any(numpy.fabs(init_psis) > 1e-7):
+        # (init_psis stays a backend array when no orbit is moved)
+        if numpy.any(numpy.fabs(as_numpy(init_psis)) > 1e-7):
             self.vxvv = old_vxvv
         return out
 
