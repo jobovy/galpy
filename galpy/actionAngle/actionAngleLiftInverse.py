@@ -601,9 +601,10 @@ class actionAngleLiftInverse(actionAngleInverse):
 
         torus, K, Om, errs, resonances = lift(None)
         if prev is not None and not errs[-1] < max(
-            self._tol, 10.0 * max(torus.G.tails(K))
+            self._tol, 10.0 * min(max(torus.G.tails(K)), prev["error"])
         ):
-            # not converged to the level of the torus's truncation
+            # not converged to the level of the torus's truncation or of
+            # the previous torus
             return self._setup_torus(jr, Lz, jz, delta)
         if prev is None and failed(errs):
             # near a resonance there may be no torus to converge to: again
@@ -629,7 +630,10 @@ class actionAngleLiftInverse(actionAngleInverse):
                 )
         G = torus.G
         Omphi, dphi = torus.azimuth(K, Om, self._cut)
-        dK, hess = torus.derivatives(K, Om, self._cut, resonances or ())
+        # (a ten times larger cut on the divisors: a mode just above the
+        # cut would otherwise put the torus's truncation error, amplified,
+        # into the derivatives that a next torus starts from)
+        dK, hess = torus.derivatives(K, Om, 10.0 * self._cut, resonances or ())
         coeffs, nr, nz = G.coefficients(numpy.concatenate([K, dphi[None]]))
         return dict(
             coeffs=coeffs,
@@ -640,7 +644,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             errors=errs,
             hessian=hess,
             resonances=[tuple(int(k) for k in n) for n in resonances or ()],
-        ), dict(G=G, K=K, dK=dK, J=numpy.array([jr, Lz, jz]))
+        ), dict(G=G, K=K, dK=dK, J=numpy.array([jr, Lz, jz]), error=errs[-1])
 
     def _match(self, jr, jphi, jz):
         """The index of the set-up torus with these actions"""
