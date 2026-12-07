@@ -394,6 +394,8 @@ class actionAngleLiftInverse(actionAngleInverse):
         jzs=None,
         delta=None,
         start="staeckel",
+        setup_interp=False,
+        nnodes=(5, 5, 5),
         nmodes=None,
         oversample=(4, 8),
         maxmodes=(128, 160),
@@ -412,13 +414,17 @@ class actionAngleLiftInverse(actionAngleInverse):
         pot : Potential or list of Potential instances
             An axisymmetric potential with second derivatives.
         jrs, Lzs, jzs : float, numpy.ndarray or Quantity
-            Radial action, angular momentum, and vertical action of the tori to set up (they broadcast against each other).
+            Radial action, angular momentum, and vertical action of the tori to set up (they broadcast against each other). With setup_interp, the two edges of the family's box in each (J_R and J_z positive, L_z of one sign).
         delta : float, Quantity, or numpy.ndarray, optional
             Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own.
         start : str, optional
             Where the iteration of each torus starts: "staeckel" (default), the torus of the Staeckel approximation with the same actions; or "previous", the previous torus of (jrs, Lzs, jzs), moved to the new actions with its derivatives with respect to the actions and kept on its grid (the first torus, and any torus for which this fails, starts from the Staeckel approximation). A sequence of tori in small steps of the actions is then set up faster, and reaches tori that the Staeckel approximation is too far from.
+        setup_interp : bool, optional
+            If True, set up a family of tori in the box of actions with the edges (jrs, Lzs, jzs) and interpolate between them: the instance then evaluates tori with any actions in the box. The tori are set up at Chebyshev nodes in (ln J_R, L_z, ln J_z), each started from a neighboring one, with the same modes and the same anomaly of the radial angle, and their Fourier coefficients, frequencies, and Hessians are interpolated with polynomials through all nodes. Tori with every term do not vary smoothly across a resonance: keep the box clear of the low-order ones.
+        nnodes : tuple of int, optional
+            Number of nodes of a family in (J_R, L_z, J_z); at least two in each.
         nmodes : tuple of int, optional
-            Number of Fourier modes of the radial and of the vertical angle that a torus holds. By default, each torus starts with 32 in each angle and the number in an angle is doubled until the outer quarter of the torus's modes in that angle falls below mode_tol or maxmodes is reached, each refinement starting from the previous torus.
+            Number of Fourier modes of the radial and of the vertical angle that a torus holds (for a family: all of its tori; by default those that the torus with the largest J_R and J_z and the smallest |L_z| needs). By default, each torus starts with 32 in each angle and the number in an angle is doubled until the outer quarter of the torus's modes in that angle falls below mode_tol or maxmodes is reached, each refinement starting from the previous torus.
         oversample : tuple of int, optional
             Number of grid points per mode in the radial and in the vertical angle. The forces along a torus that crosses a thin disk have many more harmonics than the torus itself, so that the grid must be finer than the modes kept.
         maxmodes : tuple of int, optional
@@ -448,18 +454,20 @@ class actionAngleLiftInverse(actionAngleInverse):
             raise OSError(
                 "Must specify jrs=, Lzs=, and jzs= for actionAngleLiftInverse"
             )
-        jrs, Lzs, jzs = numpy.broadcast_arrays(
-            *(
-                numpy.atleast_1d(
-                    conversion.parse_angmom(
-                        t if hasattr(t, "unit") else numpy.asarray(t, dtype="float"),
-                        ro=self._ro,
-                        vo=self._vo,
-                    )
+        jrs, Lzs, jzs = (
+            numpy.atleast_1d(
+                conversion.parse_angmom(
+                    t if hasattr(t, "unit") else numpy.asarray(t, dtype="float"),
+                    ro=self._ro,
+                    vo=self._vo,
                 )
-                for t in (jrs, Lzs, jzs)
             )
+            for t in (jrs, Lzs, jzs)
         )
+        self._interp = setup_interp
+        if setup_interp:
+            jrs, Lzs, jzs, order = self._family_nodes(jrs, Lzs, jzs, nnodes)
+        jrs, Lzs, jzs = numpy.broadcast_arrays(jrs, Lzs, jzs)
         self._jrs, self._Lzs, self._jzs = (
             numpy.array(t, dtype="float").ravel() for t in (jrs, Lzs, jzs)
         )
@@ -488,12 +496,120 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
         if start not in ("staeckel", "previous"):
             raise ValueError('start= must be "staeckel" or "previous"')
-        self._tori, prev = [], None
+        self._tori, prev, e, modes = [], None, None, None
+        if setup_interp:
+            # one anomaly for the family: that of the torus in its middle
+            mid = numpy.exp(self._family["box"].mean(axis=1))
+            mid[1] = self._family["box"][1].mean()
+            e = self._start_parameters(*mid, delta[0])[1]
         for args in zip(self._jrs, self._Lzs, self._jzs, delta):
-            torus, state = self._setup_torus(*args, prev=prev)
+            torus, state = self._setup_torus(*args, prev=prev, e=e, nmodes=modes)
             self._tori.append(torus)
-            if start == "previous":
+            if start == "previous" or setup_interp:
                 prev = state if state["usable"] else None
+            if setup_interp:
+                # all tori of a family hold the modes of the first
+                modes = (state["G"].Mr, state["G"].Mz)
+        if setup_interp:
+            self._setup_family(order)
+
+    def _family_nodes(self, jrs, Lzs, jzs, nnodes):
+        """The nodes of a family in the box with the edges (jrs, Lzs, jzs):
+        Chebyshev points (with the edges) in (ln J_R, L_z, ln J_z) -> the
+        actions of the nodes along a path whose consecutive nodes are
+        neighbors, starting from the torus that needs the most modes, and
+        the path's indices"""
+        if (
+            any(len(t) != 2 for t in (jrs, Lzs, jzs))
+            or min(jrs.min(), jzs.min()) <= 0.0
+            or Lzs[0] * Lzs[1] <= 0.0
+            or min(nnodes) < 2
+        ):
+            raise ValueError(
+                "A family needs two edges in each of jrs=, Lzs=, and jzs= (J_R and "
+                "J_z positive, L_z of one sign) and at least two nodes in each"
+            )
+        box = numpy.array(
+            [numpy.sort(numpy.log(jrs)), numpy.sort(Lzs), numpy.sort(numpy.log(jzs))]
+        )
+        x = [-numpy.cos(numpy.pi * numpy.arange(n) / (n - 1)) for n in nnodes]
+        u = [0.5 * (lo + hi) + 0.5 * (hi - lo) * xx for (lo, hi), xx in zip(box, x)]
+        self._family = dict(box=box, x=x)
+        # from the largest J_R and J_z and the smallest |L_z|
+        ia = range(nnodes[0])[::-1]
+        ib = range(nnodes[1])[:: 1 if box[1, 0] > 0.0 else -1]
+        ic = range(nnodes[2])[::-1]
+        order, line = [], 0
+        for ka, a in enumerate(ia):
+            for b in ib[:: 1 if ka % 2 == 0 else -1]:
+                order += [(a, b, c) for c in ic[:: 1 if line % 2 == 0 else -1]]
+                line += 1
+        a, b, c = numpy.array(order).T
+        return numpy.exp(u[0][a]), u[1][b], numpy.exp(u[2][c]), order
+
+    def _setup_family(self, order):
+        """The tables of a family from its tori: Fourier coefficients,
+        frequencies, and Hessians at the nodes, in the order of the grid"""
+        fam = self._family
+        shape = tuple(len(x) for x in fam["x"])
+        idx = numpy.empty(shape, dtype="int")
+        idx[tuple(numpy.array(order).T)] = numpy.arange(len(order))
+        idx = idx.ravel()
+        coeffs = numpy.array([t["coeffs"] for t in self._tori])[idx]
+        nr, nz = numpy.meshgrid(self._tori[0]["nr"], self._tori[0]["nz"], indexing="ij")
+        # the tori are real: half of the modes suffices, and of those the
+        # ones above round-off
+        amp = numpy.abs(coeffs).max(axis=0)
+        amp = (amp / amp.max(axis=(1, 2), keepdims=True)).max(axis=0)
+        keep = ((nr > 0) | ((nr == 0) & (nz >= 0))) & (amp > 1e-12)
+        fam.update(
+            e=self._tori[0]["e"],
+            n=nr[keep],
+            m=nz[keep],
+            weight=numpy.where((nr[keep] == 0) & (nz[keep] == 0), 1.0, 2.0),
+            coeffs=coeffs[:, :, keep],
+            Om=numpy.array([t["Om"] for t in self._tori])[idx],
+            hessian=numpy.array([t["hessian"] for t in self._tori])[idx],
+        )
+
+    def _family_weights(self, jr, jphi, jz):
+        """The weights [N, nodes] of the family's nodes at the actions [N]"""
+        fam = self._family
+        with numpy.errstate(all="ignore"):
+            u = numpy.array([numpy.log(jr), jphi, numpy.log(jz)])
+        lo, hi = fam["box"][:, :1], fam["box"][:, 1:]
+        xs = (2.0 * u - lo - hi) / (hi - lo)
+        if not numpy.all(numpy.fabs(xs) <= 1.0 + 1e-10):
+            raise ValueError("Actions outside of the box of the family of tori")
+        ws = []
+        for nodes, x in zip(fam["x"], xs):
+            w = numpy.ones((len(x), len(nodes)))
+            for j in range(len(nodes)):
+                for k in range(len(nodes)):
+                    if k != j:
+                        w[:, j] *= (x - nodes[k]) / (nodes[j] - nodes[k])
+            ws.append(w)
+        return numpy.einsum("ta,tb,tc->tabc", *ws).reshape((len(jr), -1))
+
+    def _start_parameters(self, jr, Lz, jz, delta):
+        """The focal length of the Staeckel approximation that a torus
+        starts from and the eccentricity of its radial anomaly"""
+        coarse = _TorusGrid((8, 4), (4, 4))
+        if delta is None and not self._staeckel:
+            # the focal length that the potential has along the torus of
+            # the Staeckel approximation, starting from that of the circular
+            # orbit's neighbourhood
+            Rc = rl(self._pot, numpy.fabs(Lz), use_physical=False)
+            delta = estimateDeltaStaeckel(
+                self._pot, Rc * numpy.array([0.9, 1.1]), Rc * numpy.array([0.1, 0.2])
+            )
+            for _ in range(2):
+                K0 = self._staeckel_torus(jr, Lz, jz, delta, coarse)
+                delta = estimateDeltaStaeckel(self._pot, K0[0].ravel(), K0[1].ravel())
+        # the eccentricity of the radial anomaly, from the range of the
+        # torus in spherical radius
+        r = numpy.hypot(*self._staeckel_torus(jr, Lz, jz, delta, coarse)[:2])
+        return delta, (r.max() - r.min()) / (r.max() + r.min())
 
     def _staeckel_torus(self, jr, Lz, jz, delta, grid):
         """The torus of the Staeckel approximation of focal length delta
@@ -523,12 +639,14 @@ class actionAngleLiftInverse(actionAngleInverse):
         )
         return numpy.array([R, z, vR, vz])
 
-    def _setup_torus(self, jr, Lz, jz, delta, prev=None):
+    def _setup_torus(self, jr, Lz, jz, delta, prev=None, e=None, nmodes=None):
         """Lift one torus -> its record (Fourier series, frequencies,
         errors) and its state (grid, torus on the grid, derivatives with
         respect to the actions) for a next torus to start from; prev is
-        such a state"""
-        auto, modes = self._nmodes is None, self._nmodes or (32, 32)
+        such a state; e and nmodes fix the eccentricity of the radial
+        anomaly and the modes (those of a family)"""
+        fixed = nmodes or self._nmodes
+        auto, modes = fixed is None, fixed or (32, 32)
 
         def more(tails, tol):
             # the modes after doubling those of an angle whose tail is above tol
@@ -539,27 +657,11 @@ class actionAngleLiftInverse(actionAngleInverse):
                 for m, mx, t in zip(modes, self._maxmodes, tails)
             )
 
+        efam = e
         if prev is None:
-            coarse = _TorusGrid((8, 4), (4, 4))
-            if delta is None and not self._staeckel:
-                # the focal length that the potential has along the torus of
-                # the Staeckel approximation, starting from that of the circular
-                # orbit's neighbourhood
-                Rc = rl(self._pot, numpy.fabs(Lz), use_physical=False)
-                delta = estimateDeltaStaeckel(
-                    self._pot,
-                    Rc * numpy.array([0.9, 1.1]),
-                    Rc * numpy.array([0.1, 0.2]),
-                )
-                for _ in range(2):
-                    K0 = self._staeckel_torus(jr, Lz, jz, delta, coarse)
-                    delta = estimateDeltaStaeckel(
-                        self._pot, K0[0].ravel(), K0[1].ravel()
-                    )
-            # the eccentricity of the radial anomaly, from the range of the
-            # torus in spherical radius
-            r = numpy.hypot(*self._staeckel_torus(jr, Lz, jz, delta, coarse)[:2])
-            e = (r.max() - r.min()) / (r.max() + r.min())
+            delta, e = self._start_parameters(jr, Lz, jz, delta)
+            if efam is not None:
+                e = efam
             # the start, with modes that hold it: a Newton step needs them
             while True:
                 G0 = _TorusGrid(modes, self._oversample, e)
@@ -606,7 +708,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             # from the Staeckel approximation, so that the level cannot
             # creep up along a sequence): then also from the Staeckel
             # approximation, and the better of the two
-            other = self._setup_torus(jr, Lz, jz, delta)
+            other = self._setup_torus(jr, Lz, jz, delta, e=efam, nmodes=nmodes)
             if not errs[-1] < other[0]["errors"][-1]:
                 return other
         if prev is None and failed(errs):
@@ -700,18 +802,43 @@ class actionAngleLiftInverse(actionAngleInverse):
                 for t in (jr, jphi, jz, angler, anglephi, anglez)
             )
         )
-        tori, inv, _ = self._unique_tori(jr, jphi, jz)
         out = numpy.empty((9, jr.size))
         thr, thp, thz = angler.ravel(), anglephi.ravel(), anglez.ravel()
+
+        def anomaly(e, th):
+            # the anomaly at the radial angles (Kepler's equation)
+            tau = th + e * numpy.sin(th)
+            for _ in range(50):
+                tau -= (tau - e * numpy.sin(tau) - th) / (1.0 - e * numpy.cos(tau))
+            return tau
+
+        if self._interp:
+            fam, Lz = self._family, jphi.ravel()
+            W = self._family_weights(jr.ravel(), Lz, jz.ravel())
+            out[6:] = (W @ fam["Om"]).T
+            for ii in range(0, jr.size, 1024):
+                sel = slice(ii, ii + 1024)
+                phase = fam["weight"] * numpy.exp(
+                    1j
+                    * (
+                        fam["n"] * anomaly(fam["e"], thr[sel])[:, None]
+                        + fam["m"] * thz[sel, None]
+                    )
+                )
+                # the family's torus at each point's actions, then its sum
+                # over the modes
+                coeffs = (W[sel] @ fam["coeffs"].reshape((W.shape[1], -1))).reshape(
+                    (-1,) + fam["coeffs"].shape[1:]
+                )
+                R, z, pR, pz, dphi = numpy.einsum("tcm,tm->ct", coeffs, phase).real
+                out[:6, sel] = (R, pR, Lz[sel] / R, z, pz, thp[sel] + dphi)
+            tori = []
+        else:
+            tori, inv, _ = self._unique_tori(jr, jphi, jz)
         for k, ii in enumerate(tori):
             sel = inv == k
             t = self._tori[ii]
-            # the anomaly at the radial angles (Kepler's equation)
-            tau = thr[sel] + t["e"] * numpy.sin(thr[sel])
-            for _ in range(50):
-                tau -= (tau - t["e"] * numpy.sin(tau) - thr[sel]) / (
-                    1.0 - t["e"] * numpy.cos(tau)
-                )
+            tau = anomaly(t["e"], thr[sel])
             er = numpy.exp(1j * t["nr"][None, :] * tau[:, None])
             ez = numpy.exp(1j * t["nz"][None, :] * thz[sel, None])
             R, z, pR, pz, dphi = numpy.einsum("cij,ti,tj->ct", t["coeffs"], er, ez).real
@@ -725,8 +852,19 @@ class actionAngleLiftInverse(actionAngleInverse):
     def _Freqs(self, jr, jphi, jz, **kwargs):
         scalar = all(numpy.ndim(t) == 0 for t in (jr, jphi, jz))
         shape = numpy.broadcast_shapes(*(numpy.shape(t) for t in (jr, jphi, jz)))
-        tori, inv, _ = self._unique_tori(jr, jphi, jz)
-        Om = numpy.array([self._tori[ii]["Om"] for ii in tori]).T[:, inv]
+        if self._interp:
+            acts = numpy.broadcast_arrays(
+                *(
+                    numpy.atleast_1d(numpy.asarray(t, dtype="float"))
+                    for t in (jr, jphi, jz)
+                )
+            )
+            Om = (
+                self._family_weights(*(t.ravel() for t in acts)) @ self._family["Om"]
+            ).T
+        else:
+            tori, inv, _ = self._unique_tori(jr, jphi, jz)
+            Om = numpy.array([self._tori[ii]["Om"] for ii in tori]).T[:, inv]
         if scalar:
             return tuple(Om[:, 0])
         return tuple(o.reshape(shape) for o in Om)
@@ -760,9 +898,21 @@ class actionAngleLiftInverse(actionAngleInverse):
         - The Hessian comes from the torus itself (the linearized invariance equation for a change of each action), not from differences between tori.
         - 2026-12-07 - Written - Bovy (UofT)
         """
-        t = self._torus(jr, jphi, jz)
-        hess = t["hessian"]
-        return (hess.copy() if nosym else 0.5 * (hess + hess.T), *t["Om"])
+        if self._interp:
+            W = self._family_weights(
+                *(
+                    numpy.atleast_1d(
+                        conversion.parse_angmom(t, ro=self._ro, vo=self._vo)
+                    )
+                    for t in (jr, jphi, jz)
+                )
+            )[0]
+            hess = numpy.einsum("k,kij->ij", W, self._family["hessian"])
+            Om = tuple(W @ self._family["Om"])
+        else:
+            t = self._torus(jr, jphi, jz)
+            hess, Om = t["hessian"], t["Om"]
+        return (hess.copy() if nosym else 0.5 * (hess + hess.T), *Om)
 
     def invariance_error(self, jr, jphi, jz):
         """
