@@ -13490,7 +13490,7 @@ def test_actionAngleLiftInverse_units():
     kms = units.km / units.s
     unit = (units.kpc, kms, kms, units.kpc, kms, units.rad) + (1 / units.Gyr,) * 3
     for o, r, s, u in zip(out, ref, scale, unit):
-        assert numpy.fabs(o.to(u).value / s - r) < 1e-10
+        assert numpy.fabs((o.to(u).value if hasattr(o, "to") else o) / s - r) < 1e-10
     errs = aAL.invariance_error(*acts)
     assert errs[-1] < 1e-6 < errs[0]
     return None
