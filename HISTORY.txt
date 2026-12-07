@@ -752,7 +752,10 @@ at release.]
 
 - [slot 48]
 
-- [slot 49]
+- actionAngleVerticalInverse no longer evaluates tori that it was not set
+  up for: actions outside of the range of a family's tori raise an error
+  instead of being extrapolated, and a single torus is only evaluated at
+  its own action (as in actionAngleSphericalInverse).
 
 - [slot 50]
 
