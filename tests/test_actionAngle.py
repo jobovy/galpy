@@ -18011,6 +18011,51 @@ def test_actionAngleLift_outside_and_setup(lift_family):
     return None
 
 
+def test_actionAngleLiftInverse_resonant_terms():
+    # Tori without the terms of the 1:1 resonance of the radial and vertical
+    # frequencies converge on both sides of the resonance and inside its
+    # island, and a family of them contains the resonance
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    jr, lz = 0.097, 0.983
+    terms = [(2, -2), (4, -4)]
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24), resonant_terms=terms)
+    jzs = numpy.array([0.03, 0.0475, 0.06])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(jrs=jr, Lzs=lz, jzs=jzs, **kw)
+        fam = actionAngleLiftInverse(
+            setup_interp=True,
+            nnodes=(2, 2, 3),
+            jrs=[0.09, 0.105],
+            Lzs=[0.95, 1.0],
+            jzs=[0.04, 0.055],
+            **kw,
+        )
+    for jz in jzs:
+        assert aAL.resonances(jr, lz, jz) == terms
+        errs = aAL.invariance_error(jr, lz, jz)
+        assert errs[-1] < 1e-3 * errs[0]
+    # inside the island of the first term at J_z = 0.0475, well outside of
+    # it at the others, and far from the island of its harmonic everywhere
+    dist = numpy.array([aAL.resonance_distance(jr, lz, jz) for jz in jzs])
+    assert dist[1, 0] < 1.0 and numpy.all(dist[::2, 0] > 2.0)
+    assert numpy.all(dist[:, 1] > 5.0)
+    Or, _, Oz = aAL.Freqs(jr, lz, jzs)
+    assert Or[0] / Oz[0] < 1.0 < Or[2] / Oz[2]
+    # the family against a torus set up directly inside the island
+    J = (jr, lz, 0.0475)
+    assert fam.resonances(*J) == terms
+    th = numpy.linspace(0.0, 6.0, 40)
+    x = numpy.array(fam(*J, th, 0.3, 2.0 * th))
+    xref = numpy.array(aAL(*J, th, 0.3, 2.0 * th))
+    assert numpy.fabs(x - xref).max() < 5e-3
+    assert numpy.fabs(fam.resonance_distance(*J) / dist[1] - 1.0).max() < 0.3
+    return None
+
+
 def test_actionAngleLiftInverse_convergence():
     # The iteration starts from the torus of the Staeckel approximation,
     # whose invariance error is of the order of a percent, and converges

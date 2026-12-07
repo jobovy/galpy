@@ -13495,6 +13495,7 @@ def test_actionAngleLiftInverse_units():
     assert errs[-1] < 1e-6 < errs[0]
     assert aAL.resonances(*acts) == []
     assert aAL.hessianFreqs(*acts)[0].shape == (3, 3)
+    assert len(aAL.resonance_distance(*acts)) == 0
     return None
 
 
