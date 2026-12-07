@@ -17707,3 +17707,45 @@ def test_actionAngleInverse_SOS_physical_and_plotting():
     assert pyplot.gca().get_xlabel() == r"$x$" and pyplot.gca().get_ylabel() == r"$v_R$"
     pyplot.close("all")
     return None
+
+
+def test_actionAngleInverse_SOS_arrays():
+    # Arrays of actions: one curve for each torus, as for Orbit.SOS with
+    # several orbits, with the labels of Orbit.plotSOS
+    from matplotlib import pyplot
+
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import IsochronePotential
+
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    aAI = actionAngleIsochroneInverse(ip=ip)
+    jr, lz, jz = numpy.array([0.05, 0.1, 0.02]), 0.9, numpy.array([0.04, 0.02, 0.06])
+    R, vR = aAI.SOS(jr, lz, jz, ntheta=21)
+    assert R.shape == (3, 21) and vR.shape == (3, 21)
+    z, vz = aAI.SOS(jr, lz, jz, ntheta=21, R=1.0)
+    for ii in range(3):
+        one = aAI.SOS(jr[ii], lz, jz[ii], ntheta=21)
+        assert numpy.all(R[ii] == one[0]) and numpy.all(vR[ii] == one[1])
+        one = aAI.SOS(jr[ii], lz, jz[ii], ntheta=21, R=1.0)
+        assert numpy.all(z[ii] == one[0]) and numpy.all(vz[ii] == one[1])
+    lines = aAI.plotSOS(jr, lz, jz, ntheta=21)
+    assert len(lines) == 3
+    for ii in range(3):
+        assert numpy.all(lines[ii].get_xdata() == R[ii])
+        assert numpy.all(lines[ii].get_ydata() == vR[ii])
+    labels = pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel()
+    pyplot.figure()
+    o = Orbit([1.0, 0.1, 0.9, 0.0, 0.2, 0.0])
+    o.plotSOS(ip, ncross=5, progressbar=False)
+    assert labels == (pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel())
+    pyplot.figure()
+    aAIp = actionAngleIsochroneInverse(ip=ip, ro=8.0, vo=220.0)
+    aAIp.plotSOS(jr, lz, jz, ntheta=21)
+    labels = pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel()
+    pyplot.figure()
+    o = Orbit([1.0, 0.1, 0.9, 0.0, 0.2, 0.0], ro=8.0, vo=220.0)
+    o.plotSOS(ip, ncross=5, progressbar=False)
+    assert labels == (pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel())
+    pyplot.close("all")
+    return None
