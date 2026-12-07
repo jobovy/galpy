@@ -1657,6 +1657,15 @@ class actionAngleVerticalInverse(actionAngleInverse):
         """
         shape = numpy.shape(E)
         E = numpy.atleast_1d(numpy.array(E, dtype="float"))
+        # as for the actions (_mm_in_range): no torus beyond the family's
+        lo, hi = numpy.amin(self._Es), numpy.amax(self._Es)
+        tol = 1e-10 * (1.0 + numpy.fabs(E))
+        if numpy.any(E < lo - tol) or numpy.any(E > hi + tol):
+            raise ValueError(
+                f"Energy outside of the range [{lo}, {hi}] of the tori that this "
+                "instance was set up with"
+            )
+        E = numpy.clip(E, lo, hi)
         out = numpy.empty_like(E)
         for ii, tE in enumerate(E):
             if isinstance(self._mm_E, LinearHermite):
@@ -1908,6 +1917,18 @@ class actionAngleVerticalInverse(actionAngleInverse):
             return self._mm_J_of_E(E)
         E_in = xp.asarray(E) * 1.0
         E = at_least_float64(E_in)
+        # as for the actions (_mm_in_range_backend): raises for concrete
+        # energies beyond the tori, clips under a trace
+        if self._mm_bk is not None:
+            Es = stop_gradient(self._mm_bk["Es"])
+        else:
+            Es = asarray_on_device(xp, self._Es, device_of(E))
+        lo, hi = xp.min(Es), xp.max(Es)
+        tol = 1e-10 * (1.0 + xp.abs(E))
+        bad = xp.any((E < lo - tol) | (E > hi + tol))
+        if has_concrete_truth_value(bad) and concretely_true(bad):
+            self._mm_J_of_E(as_numpy(E))  # raises, with numpy's message
+        E = xp.where(E < lo, lo, xp.where(E > hi, hi, E))
         if self._nE == 1:  # E(J) is the node's tangent line
             j0 = self._mm_bk["js"][0] if self._mm_bk is not None else self._js[0]
             E0 = self._mm_spline_backend(xp, "E", j0 + 0.0 * E, 0)

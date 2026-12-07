@@ -11662,6 +11662,12 @@ def test_actionAngleVerticalInverse_momentum_matched_range():
             call()
     with pytest.raises(ValueError, match="must be non-negative"):
         aAVI(-0.1, 1.0)
+    # the same for the energies of a family set up for interpolation
+    fam = actionAngleVerticalInverse(pot=pot, Es=Es, nta=64, setup_interp=True)
+    assert numpy.fabs(as_numpy(fam.J(2.0 * (1.0 + 1e-13))) - jtop) < 1e-10
+    assert numpy.fabs(as_numpy(fam.E(fam.J(1.3))) - 1.3) < 1e-10
+    with pytest.raises(ValueError, match="Energy outside of the range"):
+        fam.J(2.1)
     one = actionAngleVerticalInverse(pot=pot, Es=[1.0], nta=64)
     j1 = float(as_numpy(one.J(1.0)))
     one(j1, numpy.linspace(0.0, 6.0, 5))

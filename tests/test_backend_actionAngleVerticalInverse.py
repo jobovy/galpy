@@ -185,15 +185,16 @@ def test_J_and_E_inverses(backend):
         else:
             (dJdE,) = torch.autograd.grad(J, Et)
         assert abs(float(dJdE) * aAi.Freqs(float(aAi.J(E))) - 1.0) < 1e-10
-    # a one-torus family: J(E) is the inverse of the node's tangent line, in
-    # closed form, and E(J) is only evaluated at the torus's own action
+    # a one-torus family: J(E) and E(J) only at the torus's own energy and
+    # action
     aA1 = _aAVI(Es=[0.3], setup_interp=True)
-    for E in (0.25, 0.3, 0.35):
-        J = aA1.J(_arr(backend, E))
-        assert abs(float(as_numpy(J)) - float(aA1.J(E))) < 1e-14
-    assert abs(float(as_numpy(aA1.E(aA1.J(_arr(backend, 0.3))))) - 0.3) < 1e-14
+    J = aA1.J(_arr(backend, 0.3))
+    assert abs(float(as_numpy(J)) - float(aA1.J(0.3))) < 1e-14
+    assert abs(float(as_numpy(aA1.E(J))) - 0.3) < 1e-14
+    with pytest.raises(ValueError, match="Energy outside of the range"):
+        aA1.J(_arr(backend, 0.35))
     with pytest.raises(ValueError, match="a single torus can only be evaluated"):
-        aA1.E(aA1.J(_arr(backend, 0.35)))
+        aA1.E(1.1 * J)
     aA = _aAVI(Es=[0.1, 0.3])
     Et = _arr(backend, 0.3, grad=backend == "torch")
     J = aA.J(Et)
@@ -268,8 +269,9 @@ def test_public_energy(backend, kind):
 @pytest.mark.parametrize("built", ["numpy", "backend"])
 def test_actions_outside_the_tori(backend, built):
     # as on numpy: actions beyond a family's tori, or other than a single
-    # torus's own, raise, and actions within round-off of the range are
-    # moved onto it; under jax.jit (no concrete actions) they are clipped
+    # torus's own, and energies beyond its tori's raise, and those within
+    # round-off of the range are moved onto it; under jax.jit (no concrete
+    # values) they are clipped
     from galpy import backend as gb
 
     with gb.use(backend if built == "backend" else "numpy", force=built == "backend"):
@@ -294,9 +296,21 @@ def test_actions_outside_the_tori(backend, built):
     ):
         with pytest.raises(ValueError, match="a single torus can only be evaluated"):
             call()
+    # the energies of a family set up for interpolation, the same way
+    with gb.use(backend if built == "backend" else "numpy", force=built == "backend"):
+        aAi = _aAVI(setup_interp=True)
+    Etop = float(numpy.amax(aAi._Es))
+    Jtop = float(as_numpy(aAi.J(_arr(backend, Etop))))
+    assert (
+        abs(float(as_numpy(aAi.J(_arr(backend, Etop * (1.0 + 1e-13))))) - Jtop) < 1e-10
+    )
+    with pytest.raises(ValueError, match="Energy outside of the range"):
+        aAi.J(_arr(backend, 1.01 * Etop))
     if backend == "jax":
         Om = jax.jit(aA.Freqs)(jnp.asarray(1.01 * jtop))
         assert abs(float(Om) - float(as_numpy(aA.Freqs(_arr(backend, jtop))))) < 1e-14
+        J = jax.jit(aAi.J)(jnp.asarray(1.01 * Etop))
+        assert abs(float(J) - Jtop) < 1e-14
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
