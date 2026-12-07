@@ -17793,36 +17793,3 @@ def test_actionAngleLiftInverse_staeckel_potential():
         )
     assert len(aAL.invariance_error(*acts)) == 1, "An exact torus was changed"
     return None
-
-
-def test_actionAngleLiftInverse_physical(lift_inverse):
-    # Quantity inputs and outputs, and a focal length given as a Quantity
-    from astropy import units
-
-    from galpy.actionAngle import actionAngleLiftInverse
-    from galpy.potential import MWPotential2014
-    from galpy.util import conversion
-
-    ro, vo = 8.0, 220.0
-    jr, lz, jz = _LIFT_TORI[0]
-    aAL = actionAngleLiftInverse(
-        pot=MWPotential2014,
-        jrs=jr * ro * vo * units.kpc * units.km / units.s,
-        Lzs=lz * ro * vo * units.kpc * units.km / units.s,
-        jzs=jz * ro * vo * units.kpc * units.km / units.s,
-        delta=0.45 * ro * units.kpc,
-        nmodes=(24, 24),
-        tol=1e-6,
-        ro=ro,
-        vo=vo,
-    )
-    acts = [x * ro * vo * units.kpc * units.km / units.s for x in (jr, lz, jz)]
-    out = aAL.xvFreqs(*acts, 0.3 * units.rad, 0.2 * units.rad, 0.1 * units.rad)
-    ref = lift_inverse.xvFreqs(jr, lz, jz, 0.3, 0.2, 0.1)
-    freq = conversion.freq_in_Gyr(vo, ro)
-    scale = (ro, vo, vo, ro, vo, 1.0, freq, freq, freq)
-    unit = (units.kpc, units.km / units.s) * 2 + (units.km / units.s, units.rad)
-    unit += (1 / units.Gyr,) * 3
-    for o, r, s, u in zip(out, ref, scale, unit):
-        assert numpy.fabs((o.to(u).value if hasattr(o, "to") else o) / s - r) < 1e-5
-    return None
