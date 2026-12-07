@@ -17717,8 +17717,6 @@ def test_actionAngleLiftInverse_setup_errors_and_warning():
         actionAngleLiftInverse(jrs=0.1, Lzs=1.0, jzs=0.1)
     with pytest.raises(OSError, match="Must specify jrs="):
         actionAngleLiftInverse(pot=MWPotential2014, jrs=0.1, Lzs=1.0)
-    with pytest.raises(OSError, match="Must specify delta="):
-        actionAngleLiftInverse(pot=MWPotential2014, jrs=0.1, Lzs=1.0, jzs=0.1)
     # inside the island of the 1:1 resonance of the radial and vertical
     # frequencies there is no torus of this kind to converge to
     with pytest.warns(galpyWarning, match="did not converge"):
@@ -17737,4 +17735,94 @@ def test_actionAngleLiftInverse_setup_errors_and_warning():
     )
     H = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(MWPotential2014, R, z)
     assert numpy.ptp(H) > 1e-4 * numpy.fabs(numpy.mean(H))
+    return None
+
+
+def test_actionAngleLiftInverse_convergence():
+    # The iteration starts from the torus of the Staeckel approximation,
+    # whose invariance error is of the order of a percent, and converges
+    # quadratically; by default each torus starts from the Staeckel
+    # approximation with the focal length estimated along the torus itself
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    lift_inverse = actionAngleLiftInverse(
+        pot=MWPotential2014,
+        jrs=[t[0] for t in _LIFT_TORI],
+        Lzs=[t[1] for t in _LIFT_TORI],
+        jzs=[t[2] for t in _LIFT_TORI],
+        nmodes=(24, 24),
+    )
+    for (jr, lz, jz), tol in zip(_LIFT_TORI, (1e-10, 1e-7)):
+        errs = lift_inverse.invariance_error(jr, lz, jz)
+        assert errs[0] > 1e-3, "The Staeckel start is unexpectedly a torus"
+        assert numpy.all(numpy.diff(errs) < 0.0), "A Newton step raised the error"
+        assert errs[-1] < tol, "The lifted torus is not invariant"
+        assert errs[2] < 30.0 * errs[1] ** 2 / errs[0] ** 2 * errs[0], (
+            "The iteration does not converge quadratically"
+        )
+    return None
+
+
+def test_actionAngleLiftInverse_staeckel_potential():
+    # In a potential of Staeckel form the start is already the torus: the
+    # lift returns actionAngleStaeckelInverse's torus and frequencies
+    from galpy.actionAngle import actionAngleLiftInverse, actionAngleStaeckelInverse
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+
+    pot = KuzminKutuzovStaeckelPotential(Delta=0.5, ac=5.0, normalize=1.0)
+    acts = (0.05, 0.9, 0.04)
+    aAL = actionAngleLiftInverse(
+        pot=pot,
+        jrs=acts[0],
+        Lzs=acts[1],
+        jzs=acts[2],
+        nmodes=(24, 16),
+        oversample=(4, 4),
+        tol=1e-9,
+    )
+    aAS = actionAngleStaeckelInverse(
+        pot=pot, jrs=acts[0], Lzs=acts[1], jzs=acts[2], progressbar=False
+    )
+    th = numpy.random.default_rng(1).uniform(0.0, 2.0 * numpy.pi, (3, 30))
+    for x, y in zip(aAL.xvFreqs(*acts, *th), aAS.xvFreqs(*acts, *th)):
+        d = x - y
+        assert (
+            numpy.amax(numpy.fabs(d - 2.0 * numpy.pi * numpy.round(d / 2.0 / numpy.pi)))
+            < 1e-7
+        )
+    assert len(aAL.invariance_error(*acts)) == 1, "An exact torus was changed"
+    return None
+
+
+def test_actionAngleLiftInverse_physical(lift_inverse):
+    # Quantity inputs and outputs, and a focal length given as a Quantity
+    from astropy import units
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    jr, lz, jz = _LIFT_TORI[0]
+    aAL = actionAngleLiftInverse(
+        pot=MWPotential2014,
+        jrs=jr * ro * vo * units.kpc * units.km / units.s,
+        Lzs=lz * ro * vo * units.kpc * units.km / units.s,
+        jzs=jz * ro * vo * units.kpc * units.km / units.s,
+        delta=0.45 * ro * units.kpc,
+        nmodes=(24, 24),
+        tol=1e-6,
+        ro=ro,
+        vo=vo,
+    )
+    acts = [x * ro * vo * units.kpc * units.km / units.s for x in (jr, lz, jz)]
+    out = aAL.xvFreqs(*acts, 0.3 * units.rad, 0.2 * units.rad, 0.1 * units.rad)
+    ref = lift_inverse.xvFreqs(jr, lz, jz, 0.3, 0.2, 0.1)
+    freq = conversion.freq_in_Gyr(vo, ro)
+    scale = (ro, vo, vo, ro, vo, 1.0, freq, freq, freq)
+    unit = (units.kpc, units.km / units.s) * 2 + (units.km / units.s, units.rad)
+    unit += (1 / units.Gyr,) * 3
+    for o, r, s, u in zip(out, ref, scale, unit):
+        assert numpy.fabs((o.to(u).value if hasattr(o, "to") else o) / s - r) < 1e-5
     return None
