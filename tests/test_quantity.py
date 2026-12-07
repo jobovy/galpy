@@ -13493,6 +13493,7 @@ def test_actionAngleLiftInverse_units():
         assert numpy.fabs((o.to(u).value if hasattr(o, "to") else o) / s - r) < 1e-10
     errs = aAL.invariance_error(*acts)
     assert errs[-1] < 1e-6 < errs[0]
+    assert aAL.resonances(*acts) == []
     return None
 
 
