@@ -17719,22 +17719,22 @@ def test_actionAngleLiftInverse_setup_errors_and_warning():
         actionAngleLiftInverse(pot=MWPotential2014, jrs=0.1, Lzs=1.0)
     # inside the island of the 1:1 resonance of the radial and vertical
     # frequencies there is no torus of this kind to converge to
+    kw = dict(pot=MWPotential2014, jrs=0.097, Lzs=0.983, delta=0.45, nmodes=(32, 32))
     with pytest.warns(galpyWarning, match="did not converge"):
-        aAL = actionAngleLiftInverse(
-            pot=MWPotential2014,
-            jrs=0.097,
-            Lzs=0.983,
-            jzs=0.05,
-            delta=0.45,
-            nmodes=(24, 24),
-            oversample=(4, 4),
-        )
+        aAL = actionAngleLiftInverse(jzs=0.0475, **kw)
     # what is returned is then the last iterate, not a torus of the potential
     R, vR, vT, z, vz, _ = aAL(
-        0.097, 0.983, 0.05, numpy.linspace(0.0, 6.0, 50), 0.0, 1.0
+        0.097, 0.983, 0.0475, numpy.linspace(0.0, 6.0, 50), 0.0, 1.0
     )
     H = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(MWPotential2014, R, z)
     assert numpy.ptp(H) > 1e-4 * numpy.fabs(numpy.mean(H))
+    # just outside the island full Newton steps overshoot: the iteration
+    # gets going with shortened steps and then converges
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(jzs=0.05, **kw)
+    errs = aAL.invariance_error(0.097, 0.983, 0.05)
+    assert errs[-1] < 1e-3 * errs[0] and errs[2] > 0.5 * errs[0]
     return None
 
 
@@ -17820,4 +17820,46 @@ def test_actionAngleLiftInverse_eccentric():
         assert numpy.amax(numpy.fabs(x - xo)) < 1e-4, (
             "The lifted eccentric torus does not follow its orbit"
         )
+    return None
+
+
+def test_actionAngleLiftInverse_automodes():
+    # Without nmodes= the modes of each angle are doubled until the torus's
+    # series has decayed: a thick-disk torus, whose forces change abruptly
+    # where it crosses the disk, then follows its orbit as well as a
+    # thin-disk one, which 32 modes do not allow
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    jr, lz, jz = 0.05, 0.9, 0.04
+    dev = []
+    for kw in (dict(), dict(maxmodes=(32, 32)), dict(nmodes=(32, 32))):
+        aAL = actionAngleLiftInverse(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, **kw)
+        Or, Op, Oz = aAL.Freqs(jr, lz, jz)
+        ts = numpy.linspace(0.0, 20.0 * 2.0 * numpy.pi / Or, 1001)
+        th0 = (0.7, 0.3, 1.9)
+        o = Orbit([float(x) for x in aAL(jr, lz, jz, *th0)])
+        o.integrate(ts, MWPotential2014, method="dop853_c", rtol=1e-12, atol=1e-12)
+        xv = aAL(jr, lz, jz, th0[0] + Or * ts, th0[1] + Op * ts, th0[2] + Oz * ts)
+        dev.append(
+            max(
+                numpy.amax(numpy.fabs(x - xo))
+                for x, xo in zip(
+                    xv[:5], (o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts))
+                )
+            )
+        )
+    assert dev[0] < 1e-7, "The torus with automatic modes does not follow its orbit"
+    assert dev[1] > 1e-5, "32 modes unexpectedly suffice for the thick-disk torus"
+    assert dev[1] == dev[2], "maxmodes equal to the starting modes is not nmodes"
+    # modes are also added when they do not hold the Staeckel start to mode_tol
+    jr, lz, jz = _LIFT_TORI[0]
+    kw = dict(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, delta=0.45)
+    aAL = actionAngleLiftInverse(mode_tol=1e-14, maxmodes=(64, 64), **kw)
+    ref = actionAngleLiftInverse(nmodes=(64, 64), **kw)
+    for x, y in zip(
+        aAL.xvFreqs(jr, lz, jz, 0.3, 0.2, 0.1), ref.xvFreqs(jr, lz, jz, 0.3, 0.2, 0.1)
+    ):
+        assert numpy.fabs(x - y) < 1e-9
     return None
