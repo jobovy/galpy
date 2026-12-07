@@ -493,7 +493,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             torus, state = self._setup_torus(*args, prev=prev)
             self._tori.append(torus)
             if start == "previous":
-                prev = state
+                prev = state if state["usable"] else None
 
     def _staeckel_torus(self, jr, Lz, jz, delta, grid):
         """The torus of the Staeckel approximation of focal length delta
@@ -653,6 +653,9 @@ class actionAngleLiftInverse(actionAngleInverse):
             dK=dK,
             J=numpy.array([jr, Lz, jz]),
             floor=min(errs[-1], prev["floor"] if prev is not None else numpy.inf),
+            # (a torus that did not converge, or whose resonant terms were
+            # left out, is not one to start the next torus from)
+            usable=not resonances and not (prev is None and failed(errs)),
         )
 
     def _match(self, jr, jphi, jz):
