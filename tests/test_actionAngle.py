@@ -11678,6 +11678,25 @@ def test_actionAngleVerticalInverse_momentum_matched_range():
     return None
 
 
+def test_actionAngleVerticalInverse_momentum_matched_bottom_slopes():
+    # The slopes of the tables at J = 0 are the closed forms of first-order
+    # perturbation theory, not an estimate from the grid: tori just above
+    # J = 0 are then accurate also on a coarse grid, as measured by the
+    # forward transformation
+    from galpy.actionAngle import actionAngleVertical, actionAngleVerticalInverse
+    from galpy.potential import IsothermalDiskPotential
+
+    pot = IsothermalDiskPotential(amp=1.0, sigma=0.5)
+    aAV = actionAngleVertical(pot=pot)
+    aAVI = actionAngleVerticalInverse(pot=pot, Es=numpy.linspace(0.0, 0.5, 3), nta=128)
+    j = 0.01 * float(as_numpy(aAVI.J(0.25)))
+    x, v = aAVI(j, numpy.linspace(0.1, 6.0, 30))
+    assert numpy.amax(numpy.fabs(as_numpy(aAV(x, v)) / j - 1.0)) < 5e-8, (
+        "A torus just above J = 0 of a coarse family does not have its action"
+    )
+    return None
+
+
 def test_actionAngleVerticalInverse_momentum_matched_symplectic():
     # The point of the construction: the map (J, theta) -> (x, v) is
     # canonical whatever the tables contain, because the evaluation
