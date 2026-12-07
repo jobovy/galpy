@@ -17801,6 +17801,46 @@ def test_actionAngleLiftInverse_hessian():
     return None
 
 
+def test_actionAngleLiftInverse_start_previous():
+    # A sequence of tori, each started from the previous one moved to its
+    # actions, gives the tori that start from the Staeckel approximation,
+    # from a much closer start
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    jr, lz, jzs = 0.097, 0.983, numpy.array([0.02, 0.0225, 0.025])
+    kw = dict(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jzs, nmodes=(24, 24))
+    ref = actionAngleLiftInverse(**kw)
+    seq = actionAngleLiftInverse(start="previous", **kw)
+    th = numpy.linspace(0.0, 6.0, 40)
+    for ii, jz in enumerate(jzs):
+        x = numpy.array(seq(jr, lz, jz, th, 0.3, 2.0 * th))
+        xref = numpy.array(ref(jr, lz, jz, th, 0.3, 2.0 * th))
+        assert numpy.fabs(x - xref).max() < 1e-6
+        assert (
+            numpy.fabs(
+                numpy.array(seq.Freqs(jr, lz, jz)) - numpy.array(ref.Freqs(jr, lz, jz))
+            ).max()
+            < 1e-6
+        )
+        errs, errsref = (t.invariance_error(jr, lz, jz) for t in (seq, ref))
+        assert errs[-1] < 2.0 * errsref[-1]
+        assert ii == 0 or errs[0] < 0.1 * errsref[0]
+    # a torus too far from the previous one starts from the Staeckel
+    # approximation after all
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24))
+    seq = actionAngleLiftInverse(
+        jrs=[0.05, 0.2], Lzs=[0.9, 0.6], jzs=[0.02, 0.03], start="previous", **kw
+    )
+    ref = actionAngleLiftInverse(jrs=0.2, Lzs=0.6, jzs=0.03, **kw)
+    assert numpy.all(
+        seq.invariance_error(0.2, 0.6, 0.03) == ref.invariance_error(0.2, 0.6, 0.03)
+    )
+    with pytest.raises(ValueError, match="start= must be"):
+        actionAngleLiftInverse(jrs=0.05, Lzs=0.9, jzs=0.02, start="next", **kw)
+    return None
+
+
 def test_actionAngleLiftInverse_convergence():
     # The iteration starts from the torus of the Staeckel approximation,
     # whose invariance error is of the order of a percent, and converges
