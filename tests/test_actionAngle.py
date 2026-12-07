@@ -17838,6 +17838,14 @@ def test_actionAngleLiftInverse_start_previous():
     )
     with pytest.raises(ValueError, match="start= must be"):
         actionAngleLiftInverse(jrs=0.05, Lzs=0.9, jzs=0.02, start="next", **kw)
+    with pytest.raises(ValueError, match="start= must be"):
+        actionAngleLiftInverse(
+            jrs=0.05,
+            Lzs=0.9,
+            jzs=0.02,
+            start=actionAngleLiftInverse(jrs=0.05, Lzs=0.9, jzs=0.02, **kw),
+            **kw,
+        )
     return None
 
 
@@ -18011,7 +18019,29 @@ def test_actionAngleLift_outside_and_setup(lift_family):
     return None
 
 
-def test_actionAngleLiftInverse_resonant_terms():
+@pytest.fixture(scope="module")
+def lift_family_resonant():
+    # a family that contains the 1:1 resonance of the radial and vertical
+    # frequencies, without that resonance's terms: all nodes converge
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        return actionAngleLiftInverse(
+            pot=MWPotential2014,
+            nmodes=(24, 24),
+            resonant_terms=[(2, -2), (4, -4)],
+            setup_interp=True,
+            nnodes=(2, 2, 3),
+            jrs=[0.09, 0.105],
+            Lzs=[0.95, 1.0],
+            jzs=[0.04, 0.055],
+        )
+
+
+def test_actionAngleLiftInverse_resonant_terms(lift_family_resonant):
     # Tori without the terms of the 1:1 resonance of the radial and vertical
     # frequencies converge on both sides of the resonance and inside its
     # island, and a family of them contains the resonance
@@ -18026,14 +18056,7 @@ def test_actionAngleLiftInverse_resonant_terms():
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
         aAL = actionAngleLiftInverse(jrs=jr, Lzs=lz, jzs=jzs, **kw)
-        fam = actionAngleLiftInverse(
-            setup_interp=True,
-            nnodes=(2, 2, 3),
-            jrs=[0.09, 0.105],
-            Lzs=[0.95, 1.0],
-            jzs=[0.04, 0.055],
-            **kw,
-        )
+    fam = lift_family_resonant
     for jz in jzs:
         assert aAL.resonances(jr, lz, jz) == terms
         errs = aAL.invariance_error(jr, lz, jz)
@@ -18053,6 +18076,38 @@ def test_actionAngleLiftInverse_resonant_terms():
     xref = numpy.array(aAL(*J, th, 0.3, 2.0 * th))
     assert numpy.fabs(x - xref).max() < 5e-3
     assert numpy.fabs(fam.resonance_distance(*J) / dist[1] - 1.0).max() < 0.3
+    return None
+
+
+def test_actionAngleLiftInverse_start_family(lift_family_resonant):
+    # The potential's own tori from the tori of a family without the terms
+    # of the 1:1 resonance
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24))
+    fam = lift_family_resonant
+    # outside of the island: the same torus as from the Staeckel
+    # approximation, from a closer start
+    J = (0.097, 0.983, 0.054)
+    aAL = actionAngleLiftInverse(jrs=J[0], Lzs=J[1], jzs=J[2], start=fam, **kw)
+    ref = actionAngleLiftInverse(jrs=J[0], Lzs=J[1], jzs=J[2], **kw)
+    assert aAL.resonances(*J) == []
+    th = numpy.linspace(0.0, 6.0, 40)
+    x = numpy.array(aAL(*J, th, 0.3, 2.0 * th))
+    xref = numpy.array(ref(*J, th, 0.3, 2.0 * th))
+    assert numpy.fabs(x - xref).max() < 1e-5
+    assert aAL.invariance_error(*J)[0] < 0.3 * ref.invariance_error(*J)[0]
+    # the family's torus itself is much further from it
+    assert numpy.fabs(numpy.array(fam(*J, th, 0.3, 2.0 * th)) - xref).max() > 1e-3
+    # inside the island the potential has no such torus: the fallback
+    J = (0.097, 0.983, 0.0475)
+    with pytest.warns(galpyWarning, match="lies within the resonance"):
+        aAL = actionAngleLiftInverse(jrs=J[0], Lzs=J[1], jzs=J[2], start=fam, **kw)
+    assert (2, -2) in aAL.resonances(*J)
+    with pytest.raises(ValueError, match="outside of the box"):
+        actionAngleLiftInverse(jrs=0.2, Lzs=0.983, jzs=0.05, start=fam, **kw)
     return None
 
 
