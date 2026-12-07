@@ -11218,6 +11218,35 @@ def test_actionAngleVerticalInverse_momentum_matched_bottom_slopes():
     return None
 
 
+def test_actionAngleVerticalInverse_second_order_tables():
+    # A torus's one-node family is quadratic: the second action derivatives
+    # of the storage variable and of the anomaly-map coefficients, and the
+    # action derivative of the frequency, all computed from the torus
+    # alone, agree with finite differences of the first-order tables across
+    # tori set up at E +- h (as for actionAngleSphericalInverse)
+    from galpy.actionAngle import actionAngleVerticalInverse
+    from galpy.potential import IsothermalDiskPotential
+
+    pot = IsothermalDiskPotential(amp=1.0, sigma=0.5)
+    h = 1e-3
+    for E in (0.3, 1.0, 2.0):
+        aAVI = actionAngleVerticalInverse(pot=pot, Es=[E - h, E, E + h], nta=128)
+        lo, mid, hi = (aAVI._quadratic_node(ii) for ii in range(3))
+        dJ = aAVI.J(E + h) - aAVI.J(E - h)
+        for second, first in (("dOmega", "Omega"), ("d2K", "dK"), ("d2D", "dD")):
+            fd = (hi[first] - lo[first]) / dJ
+            assert numpy.amax(numpy.fabs(mid[second] - fd)) < 1e-5 * numpy.amax(
+                numpy.fabs(fd)
+            ), f"{second} of a single torus disagrees with finite differences"
+        # the frequency's derivative is that of E(J) twice
+        assert numpy.fabs(mid["Omega"] - aAVI.Freqs(aAVI.J(E))) < 1e-12
+    # at J = 0 the second derivatives are not set
+    bottom = actionAngleVerticalInverse(pot=pot, Es=[0.0, 0.5], nta=128)
+    assert numpy.all(bottom._quadratic_node(0)["d2D"] == 0.0)
+    assert bottom._quadratic_node(0)["d2K"] == 0.0
+    return None
+
+
 def test_actionAngleVerticalInverse_momentum_matched_symplectic():
     # The point of the construction: the map (J, theta) -> (x, v) is
     # canonical whatever the tables contain, because the evaluation

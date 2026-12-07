@@ -762,7 +762,10 @@ at release.]
   fourth derivative of the potential at its minimum) instead of an
   estimate from the first two tori of the grid.
 
-- [slot 51]
+- actionAngleVerticalInverse: each torus's one-node family to second order
+  in the action (the second action derivatives of its tables and the action
+  derivative of its frequency, from the torus alone), as in
+  actionAngleSphericalInverse and actionAngleStaeckelInverse.
 
 - [slot 52]
 
