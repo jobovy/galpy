@@ -67,14 +67,12 @@ def quintic_hermite_coeffs(xp, v, d, a, h):
 
 def slope_at_zero(js, ys, dys, xp=numpy):
     """Slope at J = 0 of the polynomial with value 0 there and the given
-    values and slopes at the (one or two) actions js; ys may be 2D with the
-    action along the first axis. With xp a jax/torch namespace, ys and dys are
-    its arrays and the slope is differentiable in them (and in js)."""
+    values and slopes at the two actions js; ys may be 2D with the action
+    along the first axis. With xp a jax/torch namespace, ys and dys are its
+    arrays and the slope is differentiable in them (and in js)."""
     if xp is numpy:
         ys = numpy.atleast_1d(ys)
         dys = numpy.atleast_1d(dys)
-    if len(js) == 1:
-        return 2.0 * ys[0] / js[0] - dys[0]
     # quartic c1 J + c2 J^2 + c3 J^3 + c4 J^4 through (y, y') at two actions
     if xp is numpy:
         A = numpy.array(
