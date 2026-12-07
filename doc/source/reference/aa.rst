@@ -61,6 +61,7 @@ Specific actionAngle modules
    actionAngleAdiabaticApproxInverse <aaadiabaticapproxinverse.rst>
    actionAngleHarmonicInverse <aaharmonicinverse.rst>
    actionAngleIsochroneInverse <aaisochroneinverse.rst>
+   actionAngleLiftInverse <aaliftinverse.rst>
    actionAngleSphericalInverse <aasphericalinverse.rst>
    actionAngleStaeckelInverse <aastaeckelinverse.rst>
    actionAngleTorus <aatorus.rst>

@@ -1,0 +1,425 @@
+###############################################################################
+# actionAngleLiftInverse.py: inverse action-angle transformation for a
+#   general axisymmetric potential: the torus with given actions is the
+#   solution K(theta_R, theta_z) = (R, z, p_R, p_z) of the invariance
+#   equation X_H(K) = Omega . dK/dtheta (the flow of the potential moves
+#   along the torus at constant frequencies), found by Newton's method on
+#   the torus as a whole, started from the torus with the same actions of
+#   the Staeckel approximation (actionAngleStaeckelInverse). In the frame of
+#   the torus's tangent vectors and their symplectic conjugates, a Newton
+#   step is two equations of the form Omega . du/dtheta = v, which are
+#   diagonal in Fourier space, so that a step costs one evaluation of the
+#   forces and of the second derivatives of the potential on the torus's
+#   grid and a few FFTs; the actions are held fixed and the frequencies are
+#   part of the solution.
+###############################################################################
+import warnings
+
+import numpy
+
+from ..potential import (
+    evaluateR2derivs,
+    evaluateRforces,
+    evaluateRzderivs,
+    evaluatez2derivs,
+    evaluatezforces,
+)
+from ..potential.Potential import _check_potential_list_and_deprecate
+from ..util import conversion, galpyWarning
+from .actionAngleInverse import actionAngleInverse
+from .actionAngleStaeckelInverse import actionAngleStaeckelInverse
+
+
+class _TorusGrid:
+    """The grid of a torus, uniform in (theta_R, theta_z): derivatives,
+    torus averages, the truncation to the modes that the torus holds, and
+    the solve of Omega . du/dtheta = v"""
+
+    def __init__(self, nmodes, oversample):
+        self.Mr, self.Mz = nmodes
+        self.Nr, self.Nz = oversample[0] * self.Mr, oversample[1] * self.Mz
+        self.tr, self.tz = numpy.meshgrid(
+            2.0 * numpy.pi * numpy.arange(self.Nr) / self.Nr,
+            2.0 * numpy.pi * numpy.arange(self.Nz) / self.Nz,
+            indexing="ij",
+        )
+        self.nr = numpy.fft.fftfreq(self.Nr, 1.0 / self.Nr)[:, None]
+        self.nz = numpy.fft.fftfreq(self.Nz, 1.0 / self.Nz)[None, :]
+        # the modes that the torus holds, and those of a correction: twice
+        # as many, because a correction multiplies the frame
+        self.keep = (numpy.fabs(self.nr) <= self.Mr) & (numpy.fabs(self.nz) <= self.Mz)
+        self.solved = (numpy.fabs(self.nr) <= 2 * self.Mr) & (
+            numpy.fabs(self.nz) <= 2 * self.Mz
+        )
+
+    def d(self, f):
+        """(df/dtheta_R, df/dtheta_z)"""
+        F = numpy.fft.fft2(f)
+        return (
+            numpy.fft.ifft2(1j * self.nr * F).real,
+            numpy.fft.ifft2(1j * self.nz * F).real,
+        )
+
+    def trunc(self, f):
+        """f with only the modes that the torus holds"""
+        return numpy.fft.ifft2(numpy.where(self.keep, numpy.fft.fft2(f), 0.0)).real
+
+    def solve(self, v, Om, cut):
+        """u with Omega . du/dtheta = v - <v> and <u> = 0; modes whose
+        divisor n . Omega is below cut |Omega| are left out"""
+        div = self.nr * Om[0] + self.nz * Om[1]
+        ok = self.solved & (numpy.fabs(div) > cut * numpy.hypot(*Om))
+        return numpy.fft.ifft2(
+            numpy.where(ok, numpy.fft.fft2(v) / numpy.where(ok, 1j * div, 1.0), 0.0)
+        ).real
+
+    def coefficients(self, f):
+        """The Fourier coefficients of the kept modes of f[..., Nr, Nz], as
+        [..., 2 Mr + 1, 2 Mz + 1] in the order of fftfreq"""
+        F = numpy.fft.fft2(f) / (self.Nr * self.Nz)
+        ir = numpy.flatnonzero(numpy.fabs(self.nr[:, 0]) <= self.Mr)
+        iz = numpy.flatnonzero(numpy.fabs(self.nz[0]) <= self.Mz)
+        return F[..., ir[:, None], iz[None, :]], self.nr[ir, 0], self.nz[0, iz]
+
+
+def _symp(a, b):
+    """a^T J b for phase-space vectors a, b = (q, p) on the grid"""
+    return a[0] * b[2] + a[1] * b[3] - a[2] * b[0] - a[3] * b[1]
+
+
+class _LiftedTorus:
+    """One torus of an axisymmetric potential at fixed L_z: the Newton
+    iteration on the invariance equation and the lifted torus's Fourier
+    series"""
+
+    def __init__(self, pot, Lz, grid):
+        self.pot, self.Lz, self.G = pot, Lz, grid
+
+    def _pot(self, func, K):
+        return numpy.asarray(
+            func(self.pot, K[0].ravel(), K[1].ravel(), use_physical=False)
+        ).reshape(K[0].shape)
+
+    def flow(self, K):
+        """X_H(K) = (p_R, p_z, F_R + L_z^2 / R^3, F_z)"""
+        return numpy.array(
+            [
+                K[2],
+                K[3],
+                self._pot(evaluateRforces, K) + self.Lz**2 / K[0] ** 3,
+                self._pot(evaluatezforces, K),
+            ]
+        )
+
+    def tangent(self, K):
+        """dK/dtheta as [4, 2, Nr, Nz]"""
+        return numpy.array([self.G.d(K[c]) for c in range(4)])
+
+    def actions(self, K):
+        """(J_R, J_z) = <p . dq/dtheta>"""
+        D = self.tangent(K)
+        return numpy.array([(K[2] * D[0, i] + K[3] * D[1, i]).mean() for i in range(2)])
+
+    def frequencies(self, K):
+        """The frequencies that minimize the invariance error of K"""
+        D, X = self.tangent(K), self.flow(K)
+        A = numpy.einsum("ciab,cjab->ij", D, D)
+        return numpy.linalg.solve(A, numpy.einsum("ciab,cab->i", D, X))
+
+    def error(self, K, Om):
+        """rms of the kept modes of X_H(K) - Omega . dK/dtheta, relative to
+        the rms flow"""
+        D, X = self.tangent(K), self.flow(K)
+        E = self.G.trunc(X - Om[0] * D[:, 0] - Om[1] * D[:, 1])
+        return numpy.sqrt((E**2).sum(axis=0).mean() / (X**2).sum(axis=0).mean())
+
+    def step(self, K, Om, J, cut):
+        """One Newton step at the actions J -> the corrections of K and of
+        the frequencies"""
+        G = self.G
+        D = self.tangent(K)
+        gram = numpy.einsum("ci...,cj...->ij...", D, D)
+        ginv = numpy.array([[gram[1, 1], -gram[0, 1]], [-gram[1, 0], gram[0, 0]]]) / (
+            gram[0, 0] * gram[1, 1] - gram[0, 1] * gram[1, 0]
+        )
+        JD = numpy.array([D[2], D[3], -D[0], -D[1]])
+        # the conjugate normal vectors N = -J D (D^T D)^-1
+        N = -numpy.einsum("ci...,ij...->cj...", JD, ginv)
+        E = self.flow(K) - Om[0] * D[:, 0] - Om[1] * D[:, 1]
+        ED = -numpy.array([_symp(N[:, i], E) for i in range(2)])
+        EN = numpy.array([_symp(D[:, i], E) for i in range(2)])
+        # Omega . dN/dtheta from the derivatives of D, which the grid
+        # resolves (N itself is not a trigonometric polynomial)
+        dD = numpy.array([[G.d(D[c, i]) for i in range(2)] for c in range(4)])
+        dOD = Om[0] * dD[:, :, 0] + Om[1] * dD[:, :, 1]
+        dgram = numpy.einsum("ci...,cj...->ij...", dOD, D)
+        dginv = -numpy.einsum(
+            "ij...,jk...,kl...->il...", ginv, dgram + numpy.swapaxes(dgram, 0, 1), ginv
+        )
+        JdD = numpy.array([dOD[2], dOD[3], -dOD[0], -dOD[1]])
+        dON = -numpy.einsum("ci...,ij...->cj...", JdD, ginv) - numpy.einsum(
+            "ci...,ij...->cj...", JD, dginv
+        )
+        # the torsion T = N^T Hess(H) N + N^T J (Omega . dN/dtheta)
+        HRR = self._pot(evaluateR2derivs, K) + 3.0 * self.Lz**2 / K[0] ** 4
+        HRz = self._pot(evaluateRzderivs, K)
+        Hzz = self._pot(evaluatez2derivs, K)
+        HN = numpy.array([HRR * N[0] + HRz * N[1], HRz * N[0] + Hzz * N[1], N[2], N[3]])
+        T = numpy.array(
+            [
+                [
+                    (N[:, i] * HN[:, j]).sum(axis=0) + _symp(N[:, i], dON[:, j])
+                    for j in range(2)
+                ]
+                for i in range(2)
+            ]
+        )
+        # the normal part moves the torus: its mean is the change of the
+        # actions; the tangential part moves the points along it
+        eta = numpy.array([G.solve(EN[i], Om, cut) for i in range(2)])
+        eta += (J - self.actions(K))[:, None, None]
+        rhs = numpy.einsum("ij...,j...->i...", T, eta) + ED
+        dOm = rhs.mean(axis=(-2, -1))
+        xi = numpy.array([G.solve(rhs[i], Om, cut) for i in range(2)])
+        dK = numpy.einsum("ci...,i...->c...", D, xi) + numpy.einsum(
+            "ci...,i...->c...", N, eta
+        )
+        return dK, dOm
+
+    def lift(self, K0, J, tol, maxiter, cut):
+        """Newton's iteration from the torus K0 at the actions J -> K, the
+        frequencies, and the invariance errors of the iterates. The
+        iteration stops when the error is below tol, when a step no longer
+        lowers it by a tenth, or after maxiter steps"""
+        K = self.G.trunc(K0)
+        Om = self.frequencies(K)
+        errs = [self.error(K, Om)]
+        for _ in range(maxiter):
+            if errs[-1] < tol:
+                break
+            dK, dOm = self.step(K, Om, J, cut)
+            Kn, Omn = self.G.trunc(K + dK), Om + dOm
+            with numpy.errstate(all="ignore"):
+                en = self.error(Kn, Omn)
+            if (
+                not en < 0.9 * errs[-1]
+            ):  # also a step that leaves the potential's domain
+                break
+            K, Om = Kn, Omn
+            errs.append(en)
+        return K, Om, numpy.array(errs)
+
+    def azimuth(self, K, Om, cut):
+        """Omega_phi = <L_z / R^2> and the periodic part of phi - theta_phi"""
+        rate = self.Lz / K[0] ** 2
+        return rate.mean(), self.G.solve(rate, Om, cut)
+
+
+class actionAngleLiftInverse(actionAngleInverse):
+    """Inverse action-angle transformation for a general axisymmetric potential: the potential's own tori, from the tori of its Staeckel approximation by Newton's method on the invariance equation"""
+
+    def __init__(
+        self,
+        pot=None,
+        jrs=None,
+        Lzs=None,
+        jzs=None,
+        delta=None,
+        nmodes=(32, 32),
+        oversample=(4, 8),
+        tol=1e-10,
+        maxiter=20,
+        cut=1e-3,
+        ro=None,
+        vo=None,
+    ):
+        """
+        Initialize an actionAngleLiftInverse object.
+
+        Parameters
+        ----------
+        pot : Potential or list of Potential instances
+            An axisymmetric potential with second derivatives.
+        jrs, Lzs, jzs : float, numpy.ndarray or Quantity
+            Radial action, angular momentum, and vertical action of the tori to set up (they broadcast against each other).
+        delta : float, Quantity, or numpy.ndarray
+            Focal length of the Staeckel approximation that each torus starts from (one, or one per torus).
+        nmodes : tuple of int, optional
+            Number of Fourier modes of the radial and of the vertical angle that a torus holds.
+        oversample : tuple of int, optional
+            Number of grid points per mode in the radial and in the vertical angle. The forces along a torus that crosses a thin disk have many more harmonics than the torus itself, so that the grid must be finer than the modes kept.
+        tol : float, optional
+            Invariance error (rms of the two sides of the invariance equation over the torus, relative to the rms flow) at which the iteration stops.
+        maxiter : int, optional
+            Maximum number of Newton steps.
+        cut : float, optional
+            Fourier modes whose divisor n . Omega is smaller than cut times the size of the frequencies are left out of a Newton step.
+        ro : float or Quantity, optional
+            Distance scale for translation into internal units (default from configuration file).
+        vo : float or Quantity, optional
+            Velocity scale for translation into internal units (default from configuration file).
+
+        Notes
+        -----
+        - 2026-12-06 - Written - Bovy (UofT)
+        """
+        actionAngleInverse.__init__(self, ro=ro, vo=vo)
+        if pot is None:
+            raise OSError("Must specify pot= for actionAngleLiftInverse")
+        self._pot = _check_potential_list_and_deprecate(pot)
+        if jrs is None or Lzs is None or jzs is None:
+            raise OSError(
+                "Must specify jrs=, Lzs=, and jzs= for actionAngleLiftInverse"
+            )
+        jrs, Lzs, jzs = numpy.broadcast_arrays(
+            *(
+                numpy.atleast_1d(
+                    conversion.parse_angmom(
+                        t if hasattr(t, "unit") else numpy.asarray(t, dtype="float"),
+                        ro=self._ro,
+                        vo=self._vo,
+                    )
+                )
+                for t in (jrs, Lzs, jzs)
+            )
+        )
+        self._jrs, self._Lzs, self._jzs = (
+            numpy.array(t, dtype="float").ravel() for t in (jrs, Lzs, jzs)
+        )
+        if delta is None:
+            raise OSError("Must specify delta= for actionAngleLiftInverse")
+        delta = numpy.broadcast_to(
+            conversion.parse_length(
+                delta
+                if hasattr(delta, "unit")
+                else numpy.asarray(delta, dtype="float"),
+                ro=self._ro,
+            ),
+            self._jrs.shape,
+        )
+        self._grid = _TorusGrid(nmodes, oversample)
+        self._tol, self._maxiter, self._cut = tol, maxiter, cut
+        self._tori = [
+            self._setup_torus(*args)
+            for args in zip(self._jrs, self._Lzs, self._jzs, delta)
+        ]
+
+    def _staeckel_torus(self, jr, Lz, jz, delta, grid):
+        """The torus of the Staeckel approximation of focal length delta
+        with these actions, as (R, z, p_R, p_z) on the grid"""
+        with warnings.catch_warnings():
+            # the start need not be a converged torus of the approximation
+            warnings.simplefilter("ignore", galpyWarning)
+            aAI = actionAngleStaeckelInverse(
+                pot=self._pot,
+                delta=delta,
+                u0="torus",
+                jrs=jr,
+                Lzs=numpy.fabs(Lz),
+                jzs=jz,
+                progressbar=False,
+            )
+        o = numpy.ones(grid.tr.size)
+        R, vR, _, z, vz, _ = (
+            x.reshape(grid.tr.shape)
+            for x in aAI(
+                jr * o,
+                numpy.fabs(Lz) * o,
+                jz * o,
+                grid.tr.ravel(),
+                0.0 * o,
+                grid.tz.ravel(),
+            )
+        )
+        return numpy.array([R, z, vR, vz])
+
+    def _setup_torus(self, jr, Lz, jz, delta):
+        """Lift one torus -> its Fourier series, frequencies, and record"""
+        G = self._grid
+        torus = _LiftedTorus(self._pot, Lz, G)
+        K0 = self._staeckel_torus(jr, Lz, jz, delta, G)
+        J = numpy.array([jr, jz])
+        K, Om, errs = torus.lift(K0, J, self._tol, self._maxiter, self._cut)
+        if errs[-1] > 1e3 * self._tol and errs[-1] > 0.03 * errs[0]:
+            warnings.warn(
+                f"The torus (J_R, L_z, J_z) = ({jr}, {Lz}, {jz}) did not converge: "
+                f"its invariance error is {errs[-1]:.1e} (from {errs[0]:.1e} for the "
+                "torus of the Staeckel approximation); it may lie at a resonance "
+                "or need more modes",
+                galpyWarning,
+            )
+        Omphi, dphi = torus.azimuth(K, Om, self._cut)
+        coeffs, nr, nz = G.coefficients(numpy.concatenate([K, dphi[None]]))
+        return dict(
+            coeffs=coeffs,
+            nr=nr,
+            nz=nz,
+            Om=(Om[0], Omphi, Om[1]),
+        )
+
+    def _match(self, jr, jphi, jz):
+        """The index of the set-up torus with these actions"""
+        dev = (
+            numpy.fabs(self._jrs - jr)
+            + numpy.fabs(self._Lzs - jphi)
+            + numpy.fabs(self._jzs - jz)
+        )
+        ii = numpy.argmin(dev)
+        if dev[ii] > 1e-8 * (1.0 + numpy.fabs(jr) + numpy.fabs(jphi) + numpy.fabs(jz)):
+            raise ValueError(
+                f"(J_R, L_z, J_z) = ({jr}, {jphi}, {jz}) is not one of the set-up tori"
+            )
+        return ii
+
+    def _unique_tori(self, jr, jphi, jz):
+        """The distinct tori among actions that broadcast against each
+        other -> their indices among the set-up tori, the index of the
+        torus of each element, and the broadcast shape"""
+        jr, jphi, jz = numpy.broadcast_arrays(
+            *(numpy.atleast_1d(numpy.asarray(t, dtype="float")) for t in (jr, jphi, jz))
+        )
+        acts, inv = numpy.unique(
+            numpy.stack([t.ravel() for t in (jr, jphi, jz)], axis=1),
+            axis=0,
+            return_inverse=True,
+        )
+        return [self._match(*a) for a in acts], inv.ravel(), jr.shape
+
+    def _evaluate(self, jr, jphi, jz, angler, anglephi, anglez, **kwargs):
+        return self._xvFreqs(jr, jphi, jz, angler, anglephi, anglez, **kwargs)[:6]
+
+    def _xvFreqs(self, jr, jphi, jz, angler, anglephi, anglez, **kwargs):
+        scalar = all(numpy.ndim(t) == 0 for t in (jr, jphi, jz))
+        shape = numpy.broadcast_shapes(
+            *(numpy.shape(t) for t in (jr, jphi, jz, angler, anglephi, anglez))
+        )
+        jr, jphi, jz, angler, anglephi, anglez = numpy.broadcast_arrays(
+            *(
+                numpy.atleast_1d(numpy.asarray(t, dtype="float"))
+                for t in (jr, jphi, jz, angler, anglephi, anglez)
+            )
+        )
+        tori, inv, _ = self._unique_tori(jr, jphi, jz)
+        out = numpy.empty((9, jr.size))
+        thr, thp, thz = angler.ravel(), anglephi.ravel(), anglez.ravel()
+        for k, ii in enumerate(tori):
+            sel = inv == k
+            t = self._tori[ii]
+            er = numpy.exp(1j * t["nr"][None, :] * thr[sel, None])
+            ez = numpy.exp(1j * t["nz"][None, :] * thz[sel, None])
+            R, z, pR, pz, dphi = numpy.einsum("cij,ti,tj->ct", t["coeffs"], er, ez).real
+            out[:6, sel] = (R, pR, self._Lzs[ii] / R, z, pz, thp[sel] + dphi)
+            out[6:, sel] = numpy.array(t["Om"])[:, None]
+        xv = tuple(o.reshape(shape) for o in out[:6])
+        if scalar:
+            return xv + tuple(out[6:, 0])
+        return xv + tuple(o.reshape(shape) for o in out[6:])
+
+    def _Freqs(self, jr, jphi, jz, **kwargs):
+        scalar = all(numpy.ndim(t) == 0 for t in (jr, jphi, jz))
+        shape = numpy.broadcast_shapes(*(numpy.shape(t) for t in (jr, jphi, jz)))
+        tori, inv, _ = self._unique_tori(jr, jphi, jz)
+        Om = numpy.array([self._tori[ii]["Om"] for ii in tori]).T[:, inv]
+        if scalar:
+            return tuple(Om[:, 0])
+        return tuple(o.reshape(shape) for o in Om)
