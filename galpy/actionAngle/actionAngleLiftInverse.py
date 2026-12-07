@@ -446,8 +446,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             Radial action, angular momentum, and vertical action of the tori to set up (they broadcast against each other). With setup_interp, the two edges of the family's box in each (J_R and J_z positive, L_z of one sign).
         delta : float, Quantity, or numpy.ndarray, optional
             Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own.
-        start : str, optional
-            Where the iteration of each torus starts: "staeckel" (default), the torus of the Staeckel approximation with the same actions; or "previous", the previous torus of (jrs, Lzs, jzs), moved to the new actions with its derivatives with respect to the actions and kept on its grid (the first torus, and any torus for which this fails, starts from the Staeckel approximation). A sequence of tori in small steps of the actions is then set up faster, and reaches tori that the Staeckel approximation is too far from.
+        start : str or actionAngleLiftInverse, optional
+            Where the iteration of each torus starts: "staeckel" (default), the torus of the Staeckel approximation with the same actions; a family of tori (an actionAngleLiftInverse instance set up with setup_interp=True), the family's torus with the same actions, on the family's grid (e.g., the potential's own tori from a family without the terms of a resonance; a torus for which this fails starts from the Staeckel approximation); or "previous", the previous torus of (jrs, Lzs, jzs), moved to the new actions with its derivatives with respect to the actions and kept on its grid (the first torus, and any torus for which this fails, starts from the Staeckel approximation). A sequence of tori in small steps of the actions is then set up faster, and reaches tori that the Staeckel approximation is too far from.
         setup_interp : bool, optional
             If True, set up a family of tori in the box of actions with the edges (jrs, Lzs, jzs) and interpolate between them: the instance then evaluates tori with any actions in the box. The tori are set up at Chebyshev nodes in (ln J_R, L_z, ln J_z), each started from a neighboring one, with the same modes and the same anomaly of the radial angle, and their Fourier coefficients, frequencies, and Hessians are interpolated with polynomials through all nodes. Tori with every term do not vary smoothly across a resonance: keep the box clear of the low-order ones.
         nnodes : tuple of int, optional
@@ -531,8 +531,11 @@ class actionAngleLiftInverse(actionAngleInverse):
                 for n, m in ([] if resonant_terms is None else resonant_terms)
             )
         )
-        if start not in ("staeckel", "previous"):
-            raise ValueError('start= must be "staeckel" or "previous"')
+        family = start if getattr(start, "_interp", False) else None
+        if family is None and start not in ("staeckel", "previous"):
+            raise ValueError(
+                'start= must be "staeckel", "previous", or a family of tori'
+            )
         self._tori, prev, e, modes = [], None, None, None
         if setup_interp:
             # one anomaly for the family: that of the torus in its middle
@@ -540,6 +543,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             mid[1] = self._family["box"][1].mean()
             self._family["delta"], e = self._start_parameters(*mid, delta[0])
         for args in zip(self._jrs, self._Lzs, self._jzs, delta):
+            if family is not None:
+                prev = family._family_state(*args[:3], self._oversample)
             torus, state = self._setup_torus(*args, prev=prev, e=e, nmodes=modes)
             self._tori.append(torus)
             if start == "previous" or (setup_interp and not self._terms):
@@ -610,6 +615,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             coeffs=coeffs[:, :, keep],
             Om=numpy.array([t["Om"] for t in self._tori])[idx],
             hessian=numpy.array([t["hessian"] for t in self._tori])[idx],
+            error=max(t["errors"][-1] for t in self._tori),
             # the terms left out of all tori (a node within another
             # resonance has warned)
             terms=numpy.array(
@@ -660,6 +666,26 @@ class actionAngleLiftInverse(actionAngleInverse):
             W,
             tensor(dws[0] * dxr[:, None], ws[1], ws[2]),
             tensor(ws[0], ws[1], dws[2] * dxz[:, None]),
+        )
+
+    def _family_state(self, jr, Lz, jz, oversample):
+        """The family's torus with these actions as the state that a torus
+        starts from: on a grid with the family's modes and anomaly"""
+        fam = self._family
+        G = _TorusGrid((int(fam["n"].max()), int(fam["m"].max())), oversample, fam["e"])
+        W = self._family_weights(*(numpy.atleast_1d(t) for t in (jr, Lz, jz)))[0]
+        half = numpy.einsum("k,kcm->cm", W, fam["coeffs"][:, :4])
+        F = numpy.zeros((4, G.Nr, G.Nz), dtype="complex")
+        n, m = fam["n"].astype("int"), fam["m"].astype("int")
+        F[:, n, m] = half
+        F[:, -n, -m] = numpy.conj(half)
+        return dict(
+            G=G,
+            K=numpy.fft.ifft2(F).real * G.Nr * G.Nz,
+            dK=numpy.zeros((3, 4, G.Nr, G.Nz)),
+            J=numpy.array([jr, Lz, jz]),
+            # (judged against the error level of the family's nodes)
+            floor=fam["error"],
         )
 
     def _family_point(self, jr, Lz, jz, thr, thz):
