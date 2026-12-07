@@ -154,6 +154,16 @@ def _anomaly(e, th):
     return tau
 
 
+def _fourier_sum(F, er, ez):
+    """sum_ij F[c, i, j] er[t, i] ez[t, j] as [c, t]: the series of one
+    torus at the points t, a matrix product for the radial factors and
+    then a sum over the vertical ones"""
+    part = (er @ F.transpose((1, 0, 2)).reshape((F.shape[1], -1))).reshape(
+        (len(er), F.shape[0], F.shape[2])
+    )
+    return numpy.einsum("tcj,tj->ct", part, ez)
+
+
 def _island(n, h, Om, T):
     """The divisor |n . Omega| of the resonance n = (n_R, n_z) in units of
     the half-width of its island, 2 sqrt(2 |h| |n^T T n|), with h the
@@ -601,18 +611,15 @@ class actionAngleLiftInverse(actionAngleInverse):
         idx[tuple(numpy.array(order).T)] = numpy.arange(len(order))
         idx = idx.ravel()
         coeffs = numpy.array([t["coeffs"] for t in self._tori])[idx]
-        nr, nz = numpy.meshgrid(self._tori[0]["nr"], self._tori[0]["nz"], indexing="ij")
-        # the tori are real: half of the modes suffices, and of those the
-        # ones above round-off
-        amp = numpy.abs(coeffs).max(axis=0)
-        amp = (amp / amp.max(axis=(1, 2), keepdims=True)).max(axis=0)
-        keep = ((nr > 0) | ((nr == 0) & (nz >= 0))) & (amp > 1e-12)
+        # the tori are real: the modes with n_R >= 0 suffice, those with
+        # n_R > 0 counted twice
+        nr, nz = self._tori[0]["nr"], self._tori[0]["nz"]
         fam.update(
             e=self._tori[0]["e"],
-            n=nr[keep],
-            m=nz[keep],
-            weight=numpy.where((nr[keep] == 0) & (nz[keep] == 0), 1.0, 2.0),
-            coeffs=coeffs[:, :, keep],
+            n=nr[nr >= 0],
+            m=nz,
+            weight=numpy.where(nr[nr >= 0] == 0, 1.0, 2.0),
+            coeffs=coeffs[:, :, nr >= 0],
             Om=numpy.array([t["Om"] for t in self._tori])[idx],
             hessian=numpy.array([t["hessian"] for t in self._tori])[idx],
             error=max(t["errors"][-1] for t in self._tori),
@@ -674,11 +681,11 @@ class actionAngleLiftInverse(actionAngleInverse):
         fam = self._family
         G = _TorusGrid((int(fam["n"].max()), int(fam["m"].max())), oversample, fam["e"])
         W = self._family_weights(*(numpy.atleast_1d(t) for t in (jr, Lz, jz)))[0]
-        half = numpy.einsum("k,kcm->cm", W, fam["coeffs"][:, :4])
+        half = numpy.einsum("k,kcij->cij", W, fam["coeffs"][:, :4])
         F = numpy.zeros((4, G.Nr, G.Nz), dtype="complex")
         n, m = fam["n"].astype("int"), fam["m"].astype("int")
-        F[:, n, m] = half
-        F[:, -n, -m] = numpy.conj(half)
+        F[:, n[:, None], m[None, :]] = half
+        F[:, -n[1:, None], -m[None, :]] = numpy.conj(half[:, 1:])
         return dict(
             G=G,
             K=numpy.fft.ifft2(F).real * G.Nr * G.Nz,
@@ -697,28 +704,28 @@ class actionAngleLiftInverse(actionAngleInverse):
         W, dWr, dWz = self._family_weights(jr, Lz, jz, deriv=True)
         flat = fam["coeffs"].reshape((W.shape[1], -1))
         x, dx = numpy.empty((5, len(jr))), numpy.empty((4, 4, len(jr)))
-        for ii in range(0, len(jr), 1024):
-            sel = slice(ii, ii + 1024)
+        for ii in range(0, len(jr), 256):
+            sel = slice(ii, ii + 256)
             tau = _anomaly(fam["e"], thr[sel])
-            phase = fam["weight"] * numpy.exp(
-                1j * (fam["n"] * tau[:, None] + fam["m"] * thz[sel, None])
-            )
+            er = fam["weight"] * numpy.exp(1j * fam["n"] * tau[:, None])
+            ez = numpy.exp(1j * fam["m"] * thz[sel, None])
 
-            def torus(w, ph):
+            def torus(w, er, ez):
+                # each point's torus, summed over its modes
+                coeffs = (w @ flat).reshape((-1,) + fam["coeffs"].shape[1:])
                 return numpy.einsum(
-                    "tcm,tm->ct",
-                    (w @ flat).reshape((-1,) + fam["coeffs"].shape[1:]),
-                    ph,
+                    "tcj,tj->ct", numpy.einsum("tcij,ti->tcj", coeffs, er), ez
                 ).real
 
-            x[:, sel] = torus(W[sel], phase)
-            dx[:, 0, sel] = torus(dWr[sel], phase)[:4]
-            dx[:, 1, sel] = torus(dWz[sel], phase)[:4]
+            x[:, sel] = torus(W[sel], er, ez)
+            dx[:, 0, sel] = torus(dWr[sel], er, ez)[:4]
+            dx[:, 1, sel] = torus(dWz[sel], er, ez)[:4]
             dx[:, 2, sel] = torus(
                 W[sel],
-                phase * 1j * fam["n"] / (1.0 - fam["e"] * numpy.cos(tau))[:, None],
+                er * 1j * fam["n"] / (1.0 - fam["e"] * numpy.cos(tau))[:, None],
+                ez,
             )[:4]
-            dx[:, 3, sel] = torus(W[sel], phase * 1j * fam["m"])[:4]
+            dx[:, 3, sel] = torus(W[sel], er, ez * 1j * fam["m"])[:4]
         return x, dx, (W @ fam["Om"]).T
 
     def _start_parameters(self, jr, Lz, jz, delta):
@@ -938,24 +945,51 @@ class actionAngleLiftInverse(actionAngleInverse):
         thr, thp, thz = angler.ravel(), anglephi.ravel(), anglez.ravel()
         if self._interp:
             fam, Lz = self._family, jphi.ravel()
-            W = self._family_weights(jr.ravel(), Lz, jz.ravel())
-            out[6:] = (W @ fam["Om"]).T
-            for ii in range(0, jr.size, 1024):
-                sel = slice(ii, ii + 1024)
-                phase = fam["weight"] * numpy.exp(
-                    1j
-                    * (
-                        fam["n"] * _anomaly(fam["e"], thr[sel])[:, None]
-                        + fam["m"] * thz[sel, None]
+            # the distinct tori among the points: the family's torus is
+            # contracted over the nodes once for each of them, and then
+            # summed over its modes at each of its points
+            acts, inv = numpy.unique(
+                numpy.stack([jr.ravel(), Lz, jz.ravel()], axis=1),
+                axis=0,
+                return_inverse=True,
+            )
+            inv = inv.ravel()
+            order = numpy.argsort(inv, kind="stable")
+            first = numpy.searchsorted(inv[order], numpy.arange(len(acts) + 1))
+            flat = fam["coeffs"].reshape((len(fam["Om"]), -1))
+
+            def series(sel, coeffs, Om):
+                # the tori coeffs (one, or one for each point) at the points sel
+                tau = _anomaly(fam["e"], thr[sel])
+                er = fam["weight"] * numpy.exp(1j * fam["n"] * tau[:, None])
+                ez = numpy.exp(1j * fam["m"] * thz[sel, None])
+                if coeffs.ndim == 3:
+                    vals = _fourier_sum(coeffs, er, ez)
+                else:
+                    vals = numpy.einsum(
+                        "tcj,tj->ct", numpy.einsum("tcij,ti->tcj", coeffs, er), ez
                     )
-                )
-                # the family's torus at each point's actions, then its sum
-                # over the modes
-                coeffs = (W[sel] @ fam["coeffs"].reshape((W.shape[1], -1))).reshape(
-                    (-1,) + fam["coeffs"].shape[1:]
-                )
-                R, z, pR, pz, dphi = numpy.einsum("tcm,tm->ct", coeffs, phase).real
+                R, z, pR, pz, dphi = vals.real
                 out[:6, sel] = (R, pR, Lz[sel] / R, z, pz, thp[sel] + dphi)
+                out[6:, sel] = Om.T
+
+            for u0 in range(0, len(acts), 256):
+                W = self._family_weights(*acts[u0 : u0 + 256].T)
+                Om = W @ fam["Om"]
+                coeffs = (W @ flat).reshape((-1,) + fam["coeffs"].shape[1:])
+                pts = order[first[u0] : first[u0 + len(W)]]
+                u = inv[pts] - u0
+                many = numpy.diff(first[u0 : u0 + len(W) + 1])[u] >= 16
+                # tori with few points, in batches of points
+                few, ufew = pts[~many], u[~many]
+                for ii in range(0, len(few), 256):
+                    uu = ufew[ii : ii + 256]
+                    series(few[ii : ii + 256], coeffs[uu], Om[uu])
+                # tori with many points, one at a time
+                for uu in numpy.unique(u[many]):
+                    mine = pts[many][u[many] == uu]
+                    for ii in range(0, len(mine), 4096):
+                        series(mine[ii : ii + 4096], coeffs[uu], Om[uu][None])
             tori = []
         else:
             tori, inv, _ = self._unique_tori(jr, jphi, jz)
@@ -965,7 +999,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             tau = _anomaly(t["e"], thr[sel])
             er = numpy.exp(1j * t["nr"][None, :] * tau[:, None])
             ez = numpy.exp(1j * t["nz"][None, :] * thz[sel, None])
-            R, z, pR, pz, dphi = numpy.einsum("cij,ti,tj->ct", t["coeffs"], er, ez).real
+            R, z, pR, pz, dphi = _fourier_sum(t["coeffs"], er, ez).real
             out[:6, sel] = (R, pR, self._Lzs[ii] / R, z, pz, thp[sel] + dphi)
             out[6:, sel] = numpy.array(t["Om"])[:, None]
         xv = tuple(o.reshape(shape) for o in out[:6])
