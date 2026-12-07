@@ -14602,6 +14602,27 @@ def test_actionAngle_input_wrongunits():
     return None
 
 
+def test_actionAngleInverse_SOS_units():
+    # Actions and the radius of the surface as Quantities; outputs in
+    # physical units
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    ro, vo = 8.0, 220.0
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    aAI = actionAngleIsochroneInverse(ip=ip)
+    aAIp = actionAngleIsochroneInverse(ip=ip, ro=ro, vo=vo)
+    jr, lz, jz = 0.05, 0.9, 0.04
+    acts = [x * ro * vo * units.kpc * units.km / units.s for x in (jr, lz, jz)]
+    for kw, kwq in ((dict(), dict()), (dict(R=1.0), dict(R=ro * units.kpc))):
+        ref = aAI.SOS(jr, lz, jz, ntheta=11, **kw)
+        out = aAIp.SOS(*acts, ntheta=11, **kwq)
+        for o, r, u, s in zip(out, ref, (units.kpc, units.km / units.s), (ro, vo)):
+            o = o.to(u).value if hasattr(o, "to") else o
+            assert numpy.all(numpy.fabs(o / s - r) < 1e-10)
+    return None
+
+
 def test_actionAngleInverse_input_wrongunits():
     from galpy.actionAngle import actionAngleIsochroneInverse
     from galpy.potential import IsochronePotential
