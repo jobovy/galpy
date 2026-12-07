@@ -17841,6 +17841,78 @@ def test_actionAngleLiftInverse_start_previous():
     return None
 
 
+def test_actionAngleLiftInverse_family():
+    # A family of tori in a box of actions, interpolated between its nodes,
+    # against tori set up directly
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014, evaluatePotentials
+
+    box = dict(jrs=[0.04, 0.06], Lzs=[0.85, 0.95], jzs=[0.015, 0.025])
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24))
+    fam = actionAngleLiftInverse(setup_interp=True, nnodes=(3, 3, 3), **box, **kw)
+    acts = numpy.array([[0.05, 0.945, 0.0165], [0.057, 0.89, 0.0205]])
+    ref = actionAngleLiftInverse(jrs=acts[:, 0], Lzs=acts[:, 1], jzs=acts[:, 2], **kw)
+    th = numpy.linspace(0.0, 6.0, 40)
+    for J in acts:
+        x = numpy.array(fam(*J, th, 0.3, 2.0 * th))
+        xref = numpy.array(ref(*J, th, 0.3, 2.0 * th))
+        assert numpy.fabs(x - xref).max() < 3e-4
+        assert numpy.fabs(x[:, 0] - numpy.array(fam(*J, th[0], 0.3, 0.0))).max() < 1e-12
+        Om, Omref = numpy.array(fam.Freqs(*J)), numpy.array(ref.Freqs(*J))
+        assert numpy.fabs(Om - Omref).max() < 3e-4
+        assert numpy.all(numpy.array(fam.xvFreqs(*J, 0.1, 0.2, 0.3)[6:]) == Om)
+        hess, Or, Op, Oz = fam.hessianFreqs(*J)
+        href = ref.hessianFreqs(*J)[0]
+        assert numpy.fabs(hess - href).max() < 0.03 * numpy.fabs(href).max()
+        assert numpy.fabs(numpy.array([Or, Op, Oz]) - Om).max() < 1e-12
+    # arrays of actions, a different torus for each point
+    Om = numpy.array(fam.Freqs(acts[:, 0], acts[:, 1], acts[:, 2]))
+    assert numpy.fabs(Om[:, 1] - numpy.array(fam.Freqs(*acts[1]))).max() < 1e-12
+    x = numpy.array(fam(acts[:, 0], acts[:, 1], acts[:, 2], 0.5, 0.3, 1.0))
+    assert numpy.fabs(x[:, 1] - numpy.array(fam(*acts[1], 0.5, 0.3, 1.0))).max() < 1e-12
+    # at a node the family is the node's torus, which converged
+    node = (0.06, 0.85, 0.025)
+    errs = fam.invariance_error(*node)
+    assert errs[-1] < 1e-3 * errs[0]
+    R, vR, vT, z, vz, _ = fam(*node, th, 0.0, 2.0 * th)
+    H = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(MWPotential2014, R, z)
+    assert numpy.ptp(H) < 1e-4 * numpy.fabs(numpy.mean(H))
+    with pytest.raises(ValueError, match="outside of the box"):
+        fam(0.07, 0.9, 0.02, 0.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="outside of the box"):
+        fam.Freqs(0.05, -0.9, 0.02)
+    with pytest.raises(ValueError, match="A family needs two edges"):
+        actionAngleLiftInverse(
+            setup_interp=True, jrs=0.05, Lzs=[0.85, 0.95], jzs=[0.015, 0.025], **kw
+        )
+    return None
+
+
+def test_actionAngleLiftInverse_family_retrograde():
+    # A family at negative L_z mirrors that at positive L_z, with the modes
+    # of the family chosen automatically
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    kw = dict(
+        pot=MWPotential2014,
+        setup_interp=True,
+        nnodes=(2, 2, 2),
+        jrs=[0.01, 0.012],
+        jzs=[0.002, 0.0025],
+        maxmodes=(16, 16),
+        mode_tol=1e-4,
+    )
+    pro = actionAngleLiftInverse(Lzs=[0.95, 1.0], **kw)
+    retro = actionAngleLiftInverse(Lzs=[-0.95, -1.0], **kw)
+    x = numpy.array(pro(0.011, 0.97, 0.0022, 0.5, 0.3, 1.0))
+    xr = numpy.array(retro(0.011, -0.97, 0.0022, 0.5, -0.3, 1.0))
+    assert numpy.fabs(x - xr * numpy.array([1, 1, -1, 1, 1, -1])).max() < 1e-8
+    Om, Omr = pro.Freqs(0.011, 0.97, 0.0022), retro.Freqs(0.011, -0.97, 0.0022)
+    assert numpy.fabs(numpy.array(Om) - numpy.array(Omr) * [1, -1, 1]).max() < 1e-8
+    return None
+
+
 def test_actionAngleLiftInverse_convergence():
     # The iteration starts from the torus of the Staeckel approximation,
     # whose invariance error is of the order of a percent, and converges
