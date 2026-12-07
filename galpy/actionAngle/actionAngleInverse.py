@@ -9,6 +9,7 @@ from ..util._optional_deps import _APY_LOADED
 from ..util.conversion import (
     actionAngleInverse_physical_input,
     physical_conversion_actionAngleInverse,
+    physical_conversion_tuple,
 )
 
 if _APY_LOADED:
@@ -137,21 +138,13 @@ class actionAngleInverse(actionAngle):
                 "'Freqs' method not implemented for this actionAngle module"
             )
 
-    def _SOS_physical(self, inputs, kwargs):
-        """The ro=, vo=, and use_physical= among kwargs for a surface of
-        section, and whether its output is in physical units: as set for
-        the instance or in kwargs, and always for inputs with units"""
-        physical = {
-            k: kwargs.pop(k) for k in ("ro", "vo", "use_physical") if k in kwargs
-        }
+    def _SOS_units(self, inputs, kwargs):
+        """Inputs with units give a surface of section in physical units,
+        also when the instance has no ro and vo set: its defaults are then
+        passed on in kwargs"""
         if any(_APY_LOADED and isinstance(x, units.Quantity) for x in inputs):
-            physical.setdefault("ro", self._ro)
-            physical.setdefault("vo", self._vo)
-        return physical, (
-            physical.get("use_physical", True)
-            and (physical.get("ro") is not None or self._roSet)
-            and (physical.get("vo") is not None or self._voSet)
-        )
+            kwargs.setdefault("ro", self._ro)
+            kwargs.setdefault("vo", self._vo)
 
     def SOS(self, jr, jphi, jz, ntheta=201, R=None, **kwargs):
         """
@@ -188,11 +181,11 @@ class actionAngleInverse(actionAngle):
         - 2026-12-07 - Written - Bovy (UofT)
 
         """
-        physical, _ = self._SOS_physical((jr, jphi, jz, R), kwargs)
-        return self._SOS(jr, jphi, jz, ntheta=ntheta, R=R, **physical, **kwargs)
+        self._SOS_units((jr, jphi, jz, R), kwargs)
+        return self._SOS(jr, jphi, jz, ntheta=ntheta, R=R, **kwargs)
 
     @actionAngleInverse_physical_input
-    @physical_conversion_actionAngleInverse("xv", pop=True)
+    @physical_conversion_tuple(["position", "velocity"])
     def _SOS(self, jr, jphi, jz, ntheta=201, R=None, **kwargs):
         if R is not None:
             R = conversion.parse_length(R, ro=self._ro)
@@ -284,11 +277,19 @@ class actionAngleInverse(actionAngle):
         """
         from ..orbit.Orbits import _labeldict_internal, _labeldict_physical
 
-        physical, is_physical = self._SOS_physical((jr, jphi, jz, R), kwargs)
+        self._SOS_units((jr, jphi, jz, R), kwargs)
+        physical = {
+            k: kwargs.pop(k) for k in ("ro", "vo", "use_physical") if k in kwargs
+        }
         x, y = self.SOS(jr, jphi, jz, ntheta=ntheta, R=R, **physical)
         # (one column for each curve)
         x, y = (numpy.asarray(getattr(q, "value", q)).T for q in (x, y))
-        labels = _labeldict_physical if is_physical else _labeldict_internal
+        # the labels of Orbit.plotSOS, chosen as there
+        labels = (
+            _labeldict_physical
+            if physical.get("use_physical", True) and physical.get("ro", self._roSet)
+            else _labeldict_internal
+        )
         d1, d2 = ("R", "vR") if R is None else ("z", "vz")
         kwargs.setdefault("xlabel", labels[d1])
         kwargs.setdefault("ylabel", labels[d2])
