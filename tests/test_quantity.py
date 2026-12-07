@@ -13461,6 +13461,41 @@ def test_actionAngleHarmonic_setup_omega_units():
     return None
 
 
+def test_actionAngleLiftInverse_units():
+    # Actions and the focal length as Quantities at set-up, actions and
+    # angles as Quantities at evaluation, and outputs in physical units
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    jr, lz, jz = 0.01, 1.0, 0.002
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24), tol=1e-6)
+    aAL = actionAngleLiftInverse(
+        jrs=jr * ro * vo * units.kpc * units.km / units.s,
+        Lzs=lz * ro * vo * units.kpc * units.km / units.s,
+        jzs=jz * ro * vo * units.kpc * units.km / units.s,
+        delta=0.45 * ro * units.kpc,
+        ro=ro,
+        vo=vo,
+        **kw,
+    )
+    acts = [x * ro * vo * units.kpc * units.km / units.s for x in (jr, lz, jz)]
+    out = aAL.xvFreqs(*acts, 0.3 * units.rad, 0.2 * units.rad, 0.1 * units.rad)
+    ref = actionAngleLiftInverse(jrs=jr, Lzs=lz, jzs=jz, delta=0.45, **kw).xvFreqs(
+        jr, lz, jz, 0.3, 0.2, 0.1
+    )
+    freq = conversion.freq_in_Gyr(vo, ro)
+    scale = (ro, vo, vo, ro, vo, 1.0, freq, freq, freq)
+    kms = units.km / units.s
+    unit = (units.kpc, kms, kms, units.kpc, kms, units.rad) + (1 / units.Gyr,) * 3
+    for o, r, s, u in zip(out, ref, scale, unit):
+        assert numpy.fabs((o.to(u).value if hasattr(o, "to") else o) / s - r) < 1e-10
+    errs = aAL.invariance_error(*acts)
+    assert errs[-1] < 1e-6 < errs[0]
+    return None
+
+
 def test_actionAngleHarmonicInverse_setup_omega_units():
     from galpy.actionAngle import actionAngleHarmonicInverse
     from galpy.util import conversion

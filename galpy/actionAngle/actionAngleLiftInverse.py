@@ -23,10 +23,12 @@ from ..potential import (
     evaluateRzderivs,
     evaluatez2derivs,
     evaluatezforces,
+    rl,
 )
 from ..potential.Potential import _check_potential_list_and_deprecate
 from ..util import conversion, galpyWarning
 from .actionAngleInverse import actionAngleInverse
+from .actionAngleStaeckel import estimateDeltaStaeckel
 from .actionAngleStaeckelInverse import actionAngleStaeckelInverse
 
 
@@ -242,8 +244,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             An axisymmetric potential with second derivatives.
         jrs, Lzs, jzs : float, numpy.ndarray or Quantity
             Radial action, angular momentum, and vertical action of the tori to set up (they broadcast against each other).
-        delta : float, Quantity, or numpy.ndarray
-            Focal length of the Staeckel approximation that each torus starts from (one, or one per torus).
+        delta : float, Quantity, or numpy.ndarray, optional
+            Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own.
         nmodes : tuple of int, optional
             Number of Fourier modes of the radial and of the vertical angle that a torus holds.
         oversample : tuple of int, optional
@@ -287,16 +289,25 @@ class actionAngleLiftInverse(actionAngleInverse):
             numpy.array(t, dtype="float").ravel() for t in (jrs, Lzs, jzs)
         )
         if delta is None:
-            raise OSError("Must specify delta= for actionAngleLiftInverse")
-        delta = numpy.broadcast_to(
-            conversion.parse_length(
-                delta
-                if hasattr(delta, "unit")
-                else numpy.asarray(delta, dtype="float"),
-                ro=self._ro,
-            ),
-            self._jrs.shape,
-        )
+            delta = [None] * len(self._jrs)
+        else:
+            delta = numpy.broadcast_to(
+                conversion.parse_length(
+                    delta
+                    if hasattr(delta, "unit")
+                    else numpy.asarray(delta, dtype="float"),
+                    ro=self._ro,
+                ),
+                self._jrs.shape,
+            )
+        # a potential of Staeckel form supplies its own focal length
+        try:
+            actionAngleStaeckelInverse(
+                pot=self._pot, jrs=0.01, Lzs=1.0, jzs=0.01, progressbar=False
+            )
+            self._staeckel = True
+        except OSError:
+            self._staeckel = False
         self._grid = _TorusGrid(nmodes, oversample)
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
         self._tori = [
@@ -312,8 +323,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             warnings.simplefilter("ignore", galpyWarning)
             aAI = actionAngleStaeckelInverse(
                 pot=self._pot,
-                delta=delta,
-                u0="torus",
+                **({} if delta is None else dict(delta=delta, u0="torus")),
                 jrs=jr,
                 Lzs=numpy.fabs(Lz),
                 jzs=jz,
@@ -336,6 +346,18 @@ class actionAngleLiftInverse(actionAngleInverse):
     def _setup_torus(self, jr, Lz, jz, delta):
         """Lift one torus -> its Fourier series, frequencies, and record"""
         G = self._grid
+        if delta is None and not self._staeckel:
+            # the focal length that the potential has along the torus of
+            # the Staeckel approximation, starting from that of the circular
+            # orbit's neighbourhood
+            Rc = rl(self._pot, numpy.fabs(Lz), use_physical=False)
+            coarse = _TorusGrid((8, 4), (4, 4))
+            delta = estimateDeltaStaeckel(
+                self._pot, Rc * numpy.array([0.9, 1.1]), Rc * numpy.array([0.1, 0.2])
+            )
+            for _ in range(2):
+                K0 = self._staeckel_torus(jr, Lz, jz, delta, coarse)
+                delta = estimateDeltaStaeckel(self._pot, K0[0].ravel(), K0[1].ravel())
         torus = _LiftedTorus(self._pot, Lz, G)
         K0 = self._staeckel_torus(jr, Lz, jz, delta, G)
         J = numpy.array([jr, jz])
@@ -355,6 +377,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             nr=nr,
             nz=nz,
             Om=(Om[0], Omphi, Om[1]),
+            errors=errs,
         )
 
     def _match(self, jr, jphi, jz):
@@ -423,3 +446,34 @@ class actionAngleLiftInverse(actionAngleInverse):
         if scalar:
             return tuple(Om[:, 0])
         return tuple(o.reshape(shape) for o in Om)
+
+    def invariance_error(self, jr, jphi, jz):
+        """
+        Return the invariance error of a set-up torus after each Newton step.
+
+        Parameters
+        ----------
+        jr : float or Quantity
+            Radial action.
+        jphi : float or Quantity
+            Azimuthal action.
+        jz : float or Quantity
+            Vertical action.
+
+        Returns
+        -------
+        numpy.ndarray
+            The rms over the torus of the difference between the flow of the potential and the motion along the torus at its frequencies, relative to the rms flow, within the modes that the torus holds: for the torus of the Staeckel approximation that the iteration starts from and after each Newton step.
+
+        Notes
+        -----
+        - 2026-12-06 - Written - Bovy (UofT)
+        """
+        return self._tori[
+            self._match(
+                *(
+                    conversion.parse_angmom(t, ro=self._ro, vo=self._vo)
+                    for t in (jr, jphi, jz)
+                )
+            )
+        ]["errors"]
