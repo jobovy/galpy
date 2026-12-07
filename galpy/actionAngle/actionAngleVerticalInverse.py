@@ -20,7 +20,7 @@ from ..potential import evaluatelinearForces, evaluatelinearPotentials
 from ..potential.linearPotential import _evaluatelinearx2derivs
 from ..potential.Potential import _check_potential_list_and_deprecate
 from ..util import conversion, galpyWarning
-from ..util._hermite import LinearHermite, slope_at_zero
+from ..util._hermite import LinearHermite
 from .actionAngleInverseUtil import _chunked, _harmonics, _sdot
 
 if conversion._APY_LOADED:
@@ -741,20 +741,36 @@ class actionAngleVerticalInverse(actionAngleInverse):
                     mm_nta=mm_nta,
                 )
         # At the bottom of the grid the values are exact (D = 0, K = 2 /
-        # omega) but their slopes are anharmonic quantities the harmonic limit
-        # does not give, and the fit above degenerates as J -> 0.  They are
-        # the slope at J = 0 of the polynomial through the exact bottom value
-        # and the value AND slope of the next two tori (a quartic; with a
-        # single torus above the bottom, the quadratic through it), which is
-        # fourth (second) order in the spacing: for D_2 it reproduces the
-        # perturbative value, the fourth derivative of Phi at 0 over
-        # 96 omega^3, to ~1e-3 on a nine-node grid.
-        pos = numpy.where(self._js > 0.0)[0]
+        # omega) and so are their slopes, which are anharmonic quantities
+        # that the fit above cannot give (it degenerates as J -> 0): to
+        # first order in the quartic term of the potential, with Phi4 its
+        # fourth derivative at the minimum, dD_2/dJ = Phi4 / (96 omega^3)
+        # and dK/dJ = -5 Phi4 / (24 omega^4), and the D_m with m > 2 start
+        # at higher order in J. Phi4 comes from the second derivative,
+        # Phi2(x) - Phi2(0) = Phi4 x^2 / 2 + O(x^4), with the next two orders
+        # removed by its values at h, 2h, and 4h
         for ii in numpy.where(self._js <= 0.0)[0]:
-            if len(pos) == 0:
-                break
-            dD[ii] = slope_at_zero(self._js[pos[:2]], D[pos[:2]] - D[ii], dD[pos[:2]])
-            dK[ii] = slope_at_zero(self._js[pos[:2]], K[pos[:2]] - K[ii], dK[pos[:2]])
+            pos = self._xmaxs[self._xmaxs > 0.0]
+            h = 0.02 * (
+                numpy.amin(pos)
+                if len(pos)
+                else numpy.sqrt(2.0e-2 * (1.0 + numpy.fabs(self._Es[ii])))
+                / self._Omegas[ii]
+            )
+            d2 = numpy.array(
+                [
+                    2.0
+                    * (
+                        _evaluatelinearx2derivs(self._pot, k * h)
+                        - self._Omegas[ii] ** 2
+                    )
+                    / (k * h) ** 2
+                    for k in (1.0, 2.0, 4.0)
+                ]
+            )
+            Phi4 = (64.0 * d2[0] - 20.0 * d2[1] + d2[2]) / 45.0
+            dD[ii, 0] = Phi4 / (96.0 * self._Omegas[ii] ** 3)
+            dK[ii] = -5.0 * Phi4 / (24.0 * self._Omegas[ii] ** 4)
         self._mm_dD = dD
         self._mm_dK = dK
         if self._nE > 1:
