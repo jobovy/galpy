@@ -600,12 +600,15 @@ class actionAngleLiftInverse(actionAngleInverse):
             return errs[-1] > 1e3 * self._tol and errs[-1] > 0.03 * errs[0]
 
         torus, K, Om, errs, resonances = lift(None)
-        if prev is not None and not errs[-1] < max(
-            self._tol, 10.0 * min(max(torus.G.tails(K)), prev["error"])
-        ):
-            # not converged to the level of the torus's truncation or of
-            # the previous torus
-            return self._setup_torus(jr, Lz, jz, delta)
+        if prev is not None and not errs[-1] < max(self._tol, 10.0 * prev["floor"]):
+            # not converged to the level of the tori that this one descends
+            # from (the smallest error among them since the last start
+            # from the Staeckel approximation, so that the level cannot
+            # creep up along a sequence): then also from the Staeckel
+            # approximation, and the better of the two
+            other = self._setup_torus(jr, Lz, jz, delta)
+            if not errs[-1] < other[0]["errors"][-1]:
+                return other
         if prev is None and failed(errs):
             # near a resonance there may be no torus to converge to: again
             # without the terms of the resonances that are active
@@ -644,7 +647,13 @@ class actionAngleLiftInverse(actionAngleInverse):
             errors=errs,
             hessian=hess,
             resonances=[tuple(int(k) for k in n) for n in resonances or ()],
-        ), dict(G=G, K=K, dK=dK, J=numpy.array([jr, Lz, jz]), error=errs[-1])
+        ), dict(
+            G=G,
+            K=K,
+            dK=dK,
+            J=numpy.array([jr, Lz, jz]),
+            floor=min(errs[-1], prev["floor"] if prev is not None else numpy.inf),
+        )
 
     def _match(self, jr, jphi, jz):
         """The index of the set-up torus with these actions"""
