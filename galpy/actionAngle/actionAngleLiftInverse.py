@@ -145,6 +145,15 @@ class _TorusGrid:
         return numpy.fft.ifft2(F2).real * grid.Nr * grid.Nz
 
 
+def _anomaly(e, th):
+    """The anomaly tau at the radial angles th = tau - e sin(tau) (Kepler's
+    equation)"""
+    tau = th + e * numpy.sin(th)
+    for _ in range(50):
+        tau -= (tau - e * numpy.sin(tau) - th) / (1.0 - e * numpy.cos(tau))
+    return tau
+
+
 def _symp(a, b):
     """a^T J b for phase-space vectors a, b = (q, p) on the grid"""
     return a[0] * b[2] + a[1] * b[3] - a[2] * b[0] - a[3] * b[1]
@@ -501,7 +510,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             # one anomaly for the family: that of the torus in its middle
             mid = numpy.exp(self._family["box"].mean(axis=1))
             mid[1] = self._family["box"][1].mean()
-            e = self._start_parameters(*mid, delta[0])[1]
+            self._family["delta"], e = self._start_parameters(*mid, delta[0])
         for args in zip(self._jrs, self._Lzs, self._jzs, delta):
             torus, state = self._setup_torus(*args, prev=prev, e=e, nmodes=modes)
             self._tori.append(torus)
@@ -572,8 +581,9 @@ class actionAngleLiftInverse(actionAngleInverse):
             hessian=numpy.array([t["hessian"] for t in self._tori])[idx],
         )
 
-    def _family_weights(self, jr, jphi, jz):
-        """The weights [N, nodes] of the family's nodes at the actions [N]"""
+    def _family_weights(self, jr, jphi, jz, deriv=False):
+        """The weights [N, nodes] of the family's nodes at the actions [N];
+        with deriv also their derivatives with respect to J_R and J_z"""
         fam = self._family
         with numpy.errstate(all="ignore"):
             u = numpy.array([numpy.log(jr), jphi, numpy.log(jz)])
@@ -581,15 +591,70 @@ class actionAngleLiftInverse(actionAngleInverse):
         xs = (2.0 * u - lo - hi) / (hi - lo)
         if not numpy.all(numpy.fabs(xs) <= 1.0 + 1e-10):
             raise ValueError("Actions outside of the box of the family of tori")
-        ws = []
+        ws, dws = [], []
         for nodes, x in zip(fam["x"], xs):
-            w = numpy.ones((len(x), len(nodes)))
-            for j in range(len(nodes)):
-                for k in range(len(nodes)):
+            n = len(nodes)
+            w, dw = numpy.ones((len(x), n)), numpy.zeros((len(x), n))
+            for j in range(n):
+                for k in range(n):
                     if k != j:
                         w[:, j] *= (x - nodes[k]) / (nodes[j] - nodes[k])
+                for q in range(n if deriv else 0):
+                    if q != j:
+                        term = numpy.full(len(x), 1.0 / (nodes[j] - nodes[q]))
+                        for k in range(n):
+                            if k not in (j, q):
+                                term *= (x - nodes[k]) / (nodes[j] - nodes[k])
+                        dw[:, j] += term
             ws.append(w)
-        return numpy.einsum("ta,tb,tc->tabc", *ws).reshape((len(jr), -1))
+            dws.append(dw)
+
+        def tensor(a, b, c):
+            return numpy.einsum("ta,tb,tc->tabc", a, b, c).reshape((len(jr), -1))
+
+        W = tensor(*ws)
+        if not deriv:
+            return W
+        # x is linear in ln J
+        dxr, dxz = (2.0 / (hi[i] - lo[i]) / J for i, J in ((0, jr), (2, jz)))
+        return (
+            W,
+            tensor(dws[0] * dxr[:, None], ws[1], ws[2]),
+            tensor(ws[0], ws[1], dws[2] * dxz[:, None]),
+        )
+
+    def _family_point(self, jr, Lz, jz, thr, thz):
+        """The family's tori at each point's actions and angles: (R, z,
+        p_R, p_z, phi - theta_phi) [5, N], the derivatives of the first
+        four with respect to (J_R, J_z, theta_R, theta_z) [4, 4, N], and
+        the frequencies [3, N]"""
+        fam = self._family
+        W, dWr, dWz = self._family_weights(jr, Lz, jz, deriv=True)
+        flat = fam["coeffs"].reshape((W.shape[1], -1))
+        x, dx = numpy.empty((5, len(jr))), numpy.empty((4, 4, len(jr)))
+        for ii in range(0, len(jr), 1024):
+            sel = slice(ii, ii + 1024)
+            tau = _anomaly(fam["e"], thr[sel])
+            phase = fam["weight"] * numpy.exp(
+                1j * (fam["n"] * tau[:, None] + fam["m"] * thz[sel, None])
+            )
+
+            def torus(w, ph):
+                return numpy.einsum(
+                    "tcm,tm->ct",
+                    (w @ flat).reshape((-1,) + fam["coeffs"].shape[1:]),
+                    ph,
+                ).real
+
+            x[:, sel] = torus(W[sel], phase)
+            dx[:, 0, sel] = torus(dWr[sel], phase)[:4]
+            dx[:, 1, sel] = torus(dWz[sel], phase)[:4]
+            dx[:, 2, sel] = torus(
+                W[sel],
+                phase * 1j * fam["n"] / (1.0 - fam["e"] * numpy.cos(tau))[:, None],
+            )[:4]
+            dx[:, 3, sel] = torus(W[sel], phase * 1j * fam["m"])[:4]
+        return x, dx, (W @ fam["Om"]).T
 
     def _start_parameters(self, jr, Lz, jz, delta):
         """The focal length of the Staeckel approximation that a torus
@@ -804,14 +869,6 @@ class actionAngleLiftInverse(actionAngleInverse):
         )
         out = numpy.empty((9, jr.size))
         thr, thp, thz = angler.ravel(), anglephi.ravel(), anglez.ravel()
-
-        def anomaly(e, th):
-            # the anomaly at the radial angles (Kepler's equation)
-            tau = th + e * numpy.sin(th)
-            for _ in range(50):
-                tau -= (tau - e * numpy.sin(tau) - th) / (1.0 - e * numpy.cos(tau))
-            return tau
-
         if self._interp:
             fam, Lz = self._family, jphi.ravel()
             W = self._family_weights(jr.ravel(), Lz, jz.ravel())
@@ -821,7 +878,7 @@ class actionAngleLiftInverse(actionAngleInverse):
                 phase = fam["weight"] * numpy.exp(
                     1j
                     * (
-                        fam["n"] * anomaly(fam["e"], thr[sel])[:, None]
+                        fam["n"] * _anomaly(fam["e"], thr[sel])[:, None]
                         + fam["m"] * thz[sel, None]
                     )
                 )
@@ -838,7 +895,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         for k, ii in enumerate(tori):
             sel = inv == k
             t = self._tori[ii]
-            tau = anomaly(t["e"], thr[sel])
+            tau = _anomaly(t["e"], thr[sel])
             er = numpy.exp(1j * t["nr"][None, :] * tau[:, None])
             ez = numpy.exp(1j * t["nz"][None, :] * thz[sel, None])
             R, z, pR, pz, dphi = numpy.einsum("cij,ti,tj->ct", t["coeffs"], er, ez).real

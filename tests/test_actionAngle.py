@@ -17841,15 +17841,30 @@ def test_actionAngleLiftInverse_start_previous():
     return None
 
 
-def test_actionAngleLiftInverse_family():
+@pytest.fixture(scope="module")
+def lift_family():
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    return actionAngleLiftInverse(
+        pot=MWPotential2014,
+        setup_interp=True,
+        nnodes=(3, 3, 3),
+        jrs=[0.04, 0.06],
+        Lzs=[0.85, 0.95],
+        jzs=[0.015, 0.025],
+        nmodes=(24, 24),
+    )
+
+
+def test_actionAngleLiftInverse_family(lift_family):
     # A family of tori in a box of actions, interpolated between its nodes,
     # against tori set up directly
     from galpy.actionAngle import actionAngleLiftInverse
     from galpy.potential import MWPotential2014, evaluatePotentials
 
-    box = dict(jrs=[0.04, 0.06], Lzs=[0.85, 0.95], jzs=[0.015, 0.025])
     kw = dict(pot=MWPotential2014, nmodes=(24, 24))
-    fam = actionAngleLiftInverse(setup_interp=True, nnodes=(3, 3, 3), **box, **kw)
+    fam = lift_family
     acts = numpy.array([[0.05, 0.945, 0.0165], [0.057, 0.89, 0.0205]])
     ref = actionAngleLiftInverse(jrs=acts[:, 0], Lzs=acts[:, 1], jzs=acts[:, 2], **kw)
     th = numpy.linspace(0.0, 6.0, 40)
@@ -17910,6 +17925,89 @@ def test_actionAngleLiftInverse_family_retrograde():
     assert numpy.fabs(x - xr * numpy.array([1, 1, -1, 1, 1, -1])).max() < 1e-8
     Om, Omr = pro.Freqs(0.011, 0.97, 0.0022), retro.Freqs(0.011, -0.97, 0.0022)
     assert numpy.fabs(numpy.array(Om) - numpy.array(Omr) * [1, -1, 1]).max() < 1e-8
+    return None
+
+
+def test_actionAngleLift_roundtrip(lift_family):
+    # The forward transformation inverts the family's map
+    from galpy.actionAngle import actionAngleLift
+
+    aAL = actionAngleLift(lift_family)
+    rng = numpy.random.default_rng(2)
+    n = 20
+    J = numpy.array(
+        [
+            rng.uniform(0.042, 0.058, n),
+            rng.uniform(0.86, 0.94, n),
+            rng.uniform(0.016, 0.024, n),
+        ]
+    )
+    th = rng.uniform(0.0, 2.0 * numpy.pi, (3, n))
+    xv = lift_family(*J, *th)
+    out = numpy.array(aAL.actionsFreqsAngles(*xv))
+    assert numpy.fabs(out[:3] - J).max() < 1e-8
+    assert (
+        numpy.fabs((out[6:] - th + numpy.pi) % (2.0 * numpy.pi) - numpy.pi).max() < 1e-7
+    )
+    assert numpy.fabs(out[3:6] - numpy.array(lift_family.Freqs(*J))).max() < 1e-8
+    # actions and frequencies without the azimuth, and a single point
+    assert numpy.fabs(numpy.array(aAL(*xv[:5])) - J).max() < 1e-8
+    assert numpy.fabs(numpy.array(aAL.actionsFreqs(*xv[:5])) - out[:6]).max() < 1e-8
+    one = numpy.array(aAL.actionsFreqsAngles(*(float(x[3]) for x in xv)))
+    assert numpy.fabs(one[:, 0] - out[:, 3]).max() < 1e-8
+    return None
+
+
+def test_actionAngleLift_orbit(lift_family):
+    # Along an orbit the actions are constant and the angles advance at the
+    # frequencies, far more closely than with the Staeckel approximation
+    from galpy.actionAngle import actionAngleLift, actionAngleStaeckel
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    aAL = actionAngleLift(lift_family)
+    o = Orbit([float(x) for x in lift_family(0.05, 0.9, 0.02, 0.5, 0.3, 1.0)])
+    ts = numpy.linspace(0.0, 50.0, 101)
+    o.integrate(ts, MWPotential2014, method="dop853_c")
+    # an Orbit as input
+    jr, lz, jz, Or, Op, Oz, ar, ap, az = aAL.actionsFreqsAngles(o, ts)
+    aAS = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=True)
+    jrs, _, jzs = aAS(o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts))
+    assert numpy.std(jr) < 0.03 * numpy.std(jrs)
+    assert numpy.std(jz) < 0.1 * numpy.std(jzs)
+    assert numpy.fabs(jr - 0.05).max() < 3e-5
+    assert numpy.fabs(jz - 0.02).max() < 3e-5
+    for O, a in ((Or, ar), (Op, ap), (Oz, az)):
+        dev = (a - a[0] - O[0] * ts + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.fabs(dev).max() < 5e-3
+    return None
+
+
+def test_actionAngleLift_outside_and_setup(lift_family):
+    # Points that no torus of the family passes through give nan
+    from galpy.actionAngle import actionAngleLift, actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    aAL = actionAngleLift(lift_family)
+    inside = [float(x) for x in lift_family(0.05, 0.9, 0.02, 0.5, 0.3, 1.0)]
+    R = numpy.array([inside[0], 1.0, 1.0])
+    vR = numpy.array([inside[1], 0.0, 0.4])
+    vT = numpy.array([inside[2], 1.2, 0.9])
+    z = numpy.array([inside[3], 0.0, 0.3])
+    vz = numpy.array([inside[4], 0.01, 0.3])
+    with pytest.warns(galpyWarning, match="2 points are not on a torus"):
+        out = numpy.array(aAL.actionsFreqsAngles(R, vR, vT, z, vz, 0.0 * R + 0.3))
+    assert numpy.all(numpy.isnan(out[:, 1:]))
+    assert numpy.fabs(out[:3, 0] - [0.05, 0.9, 0.02]).max() < 1e-8
+    with pytest.raises(OSError, match="Must specify aAI="):
+        actionAngleLift()
+    with pytest.raises(OSError, match="Must specify aAI="):
+        actionAngleLift(
+            actionAngleLiftInverse(
+                pot=MWPotential2014, jrs=0.01, Lzs=1.0, jzs=0.002, nmodes=(16, 16)
+            )
+        )
     return None
 
 

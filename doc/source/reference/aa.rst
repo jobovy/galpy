@@ -30,6 +30,7 @@ Specific actionAngle modules
 
    actionAngleHarmonic <aaharmonic.rst>
    actionAngleIsochrone <aaisochrone.rst>
+   actionAngleLift <aalift.rst>
    actionAngleSpherical <aaspherical.rst>
    actionAngleAdiabatic <aaadiabatic.rst>
    actionAngleAdiabaticGrid <aaadiabaticgrid.rst>
