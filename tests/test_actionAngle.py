@@ -17793,3 +17793,31 @@ def test_actionAngleLiftInverse_staeckel_potential():
         )
     assert len(aAL.invariance_error(*acts)) == 1, "An exact torus was changed"
     return None
+
+
+def test_actionAngleLiftInverse_eccentric():
+    # An eccentric torus is stored in a Kepler-like anomaly of the radial
+    # angle, in which its Fourier series is short: it follows its orbit, and
+    # its angles keep their meaning (theta_R = pi is the apocentre)
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    jr, lz, jz = 0.2, 0.6, 0.03
+    aAL = actionAngleLiftInverse(
+        pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, nmodes=(40, 40)
+    )
+    Rperi, Rap = (aAL(jr, lz, jz, th, 0.0, 0.0)[0] for th in (0.0, numpy.pi))
+    assert (Rap - Rperi) / (Rap + Rperi) > 0.5, "The torus is not eccentric"
+    assert numpy.fabs(aAL(jr, lz, jz, numpy.pi, 0.0, 0.0)[1]) < 1e-8
+    Or, Op, Oz = aAL.Freqs(jr, lz, jz)
+    ts = numpy.linspace(0.0, 20.0 * 2.0 * numpy.pi / Or, 1001)
+    th0 = (0.7, 0.3, 1.9)
+    o = Orbit([float(x) for x in aAL(jr, lz, jz, *th0)])
+    o.integrate(ts, MWPotential2014, method="dop853_c", rtol=1e-12, atol=1e-12)
+    xv = aAL(jr, lz, jz, th0[0] + Or * ts, th0[1] + Op * ts, th0[2] + Oz * ts)
+    for x, xo in zip(xv[:5], (o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts))):
+        assert numpy.amax(numpy.fabs(x - xo)) < 1e-4, (
+            "The lifted eccentric torus does not follow its orbit"
+        )
+    return None
