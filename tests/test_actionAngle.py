@@ -17771,6 +17771,36 @@ def test_actionAngleLiftInverse_resonance():
     return None
 
 
+def test_actionAngleLiftInverse_hessian():
+    # The Hessian dOmega/dJ from the torus itself is symmetric and agrees
+    # with differences of the frequencies of neighboring tori
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    J = numpy.array([0.05, 0.9, 0.02])
+    d = 0.01 * J
+    acts = numpy.array(
+        [J] + [J + sg * d[i] * numpy.eye(3)[i] for i in range(3) for sg in (1, -1)]
+    )
+    aAL = actionAngleLiftInverse(
+        pot=MWPotential2014,
+        jrs=acts[:, 0],
+        Lzs=acts[:, 1],
+        jzs=acts[:, 2],
+        nmodes=(24, 24),
+    )
+    hess, Or, Op, Oz = aAL.hessianFreqs(*J, nosym=True)
+    assert numpy.all(numpy.array([Or, Op, Oz]) == numpy.array(aAL.Freqs(*J)))
+    assert numpy.fabs(hess - hess.T).max() < 1e-6 * numpy.fabs(hess).max()
+    sym = aAL.hessianFreqs(*J)[0]
+    assert numpy.all(sym == sym.T)
+    assert numpy.fabs(sym - hess).max() < 1e-6 * numpy.fabs(hess).max()
+    Om = numpy.array([aAL.Freqs(*a) for a in acts])
+    fd = numpy.array([(Om[1 + 2 * i] - Om[2 + 2 * i]) / 2.0 / d[i] for i in range(3)]).T
+    assert numpy.fabs(hess - fd).max() < 5e-4 * numpy.fabs(hess).max()
+    return None
+
+
 def test_actionAngleLiftInverse_convergence():
     # The iteration starts from the torus of the Staeckel approximation,
     # whose invariance error is of the order of a percent, and converges
