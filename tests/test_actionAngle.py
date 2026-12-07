@@ -17893,6 +17893,12 @@ def test_actionAngleLiftInverse_family(lift_family):
     assert numpy.fabs(Om[:, 1] - numpy.array(fam.Freqs(*acts[1]))).max() < 1e-12
     x = numpy.array(fam(acts[:, 0], acts[:, 1], acts[:, 2], 0.5, 0.3, 1.0))
     assert numpy.fabs(x[:, 1] - numpy.array(fam(*acts[1], 0.5, 0.3, 1.0))).max() < 1e-12
+    # many points on one torus and one point on each of many tori go
+    # through different sums: the same values
+    n = 20
+    J = acts[1][:, None] * (1.0 + 1e-13 * numpy.arange(n))
+    x = numpy.array(fam(*acts[1], th[:n], 0.3, 1.0))
+    assert numpy.fabs(x - numpy.array(fam(*J, th[:n], 0.3, 1.0))).max() < 1e-10
     # at a node the family is the node's torus, which converged
     node = (0.06, 0.85, 0.025)
     errs = fam.invariance_error(*node)
