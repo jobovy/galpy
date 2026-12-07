@@ -11633,6 +11633,45 @@ def test_actionAngleVerticalInverse_momentum_matched_turning_points():
     return None
 
 
+def test_actionAngleVerticalInverse_momentum_matched_range():
+    # A family is not extrapolated beyond its tori, and a single torus is
+    # only evaluated at its own action
+    from galpy.actionAngle import actionAngleVerticalInverse
+    from galpy.potential import IsothermalDiskPotential
+
+    pot = IsothermalDiskPotential(amp=1.0, sigma=0.5)
+    Es = numpy.linspace(0.0, 2.0, 5)
+    aAVI = actionAngleVerticalInverse(pot=pot, Es=Es, nta=64)
+    jtop = float(as_numpy(aAVI.J(Es[-1])))
+    # the top torus itself, also within round-off above it
+    x, v = (as_numpy(t) for t in aAVI(jtop, 1.0))
+    xr, vr = (as_numpy(t) for t in aAVI(jtop * (1.0 + 1e-13), 1.0))
+    assert numpy.fabs(x - xr) < 1e-10 and numpy.fabs(v - vr) < 1e-10
+    assert (
+        numpy.fabs(
+            as_numpy(aAVI.Freqs(jtop * (1.0 + 1e-13))) - as_numpy(aAVI.Freqs(jtop))
+        )
+        < 1e-10
+    )
+    for call in (
+        lambda: aAVI(1.01 * jtop, 1.0),
+        lambda: aAVI.xvFreqs(numpy.array([0.5 * jtop, 1.01 * jtop]), 1.0),
+        lambda: aAVI.Freqs(1.01 * jtop),
+    ):
+        with pytest.raises(ValueError, match="Action outside of the range"):
+            call()
+    with pytest.raises(ValueError, match="must be non-negative"):
+        aAVI(-0.1, 1.0)
+    one = actionAngleVerticalInverse(pot=pot, Es=[1.0], nta=64)
+    j1 = float(as_numpy(one.J(1.0)))
+    one(j1, numpy.linspace(0.0, 6.0, 5))
+    one.Freqs(j1)
+    for call in (lambda: one(0.9 * j1, 1.0), lambda: one.Freqs(1.1 * j1)):
+        with pytest.raises(ValueError, match="a single torus can only be evaluated"):
+            call()
+    return None
+
+
 def test_actionAngleVerticalInverse_momentum_matched_symplectic():
     # The point of the construction: the map (J, theta) -> (x, v) is
     # canonical whatever the tables contain, because the evaluation
@@ -11671,9 +11710,10 @@ def test_actionAngleVerticalInverse_momentum_matched_symplectic():
         Es = numpy.linspace(0.0, 2.0, nE)
         aAVI = actionAngleVerticalInverse(pot=pot, Es=Es, nta=128)
         js = numpy.array([float(as_numpy(aAVI.J(E))) for E in Es])
-        # at a node, and in the middle of every interval, the first and the
-        # last included
-        for J in numpy.concatenate([js[1:], 0.5 * (js[:-1] + js[1:])]):
+        # at the nodes below the top one (the differences in J around the
+        # top node would leave the family, which is not extrapolated), and
+        # in the middle of every interval, the first and the last included
+        for J in numpy.concatenate([js[1:-1], 0.5 * (js[:-1] + js[1:])]):
             assert bracket(aAVI, J) < 1e-6, (
                 "The momentum-matched map is not canonical (%d energies, J = %g)"
                 % (nE, J)
@@ -11992,9 +12032,10 @@ def test_actionAngleVerticalInverse_momentum_matched_interpolation():
     pot = IsothermalDiskPotential(amp=1.0, sigma=0.5)
     aAV = actionAngleVertical(pot=pot)
     angles = numpy.linspace(0.05, 6.2, 41)
-    Et = numpy.array([0.9, 1.0, 1.3])
     for Es in ([1.0], [0.5, 1.5], [0.0, 1.0, 2.0], numpy.linspace(0.0, 2.0, 9)):
         aAVI = actionAngleVerticalInverse(pot=pot, Es=Es, nta=128, setup_interp=True)
+        # (a single torus is only evaluated at its own action)
+        Et = numpy.array([1.0] if len(Es) == 1 else [0.9, 1.0, 1.3])
         Jt = aAVI.J(Et)
         assert numpy.amax(numpy.fabs(as_numpy(aAVI.E(Jt)) - Et)) < 1e-12, (
             "E(J(E)) does not return the energy"
@@ -12011,7 +12052,7 @@ def test_actionAngleVerticalInverse_momentum_matched_interpolation():
             == 0.0
         ), "J(E) differs between array and scalar input"
         h = 1e-6
-        for J in Jt:
+        for J in Jt if len(Es) > 1 else []:
             fd = (aAVI.E(J + h) - aAVI.E(J - h)) / (2.0 * h)
             assert numpy.fabs(as_numpy(aAVI.Freqs(J) / fd - 1.0)) < 1e-6, (
                 "Freqs is not the derivative of E(J)"
@@ -12150,7 +12191,7 @@ def test_actionAngleVerticalInverse_array_actions():
     )
     # a family of a single torus takes arrays too
     aAVI1 = actionAngleVerticalInverse(pot=pot, Es=[1.0], nta=128, setup_interp=True)
-    J1 = float(aAVI1.J(1.0)) * numpy.array([0.9, 1.0, 1.1])
+    J1 = float(aAVI1.J(1.0)) * numpy.ones(3)
     x6, v6, Om6 = (as_numpy(t) for t in aAVI1.xvFreqs(J1, angles[:3]))
     for ii in range(3):
         xi, vi, Omi = (as_numpy(t) for t in aAVI1.xvFreqs(J1[ii], angles[ii]))
