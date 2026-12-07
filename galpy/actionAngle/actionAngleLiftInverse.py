@@ -393,6 +393,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         Lzs=None,
         jzs=None,
         delta=None,
+        start="staeckel",
         nmodes=None,
         oversample=(4, 8),
         maxmodes=(128, 160),
@@ -414,6 +415,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             Radial action, angular momentum, and vertical action of the tori to set up (they broadcast against each other).
         delta : float, Quantity, or numpy.ndarray, optional
             Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own.
+        start : str, optional
+            Where the iteration of each torus starts: "staeckel" (default), the torus of the Staeckel approximation with the same actions; or "previous", the previous torus of (jrs, Lzs, jzs), moved to the new actions with its derivatives with respect to the actions and kept on its grid (the first torus, and any torus for which this fails, starts from the Staeckel approximation). A sequence of tori in small steps of the actions is then set up faster, and reaches tori that the Staeckel approximation is too far from.
         nmodes : tuple of int, optional
             Number of Fourier modes of the radial and of the vertical angle that a torus holds. By default, each torus starts with 32 in each angle and the number in an angle is doubled until the outer quarter of the torus's modes in that angle falls below mode_tol or maxmodes is reached, each refinement starting from the previous torus.
         oversample : tuple of int, optional
@@ -483,10 +486,14 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._nmodes, self._oversample = nmodes, oversample
         self._maxmodes, self._mode_tol = maxmodes, mode_tol
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
-        self._tori = [
-            self._setup_torus(*args)
-            for args in zip(self._jrs, self._Lzs, self._jzs, delta)
-        ]
+        if start not in ("staeckel", "previous"):
+            raise ValueError('start= must be "staeckel" or "previous"')
+        self._tori, prev = [], None
+        for args in zip(self._jrs, self._Lzs, self._jzs, delta):
+            torus, state = self._setup_torus(*args, prev=prev)
+            self._tori.append(torus)
+            if start == "previous":
+                prev = state
 
     def _staeckel_torus(self, jr, Lz, jz, delta, grid):
         """The torus of the Staeckel approximation of focal length delta
@@ -516,24 +523,11 @@ class actionAngleLiftInverse(actionAngleInverse):
         )
         return numpy.array([R, z, vR, vz])
 
-    def _setup_torus(self, jr, Lz, jz, delta):
-        """Lift one torus -> its Fourier series, frequencies, and record"""
-        coarse = _TorusGrid((8, 4), (4, 4))
-        if delta is None and not self._staeckel:
-            # the focal length that the potential has along the torus of
-            # the Staeckel approximation, starting from that of the circular
-            # orbit's neighbourhood
-            Rc = rl(self._pot, numpy.fabs(Lz), use_physical=False)
-            delta = estimateDeltaStaeckel(
-                self._pot, Rc * numpy.array([0.9, 1.1]), Rc * numpy.array([0.1, 0.2])
-            )
-            for _ in range(2):
-                K0 = self._staeckel_torus(jr, Lz, jz, delta, coarse)
-                delta = estimateDeltaStaeckel(self._pot, K0[0].ravel(), K0[1].ravel())
-        # the eccentricity of the radial anomaly, from the range of the
-        # torus in spherical radius
-        r = numpy.hypot(*self._staeckel_torus(jr, Lz, jz, delta, coarse)[:2])
-        e = (r.max() - r.min()) / (r.max() + r.min())
+    def _setup_torus(self, jr, Lz, jz, delta, prev=None):
+        """Lift one torus -> its record (Fourier series, frequencies,
+        errors) and its state (grid, torus on the grid, derivatives with
+        respect to the actions) for a next torus to start from; prev is
+        such a state"""
         auto, modes = self._nmodes is None, self._nmodes or (32, 32)
 
         def more(tails, tol):
@@ -545,14 +539,42 @@ class actionAngleLiftInverse(actionAngleInverse):
                 for m, mx, t in zip(modes, self._maxmodes, tails)
             )
 
-        # the start, with modes that hold it: a Newton step needs them
-        while True:
-            G0 = _TorusGrid(modes, self._oversample, e)
-            K0 = self._staeckel_torus(jr, Lz, jz, delta, G0)
-            new = more(G0.tails(K0), 100.0 * self._mode_tol)
-            if new == modes:
-                break
-            modes = new
+        if prev is None:
+            coarse = _TorusGrid((8, 4), (4, 4))
+            if delta is None and not self._staeckel:
+                # the focal length that the potential has along the torus of
+                # the Staeckel approximation, starting from that of the circular
+                # orbit's neighbourhood
+                Rc = rl(self._pot, numpy.fabs(Lz), use_physical=False)
+                delta = estimateDeltaStaeckel(
+                    self._pot,
+                    Rc * numpy.array([0.9, 1.1]),
+                    Rc * numpy.array([0.1, 0.2]),
+                )
+                for _ in range(2):
+                    K0 = self._staeckel_torus(jr, Lz, jz, delta, coarse)
+                    delta = estimateDeltaStaeckel(
+                        self._pot, K0[0].ravel(), K0[1].ravel()
+                    )
+            # the eccentricity of the radial anomaly, from the range of the
+            # torus in spherical radius
+            r = numpy.hypot(*self._staeckel_torus(jr, Lz, jz, delta, coarse)[:2])
+            e = (r.max() - r.min()) / (r.max() + r.min())
+            # the start, with modes that hold it: a Newton step needs them
+            while True:
+                G0 = _TorusGrid(modes, self._oversample, e)
+                K0 = self._staeckel_torus(jr, Lz, jz, delta, G0)
+                new = more(G0.tails(K0), 100.0 * self._mode_tol)
+                if new == modes:
+                    break
+                modes = new
+        else:
+            # the previous torus moved to these actions, on its grid
+            G0, e = prev["G"], prev["G"].e
+            modes = (G0.Mr, G0.Mz)
+            K0 = prev["K"] + numpy.einsum(
+                "icab,i->cab", prev["dK"], numpy.array([jr, Lz, jz]) - prev["J"]
+            )
         J = numpy.array([jr, jz])
 
         def lift(drop):
@@ -578,7 +600,12 @@ class actionAngleLiftInverse(actionAngleInverse):
             return errs[-1] > 1e3 * self._tol and errs[-1] > 0.03 * errs[0]
 
         torus, K, Om, errs, resonances = lift(None)
-        if failed(errs):
+        if prev is not None and not errs[-1] < max(
+            self._tol, 10.0 * max(torus.G.tails(K))
+        ):
+            # not converged to the level of the torus's truncation
+            return self._setup_torus(jr, Lz, jz, delta)
+        if prev is None and failed(errs):
             # near a resonance there may be no torus to converge to: again
             # without the terms of the resonances that are active
             again = lift([])
@@ -602,7 +629,7 @@ class actionAngleLiftInverse(actionAngleInverse):
                 )
         G = torus.G
         Omphi, dphi = torus.azimuth(K, Om, self._cut)
-        hess = torus.derivatives(K, Om, self._cut, resonances or ())[1]
+        dK, hess = torus.derivatives(K, Om, self._cut, resonances or ())
         coeffs, nr, nz = G.coefficients(numpy.concatenate([K, dphi[None]]))
         return dict(
             coeffs=coeffs,
@@ -613,7 +640,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             errors=errs,
             hessian=hess,
             resonances=[tuple(int(k) for k in n) for n in resonances or ()],
-        )
+        ), dict(G=G, K=K, dK=dK, J=numpy.array([jr, Lz, jz]))
 
     def _match(self, jr, jphi, jz):
         """The index of the set-up torus with these actions"""
