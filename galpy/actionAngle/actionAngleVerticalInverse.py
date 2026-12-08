@@ -849,7 +849,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
         Both derivatives come from differentiating the stored interpolants;
         nothing is finite-differenced and no derivative is stored separately,
         which is what makes the resulting map symplectic whatever the tables
-        happen to contain.  Outside the grid the splines extrapolate.
+        happen to contain.  The public methods do not evaluate outside the grid.
 
         Parameters
         ----------
@@ -1216,6 +1216,15 @@ class actionAngleVerticalInverse(actionAngleInverse):
         """
         shape = numpy.shape(E)
         E = numpy.atleast_1d(numpy.array(E, dtype="float"))
+        # as for the actions (_mm_in_range): no torus beyond the family's
+        lo, hi = numpy.amin(self._Es), numpy.amax(self._Es)
+        tol = 1e-10 * (1.0 + numpy.fabs(E))
+        if numpy.any(E < lo - tol) or numpy.any(E > hi + tol):
+            raise ValueError(
+                f"Energy outside of the range [{lo}, {hi}] of the tori that this "
+                "instance was set up with"
+            )
+        E = numpy.clip(E, lo, hi)
         out = numpy.empty_like(E)
         for ii, tE in enumerate(E):
             if isinstance(self._mm_E, LinearHermite):
@@ -1231,6 +1240,28 @@ class actionAngleVerticalInverse(actionAngleInverse):
                 )
             ]
         return out.reshape(shape)
+
+    def _mm_in_range(self, j):
+        """The actions j as an array, after checking that the family holds
+        their tori: a family of several tori those between its smallest and
+        its largest action (it is not extrapolated), and a single torus only
+        itself. Actions within round-off of the range are moved onto it."""
+        j = numpy.asarray(j, dtype="float")
+        if numpy.any(j < 0.0):
+            raise ValueError("The action must be non-negative")
+        lo, hi = numpy.amin(self._js), numpy.amax(self._js)
+        tol = 1e-10 * (1.0 + numpy.fabs(j))
+        if numpy.any(j < lo - tol) or numpy.any(j > hi + tol):
+            raise ValueError(
+                f"Action outside of the range [{lo}, {hi}] of the tori that this "
+                "instance was set up with"
+                + (
+                    "; a single torus can only be evaluated at its own action"
+                    if lo == hi
+                    else ""
+                )
+            )
+        return numpy.clip(j, lo, hi)
 
     def _mm_xp_of_angle(self, j, angle):
         """
@@ -1266,9 +1297,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
         - 2026-08-29 - Written - Bovy (UofT)
         - 2026-11-08 - Arrays of actions, broadcast against the angles - Bovy (UofT)
         """
-        j = numpy.asarray(j, dtype="float")
-        if numpy.any(j < 0.0):
-            raise ValueError("The action must be non-negative")
+        j = self._mm_in_range(j)
         angle = numpy.atleast_1d(numpy.array(angle, dtype="float"))
         shape = numpy.broadcast_shapes(j.shape, angle.shape)
         j = numpy.broadcast_to(j, shape).ravel()
@@ -2429,16 +2458,9 @@ class actionAngleVerticalInverse(actionAngleInverse):
                     "Given action not found; please specify the action of a torus used in the initialization of the instance"
                 )
             return self._Es[indx]
-        jj = numpy.asarray(j, dtype="float")
-        if len(self._js) > 1:
-            # a one-node family is linear in J by construction and extends to
-            # any action; a grid does not extend beyond its nodes
-            tol = 1e-12 * (1.0 + numpy.fabs(jj))
-            if numpy.any(jj < self._js[0] - tol) or numpy.any(jj > self._js[-1] + tol):
-                raise ValueError(
-                    f"action outside the family's range [{self._js[0]}, {self._js[-1]}]"
-                )
-            jj = numpy.clip(jj, self._js[0], self._js[-1])
+        # a family does not extend beyond its tori, and a single torus has
+        # only its own action
+        jj = self._mm_in_range(j)
         out = self._E_ip(jj)
         return float(out) if jj.ndim == 0 else numpy.asarray(out)
 
@@ -2731,7 +2753,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
             # (~4e-10) closer to the isolated true frequency between its
             # nodes, but an answer inconsistent with the returned orbits
             # is the wrong kind of accurate.
-            j = numpy.asarray(j, dtype="float")
+            j = self._mm_in_range(j)
             out = self._mm_dEdj(j)
             return float(out) if j.ndim == 0 else numpy.asarray(out, dtype="float")
         if not self._interp:
