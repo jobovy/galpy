@@ -18,6 +18,7 @@
 import warnings
 
 import numpy
+from numpy.polynomial import chebyshev
 from scipy import linalg
 
 from ..potential import (
@@ -459,7 +460,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         start : str or actionAngleLiftInverse, optional
             Where the iteration of each torus starts: "staeckel" (default), the torus of the Staeckel approximation with the same actions; a family of tori (an actionAngleLiftInverse instance set up with setup_interp=True), the family's torus with the same actions, on the family's grid (e.g., the potential's own tori from a family without the terms of a resonance; a torus for which this fails starts from the Staeckel approximation); or "previous", the previous torus of (jrs, Lzs, jzs), moved to the new actions with its derivatives with respect to the actions and kept on its grid (the first torus, and any torus for which this fails, starts from the Staeckel approximation). A sequence of tori in small steps of the actions is then set up faster, and reaches tori that the Staeckel approximation is too far from.
         setup_interp : bool, optional
-            If True, set up a family of tori in the box of actions with the edges (jrs, Lzs, jzs) and interpolate between them: the instance then evaluates tori with any actions in the box. The tori are set up at Chebyshev nodes in (sqrt J_R, L_z, sqrt J_z), each started from a neighboring one, with the same modes and the same anomaly of the radial angle, and their Fourier coefficients, frequencies, and Hessians are interpolated with polynomials through all nodes. Tori with every term do not vary smoothly across a resonance: keep the box clear of the low-order ones.
+            If True, set up a family of tori in the box of actions with the edges (jrs, Lzs, jzs) and interpolate between them: the instance then evaluates tori with any actions in the box. The tori are set up at Chebyshev nodes in (sqrt J_R, L_z, sqrt J_z), each started from a neighboring one, with the same modes and the same anomaly of the radial angle, and their Fourier coefficients, frequencies, and Hessians are interpolated with polynomials through all nodes. A node whose torus did not converge like the others, or that lies within a resonance, is left out with a warning: the family is then the polynomial of one degree less in each action that fits the other nodes best. Tori with every term do not vary smoothly across a resonance: keep the box clear of the low-order ones, or leave their terms out with resonant_terms=.
         nnodes : tuple of int, optional
             Number of nodes of a family in (J_R, L_z, J_z); at least two in each.
         resonant_terms : list of tuple, optional
@@ -635,6 +636,64 @@ class actionAngleLiftInverse(actionAngleInverse):
             ).reshape((len(self._tori), len(self._terms)))[idx],
         )
 
+        # A node counts if its torus converged like the family's tori do and
+        # is a torus of the family's Hamiltonian: not one that did not
+        # converge, and not one within a resonance whose terms the family
+        # keeps (the family's level is the median error of its nodes: tori
+        # with many modes converge to the truncation of their series, not to
+        # tol)
+        errs = numpy.array([t["errors"][-1] for t in self._tori])[idx]
+        inside = numpy.array(
+            [bool(set(t["resonances"]) - set(self._terms)) for t in self._tori]
+        )[idx]
+        good = (errs <= 30.0 * max(numpy.median(errs), self._tol)) & ~inside
+        fam["good"] = good
+        if good.all():
+            return
+        # The family is then the polynomial of one degree less in each
+        # action that fits the other nodes best
+        fam["degree"] = [max(1, n - 2) for n in shape]
+        grid = numpy.array(numpy.meshgrid(*fam["x"], indexing="ij")).reshape((3, -1))
+        basis = self._family_basis(grid[:, good])[0]
+        if numpy.linalg.matrix_rank(basis) < basis.shape[1]:
+            raise RuntimeError(
+                f"Only {good.sum()} of the {len(good)} tori of the family converged "
+                "outside of resonances: too few for a family; use a smaller box, a "
+                "box that avoids the resonance, or resonant_terms="
+            )
+        fam["fit"] = numpy.linalg.pinv(basis)
+        fam["error"] = errs[good].max()
+        warnings.warn(
+            f"{(~good).sum()} of the {len(good)} tori of the family did not converge "
+            "or lie within a resonance: the family is fit to the other tori",
+            galpyWarning,
+        )
+
+    def _family_basis(self, xs):
+        """The products of Chebyshev polynomials up to the degrees of a
+        fitted family at xs [3, N], as [N, terms], and their derivatives
+        with respect to xs[0] and xs[2]"""
+        V, dV = [], []
+        for x, d in zip(xs, self._family["degree"]):
+            V.append(chebyshev.chebvander(x, d))
+            dV.append(
+                numpy.array(
+                    [
+                        chebyshev.chebval(x, chebyshev.chebder(numpy.eye(d + 1)[k]))
+                        for k in range(d + 1)
+                    ]
+                ).T
+            )
+
+        def tensor(a, b, c):
+            return numpy.einsum("ta,tb,tc->tabc", a, b, c).reshape((xs.shape[1], -1))
+
+        return (
+            tensor(V[0], V[1], V[2]),
+            tensor(dV[0], V[1], V[2]),
+            tensor(V[0], V[1], dV[2]),
+        )
+
     def _family_weights(self, jr, jphi, jz, deriv=False):
         """The weights [N, nodes] of the family's nodes at the actions [N];
         with deriv also their derivatives with respect to J_R and J_z"""
@@ -645,6 +704,20 @@ class actionAngleLiftInverse(actionAngleInverse):
         xs = (2.0 * u - lo - hi) / (hi - lo)
         if not numpy.all(numpy.fabs(xs) <= 1.0 + 1e-10):
             raise ValueError("Actions outside of the box of the family of tori")
+        # x is linear in sqrt J
+        dxr, dxz = (
+            1.0 / (hi[i] - lo[i]) / numpy.sqrt(J) for i, J in ((0, jr), (2, jz))
+        )
+        if "fit" in fam:
+            # a family fit to the nodes that converged
+            out = []
+            for B, dx in zip(
+                self._family_basis(xs)[: 3 if deriv else 1], (1.0, dxr, dxz)
+            ):
+                W = numpy.zeros((len(jr), len(fam["good"])))
+                W[:, fam["good"]] = (B * numpy.reshape(dx, (-1, 1))) @ fam["fit"]
+                out.append(W)
+            return tuple(out) if deriv else out[0]
         ws, dws = [], []
         for nodes, x in zip(fam["x"], xs):
             n = len(nodes)
@@ -669,10 +742,6 @@ class actionAngleLiftInverse(actionAngleInverse):
         W = tensor(*ws)
         if not deriv:
             return W
-        # x is linear in sqrt J
-        dxr, dxz = (
-            1.0 / (hi[i] - lo[i]) / numpy.sqrt(J) for i, J in ((0, jr), (2, jz))
-        )
         return (
             W,
             tensor(dws[0] * dxr[:, None], ws[1], ws[2]),
