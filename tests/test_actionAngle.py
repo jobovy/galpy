@@ -18117,6 +18117,45 @@ def test_actionAngleLiftInverse_start_family(lift_family_resonant):
     return None
 
 
+def test_actionAngleLiftInverse_family_fit():
+    # A family whose box contains the 1:1 resonance of the radial and vertical
+    # frequencies, with every term: the nodes within the island are left out
+    # with a warning and the family is fit to the others
+    from galpy.actionAngle import actionAngleLift, actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24))
+    box = dict(jrs=[0.09, 0.105], Lzs=[0.95, 1.0])
+    with pytest.warns(galpyWarning, match="4 of the 12 tori of the family"):
+        fam = actionAngleLiftInverse(
+            setup_interp=True, nnodes=(2, 2, 3), jzs=[0.04, 0.055], **box, **kw
+        )
+    # against tori set up directly on the two sides of the resonance (the
+    # fit is linear in each action here)
+    th = numpy.linspace(0.0, 6.0, 40)
+    for J in [(0.095, 0.97, 0.0415), (0.1, 0.99, 0.054)]:
+        ref = actionAngleLiftInverse(jrs=J[0], Lzs=J[1], jzs=J[2], **kw)
+        x = numpy.array(fam(*J, th, 0.3, 2.0 * th))
+        xref = numpy.array(ref(*J, th, 0.3, 2.0 * th))
+        assert numpy.fabs(x - xref)[:5].max() < 0.02
+        Om, Omref = numpy.array(fam.Freqs(*J)), numpy.array(ref.Freqs(*J))
+        assert numpy.fabs(Om / Omref - 1.0).max() < 5e-3
+        # the forward transformation on the fitted family
+        aAL = actionAngleLift(fam)
+        out = numpy.array(aAL.actionsFreqsAngles(*x))
+        assert numpy.fabs(out[:3] - numpy.array(J)[:, None]).max() < 1e-7
+        assert numpy.fabs(out[3:6] - Om[:, None]).max() < 1e-7
+    # with too few nodes outside of the island there is no family
+    with pytest.raises(RuntimeError, match="too few for a family"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", galpyWarning)
+            actionAngleLiftInverse(
+                setup_interp=True, nnodes=(2, 2, 2), jzs=[0.04, 0.0475], **box, **kw
+            )
+    return None
+
+
 def test_actionAngleLiftInverse_convergence():
     # The iteration starts from the torus of the Staeckel approximation,
     # whose invariance error is of the order of a percent, and converges
