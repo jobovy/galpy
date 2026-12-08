@@ -18609,3 +18609,164 @@ def test_actionAngleStaeckel_inverse_nearaxis_fit():
         "close to the symmetry axis is not on the torus that it is assigned"
     )
     return None
+
+
+# actionAngleInverse.SOS: the surface of section of a torus
+def _sos_distance(px, py, cx, cy):
+    # largest distance of the points (px, py) to the curve (cx, cy), taken
+    # as a polygon, in units of the curve's extent
+    scale = numpy.array([numpy.ptp(cx), numpy.ptp(cy)])
+    P = (numpy.stack([px, py], axis=1) / scale)[:, None]
+    C = numpy.stack([cx, cy], axis=1) / scale
+    A, B = C[None, :-1], C[None, 1:]
+    t = numpy.clip(((P - A) * (B - A)).sum(axis=-1) / ((B - A) ** 2).sum(axis=-1), 0, 1)
+    d = numpy.sqrt(((A + t[..., None] * (B - A) - P) ** 2).sum(axis=-1))
+    return numpy.amax(numpy.amin(d, axis=1))
+
+
+def _sos_cases():
+    # (inverse, potential) pairs in which the inverse's tori are exact
+    from galpy.actionAngle import (
+        actionAngleIsochroneInverse,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import IsochronePotential, KuzminKutuzovStaeckelPotential
+
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    kk = KuzminKutuzovStaeckelPotential(Delta=0.5, ac=5.0, normalize=1.0)
+    return (
+        (actionAngleIsochroneInverse(ip=ip), ip),
+        (
+            actionAngleStaeckelInverse(
+                pot=kk, jrs=0.05, Lzs=0.9, jzs=0.04, progressbar=False
+            ),
+            kk,
+        ),
+    )
+
+
+def test_actionAngleInverse_SOS_wrtOrbit():
+    # The surface of section of a torus at z = 0 is the curve on which
+    # Orbit.SOS's crossings of an orbit on that torus lie
+    from galpy.orbit import Orbit
+
+    jr, lz, jz = 0.05, 0.9, 0.04
+    for aAI, pot in _sos_cases():
+        R, vR = (as_numpy(x) for x in aAI.SOS(jr, lz, jz, ntheta=2001))
+        assert R.shape == (2001,) and not numpy.any(numpy.isnan(R))
+        assert numpy.fabs(R[0] - R[-1]) < 1e-10, "The curve is not closed"
+        assert numpy.fabs(vR[0]) < 1e-8, "The curve does not start at pericentre"
+        o = Orbit(
+            [float(numpy.ravel(as_numpy(x))[0]) for x in aAI(jr, lz, jz, 0.7, 0.3, 1.9)]
+        )
+        oR, ovR = (as_numpy(x) for x in o.SOS(pot, ncross=60, progressbar=False))
+        assert _sos_distance(oR, ovR, R, vR) < 1e-5, (
+            "Orbit.SOS's crossings do not lie on the torus's surface of section"
+        )
+    return None
+
+
+def test_actionAngleInverse_SOS_constantR():
+    # The surface of section at constant R, crossed outwards: (z, vz) of an
+    # integrated orbit's crossings lie on it; a radius that the torus does
+    # not reach gives nan
+    from galpy.orbit import Orbit
+
+    jr, lz, jz = 0.05, 0.9, 0.04
+    for aAI, pot in _sos_cases():
+        Rperi, Rap = (
+            as_numpy(aAI(jr, lz, jz, th, 0.0, 0.0)[0]) for th in (0.0, numpy.pi)
+        )
+        R0 = float(numpy.ravel(0.5 * (Rperi + Rap))[0])
+        z, vz = (as_numpy(x) for x in aAI.SOS(jr, lz, jz, ntheta=2001, R=R0))
+        assert not numpy.any(numpy.isnan(z)) and numpy.fabs(z[0] - z[-1]) < 1e-10
+        o = Orbit(
+            [float(numpy.ravel(as_numpy(x))[0]) for x in aAI(jr, lz, jz, 0.7, 0.3, 1.9)]
+        )
+        ts = numpy.linspace(0.0, 300.0, 300001)
+        o.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
+        oR, oz, ovz = (as_numpy(x) for x in (o.R(ts), o.z(ts), o.vz(ts)))
+        i = numpy.flatnonzero((oR[:-1] < R0) & (oR[1:] >= R0))
+        f = (R0 - oR[i]) / (oR[i + 1] - oR[i])
+        cz, cvz = oz[i] + f * (oz[i + 1] - oz[i]), ovz[i] + f * (ovz[i + 1] - ovz[i])
+        assert len(i) > 30 and _sos_distance(cz, cvz, z, vz) < 1e-5, (
+            "An orbit's crossings of constant R do not lie on the torus's surface of section"
+        )
+        assert numpy.all(
+            numpy.isnan(as_numpy(aAI.SOS(jr, lz, jz, ntheta=11, R=2.0 * R0)[0]))
+        )
+    return None
+
+
+def test_actionAngleInverse_SOS_physical_and_plotting():
+    from matplotlib import pyplot
+
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    aAI = actionAngleIsochroneInverse(ip=ip)
+    aAIp = actionAngleIsochroneInverse(ip=ip, ro=8.0, vo=220.0)
+    jr, lz, jz = 0.05, 0.9, 0.04
+    R, vR = (as_numpy(x) for x in aAI.SOS(jr, lz, jz, ntheta=21))
+    for x, xp, s in zip((R, vR), aAIp.SOS(jr, lz, jz, ntheta=21), (8.0, 220.0)):
+        assert numpy.all(numpy.fabs(as_numpy(getattr(xp, "value", xp)) / s - x) < 1e-10)
+    for x, xp in zip((R, vR), aAIp.SOS(jr, lz, jz, ntheta=21, use_physical=False)):
+        assert numpy.all(numpy.fabs(as_numpy(xp) - x) < 1e-10)
+    # plots: the curve itself, labels with and without units
+    line = aAI.plotSOS(jr, lz, jz, ntheta=21)[0]
+    assert numpy.all(line.get_xdata() == R) and numpy.all(line.get_ydata() == vR)
+    assert pyplot.gca().get_xlabel() == r"$R$" and pyplot.gca().get_ylabel() == r"$v_R$"
+    line = aAIp.plotSOS(jr, lz, jz, "k-", ntheta=21, R=1.0, overplot=True)[0]
+    assert numpy.all(numpy.fabs(line.get_xdata() / 8.0) < 1.0)
+    pyplot.figure()
+    aAIp.plotSOS(jr, lz, jz, ntheta=21, R=1.0)
+    assert pyplot.gca().get_xlabel() == r"$z\ (\mathrm{kpc})$"
+    assert pyplot.gca().get_ylabel() == r"$v_z\ (\mathrm{km\,s}^{-1})$"
+    pyplot.figure()
+    aAIp.plotSOS(jr, lz, jz, ntheta=21, use_physical=False, xlabel=r"$x$")
+    assert pyplot.gca().get_xlabel() == r"$x$" and pyplot.gca().get_ylabel() == r"$v_R$"
+    pyplot.close("all")
+    return None
+
+
+def test_actionAngleInverse_SOS_arrays():
+    # Arrays of actions: one curve for each torus, as for Orbit.SOS with
+    # several orbits, with the labels of Orbit.plotSOS
+    from matplotlib import pyplot
+
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import IsochronePotential
+
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    aAI = actionAngleIsochroneInverse(ip=ip)
+    jr, lz, jz = numpy.array([0.05, 0.1, 0.02]), 0.9, numpy.array([0.04, 0.02, 0.06])
+    R, vR = (as_numpy(x) for x in aAI.SOS(jr, lz, jz, ntheta=21))
+    assert R.shape == (3, 21) and vR.shape == (3, 21)
+    z, vz = (as_numpy(x) for x in aAI.SOS(jr, lz, jz, ntheta=21, R=1.0))
+    for ii in range(3):
+        one = [as_numpy(x) for x in aAI.SOS(jr[ii], lz, jz[ii], ntheta=21)]
+        assert numpy.all(R[ii] == one[0]) and numpy.all(vR[ii] == one[1])
+        one = [as_numpy(x) for x in aAI.SOS(jr[ii], lz, jz[ii], ntheta=21, R=1.0)]
+        assert numpy.all(z[ii] == one[0]) and numpy.all(vz[ii] == one[1])
+    lines = aAI.plotSOS(jr, lz, jz, ntheta=21)
+    assert len(lines) == 3
+    for ii in range(3):
+        assert numpy.all(lines[ii].get_xdata() == R[ii])
+        assert numpy.all(lines[ii].get_ydata() == vR[ii])
+    labels = pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel()
+    pyplot.figure()
+    o = Orbit([1.0, 0.1, 0.9, 0.0, 0.2, 0.0])
+    o.plotSOS(ip, ncross=5, progressbar=False)
+    assert labels == (pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel())
+    pyplot.figure()
+    aAIp = actionAngleIsochroneInverse(ip=ip, ro=8.0, vo=220.0)
+    aAIp.plotSOS(jr, lz, jz, ntheta=21)
+    labels = pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel()
+    pyplot.figure()
+    o = Orbit([1.0, 0.1, 0.9, 0.0, 0.2, 0.0], ro=8.0, vo=220.0)
+    o.plotSOS(ip, ncross=5, progressbar=False)
+    assert labels == (pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel())
+    pyplot.close("all")
+    return None

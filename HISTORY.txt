@@ -360,7 +360,11 @@ at release.]
 
 - [slot 47]
 
-- [slot 48]
+- Added the methods SOS and plotSOS to the inverse action-angle classes
+  (actionAngleInverse): the surface of section of a torus, the closed curve
+  on which the torus crosses the plane z=0 upwards (R, vR) or, with R=, a
+  cylindrical radius outwards (z, vz), from the inverse transformation
+  alone; an orbit's crossings from Orbit.SOS lie on it.
 
 - [slot 49]
 

@@ -50,6 +50,8 @@ General instance routines
 
    __call__ <aatcall.rst>
    Freqs <aatfreqs.rst>
+   plotSOS <aatplotsos.rst>
+   SOS <aatsos.rst>
    xvFreqs <aatxvfreqs.rst>
 
 Specific actionAngle modules
