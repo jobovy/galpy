@@ -915,3 +915,45 @@ def test_cuda_potential_parameters_cpu_default_device(momentum_matched):
     numpy.testing.assert_allclose(as_numpy(x), xr, rtol=0.0, atol=1e-10)
     numpy.testing.assert_allclose(as_numpy(v), vr, rtol=0.0, atol=1e-10)
     numpy.testing.assert_allclose(float(as_numpy(O)), Or, rtol=1e-10)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_second_order_tables(backend):
+    # Each torus's one-node family to second order, set up on a backend (a
+    # potential with jax/torch parameters): numpy's values (zero second
+    # derivatives at J = 0), differentiable in the parameter
+    from galpy.actionAngle import actionAngleVerticalInverse
+    from galpy.potential import IsothermalDiskPotential
+
+    Es = [0.0, 0.3, 1.0]
+
+    def nodes(sigma):
+        aA = actionAngleVerticalInverse(
+            pot=IsothermalDiskPotential(amp=1.0, sigma=sigma), Es=Es, nta=128
+        )
+        return [aA._quadratic_node(ii) for ii in range(len(Es))]
+
+    ref, got = nodes(0.5), nodes(_arr(backend, 0.5))
+    for r, g in zip(ref, got):
+        for k in r:
+            assert _is_backend(backend, g[k]), k
+            # (relative to each table's largest entry: its higher modes are
+            # small)
+            numpy.testing.assert_allclose(
+                as_numpy(g[k]),
+                r[k],
+                rtol=0.0,
+                atol=1e-9 * numpy.amax(numpy.fabs(r[k])) + 1e-14,
+                err_msg=k,
+            )
+
+    def d2K(s):
+        return nodes(s)[2]["d2K"]
+
+    fd = _fd(lambda s: float(as_numpy(d2K(_arr(backend, s)))), 0.5, 1e-3)
+    if backend == "jax":
+        g = float(jax.grad(d2K)(jnp.asarray(0.5)))
+    else:
+        s = torch.tensor(0.5, requires_grad=True)
+        g = float(torch.autograd.grad(d2K(s), s)[0])
+    numpy.testing.assert_allclose(g, fd, rtol=1e-6)

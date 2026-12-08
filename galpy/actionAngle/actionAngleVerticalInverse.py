@@ -966,6 +966,29 @@ class actionAngleVerticalInverse(actionAngleInverse):
             dK[ii] = -5.0 * Phi4 / (24.0 * self._Omegas[ii] ** 4)
         self._mm_dD = dD
         self._mm_dK = dK
+        # The second derivatives with respect to the action, again from each
+        # torus alone (_momentum_matched_second): the interpolants do not
+        # take them, but they make each torus's own one-node family
+        # quadratic, which the action derivative of the map at that torus
+        # needs (_quadratic_node)
+        self._mm_d2D = numpy.zeros((self._nE, mm_npt))
+        self._mm_d2K = numpy.zeros(self._nE)
+        self._mm_dOmega = numpy.zeros(self._nE)
+        for ii in range(self._nE):
+            if self._js[ii] > 0.0:
+                (
+                    self._mm_d2D[ii],
+                    self._mm_d2K[ii],
+                    self._mm_dOmega[ii],
+                ) = self._momentum_matched_second(
+                    self._Es[ii],
+                    self._xmaxs[ii],
+                    self._js[ii],
+                    self._Omegas[ii],
+                    D[ii],
+                    dD[ii],
+                    mm_nta=mm_nta,
+                )
         self._mm_build_splines()
         return None
 
@@ -1152,10 +1175,53 @@ class actionAngleVerticalInverse(actionAngleInverse):
                 ..., 0
             ]
             dK = 2.0 * xmax * dxmaxdJ / J - xmax**2.0 / J**2.0
+            # second derivatives (as _momentum_matched_second): the flux's
+            # is linear in dOmega/dJ, whose value makes its mean vanish
+            d2Phi = xp.reshape(
+                _evaluatelinearx2derivs(self._pot, xp.reshape(X, (-1,))), X.shape
+            )
+            d2Phim = _evaluatelinearx2derivs(self._pot, xmax)
+
+            def flux2(OmJ):
+                xmJJ = (OmJ - d2Phim * dxmaxdJ**2.0) / -_force(xmax)
+                pJJ = xp.where(
+                    pnz,
+                    (
+                        OmJ[:, None]
+                        - d2Phi * dxdJ**2.0
+                        - _force(X) * xmJJ[:, None] * ct
+                        - dpdJ**2.0
+                    )
+                    / xp.where(pnz, p, 1.0),
+                    0.0,
+                )
+                return (
+                    pJJ * xmax[:, None]
+                    + 2.0 * dpdJ * dxmaxdJ[:, None]
+                    + p * xmJJ[:, None]
+                ) * st, xmJJ
+
+            g0, g1 = flux2(xp.zeros_like(Om))[0], flux2(xp.ones_like(Om))[0]
+            dOm = -xp.mean(g0, axis=-1) / xp.mean(g1 - g0, axis=-1)
+            gJJ, xmJJ = flux2(dOm)
+            etaJ = dD @ S.T
+            rhs = (
+                _antiderivative(gJJ, xp.zeros_like(dOm))
+                - 2.0 * (W / J[:, None]) * etaJ
+                - 2.0 * J[:, None] * xp.sin(2.0 * eta) * etaJ**2.0
+            )
+            d2D = xp.linalg.solve(MtM, (xp.swapaxes(Mlin, -1, -2) @ rhs[..., None]))[
+                ..., 0
+            ]
+            d2K = (
+                2.0 * (dxmaxdJ**2.0 + xmax * xmJJ) / J
+                - 4.0 * xmax * dxmaxdJ / J**2.0
+                + 2.0 * xmax**2.0 / J**3.0
+            )
         else:  # every torus is a bottom torus
             dtype = Phi0.dtype
-            J = Om = xmax = K = dK = xp.zeros((0,), dtype=dtype, device=dev)
-            D = dD = xp.zeros((0, mm_npt), dtype=dtype, device=dev)
+            J = Om = xmax = K = dK = d2K = dOm = xp.zeros((0,), dtype=dtype, device=dev)
+            D = dD = d2D = xp.zeros((0, mm_npt), dtype=dtype, device=dev)
         # assemble the full grid (bottom tori first: the lowest energies)
         cat = getattr(xp, "concat", None) or xp.concatenate
         if nb:
@@ -1188,8 +1254,12 @@ class actionAngleVerticalInverse(actionAngleInverse):
             dKb = -5.0 * Phi4 / (24.0 * Ob**4)
             dDs = cat([dDb, dD])
             dKs = cat([dKb, dK])
+            # (the second derivatives are not set at J = 0)
+            d2Ds = cat([xp.zeros((nb, mm_npt), dtype=J.dtype, device=dev), d2D])
+            d2Ks, dOms = cat([zb, d2K]), cat([zb, dOm])
         else:
             js, Oms, xmaxs, Ds, Ks, dDs, dKs = J, Om, xmax, D, K, dD, dK
+            d2Ds, d2Ks, dOms = d2D, d2K, dOm
         # the Hermite tables
         if self._nE > 1:
             h = js[1:] - js[:-1]
@@ -1211,6 +1281,16 @@ class actionAngleVerticalInverse(actionAngleInverse):
             "xmax": xmaxs,
             "Es": Es,
             "tabs": tabs,
+            "nodes": {
+                "K": Ks,
+                "dK": dKs,
+                "d2K": d2Ks,
+                "D": Ds,
+                "dD": dDs,
+                "d2D": d2Ds,
+                "Omega": Oms,
+                "dOmega": dOms,
+            },
         }
         self._mm_npt = mm_npt
         self._mm_nta = mm_nta
@@ -1229,6 +1309,8 @@ class actionAngleVerticalInverse(actionAngleInverse):
             )
         self._mm_D, self._mm_K = tonp(Ds), tonp(Ks)
         self._mm_dD, self._mm_dK = tonp(dDs), tonp(dKs)
+        self._mm_d2D, self._mm_d2K = tonp(d2Ds), tonp(d2Ks)
+        self._mm_dOmega = tonp(dOms)
         self._mm_build_splines()
         # how well the truncated map reconstructs the momentum (as _momentum_matched_map)
         if npos:
@@ -1701,6 +1783,116 @@ class actionAngleVerticalInverse(actionAngleInverse):
                 )
             ]
         return out.reshape(shape)
+
+    def _momentum_matched_second(self, E, xmax, J, Om, D, dD, mm_nta=1024):
+        """
+        The second action derivatives of the anomaly map and of the storage
+        variable on a single torus, and the action derivative of its
+        frequency, from that torus alone.
+
+        Differentiating the matching condition J F(eta) = A(tau; J), with
+        F(eta) = eta - sin eta cos eta, twice with respect to J at fixed
+        anomaly gives
+
+            J F'(eta) eta_JJ = A_JJ - 2 F'(eta) eta_J - J F''(eta) eta_J^2 ,
+
+        with F' = 2 sin^2 eta, F'' = 2 sin 2 eta, and eta_J, eta_JJ the sine
+        series of dD_m/dJ and d^2D_m/dJ^2. A_JJ is the integral of the second
+        J-derivative of the flux g = p xmax sin(tau), which follows from
+        p^2 = 2 [E - Phi(x)] at x = -xmax cos(tau):
+
+            p p_JJ = Omega_J - Phi''(x) x_J^2 - Phi'(x) x_JJ - p_J^2 ,
+            xmax_JJ = [Omega_J - Phi''(xmax) xmax_J^2] / Phi'(xmax) .
+
+        The flux's mean over the anomaly is the action, so that of its
+        second derivative vanishes: this fixes Omega_J = dOmega/dJ, on
+        which the second derivative of the flux depends linearly.
+
+        Parameters
+        ----------
+        E, xmax, J, Om : float
+            Energy, turning point, action, and frequency of the torus.
+        D, dD : numpy.ndarray
+            The torus's anomaly-map coefficients and their action derivatives.
+        mm_nta : int, optional
+            Number of anomaly samples.
+
+        Returns
+        -------
+        tuple
+            (d^2D/dJ^2, d^2K/dJ^2, dOmega/dJ) with K = xmax^2 / J.
+
+        Notes
+        -----
+        - 2026-12-07 - Written - Bovy (UofT)
+        """
+        ms = 2.0 * numpy.arange(1, len(D) + 1)
+        tau = 2.0 * numpy.pi * numpy.arange(mm_nta) / mm_nta
+        st, ct = numpy.sin(tau), numpy.cos(tau)
+        x = -xmax * ct
+        p = numpy.sign(st) * numpy.sqrt(self._mm_p2(E, xmax, x))
+        dPhi = -evaluatelinearForces(self._pot, x, use_physical=False)
+        d2Phi = numpy.array([_evaluatelinearx2derivs(self._pot, xx) for xx in x])
+        dPhim = -evaluatelinearForces(self._pot, xmax, use_physical=False)
+        d2Phim = _evaluatelinearx2derivs(self._pot, xmax)
+        xmJ = Om / dPhim
+        xJ = -xmJ * ct
+        nz = p != 0.0
+        pJ = numpy.zeros_like(tau)
+        pJ[nz] = (Om - dPhi[nz] * xJ[nz]) / p[nz]
+
+        def flux2(OmJ):
+            # the second J-derivative of the flux for a given dOmega/dJ
+            xmJJ = (OmJ - d2Phim * xmJ**2.0) / dPhim
+            pJJ = numpy.zeros_like(tau)
+            pJJ[nz] = (
+                OmJ
+                - d2Phi[nz] * xJ[nz] ** 2.0
+                + dPhi[nz] * xmJJ * ct[nz]
+                - pJ[nz] ** 2.0
+            ) / p[nz]
+            return (pJJ * xmax + 2.0 * pJ * xmJ + p * xmJJ) * st, xmJJ
+
+        g0, g1 = flux2(0.0)[0], flux2(1.0)[0]
+        OmJ = -numpy.mean(g0) / numpy.mean(g1 - g0)
+        gJJ, xmJJ = flux2(OmJ)
+        k = numpy.fft.fftfreq(mm_nta, d=1.0 / mm_nta)
+        gh = numpy.fft.fft(gJJ)
+        ah = numpy.zeros_like(gh)
+        ah[1:] = gh[1:] / (1j * k[1:])
+        AJJ = numpy.real(numpy.fft.ifft(ah))
+        AJJ = AJJ - AJJ[0]
+        S = numpy.sin(tau[:, None] * ms[None, :])
+        eta, etaJ = tau + S @ D, S @ dD
+        F1 = 2.0 * numpy.sin(eta) ** 2.0
+        rhs = AJJ - 2.0 * F1 * etaJ - 2.0 * J * numpy.sin(2.0 * eta) * etaJ**2.0
+        d2D = numpy.linalg.lstsq((J * F1)[:, None] * S, rhs, rcond=None)[0]
+        d2K = (
+            2.0 * (xmJ**2.0 + xmax * xmJJ) / J
+            - 4.0 * xmax * xmJ / J**2.0
+            + 2.0 * xmax**2.0 / J**3.0
+        )
+        return d2D, d2K, OmJ
+
+    def _quadratic_node(self, ii):
+        """The ii-th torus's one-node family to second order in the action:
+        the values and the first and second action derivatives of the
+        storage variable K = xmax^2 / J and of the anomaly-map
+        coefficients, and the frequency with its action derivative (the
+        second derivative of E(J)); the second derivatives are not set at
+        J = 0; on a family set up on a backend, its differentiable values"""
+        if self._mm_bk is not None:
+            return {k: v[ii] for k, v in self._mm_bk["nodes"].items()}
+        return {
+            "K": self._mm_K[ii],
+            "dK": self._mm_dK[ii],
+            "d2K": self._mm_d2K[ii],
+            "D": self._mm_D[ii],
+            "dD": self._mm_dD[ii],
+            "d2D": self._mm_d2D[ii],
+            "Omega": self._Omegas[ii],
+            "dOmega": self._mm_dOmega[ii],
+        }
 
     def _mm_in_range(self, j):
         """The actions j as an array, after checking that the family holds
