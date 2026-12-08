@@ -40,7 +40,7 @@ from ..potential.Potential import (
     _pot_grad_namespace,
 )
 from ..util import conversion, galpyWarning
-from ..util._hermite import LinearHermite, cubic_hermite_coeffs, slope_at_zero
+from ..util._hermite import LinearHermite, cubic_hermite_coeffs
 from .actionAngleInverseUtil import _chunked, _harmonics_xp, _sdot
 
 if conversion._APY_LOADED:
@@ -934,20 +934,36 @@ class actionAngleVerticalInverse(actionAngleInverse):
                     mm_nta=mm_nta,
                 )
         # At the bottom of the grid the values are exact (D = 0, K = 2 /
-        # omega) but their slopes are anharmonic quantities the harmonic limit
-        # does not give, and the fit above degenerates as J -> 0.  They are
-        # the slope at J = 0 of the polynomial through the exact bottom value
-        # and the value AND slope of the next two tori (a quartic; with a
-        # single torus above the bottom, the quadratic through it), which is
-        # fourth (second) order in the spacing: for D_2 it reproduces the
-        # perturbative value, the fourth derivative of Phi at 0 over
-        # 96 omega^3, to ~1e-3 on a nine-node grid.
-        pos = numpy.where(self._js > 0.0)[0]
+        # omega) and so are their slopes, which are anharmonic quantities
+        # that the fit above cannot give (it degenerates as J -> 0): to
+        # first order in the quartic term of the potential, with Phi4 its
+        # fourth derivative at the minimum, dD_2/dJ = Phi4 / (96 omega^3)
+        # and dK/dJ = -5 Phi4 / (24 omega^4), and the D_m with m > 2 start
+        # at higher order in J. Phi4 comes from the second derivative,
+        # Phi2(x) - Phi2(0) = Phi4 x^2 / 2 + O(x^4), with the next two orders
+        # removed by its values at h, 2h, and 4h
         for ii in numpy.where(self._js <= 0.0)[0]:
-            if len(pos) == 0:
-                break
-            dD[ii] = slope_at_zero(self._js[pos[:2]], D[pos[:2]] - D[ii], dD[pos[:2]])
-            dK[ii] = slope_at_zero(self._js[pos[:2]], K[pos[:2]] - K[ii], dK[pos[:2]])
+            pos = self._xmaxs[self._xmaxs > 0.0]
+            h = 0.02 * (
+                numpy.amin(pos)
+                if len(pos)
+                else numpy.sqrt(2.0e-2 * (1.0 + numpy.fabs(self._Es[ii])))
+                / self._Omegas[ii]
+            )
+            d2 = numpy.array(
+                [
+                    2.0
+                    * (
+                        _evaluatelinearx2derivs(self._pot, k * h)
+                        - self._Omegas[ii] ** 2
+                    )
+                    / (k * h) ** 2
+                    for k in (1.0, 2.0, 4.0)
+                ]
+            )
+            Phi4 = (64.0 * d2[0] - 20.0 * d2[1] + d2[2]) / 45.0
+            dD[ii, 0] = Phi4 / (96.0 * self._Omegas[ii] ** 3)
+            dK[ii] = -5.0 * Phi4 / (24.0 * self._Omegas[ii] ** 4)
         self._mm_dD = dD
         self._mm_dK = dK
         self._mm_build_splines()
@@ -1150,22 +1166,26 @@ class actionAngleVerticalInverse(actionAngleInverse):
             xmaxs = cat([zb, xmax])
             Ds = cat([xp.zeros((nb, mm_npt), dtype=J.dtype, device=dev), D])
             Ks = cat([2.0 / Ob, K])
-            # the bottom slopes: as in _setup_momentum_matched_family
-            if npos:
-                q = min(npos, 2)
-                dDb = xp.stack([slope_at_zero(J[:q], D[:q], dD[:q], xp=xp)] * nb)
-                dKb = xp.stack(
-                    [
-                        xp.reshape(
-                            slope_at_zero(J[:q], K[:q] - 2.0 / Ob[ii], dK[:q], xp=xp),
-                            (),
-                        )
-                        for ii in range(nb)
-                    ]
-                )
-            else:
-                dDb = xp.zeros((nb, mm_npt), dtype=J.dtype, device=dev)
-                dKb = xp.zeros((nb,), dtype=J.dtype, device=dev)
+            # the bottom slopes: as in _setup_momentum_matched_family (the
+            # finite-difference step h is held fixed)
+            h = 0.02 * stop_gradient(
+                xp.min(xmax)
+                if npos
+                else xp.sqrt(2.0e-2 * (1.0 + xp.abs(Es[0]))) / Ob[0]
+            )
+            d2 = [
+                2.0 * (_evaluatelinearx2derivs(self._pot, k * h) - Ob**2) / (k * h) ** 2
+                for k in (1.0, 2.0, 4.0)
+            ]
+            Phi4 = (64.0 * d2[0] - 20.0 * d2[1] + d2[2]) / 45.0
+            dDb = cat(
+                [
+                    (Phi4 / (96.0 * Ob**3))[:, None],
+                    xp.zeros((nb, mm_npt - 1), dtype=J.dtype, device=dev),
+                ],
+                axis=1,
+            )
+            dKb = -5.0 * Phi4 / (24.0 * Ob**4)
             dDs = cat([dDb, dD])
             dKs = cat([dKb, dK])
         else:

@@ -353,7 +353,10 @@ at release.]
   instead of being extrapolated, and a single torus is only evaluated at
   its own action (as in actionAngleSphericalInverse).
 
-- [slot 43]
+- actionAngleVerticalInverse: the action derivatives of a family's tables
+  at J = 0 are the closed forms of first-order perturbation theory (the
+  fourth derivative of the potential at its minimum) instead of an
+  estimate from the first two tori of the grid.
 
 - [slot 44]
 
