@@ -143,9 +143,9 @@ class actionAngleLift(actionAngle):
         fam = self._aAI._family
         Lz = R * vT
         (jrlo, jrhi), (Lzlo, Lzhi), (jzlo, jzhi) = (
-            numpy.exp(fam["box"][0]),
+            fam["box"][0] ** 2.0,
             fam["box"][1],
-            numpy.exp(fam["box"][2]),
+            fam["box"][2] ** 2.0,
         )
         # the start: the actions and angles of the Staeckel approximation
         with warnings.catch_warnings():

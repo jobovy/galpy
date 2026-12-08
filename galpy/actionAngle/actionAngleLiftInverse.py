@@ -459,7 +459,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         start : str or actionAngleLiftInverse, optional
             Where the iteration of each torus starts: "staeckel" (default), the torus of the Staeckel approximation with the same actions; a family of tori (an actionAngleLiftInverse instance set up with setup_interp=True), the family's torus with the same actions, on the family's grid (e.g., the potential's own tori from a family without the terms of a resonance; a torus for which this fails starts from the Staeckel approximation); or "previous", the previous torus of (jrs, Lzs, jzs), moved to the new actions with its derivatives with respect to the actions and kept on its grid (the first torus, and any torus for which this fails, starts from the Staeckel approximation). A sequence of tori in small steps of the actions is then set up faster, and reaches tori that the Staeckel approximation is too far from.
         setup_interp : bool, optional
-            If True, set up a family of tori in the box of actions with the edges (jrs, Lzs, jzs) and interpolate between them: the instance then evaluates tori with any actions in the box. The tori are set up at Chebyshev nodes in (ln J_R, L_z, ln J_z), each started from a neighboring one, with the same modes and the same anomaly of the radial angle, and their Fourier coefficients, frequencies, and Hessians are interpolated with polynomials through all nodes. Tori with every term do not vary smoothly across a resonance: keep the box clear of the low-order ones.
+            If True, set up a family of tori in the box of actions with the edges (jrs, Lzs, jzs) and interpolate between them: the instance then evaluates tori with any actions in the box. The tori are set up at Chebyshev nodes in (sqrt J_R, L_z, sqrt J_z), each started from a neighboring one, with the same modes and the same anomaly of the radial angle, and their Fourier coefficients, frequencies, and Hessians are interpolated with polynomials through all nodes. Tori with every term do not vary smoothly across a resonance: keep the box clear of the low-order ones.
         nnodes : tuple of int, optional
             Number of nodes of a family in (J_R, L_z, J_z); at least two in each.
         resonant_terms : list of tuple, optional
@@ -549,7 +549,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._tori, prev, e, modes = [], None, None, None
         if setup_interp:
             # one anomaly for the family: that of the torus in its middle
-            mid = numpy.exp(self._family["box"].mean(axis=1))
+            mid = self._family["box"].mean(axis=1) ** 2.0
             mid[1] = self._family["box"][1].mean()
             self._family["delta"], e = self._start_parameters(*mid, delta[0])
         for args in zip(self._jrs, self._Lzs, self._jzs, delta):
@@ -570,7 +570,9 @@ class actionAngleLiftInverse(actionAngleInverse):
 
     def _family_nodes(self, jrs, Lzs, jzs, nnodes):
         """The nodes of a family in the box with the edges (jrs, Lzs, jzs):
-        Chebyshev points (with the edges) in (ln J_R, L_z, ln J_z) -> the
+        Chebyshev points (with the edges) in (sqrt J_R, L_z, sqrt J_z), in
+        which a torus is smooth down to J = 0 (its Fourier coefficients are
+        power series in the square roots of the actions there) -> the
         actions of the nodes along a path whose consecutive nodes are
         neighbors, starting from the torus that needs the most modes, and
         the path's indices"""
@@ -585,7 +587,7 @@ class actionAngleLiftInverse(actionAngleInverse):
                 "J_z positive, L_z of one sign) and at least two nodes in each"
             )
         box = numpy.array(
-            [numpy.sort(numpy.log(jrs)), numpy.sort(Lzs), numpy.sort(numpy.log(jzs))]
+            [numpy.sort(numpy.sqrt(jrs)), numpy.sort(Lzs), numpy.sort(numpy.sqrt(jzs))]
         )
         x = [-numpy.cos(numpy.pi * numpy.arange(n) / (n - 1)) for n in nnodes]
         u = [0.5 * (lo + hi) + 0.5 * (hi - lo) * xx for (lo, hi), xx in zip(box, x)]
@@ -600,7 +602,7 @@ class actionAngleLiftInverse(actionAngleInverse):
                 order += [(a, b, c) for c in ic[:: 1 if line % 2 == 0 else -1]]
                 line += 1
         a, b, c = numpy.array(order).T
-        return numpy.exp(u[0][a]), u[1][b], numpy.exp(u[2][c]), order
+        return u[0][a] ** 2.0, u[1][b], u[2][c] ** 2.0, order
 
     def _setup_family(self, order):
         """The tables of a family from its tori: Fourier coefficients,
@@ -638,7 +640,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         with deriv also their derivatives with respect to J_R and J_z"""
         fam = self._family
         with numpy.errstate(all="ignore"):
-            u = numpy.array([numpy.log(jr), jphi, numpy.log(jz)])
+            u = numpy.array([numpy.sqrt(jr), jphi, numpy.sqrt(jz)])
         lo, hi = fam["box"][:, :1], fam["box"][:, 1:]
         xs = (2.0 * u - lo - hi) / (hi - lo)
         if not numpy.all(numpy.fabs(xs) <= 1.0 + 1e-10):
@@ -667,8 +669,10 @@ class actionAngleLiftInverse(actionAngleInverse):
         W = tensor(*ws)
         if not deriv:
             return W
-        # x is linear in ln J
-        dxr, dxz = (2.0 / (hi[i] - lo[i]) / J for i, J in ((0, jr), (2, jz)))
+        # x is linear in sqrt J
+        dxr, dxz = (
+            1.0 / (hi[i] - lo[i]) / numpy.sqrt(J) for i, J in ((0, jr), (2, jz))
+        )
         return (
             W,
             tensor(dws[0] * dxr[:, None], ws[1], ws[2]),
