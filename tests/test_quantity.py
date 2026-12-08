@@ -14602,6 +14602,57 @@ def test_actionAngle_input_wrongunits():
     return None
 
 
+def test_actionAngleInverse_SOS_units():
+    # Actions and the radius of the surface as Quantities; outputs in
+    # physical units
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    ro, vo = 8.0, 220.0
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    aAI = actionAngleIsochroneInverse(ip=ip)
+    aAIp = actionAngleIsochroneInverse(ip=ip, ro=ro, vo=vo)
+    jr, lz, jz = 0.05, 0.9, 0.04
+    acts = [x * ro * vo * units.kpc * units.km / units.s for x in (jr, lz, jz)]
+    for kw, kwq in ((dict(), dict()), (dict(R=1.0), dict(R=ro * units.kpc))):
+        ref = aAI.SOS(jr, lz, jz, ntheta=11, **kw)
+        out = aAIp.SOS(*acts, ntheta=11, **kwq)
+        for o, r, u, s in zip(out, ref, (units.kpc, units.km / units.s), (ro, vo)):
+            o = o.to(u).value if hasattr(o, "to") else o
+            assert numpy.all(numpy.fabs(o / s - r) < 1e-10)
+    return None
+
+
+def test_actionAngleInverse_SOS_units_without_scales():
+    # Actions given as Quantities to an instance without ro and vo: the
+    # surface of section comes out in physical units, with the default
+    # scales, and is plotted with physical labels
+    from matplotlib import pyplot
+
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    aAI = actionAngleIsochroneInverse(ip=ip)
+    ro, vo = aAI._ro, aAI._vo
+    jr, lz, jz = 0.05, 0.9, 0.04
+    acts = [x * ro * vo * units.kpc * units.km / units.s for x in (jr, lz, jz)]
+    ref = aAI.SOS(jr, lz, jz, ntheta=11)
+    out = aAI.SOS(*acts, ntheta=11)
+    for o, r, u, s in zip(out, ref, (units.kpc, units.km / units.s), (ro, vo)):
+        o = o.to(u).value if hasattr(o, "to") else o
+        assert numpy.all(numpy.fabs(o / s - r) < 1e-10)
+    # internal units remain available
+    for o, r in zip(aAI.SOS(*acts, ntheta=11, use_physical=False), ref):
+        assert numpy.all(numpy.fabs(o - r) < 1e-10)
+    line = aAI.plotSOS(*acts, ntheta=11)[0]
+    assert numpy.all(numpy.fabs(line.get_xdata() / ro - ref[0]) < 1e-10)
+    assert pyplot.gca().get_xlabel() == r"$R\ (\mathrm{kpc})$"
+    assert pyplot.gca().get_ylabel() == r"$v_R\ (\mathrm{km\,s}^{-1})$"
+    pyplot.close("all")
+    return None
+
+
 def test_actionAngleInverse_input_wrongunits():
     from galpy.actionAngle import actionAngleIsochroneInverse
     from galpy.potential import IsochronePotential
