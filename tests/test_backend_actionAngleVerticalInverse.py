@@ -71,14 +71,15 @@ def _fd(f, x0, h):
 )
 def test_values_match_numpy(backend, kw):
     # a numpy-built family evaluated on a backend gives the numpy path's
-    # (x, v, Omega) to round-off, on and between the grid tori and at J = 0. A
+    # (x, v, Omega) to round-off, on and between the grid tori (a single torus
+    # only at its own action) and at J = 0. A
     # family BUILT on a backend (forced) agrees to ~1e-11: its turning points are
     # polished roots (E - Phi(xmax) ~ 1e-17, against ~2e-14 for numpy's
     # calcxmax), which the frequency amplifies through the samples next to them
     from galpy import backend as gb
 
     aA = _aAVI(**kw)
-    js = list(aA._js) + [0.137]
+    js = list(aA._js) + ([0.137] if len(aA._js) > 1 else [])
     for j in js:
         ref = aA.xvFreqs(j, _ANGLES)
         got = aA.xvFreqs(_arr(backend, j), _arr(backend, _ANGLES))
@@ -184,12 +185,16 @@ def test_J_and_E_inverses(backend):
         else:
             (dJdE,) = torch.autograd.grad(J, Et)
         assert abs(float(dJdE) * aAi.Freqs(float(aAi.J(E))) - 1.0) < 1e-10
-    # a one-torus family: E(J) is the node's tangent line, inverted in closed form
+    # a one-torus family: J(E) and E(J) only at the torus's own energy and
+    # action
     aA1 = _aAVI(Es=[0.3], setup_interp=True)
-    for E in (0.25, 0.3, 0.35):
-        J = aA1.J(_arr(backend, E))
-        assert abs(float(as_numpy(J)) - float(aA1.J(E))) < 1e-14
-        assert abs(float(as_numpy(aA1.E(J))) - E) < 1e-14
+    J = aA1.J(_arr(backend, 0.3))
+    assert abs(float(as_numpy(J)) - float(aA1.J(0.3))) < 1e-14
+    assert abs(float(as_numpy(aA1.E(J))) - 0.3) < 1e-14
+    with pytest.raises(ValueError, match="Energy outside of the range"):
+        aA1.J(_arr(backend, 0.35))
+    with pytest.raises(ValueError, match="a single torus can only be evaluated"):
+        aA1.E(1.1 * J)
     aA = _aAVI(Es=[0.1, 0.3])
     Et = _arr(backend, 0.3, grad=backend == "torch")
     J = aA.J(Et)
@@ -234,7 +239,7 @@ def test_public_energy(backend, kind):
     Om = aA.Freqs(j) if kind == "interp" else aA._Omegas[1]
     assert abs(float(dEdj) / float(Om) - 1.0) < 1e-12
     if kind == "interp":
-        with pytest.raises(ValueError, match="outside the family's range"):
+        with pytest.raises(ValueError, match="Action outside of the range"):
             aA.E(_arr(backend, 2.0 * js[-1]))
     else:
         with pytest.raises(ValueError, match="Given action not found"):
@@ -258,6 +263,54 @@ def test_public_energy(backend, kind):
         jt = _arr(backend, j, grad=True)
         (dEdj,) = torch.autograd.grad(aB.E(jt), jt)
     assert abs(float(dEdj) / float(Om) - 1.0) < 1e-10
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("built", ["numpy", "backend"])
+def test_actions_outside_the_tori(backend, built):
+    # as on numpy: actions beyond a family's tori, or other than a single
+    # torus's own, and energies beyond its tori's raise, and those within
+    # round-off of the range are moved onto it; under jax.jit (no concrete
+    # values) they are clipped
+    from galpy import backend as gb
+
+    with gb.use(backend if built == "backend" else "numpy", force=built == "backend"):
+        aA, aA1 = _aAVI(), _aAVI(Es=[0.3])
+    jtop, j1 = float(numpy.amax(aA._js)), float(aA1._js[0])
+    ref = [as_numpy(t) for t in aA.xvFreqs(_arr(backend, jtop), _arr(backend, _ANGLES))]
+    got = aA.xvFreqs(_arr(backend, jtop * (1.0 + 1e-13)), _arr(backend, _ANGLES))
+    for g, r in zip(got, ref):
+        numpy.testing.assert_allclose(as_numpy(g), r, rtol=0.0, atol=1e-10)
+    for call in (
+        lambda: aA.xvFreqs(_arr(backend, [0.5 * jtop, 1.01 * jtop]), 1.0),
+        lambda: aA.Freqs(_arr(backend, 1.01 * jtop)),
+    ):
+        with pytest.raises(ValueError, match="Action outside of the range"):
+            call()
+    with pytest.raises(ValueError, match="must be non-negative"):
+        aA.xvFreqs(_arr(backend, -0.1), 1.0)
+    aA1.xvFreqs(_arr(backend, j1), _arr(backend, _ANGLES))
+    for call in (
+        lambda: aA1.xvFreqs(_arr(backend, 0.9 * j1), 1.0),
+        lambda: aA1.Freqs(_arr(backend, 1.1 * j1)),
+    ):
+        with pytest.raises(ValueError, match="a single torus can only be evaluated"):
+            call()
+    # the energies of a family set up for interpolation, the same way
+    with gb.use(backend if built == "backend" else "numpy", force=built == "backend"):
+        aAi = _aAVI(setup_interp=True)
+    Etop = float(numpy.amax(aAi._Es))
+    Jtop = float(as_numpy(aAi.J(_arr(backend, Etop))))
+    assert (
+        abs(float(as_numpy(aAi.J(_arr(backend, Etop * (1.0 + 1e-13))))) - Jtop) < 1e-10
+    )
+    with pytest.raises(ValueError, match="Energy outside of the range"):
+        aAi.J(_arr(backend, 1.01 * Etop))
+    if backend == "jax":
+        Om = jax.jit(aA.Freqs)(jnp.asarray(1.01 * jtop))
+        assert abs(float(Om) - float(as_numpy(aA.Freqs(_arr(backend, jtop))))) < 1e-14
+        J = jax.jit(aAi.J)(jnp.asarray(1.01 * Etop))
+        assert abs(float(J) - Jtop) < 1e-14
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -288,7 +341,7 @@ def test_array_actions(backend, kw):
     # torus, as on numpy. A numpy-built family on backend inputs agrees with the
     # numpy array evaluation to round-off and a family built on a backend
     # (forced) to ~1e-11 (as for a single torus), with the J = 0 torus among
-    # the points; the outputs take the broadcast shape (a (tori, angles) grid
+    # the points of the family that holds it; the outputs take the broadcast shape (a (tori, angles) grid
     # too), and the frequencies are an array. Each point's derivatives in its
     # action and its angle are those of the single-torus evaluation.
     from galpy import backend as gb
@@ -297,9 +350,11 @@ def test_array_actions(backend, kw):
     if "Es" in kw and len(kw["Es"]) == 1:
         # one torus: a family built on a backend stores its tables as the
         # torus's tangent lines, a row of D per point
-        js = numpy.array([aA._js[0], 0.0, aA._js[0]])
+        js = numpy.array([aA._js[0]] * 3)
     elif "Es" in kw:
-        js = numpy.array([aA._js[0], aA._js[1], 0.0, aA._js[1], aA._js[0]])
+        js = numpy.array(
+            [aA._js[0], aA._js[1], 0.5 * (aA._js[0] + aA._js[1]), aA._js[1], aA._js[0]]
+        )
     else:
         js = numpy.array([0.02, 0.137, 0.0, 0.31, 0.137])
     ang = _ANGLES[: len(js)]
@@ -461,7 +516,7 @@ def test_derivatives_wrt_potential_parameters(backend, name, p0, kw):
     # the FD at that step (3e-4 put the FD's noise at the tolerance)
     from galpy.actionAngle import actionAngleVerticalInverse
 
-    J0 = 0.11
+    J0 = 0.06 if name == "iso_sigma" else 0.11  # (within each family)
 
     def out(p):
         aA = actionAngleVerticalInverse(pot=_param_case(name, backend, p), **kw)

@@ -1308,7 +1308,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
         Both derivatives come from differentiating the stored interpolants;
         nothing is finite-differenced and no derivative is stored separately,
         which is what makes the resulting map symplectic whatever the tables
-        happen to contain.  Outside the grid the splines extrapolate.
+        happen to contain.  The public methods do not evaluate outside the grid.
 
         Parameters
         ----------
@@ -1657,6 +1657,15 @@ class actionAngleVerticalInverse(actionAngleInverse):
         """
         shape = numpy.shape(E)
         E = numpy.atleast_1d(numpy.array(E, dtype="float"))
+        # as for the actions (_mm_in_range): no torus beyond the family's
+        lo, hi = numpy.amin(self._Es), numpy.amax(self._Es)
+        tol = 1e-10 * (1.0 + numpy.fabs(E))
+        if numpy.any(E < lo - tol) or numpy.any(E > hi + tol):
+            raise ValueError(
+                f"Energy outside of the range [{lo}, {hi}] of the tori that this "
+                "instance was set up with"
+            )
+        E = numpy.clip(E, lo, hi)
         out = numpy.empty_like(E)
         for ii, tE in enumerate(E):
             if isinstance(self._mm_E, LinearHermite):
@@ -1672,6 +1681,28 @@ class actionAngleVerticalInverse(actionAngleInverse):
                 )
             ]
         return out.reshape(shape)
+
+    def _mm_in_range(self, j):
+        """The actions j as an array, after checking that the family holds
+        their tori: a family of several tori those between its smallest and
+        its largest action (it is not extrapolated), and a single torus only
+        itself. Actions within round-off of the range are moved onto it."""
+        j = numpy.asarray(j, dtype="float")
+        if numpy.any(j < 0.0):
+            raise ValueError("The action must be non-negative")
+        lo, hi = numpy.amin(self._js), numpy.amax(self._js)
+        tol = 1e-10 * (1.0 + numpy.fabs(j))
+        if numpy.any(j < lo - tol) or numpy.any(j > hi + tol):
+            raise ValueError(
+                f"Action outside of the range [{lo}, {hi}] of the tori that this "
+                "instance was set up with"
+                + (
+                    "; a single torus can only be evaluated at its own action"
+                    if lo == hi
+                    else ""
+                )
+            )
+        return numpy.clip(j, lo, hi)
 
     def _mm_xp_of_angle(self, j, angle):
         """
@@ -1707,9 +1738,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
         - 2026-08-29 - Written - Bovy (UofT)
         - 2026-11-08 - Arrays of actions, broadcast against the angles - Bovy (UofT)
         """
-        j = numpy.asarray(j, dtype="float")
-        if numpy.any(j < 0.0):
-            raise ValueError("The action must be non-negative")
+        j = self._mm_in_range(j)
         angle = numpy.atleast_1d(numpy.array(angle, dtype="float"))
         shape = numpy.broadcast_shapes(j.shape, angle.shape)
         j = numpy.broadcast_to(j, shape).ravel()
@@ -1784,10 +1813,23 @@ class actionAngleVerticalInverse(actionAngleInverse):
             return xp
         return self._mm_bk["xp"]
 
+    def _mm_in_range_backend(self, xp, j):
+        """_mm_in_range in namespace xp (it raises for concrete actions only)"""
+        if self._mm_bk is not None:
+            js = stop_gradient(self._mm_bk["js"])
+        else:
+            js = asarray_on_device(xp, self._js, device_of(j))
+        lo, hi = xp.min(js), xp.max(js)
+        tol = 1e-10 * (1.0 + xp.abs(j))
+        bad = xp.any((j < 0.0) | (j < lo - tol) | (j > hi + tol))
+        if has_concrete_truth_value(bad) and concretely_true(bad):
+            self._mm_in_range(as_numpy(j))  # raises, with numpy's message
+        return xp.where(j < lo, lo, xp.where(j > hi, hi, j))
+
     def _mm_dEdj_backend(self, xp, j):
         """The map's frequency dE/dJ (as _mm_dEdj) at action j, in namespace xp."""
         j_in = xp.asarray(j) * 1.0
-        j = at_least_float64(j_in)
+        j = self._mm_in_range_backend(xp, at_least_float64(j_in))
         return match_input_dtype(self._mm_spline_backend(xp, "E", j, 1), j_in)
 
     def _mm_xvFreqs_backend(self, xp, j, angle):
@@ -1817,10 +1859,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
             shape = j.shape
             j, angle = xp.reshape(j, (-1,)), xp.reshape(angle, (-1,))
         j, angle = at_least_float64(j, angle)
-        if has_concrete_truth_value(xp.any(j < 0.0)) and concretely_true(
-            xp.any(j < 0.0)
-        ):
-            raise ValueError("The action must be non-negative")
+        j = self._mm_in_range_backend(xp, j)
         pos = j > 0.0
         # the j = 0 torus is the point at the bottom; its dead branch reads the
         # tables at a grid action, where they are finite
@@ -1878,6 +1917,18 @@ class actionAngleVerticalInverse(actionAngleInverse):
             return self._mm_J_of_E(E)
         E_in = xp.asarray(E) * 1.0
         E = at_least_float64(E_in)
+        # as for the actions (_mm_in_range_backend): raises for concrete
+        # energies beyond the tori, clips under a trace
+        if self._mm_bk is not None:
+            Es = stop_gradient(self._mm_bk["Es"])
+        else:
+            Es = asarray_on_device(xp, self._Es, device_of(E))
+        lo, hi = xp.min(Es), xp.max(Es)
+        tol = 1e-10 * (1.0 + xp.abs(E))
+        bad = xp.any((E < lo - tol) | (E > hi + tol))
+        if has_concrete_truth_value(bad) and concretely_true(bad):
+            self._mm_J_of_E(as_numpy(E))  # raises, with numpy's message
+        E = xp.where(E < lo, lo, xp.where(E > hi, hi, E))
         if self._nE == 1:  # E(J) is the node's tangent line
             j0 = self._mm_bk["js"][0] if self._mm_bk is not None else self._js[0]
             E0 = self._mm_spline_backend(xp, "E", j0 + 0.0 * E, 0)
@@ -1952,17 +2003,9 @@ class actionAngleVerticalInverse(actionAngleInverse):
             else:
                 Es = asarray_on_device(xp, self._Es, dev)
             return match_input_dtype(Es[indx] + Om * (dj - stop_gradient(dj)), j_in)
-        if js.shape[0] > 1:
-            # a one-node family is linear in J by construction and extends to
-            # any action; a grid does not extend beyond its nodes
-            js = stop_gradient(js)
-            tol = 1e-12 * (1.0 + xp.abs(j))
-            bad = xp.any((j < js[0] - tol) | (j > js[-1] + tol))
-            if has_concrete_truth_value(bad) and concretely_true(bad):
-                raise ValueError(
-                    f"action outside the family's range [{float(as_numpy(js[0]))}, {float(as_numpy(js[-1]))}]"
-                )
-            j = xp.where(j < js[0], js[0], xp.where(j > js[-1], js[-1], j))
+        # a family does not extend beyond its tori, and a single torus has
+        # only its own action
+        j = self._mm_in_range_backend(xp, j)
         return match_input_dtype(self._E_ip(j), j_in)
 
     # ------------------------------------- legacy evaluation, jax/torch path
@@ -3279,16 +3322,9 @@ class actionAngleVerticalInverse(actionAngleInverse):
                     "Given action not found; please specify the action of a torus used in the initialization of the instance"
                 )
             return self._Es[indx]
-        jj = numpy.asarray(j, dtype="float")
-        if len(self._js) > 1:
-            # a one-node family is linear in J by construction and extends to
-            # any action; a grid does not extend beyond its nodes
-            tol = 1e-12 * (1.0 + numpy.fabs(jj))
-            if numpy.any(jj < self._js[0] - tol) or numpy.any(jj > self._js[-1] + tol):
-                raise ValueError(
-                    f"action outside the family's range [{self._js[0]}, {self._js[-1]}]"
-                )
-            jj = numpy.clip(jj, self._js[0], self._js[-1])
+        # a family does not extend beyond its tori, and a single torus has
+        # only its own action
+        jj = self._mm_in_range(j)
         out = self._E_ip(jj)
         return float(out) if jj.ndim == 0 else numpy.asarray(out)
 
@@ -3594,7 +3630,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
             # (~4e-10) closer to the isolated true frequency between its
             # nodes, but an answer inconsistent with the returned orbits
             # is the wrong kind of accurate.
-            j = numpy.asarray(j, dtype="float")
+            j = self._mm_in_range(j)
             out = self._mm_dEdj(j)
             return float(out) if j.ndim == 0 else numpy.asarray(out, dtype="float")
         if not self._interp:
