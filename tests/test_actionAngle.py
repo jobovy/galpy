@@ -18182,6 +18182,29 @@ def test_actionAngleLiftInverse_convergence():
     return None
 
 
+def test_actionAngleLiftInverse_units():
+    # In a scale-free potential, tori of the same shape and different sizes
+    # are the same torus in different units of length: the iteration
+    # converges in the same way for each
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, q=0.9)
+    errs = []
+    for lz in (1.0, 0.01):
+        acts = (0.01 * lz, lz, 0.1 * lz)
+        aAL = actionAngleLiftInverse(
+            pot=pot, jrs=acts[0], Lzs=acts[1], jzs=acts[2], nmodes=(24, 24)
+        )
+        errs.append(aAL.invariance_error(*acts))
+    assert errs[1][-1] < 1e-10, "The small torus did not converge"
+    assert len(errs[0]) == len(errs[1]), "The small torus took more steps"
+    assert numpy.all(numpy.fabs(numpy.log(errs[1][:3] / errs[0][:3])) < 1.0), (
+        "The iteration depends on the unit of length"
+    )
+    return None
+
+
 def test_actionAngleLiftInverse_staeckel_potential():
     # In a potential of Staeckel form the start is already the torus: the
     # lift returns actionAngleStaeckelInverse's torus and frequencies
