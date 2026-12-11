@@ -2672,6 +2672,7 @@ def test_constantbeta_dehnencore_in_nfw_dens_directint(
     denspot = [potential.DehnenCoreSphericalPotential(amp=2.5, a=1.15)]
     betas = [0.25]
     for beta, dfh in zip(betas, constantbeta_dfs_dehnencore_in_nfw):
+        dfh._ensure_fE_interp()  # (not only when an earlier test built it)
         dfh.fE = lambda x: dfh._fE_interp(x)
         tol = 3e-4
         check_dens_directint(
@@ -2696,6 +2697,7 @@ def test_constantbeta_dehnencore_in_nfw_meanvr_directint(
     denspot = potential.DehnenCoreSphericalPotential(amp=2.5, a=1.15)
     betas = [0.25]
     for beta, dfh in zip(betas, constantbeta_dfs_dehnencore_in_nfw):
+        dfh._ensure_fE_interp()  # (not only when an earlier test built it)
         dfh.fE = lambda x: dfh._fE_interp(x)
         tol = 1e-8
         check_meanvr_directint(
@@ -2714,6 +2716,7 @@ def test_constantbeta_dehnencore_in_nfw_sigmar_directint(
     denspot = potential.DehnenCoreSphericalPotential(amp=2.5, a=1.15)
     betas = [0.25]
     for beta, dfh in zip(betas, constantbeta_dfs_dehnencore_in_nfw):
+        dfh._ensure_fE_interp()  # (not only when an earlier test built it)
         dfh.fE = lambda x: dfh._fE_interp(x)
         tol = 2e-4
         check_sigmar_against_jeans_directint(
