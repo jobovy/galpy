@@ -6653,16 +6653,18 @@ _TRUNC_GOLD = {
 }
 
 
-def _truncated_twopower_beta(beta):
+def _truncated_twopower_beta(beta, interpolate=False):
     # TruncatedTwoPowerSphericalPotential at an outer slope without a closed
     # form, as a class that the tests of the NFW and Hernquist ones loop over
     class cls(potential.TruncatedTwoPowerSphericalPotential):
         def __init__(self, **kw):
             potential.TruncatedTwoPowerSphericalPotential.__init__(
-                self, beta=beta, **kw
+                self, beta=beta, interpolate=interpolate, **kw
             )
 
-    cls.__name__ = f"TruncatedTwoPowerSphericalPotential(beta={beta})"
+    cls.__name__ = (
+        f"TruncatedTwoPowerSphericalPotential(beta={beta}, interpolate={interpolate})"
+    )
     return cls
 
 
@@ -6671,64 +6673,73 @@ _TRUNC_CLASSES = (
     potential.TruncatedHernquistPotential,
     _truncated_twopower_beta(2.5),
     _truncated_twopower_beta(4.7),
+    _truncated_twopower_beta(3.3, interpolate=True),
 )
+# (the tables' force is minus the derivative of their potential to ~5e-10)
+_TRUNC_TABLES = _TRUNC_CLASSES[4:]
 
 
-@pytest.mark.parametrize("beta", [2.5, 3.5, 4.7])
-def test_TruncatedTwoPower_general_vs_quadrature(beta):
-    # Other outer slopes (tabulated): the enclosed mass against quadrature of
+@pytest.mark.parametrize("interpolate", [False, True])
+@pytest.mark.parametrize("beta", [1.5, 2.5, 3.5, 4.7])
+def test_TruncatedTwoPower_general_vs_quadrature(beta, interpolate):
+    # Other outer slopes: the enclosed mass against adaptive quadrature of
     # the density, the potential against -G M(<r)/r - G int_r^inf 4 pi r' rho
     # dr', and the radial force and its derivative against -G M(<r)/r^2 and
     # 4 pi G rho - 2 G M(<r)/r^3, for r << a, r ~ a, r << rc and r >> rc, and
     # truncations well inside and well outside a: both series regimes and the
-    # tables in between
+    # Gauss-Legendre quadrature (or the tables) in between
     from scipy import integrate
 
     amp, a, k = 1.7, 0.6, beta - 1.0
+    tol = 1e-10 if interpolate else 1e-12
+    # int_X^inf g(s) ds as int_0^(1/X) g(1/v) / v^2 dv (scipy's infinite-range
+    # rule is inaccurate for the slow tails of small beta)
+    tail = lambda g, X: integrate.quad(
+        lambda v: g(1.0 / v) / v**2, 0.0, 1.0 / X, epsabs=0.0, epsrel=1e-13
+    )[0]
+    quad = lambda g, lo, hi, tau: integrate.quad(
+        g,
+        lo,
+        hi,
+        points=[pt for pt in (1.0, tau) if lo < pt < hi] or None,
+        epsabs=0.0,
+        epsrel=1e-13,
+        limit=500,
+    )[0]
     for n in (1, 2):
         for tau in (0.5, 3.0, 100.0):
             p = potential.TruncatedTwoPowerSphericalPotential(
-                amp=amp, a=a, beta=beta, rc=tau * a, n=n
+                amp=amp, a=a, beta=beta, rc=tau * a, n=n, interpolate=interpolate
             )
             f = lambda s: s * (1.0 + s) ** -k * (1.0 + (s / tau) ** 2) ** -n
             h = lambda s: f(s) / s
             for x in (1e-6, 0.03, 0.4, 2.0, 50.0, 1e4):
-                quad = lambda g, lo, hi: integrate.quad(
-                    g,
-                    lo,
-                    hi,
-                    points=[pt for pt in (1.0, tau) if lo < pt < hi] or None,
-                    epsabs=0.0,
-                    epsrel=1e-13,
-                    limit=500,
-                )[0]
-                F = quad(f, 0.0, x)
+                F = quad(f, 0.0, x, tau)
                 X = 10.0 * max(x, tau, 1.0)
-                H = (
-                    quad(h, x, X)
-                    + integrate.quad(h, X, numpy.inf, epsabs=0.0, epsrel=1e-13)[0]
-                )
+                H = quad(h, x, X, tau) + tail(h, X)
                 r2 = (1.0 + (x / tau) ** 2) ** -n / (x * (1.0 + x) ** k) - 2 * F / x**3
                 r = x * a
-                for got, want, what, tol in (
-                    (p.mass(r), amp * F, "mass", 1e-10),
-                    (p(r, 0.0), -amp * (F / x + H) / a, "potential", 1e-10),
-                    (p.rforce(r, 0.0), -amp * F / x**2 / a**2, "rforce", 1e-10),
+                for got, want, what, rtol in (
+                    (p.mass(r), amp * F, "mass", tol),
+                    (p(r, 0.0), -amp * (F / x + H) / a, "potential", tol),
+                    (p.rforce(r, 0.0), -amp * F / x**2 / a**2, "rforce", tol),
                     # (the reference cancels at small r)
                     (p.r2deriv(r, 0.0), amp * r2 / a**3, "r2deriv", 1e-7),
                 ):
-                    assert numpy.fabs(got / want - 1.0) < tol, (
+                    assert numpy.fabs(got / want - 1.0) < rtol, (
                         f"beta={beta} n={n} rc/a={tau} r/a={x}: {what} off by "
                         f"{numpy.fabs(got / want - 1.0):g}"
                     )
-            assert numpy.fabs(p.mass(numpy.inf) / p.mass(1e14 * a) - 1.0) < 1e-10
+            Ftot = quad(f, 0.0, 10.0 * tau, tau) + tail(f, 10.0 * tau)
+            assert numpy.fabs(p.mass(numpy.inf) / (amp * Ftot) - 1.0) < tol
     return None
 
 
-def test_TruncatedTwoPower_general_closed_forms():
-    # beta = 3 and 4 are the NFW and Hernquist closed forms; the tables at
-    # beta = 3 and 4 (+1e-13, which only the tables can do) agree with them,
-    # for a static and a time-dependent rc
+@pytest.mark.parametrize("interpolate", [False, True])
+def test_TruncatedTwoPower_general_closed_forms(interpolate):
+    # beta = 3 and 4 are the NFW and Hernquist closed forms; the quadrature
+    # (or the tables) at beta = 3 and 4 (+1e-13) agree with them, for a static
+    # and a time-dependent rc
     tgrid = numpy.linspace(0.0, 4.0, 9)
     R = numpy.array([1e-4, 0.05, 0.5, 2.0, 30.0, 400.0])
     z = numpy.array([0.0, 0.01, -0.2, 1.0, 10.0, 300.0])
@@ -6739,9 +6750,12 @@ def test_TruncatedTwoPower_general_closed_forms():
         for n in (1, 2):
             for kw in (dict(rc=5.0), dict(rc=2.0 + numpy.sin(tgrid), tgrid=tgrid)):
                 q = cls(amp=1.3, a=0.8, n=n, **kw)
-                for b, tol in ((beta, 0.0), (beta + 1e-13, 1e-10)):
+                for b, tol in (
+                    (beta, 0.0),
+                    (beta + 1e-13, 1e-10 if interpolate else 1e-12),
+                ):
                     p = potential.TruncatedTwoPowerSphericalPotential(
-                        amp=1.3, a=0.8, beta=b, n=n, **kw
+                        amp=1.3, a=0.8, beta=b, n=n, interpolate=interpolate, **kw
                     )
                     assert p._general == (b != beta)
                     for t in (0.0, 1.3, 2.9):
@@ -6941,11 +6955,9 @@ def test_TruncatedTwoPower_c_vs_python():
                 [3.0, 1.4, 0.3, 0.5, 0.4, 1.0],  # out to r > 10 rc
             ):
                 oc = Orbit(ic)
-                oc.integrate(ts, p, method="dop853_c", rtol=1e-12, atol=1e-12)
+                oc.integrate(ts, p, method="dop853_c", rtol=1e-14, atol=1e-14)
                 E = oc.E(ts)
-                # (the tables' force is minus the derivative of their
-                # potential to ~5e-10)
-                tol = 1e-10 if cls in _TRUNC_CLASSES[:2] else 1e-9
+                tol = 1e-9 if cls in _TRUNC_TABLES else 1e-10
                 assert numpy.amax(numpy.fabs(E / E[0] - 1.0)) < tol, (
                     f"{cls.__name__} n={n}: energy not conserved in C"
                 )
@@ -7039,8 +7051,8 @@ def test_TruncatedTwoPower_timedep():
     rcs = 2.0 + numpy.sin(tgrid)
     spl = lambda t: numpy.exp(CubicSpline(tgrid, numpy.log(rcs))(t))
     for cls in _TRUNC_CLASSES:
-        # (the other outer slopes interpolate their tables in rc as well)
-        tol = 1e-14 if cls in _TRUNC_CLASSES[:2] else 1e-10
+        # (the tables interpolate in rc as well)
+        tol = 1e-10 if cls in _TRUNC_TABLES else 1e-14
         p = cls(amp=1.3, a=0.7, rc=rcs, n=2, tgrid=tgrid)
         for t, rc in list(zip(tgrid, rcs)) + [
             (-3.0, rcs[0]),
@@ -7069,7 +7081,7 @@ def test_TruncatedTwoPower_timedep():
     return None
 
 
-@pytest.mark.parametrize("cls", [_TRUNC_CLASSES[1], _TRUNC_CLASSES[3]])
+@pytest.mark.parametrize("cls", [_TRUNC_CLASSES[1], _TRUNC_CLASSES[4]])
 def test_TruncatedTwoPower_timedep_movingobject(cls):
     # A time-dependent kernel as the pot of a MovingObjectPotential: C and Python
     # (odeint) orbits agree (log rc linear in t, so the spline has no knots for
@@ -7126,11 +7138,13 @@ def test_TruncatedTwoPower_pickle_and_errors():
     )
     q = pickle.loads(pickle.dumps(p))
     assert q.Rforce(0.8, 0.1, t=0.7) == p.Rforce(0.8, 0.1, t=0.7)
-    p = potential.TruncatedTwoPowerSphericalPotential(
-        amp=1.1, a=0.5, beta=2.7, rc=1.0 + tgrid, n=2, tgrid=tgrid
-    )
-    q = pickle.loads(pickle.dumps(p))
-    assert q.Rforce(0.8, 0.1, t=0.7) == p.Rforce(0.8, 0.1, t=0.7)
+    for interpolate in (False, True):
+        p = potential.TruncatedTwoPowerSphericalPotential(
+            amp=1.1, a=0.5, beta=2.7, rc=1.0 + tgrid, n=2, tgrid=tgrid,
+            interpolate=interpolate,
+        )  # fmt: skip
+        q = pickle.loads(pickle.dumps(p))
+        assert q.Rforce(0.8, 0.1, t=0.7) == p.Rforce(0.8, 0.1, t=0.7)
     for beta in (1.0, 0.5):
         with pytest.raises(ValueError, match="beta= must be > 1"):
             potential.TruncatedTwoPowerSphericalPotential(beta=beta)
@@ -17925,6 +17939,7 @@ class mockTimeDependentTruncatedTwoPowerPotential(
             rc=1.5 + 0.5 * numpy.sin(tgrid),
             n=1,
             tgrid=tgrid,
+            interpolate=True,
         )
 
 

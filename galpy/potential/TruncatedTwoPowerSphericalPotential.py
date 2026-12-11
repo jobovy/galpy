@@ -25,8 +25,11 @@ _SMALL_X = 0.1
 _LARGE_X = 10.0
 # orders kept in both series: < 1e-15 relative at the switches
 _NSERIES = 20
-# other outer slopes: the spacing of the tables in ln(r/a) and ln(rc/a), and
-# the Gauss-Legendre rule that integrates between their nodes
+# other outer slopes: Gauss-Legendre quadrature in ln(r/a) between the series
+# regimes, in panels of width <= _QUAD_DXI (< 1e-15 relative); with
+# interpolate=True, tables in ln(r/a) and ln(rc/a) of spacing _TABLE_H instead,
+# integrated between their nodes by the same rule
+_QUAD_DXI = 0.5
 _TABLE_H = 0.05
 _GL_X, _GL_W = numpy.polynomial.legendre.leggauss(8)
 
@@ -249,6 +252,38 @@ def _tail_series(x, tau, k, n, p, xp=numpy):
     return tau ** (2 * n) * v ** (k + 2 * n - 1 - p) * _poly2(T, v, (tau * v) ** 2, xp)
 
 
+def _quad_panels(tau_min, tau_max):
+    """The number of panels of width <= _QUAD_DXI that cover the widest
+    quadrature interval, _SMALL_X min(1, tau) to _LARGE_X max(1, tau), for
+    tau_min <= tau <= tau_max"""
+    L = math.log(_LARGE_X / _SMALL_X * max(tau_max, 1.0 / tau_min, 1.0))
+    return math.ceil(L / _QUAD_DXI)
+
+
+def _quad_rule(P):
+    """P panels of the Gauss-Legendre rule: nodes in [0, 1] and weights"""
+    return (
+        ((numpy.arange(P)[:, None] + 0.5 + 0.5 * _GL_X) / P).ravel(),
+        numpy.tile(_GL_W, P) / (2 * P),
+    )
+
+
+def _quad(lo, hi, tau, k, n, p, rule, xp=numpy):
+    """int_lo^hi s^p / [(1+s)^k (1+s^2/tau^2)^n] ds by the composite
+    Gauss-Legendre rule in ln s"""
+    u, w = rule
+    a = xp.log(lo)
+    L = xp.log(hi) - a
+    xi = a[..., None] + L[..., None] * u
+    s = xp.exp(xi)
+    f = xp.exp(
+        (1.0 + p) * xi
+        - k * xp.log1p(s)
+        - n * xp.log1p((s / xp.asarray(tau)[..., None]) ** 2)
+    )
+    return L * xp.sum(f * w, axis=-1)
+
+
 def _series_eta(x, tau, k, n, which, q):
     """The q-th derivative with respect to eta = ln tau of the enclosed-mass
     Taylor series (which = 0, through s^j = (x/tau)^(2j)) or of the outer
@@ -424,12 +459,17 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
     :math:`\beta > 1`. For :math:`\beta = 3` (NFW) and :math:`\beta = 4`
     (Hernquist), the enclosed mass and the potential are closed-form (see
     :class:`TruncatedNFWPotential` and :class:`TruncatedHernquistPotential`,
-    which this class then equals); for other :math:`\beta` they are tabulated
-    in :math:`\ln r` (and in :math:`\ln r_c` for a time-dependent
-    :math:`r_c`) when the potential is set up, to :math:`\sim 10^{-11}`
-    relative, with series expansions at small :math:`r` and beyond the
-    truncation. Has a C implementation, enabling fast orbit integration and the
-    full 3D variational equations (``Orbit.integrate_dxdv``).
+    which this class then equals). For other :math:`\beta` they are series
+    expansions at small :math:`r` and beyond the truncation and Gauss-Legendre
+    quadrature in :math:`\ln r` in between, at every evaluation (to
+    :math:`\sim 10^{-15}` relative, but tens of times slower than the closed
+    forms); ``interpolate=True`` instead tabulates the quadrature in
+    :math:`\ln r` (and in :math:`\ln r_c` for a time-dependent :math:`r_c`)
+    when the potential is set up, to :math:`\sim 10^{-11}` relative, at about
+    the cost of the closed forms (for a static :math:`r_c`,
+    :class:`interpSphericalPotential` is an alternative). Has a C
+    implementation, enabling fast orbit integration and the full 3D
+    variational equations (``Orbit.integrate_dxdv``).
 
     The closed forms come from the partial-fraction decomposition of the
     (rational) enclosed-mass and outer-potential integrands, whose coefficients
@@ -446,6 +486,7 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         rc=10.0,
         n=1,
         tgrid=None,
+        interpolate=False,
         normalize=False,
         ro=None,
         vo=None,
@@ -467,6 +508,8 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
             Exponent of the truncation (a positive integer; default: 1).
         tgrid : numpy.ndarray or Quantity, optional
             Times at which ``rc`` is given, for a time-dependent truncation radius. ``log rc(t)`` is the not-a-knot cubic spline through the logarithms of the given values, so that ``rc`` stays positive (a spline through ``rc`` itself can dip below zero); like any spline it can overshoot between the given values (e.g., a radius that drops quickly and then levels off can rebound by a few percent before the last value). ``rc`` is held at its end values outside ``tgrid``; ``amp`` and ``a`` do not change, so the inner profile stays fixed while the mass beyond :math:`r_c` changes.
+        interpolate : bool, optional
+            For ``beta`` other than 3 and 4, interpolate tables of the enclosed mass and of the potential, computed when the potential is set up (in ``r`` and, with ``tgrid``, in ``rc``), instead of integrating at every evaluation: tens of times faster, to ~1e-11 relative instead of ~1e-15 (default: False).
         normalize : bool or float, optional
             If True, normalize such that vc(1.,0.)=1., or, if given as a number, such that the force is this fraction of the force necessary to make vc(1.,0.)=1. (at t=0).
         ro : float or Quantity, optional
@@ -488,7 +531,7 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         if not beta > 1.0:
             raise ValueError(f"beta= must be > 1, got {beta!r}")
         # (1+r/a) exponent of the untruncated profile: closed forms for NFW and
-        # Hernquist, tables otherwise
+        # Hernquist, quadrature (or tables) otherwise
         k = float(beta) - 1.0
         self._general = k not in (2.0, 3.0)
         self._k = k if self._general else int(k)
@@ -528,10 +571,15 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
             self.rc = None
         else:
             self.rc = rc
+        self._lnF = None
         if self._general:
-            self._tab_grid, self._lnF, self._lnH = _ln_tables(
-                self._k, self._n, *self._tau_range()
-            )
+            tau_range = self._tau_range()
+            self._quad_P = _quad_panels(*tau_range)
+            self._quad_rule = _quad_rule(self._quad_P)
+            if interpolate:
+                self._tab_grid, self._lnF, self._lnH = _ln_tables(
+                    self._k, self._n, *tau_range
+                )
         if normalize or (
             isinstance(normalize, (int, float)) and not isinstance(normalize, bool)
         ):
@@ -579,21 +627,23 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         return numpy.exp(v.min()) / self.a, numpy.exp(v.max()) / self.a
 
     def _F_general(self, x, tau, xp=numpy):
-        """F(x) for the tabulated outer slopes and x >= _SMALL_X min(1, tau):
-        the table up to X = _LARGE_X max(1, tau), and beyond it F(X) plus the
-        asymptotic series of int_X^x (also at x = inf: the total mass)"""
+        """F(x) for the other outer slopes and x >= _SMALL_X min(1, tau): the
+        Taylor series at x0 = _SMALL_X min(1, tau) plus the quadrature from x0
+        (or the table) up to X = _LARGE_X max(1, tau), and beyond it F(X) plus
+        the asymptotic series of int_X^x (also at x = inf: the total mass)"""
         k, n = self._k, self._n
         X = _LARGE_X * xp.clip(tau, 1.0, None)
         large = x > X
-        F = xp.exp(
-            _tab_interp(
-                self._tab_grid,
-                self._lnF,
-                xp.log(xp.where(large, X, x)),
-                xp.log(tau),
-                xp,
+        xm = xp.where(large, X, x)
+        if self._lnF is None:
+            x0 = _SMALL_X * xp.clip(tau, None, 1.0)
+            F = _F_series(x0, tau, k, n, 0, xp) + _quad(
+                x0, xm, tau, k, n, 1, self._quad_rule, xp
             )
-        )
+        else:
+            F = xp.exp(
+                _tab_interp(self._tab_grid, self._lnF, xp.log(xm), xp.log(tau), xp)
+            )
         xl = xp.where(large, x, 2.0 * X)
         return F + xp.where(
             large,
@@ -602,20 +652,23 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         )
 
     def _H_general(self, x, tau):
-        """H(x) for the tabulated outer slopes and x <= _LARGE_X max(1, tau):
-        the table down to X = _SMALL_X min(1, tau), and below it H(X) plus the
-        Taylor series of int_x^X"""
+        """H(x) for the other outer slopes and x <= _LARGE_X max(1, tau): the
+        asymptotic series at x1 = _LARGE_X max(1, tau) plus the quadrature to x1
+        (or the table) down to X = _SMALL_X min(1, tau), and below it H(X) plus
+        the Taylor series of int_x^X"""
         k, n = self._k, self._n
         X = _SMALL_X * numpy.clip(tau, None, 1.0)
         small = x < X
-        H = numpy.exp(
-            _tab_interp(
-                self._tab_grid,
-                self._lnH,
-                numpy.log(numpy.where(small, X, x)),
-                numpy.log(tau),
+        xm = numpy.where(small, X, x)
+        if self._lnF is None:
+            x1 = _LARGE_X * numpy.clip(tau, 1.0, None)
+            H = _tail_series(x1, tau, k, n, 0) + _quad(
+                xm, x1, tau, k, n, 0, self._quad_rule
             )
-        )
+        else:
+            H = numpy.exp(
+                _tab_interp(self._tab_grid, self._lnH, numpy.log(xm), numpy.log(tau))
+            )
         xs = numpy.where(small, x, 0.0)
         return H + numpy.where(
             small, _E_series(X, tau, k, n) - _E_series(xs, tau, k, n), 0.0
@@ -751,7 +804,9 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
     def _c_args(self):
         """The arguments of the C implementation: amp, a, k, n, Nt, then rc
         (static) or tgrid and the coefficients of the log rc spline; for the
-        tabulated outer slopes, then the grid of the tables and the tables"""
+        other outer slopes, then the number of panels and the Gauss-Legendre
+        rule of the quadrature, and whether to interpolate tables instead,
+        followed by the grid of the tables and the tables"""
         args = [self._amp, self.a, self._k, self._n]
         if not self._tdep:
             args = args + [0, self.rc]
@@ -764,8 +819,12 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
             )
         if not self._general:
             return args
+        args = args + [self._quad_P, len(_GL_X)] + list(_GL_X) + list(_GL_W)
+        if self._lnF is None:
+            return args + [0]
         return (
             args
+            + [1]
             + list(self._tab_grid)
             + list(self._lnF.ravel())
             + list(self._lnH.ravel())

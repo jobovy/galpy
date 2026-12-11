@@ -777,9 +777,11 @@ at release.]
   Oguri (2009) at a static or time-dependent radius ``rc``, so that its mass
   is finite for any outer slope; ``beta=3`` and ``beta=4`` are
   ``TruncatedNFWPotential`` and ``TruncatedHernquistPotential``. For other
-  slopes, the enclosed mass and the potential are tabulated when the
-  potential is set up (to ~1e-11 relative). Has a C implementation, e.g., for
-  a satellite of any outer slope inside ``MovingObjectPotential``.
+  slopes, the enclosed mass and the potential are integrated by quadrature at
+  every evaluation (to ~1e-15 relative); ``interpolate=True`` instead
+  tabulates them when the potential is set up (to ~1e-11 relative, tens of
+  times faster). Has a C implementation, e.g., for a satellite of any outer
+  slope inside ``MovingObjectPotential``.
 
 - [slot 53]
 

@@ -2923,12 +2923,14 @@ def test_truncatedtwopower_rforce_jax():
 
     rs = numpy.array([1e-6, 1e-3, 0.05, 0.13, 0.9, 4.0, 60.0, 1e3, 1e5])
     general = lambda **kw: potential.TruncatedTwoPowerSphericalPotential(beta=3.4, **kw)
-    # (a tabulated outer slope: d F_r / dr is the derivative of the
-    # interpolant, the second derivative that of the exact density)
+    tables = lambda **kw: general(interpolate=True, **kw)
+    # (with tables, d F_r / dr is the derivative of the interpolant and the
+    # second derivative that of the exact density)
     for cls, rtol, rtol_grad in (
         (potential.TruncatedNFWPotential, 1e-14, 1e-13),
         (potential.TruncatedHernquistPotential, 1e-14, 1e-13),
-        (general, 1e-13, 1e-9),
+        (general, 1e-13, 1e-13),
+        (tables, 1e-13, 1e-9),
     ):
         for n, rc in ((1, 0.3), (3, 7.0)):
             pot = cls(amp=1.7, a=1.3, rc=rc, n=n)

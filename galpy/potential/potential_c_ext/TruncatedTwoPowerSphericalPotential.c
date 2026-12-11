@@ -5,13 +5,15 @@
 #endif
 //TruncatedTwoPowerSphericalPotential: two-power profiles with an r^-1 cusp,
 //(1+r/a)^-k beyond it, closed-form for NFW (k=2) and Hernquist (k=3) and
-//tabulated otherwise, with the Baltz, Marshall & Oguri (2009) truncation
-//(rc^2/(rc^2+r^2))^n. Mirrors TruncatedTwoPowerSphericalPotential.py, which
-//has the derivation.
+//integrated by quadrature (or tabulated) otherwise, with the Baltz, Marshall &
+//Oguri (2009) truncation (rc^2/(rc^2+r^2))^n. Mirrors
+//TruncatedTwoPowerSphericalPotential.py, which has the derivation.
 //Arguments: amp, a, k, n, Nt, then either rc (Nt = 0) or tgrid[Nt] followed
 //by the power-basis coefficients of log rc(t)'s not-a-knot cubic spline, four per
-//interval (highest power first); for k other than 2 and 3, then the grid of the
-//tables (xi0, hxi, Nxi, eta0, heta, Neta) and the tables of ln F and ln H, each
+//interval (highest power first); for k other than 2 and 3, then the quadrature
+//(P panels of the N-point Gauss-Legendre rule: P, N, its nodes[N] and
+//weights[N]) and interp; for interp = 1, then the grid of the tables (xi0, hxi,
+//Nxi, eta0, heta, Neta) and the tables of ln F and ln H, each
 //[Neta+1][Nxi+1][3][nq] (nq = 3, or 1 for Neta = 0) of their derivatives in
 //xi = ln(r/a) and eta = ln(rc/a).
 #define TTPS_SMALL_X 0.1
@@ -160,7 +162,7 @@ static void ttps_series_coeffs(double tau, double mu, double k, int n,
               mu_p[m - 2 * j] * rho2_p[j];
   }
 }
-// The tabulated outer slopes (k other than 2 and 3)
+// The other outer slopes (k other than 2 and 3)
 // int_x^inf s^p / [(1+s)^k (1+s^2/tau^2)^n] ds, p = 0, 1, from the asymptotic
 // series, with the positive power of 1/x (0 at x = inf for any k > 0)
 static double ttps_tail_series(double x, double tau, double k, int n, int p) {
@@ -184,10 +186,40 @@ static double ttps_E_series(double x, double tau, double k, int n) {
     P = P * u + D[m] / (m + 1);
   return x * P;
 }
-// the grid of the tables, after the rc arguments
-static double *ttps_tab(double *args) {
+// F(x)/x^p, p = 0, 1, 2, from the Taylor series
+static double ttps_F_series(double x, double tau, double k, int n, int p) {
+  double mu = tau < 1.0 ? tau : 1.0, D[TTPS_NSERIES + 1], u = x / mu, P = 0.0;
+  int m;
+  ttps_series_coeffs(tau, mu, k, n, D);
+  for (m = TTPS_NSERIES; m >= 0; m--)
+    P = P * u + D[m] / (m + 2);
+  return p < 2 ? pow(x, 2 - p) * P : P;
+}
+// the arguments of the other outer slopes, after the rc arguments
+static double *ttps_gen(double *args) {
   int Nt = (int) *(args + 4);
   return args + 5 + (Nt == 0 ? 1 : Nt + 4 * (Nt - 1));
+}
+// int_lo^hi s^p / [(1+s)^k (1+s^2/tau^2)^n] ds by the composite
+// Gauss-Legendre rule in ln s
+static double ttps_quad(double lo, double hi, double tau, double k, int n,
+                        int p, double *gen) {
+  int P = (int) gen[0], N = (int) gen[1], i, j;
+  double a = log(lo), L = log(hi) - a, xi, s, out = 0.0;
+  for (j = 0; j < P; j++)
+    for (i = 0; i < N; i++) {
+      xi = a + L * ((j + 0.5 + 0.5 * gen[2 + i]) / P);
+      s = exp(xi);
+      out += exp((1.0 + p) * xi - k * log1p(s) -
+                 n * log1p((s / tau) * (s / tau))) *
+             (gen[2 + N + i] / (2 * P));
+    }
+  return L * out;
+}
+// the grid and tables of interp = 1, or NULL
+static double *ttps_tab(double *gen) {
+  int N = (int) gen[1];
+  return gen[2 + 2 * N] ? gen + 3 + 2 * N : NULL;
 }
 // the quintic Hermite basis on [0,1]: [node][order]
 static void ttps_qh_basis(double t, double b[2][3]) {
@@ -241,64 +273,71 @@ static double ttps_tab_interp(double *tab, int which, double xi, double eta) {
     }
   return out;
 }
-// F(x) for x >= _SMALL_X min(1,tau): the table up to X = _LARGE_X max(1,tau),
-// beyond it F(X) plus the asymptotic series of int_X^x
+// F(x) for x >= _SMALL_X min(1,tau): the Taylor series at x0 = _SMALL_X
+// min(1,tau) plus the quadrature from x0 (or the table) up to X = _LARGE_X
+// max(1,tau), beyond it F(X) plus the asymptotic series of int_X^x
 static double ttps_F_general(double x, double tau, double k, int n,
-                             double *tab) {
-  double X = TTPS_LARGE_X * (tau > 1.0 ? tau : 1.0);
+                             double *gen) {
+  double X = TTPS_LARGE_X * (tau > 1.0 ? tau : 1.0), xm = x > X ? X : x;
+  double x0 = TTPS_SMALL_X * (tau < 1.0 ? tau : 1.0), *tab = ttps_tab(gen), F;
+  if (tab)
+    F = exp(ttps_tab_interp(tab, 0, log(xm), log(tau)));
+  else
+    F = ttps_F_series(x0, tau, k, n, 0) + ttps_quad(x0, xm, tau, k, n, 1, gen);
   if (x > X)
-    return exp(ttps_tab_interp(tab, 0, log(X), log(tau))) +
-           (ttps_tail_series(X, tau, k, n, 1) - ttps_tail_series(x, tau, k, n, 1));
-  return exp(ttps_tab_interp(tab, 0, log(x), log(tau)));
+    F += ttps_tail_series(X, tau, k, n, 1) - ttps_tail_series(x, tau, k, n, 1);
+  return F;
 }
-// H(x) for x <= _LARGE_X max(1,tau): the table down to X = _SMALL_X
+// H(x) for x <= _LARGE_X max(1,tau): the asymptotic series at x1 = _LARGE_X
+// max(1,tau) plus the quadrature to x1 (or the table) down to X = _SMALL_X
 // min(1,tau), below it H(X) plus the Taylor series of int_x^X
 static double ttps_H_general(double x, double tau, double k, int n,
-                             double *tab) {
-  double X = TTPS_SMALL_X * (tau < 1.0 ? tau : 1.0);
-  if (x < X)
-    return exp(ttps_tab_interp(tab, 1, log(X), log(tau))) +
-           (ttps_E_series(X, tau, k, n) - ttps_E_series(x, tau, k, n));
-  return exp(ttps_tab_interp(tab, 1, log(x), log(tau)));
-}
-// F(x)/x^p, p = 0, 1, 2 (tab: the tables of the tabulated outer slopes, or NULL)
-static double ttps_Fx(double x, double tau, double k, int n, int p,
-                      double *tab) {
-  double mu = tau < 1.0 ? tau : 1.0, D[TTPS_NSERIES + 1], u, P;
-  int m;
-  if (x < TTPS_SMALL_X * mu) {
-    ttps_series_coeffs(tau, mu, k, n, D);
-    u = x / mu;
-    P = 0.0;
-    for (m = TTPS_NSERIES; m >= 0; m--)
-      P = P * u + D[m] / (m + 2);
-    return p < 2 ? pow(x, 2 - p) * P : P;
-  }
+                             double *gen) {
+  double X = TTPS_SMALL_X * (tau < 1.0 ? tau : 1.0), xm = x < X ? X : x;
+  double x1 = TTPS_LARGE_X * (tau > 1.0 ? tau : 1.0), *tab = ttps_tab(gen), H;
   if (tab)
-    return ttps_F_general(x, tau, k, n, tab) / pow(x, p);
+    H = exp(ttps_tab_interp(tab, 1, log(xm), log(tau)));
+  else
+    H = ttps_tail_series(x1, tau, k, n, 0) + ttps_quad(xm, x1, tau, k, n, 0, gen);
+  if (x < X)
+    H += ttps_E_series(X, tau, k, n) - ttps_E_series(x, tau, k, n);
+  return H;
+}
+// F(x)/x^p, p = 0, 1, 2 (gen: the arguments of the other outer slopes, or
+// NULL for the closed forms)
+static double ttps_Fx(double x, double tau, double k, int n, int p,
+                      double *gen) {
+  if (x < TTPS_SMALL_X * (tau < 1.0 ? tau : 1.0))
+    return ttps_F_series(x, tau, k, n, p);
+  if (gen)
+    return ttps_F_general(x, tau, k, n, gen) / pow(x, p);
   return ttps_F_closed(x, tau, (int) k, n) / pow(x, p);
 }
-static double ttps_H(double x, double tau, double k, int n, double *tab) {
+static double ttps_H(double x, double tau, double k, int n, double *gen) {
   double nu = tau > 1.0 ? tau : 1.0;
   if (x > TTPS_LARGE_X * nu)
-    return tab ? ttps_tail_series(x, tau, k, n, 0) : ttps_H_series(x, tau, k, n);
-  if (tab)
-    return ttps_H_general(x, tau, k, n, tab);
+    return gen ? ttps_tail_series(x, tau, k, n, 0) : ttps_H_series(x, tau, k, n);
+  if (gen)
+    return ttps_H_general(x, tau, k, n, gen);
   return ttps_H_closed(x, tau, (int) k, n);
 }
-// The tables of the tabulated outer slopes, or NULL for the closed forms
-static double *ttps_tables(double *args) {
+// The arguments of the other outer slopes, or NULL for the closed forms
+static double *ttps_general(double *args) {
   double k = *(args + 2);
-  return (k == 2.0 || k == 3.0) ? NULL : ttps_tab(args);
+  return (k == 2.0 || k == 3.0) ? NULL : ttps_gen(args);
 }
 int TruncatedTwoPowerSphericalPotential_nargs(double *args) {
-  double *tab = ttps_tables(args);
-  int nrc = (int) (ttps_tab(args) - args), Nxi, Neta;
-  if (!tab)
+  double *gen = ttps_general(args), *tab;
+  int nrc = (int) (ttps_gen(args) - args), N, Nxi, Neta;
+  if (!gen)
     return nrc;
+  N = (int) gen[1];
+  tab = ttps_tab(gen);
+  if (!tab)
+    return nrc + 3 + 2 * N;
   Nxi = (int) tab[2];
   Neta = (int) tab[5];
-  return nrc + 6 + 2 * (Nxi + 1) * (Neta + 1) * 3 * (Neta ? 3 : 1);
+  return nrc + 3 + 2 * N + 6 + 2 * (Nxi + 1) * (Neta + 1) * 3 * (Neta ? 3 : 1);
 }
 // rc(t): exp of the log rc spline, held at its end values outside tgrid
 static double ttps_rc(double t, double *args) {
@@ -340,25 +379,25 @@ double TruncatedTwoPowerSphericalPotentialrevaluate(
     double r, double t, struct potentialArg *potentialArgs) {
   double *args = potentialArgs->args;
   double a = *(args + 1);
-  double k = *(args + 2), *tab = ttps_tables(args);
+  double k = *(args + 2), *gen = ttps_general(args);
   int n = (int) *(args + 3);
   double tau = ttps_rc(t, args) / a, x = r / a;
-  return -(ttps_Fx(x, tau, k, n, 1, tab) + ttps_H(x, tau, k, n, tab)) / a;
+  return -(ttps_Fx(x, tau, k, n, 1, gen) + ttps_H(x, tau, k, n, gen)) / a;
 }
 double TruncatedTwoPowerSphericalPotentialrforce(
     double r, double t, struct potentialArg *potentialArgs) {
   double *args = potentialArgs->args;
   double a = *(args + 1);
-  double k = *(args + 2), *tab = ttps_tables(args);
+  double k = *(args + 2), *gen = ttps_general(args);
   int n = (int) *(args + 3);
   double tau = ttps_rc(t, args) / a, x = r / a;
-  return -ttps_Fx(x, tau, k, n, 2, tab) / (a * a);
+  return -ttps_Fx(x, tau, k, n, 2, gen) / (a * a);
 }
 double TruncatedTwoPowerSphericalPotentialr2deriv(
     double r, double t, struct potentialArg *potentialArgs) {
   double *args = potentialArgs->args;
   double a = *(args + 1);
-  double k = *(args + 2), *tab = ttps_tables(args);
+  double k = *(args + 2), *gen = ttps_general(args);
   int n = (int) *(args + 3);
   double tau = ttps_rc(t, args) / a, x = r / a;
   double mu = tau < 1.0 ? tau : 1.0, D[TTPS_NSERIES + 1], u, P;
@@ -372,7 +411,7 @@ double TruncatedTwoPowerSphericalPotentialr2deriv(
       P = P * u + D[m] * m / (m + 2);
     return P / mu / (a * a * a);
   }
-  P = tab ? ttps_F_general(x, tau, k, n, tab) : ttps_F_closed(x, tau, (int) k, n);
+  P = gen ? ttps_F_general(x, tau, k, n, gen) : ttps_F_closed(x, tau, (int) k, n);
   return (pow(1.0 + (x / tau) * (x / tau), -n) / (x * pow(1.0 + x, k)) -
           2.0 * P / (x * x * x)) /
          (a * a * a);
