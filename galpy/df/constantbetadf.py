@@ -703,6 +703,13 @@ class constantbetadf(_constantbetadf):
         if name not in cache:
             grad, vmap = autodiff_ops(xp)
             cache[name] = vmap(self._make_func(grad))
+            if name == "torch":
+                # (eager in a torch.compile region: dynamo would re-enter these
+                # frames with functorch-wrapped tensors, which torch < 2.15
+                # cannot fake -- AssertionError in meta_utils)
+                import torch
+
+                cache[name] = torch.compiler.disable(cache[name])
         return cache[name]
 
     def _numpy_gradfunc(self):

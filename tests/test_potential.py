@@ -6902,6 +6902,19 @@ def test_TruncatedTwoPower_series_switches():
     return None
 
 
+def _python_orbit(ic, method):
+    # (Orbit, method) for a Python-integrated reference orbit: galpy refuses the
+    # host (numpy) integrators for the CUDA forces of a forced torch backend on
+    # a GPU, so integrate in-backend there
+    from galpy.backend import device_type, name_of_namespace
+    from galpy.orbit import Orbit
+
+    xp = get_namespace()
+    if name_of_namespace(xp) == "torch" and device_type(xp.asarray(0.0)) == "cuda":
+        return Orbit(xp.asarray(ic)), "torchode"
+    return Orbit(ic), method
+
+
 def test_TruncatedTwoPower_c_vs_python():
     # C orbits match the Python ones inside the small-r series (r < 0.1 a) and
     # across the outer integral's series switch (r = 10 max(a, rc) = 10); C
@@ -6924,8 +6937,8 @@ def test_TruncatedTwoPower_c_vs_python():
                 ts = numpy.linspace(0.0, tmax, 121)
                 oc = Orbit(ic)
                 oc.integrate(ts, p, method="dop853_c", rtol=1e-12, atol=1e-12)
-                op = Orbit(ic)
-                op.integrate(ts, p, method="dop853", rtol=1e-12, atol=1e-12)
+                op, method = _python_orbit(ic, "dop853")
+                op.integrate(ts, p, method=method, rtol=1e-12, atol=1e-12)
                 xyz = lambda o: numpy.array(
                     [as_numpy(o.x(ts)), as_numpy(o.y(ts)), as_numpy(o.z(ts))]
                 )
@@ -7085,8 +7098,8 @@ def test_TruncatedTwoPower_timedep_movingobject():
     ts = numpy.linspace(0.0, 3.0, 301)
     oc = Orbit(ic)
     oc.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
-    op = Orbit(ic)
-    op.integrate(ts, pot, method="odeint", rtol=1e-12, atol=1e-12)
+    op, method = _python_orbit(ic, "odeint")
+    op.integrate(ts, pot, method=method, rtol=1e-12, atol=1e-12)
     xyz = lambda o, t: numpy.array([o.x(t), o.y(t), o.z(t)])
     assert numpy.amax(numpy.fabs(xyz(oc, ts) - xyz(op, ts))) < 1e-8
     errs = []

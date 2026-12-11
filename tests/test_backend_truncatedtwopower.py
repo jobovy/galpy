@@ -127,6 +127,25 @@ def test_param_grad_vs_fd(backend_name, cls, n):
     return None
 
 
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+@pytest.mark.parametrize("cls", CLASSES)
+def test_total_mass_grad_vs_fd(backend_name, cls):
+    # the total mass (r = inf) and its derivatives with respect to a and rc
+    # (r = inf does not reach a, where 0 * inf would make them NaN)
+    h = 1e-6
+    for n in (1, 2):
+        f = lambda a, rc: cls(amp=1.2, a=a, rc=rc, n=n).mass(numpy.inf)
+        g = _grad(backend_name, f, 0.6, 1.7)
+        fd = [
+            (f(0.6 + h, 1.7) - f(0.6 - h, 1.7)) / (2 * h),
+            (f(0.6, 1.7 + h) - f(0.6, 1.7 - h)) / (2 * h),
+        ]
+        assert numpy.all(numpy.fabs(numpy.array(g) - fd) < 1e-7 * f(0.6, 1.7)), (
+            f"{cls.__name__} n={n}: d M_tot / d(a, rc) {g} vs FD {fd}"
+        )
+    return None
+
+
 @pytest.mark.skipif(jax is None, reason="jax not installed")
 @pytest.mark.parametrize("cls", CLASSES)
 def test_jit_grad_matches_eager(cls):
