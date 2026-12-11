@@ -888,13 +888,13 @@ class actionAngleLiftInverse(actionAngleInverse):
         th = numpy.linspace(-1.5, 1.5, 61)
         z = (Z @ numpy.exp(1j * numpy.outer(m, th))).real
         up = (z[:, :-1] < 0.0) & (z[:, 1:] >= 0.0)
-        if not up.any(axis=1).all():
-            return delta, e, (0.0, 0.0)
         ii = numpy.argmin(numpy.where(up, numpy.fabs(th[:-1] + th[1:]), numpy.inf), 1)
         th = 0.5 * (th[ii] + th[ii + 1])
         for _ in range(8):
             ph = Z * numpy.exp(1j * numpy.outer(th, m))
             th = th - ph.sum(axis=1).real / (1j * m * ph).sum(axis=1).real
+        # (no shear at a tau without a crossing near theta_z = 0)
+        th = numpy.where(up.any(axis=1), th, 0.0)
         tau = 2.0 * numpy.pi * numpy.arange(G.Nr) / G.Nr
         return (
             delta,
