@@ -1,14 +1,16 @@
 ###############################################################################
-# test_backend_truncatedtwopower.py: multi-backend tests for TruncatedNFWPotential
-# and TruncatedHernquistPotential (the Baltz, Marshall & Oguri 2009 truncation),
-# static and with a time-dependent truncation radius.
+# test_backend_truncatedtwopower.py: multi-backend tests for TruncatedNFWPotential,
+# TruncatedHernquistPotential and TruncatedTwoPowerSphericalPotential at other
+# outer slopes (the Baltz, Marshall & Oguri 2009 truncation), static and with a
+# time-dependent truncation radius.
 #
 # numpy / jax / torch value parity in every regime (the small-r Taylor series,
-# the closed form, the outer integral's asymptotic series); derivatives with
-# respect to a, rc and the tabulated rc(t) values against finite differences,
-# jit-clean (jitted == eager, finite on both sides of every switch); and the
-# gradient of an orbit through a MovingObjectPotential driven by a
-# time-dependent kernel with respect to its rc table.
+# the closed form or the quadrature, the outer integral's asymptotic series);
+# derivatives with respect to a, rc, the tabulated rc(t) values and the outer
+# slope against finite differences, jit-clean (jitted == eager, finite on both
+# sides of every switch); and the gradient of an orbit through a
+# MovingObjectPotential driven by a time-dependent kernel with respect to its
+# rc table and its outer slope.
 #
 # Backends that are not installed self-skip, so this is green on numpy alone.
 ###############################################################################
@@ -16,7 +18,11 @@ import numpy
 import pytest
 
 from galpy.backend import as_numpy
-from galpy.potential import TruncatedHernquistPotential, TruncatedNFWPotential
+from galpy.potential import (
+    TruncatedHernquistPotential,
+    TruncatedNFWPotential,
+    TruncatedTwoPowerSphericalPotential,
+)
 
 # This module manages backends explicitly (parametrizes over them), so it is
 # exempt from the global --backend force fixture.
@@ -41,7 +47,27 @@ except ImportError:  # pragma: no cover
     torch = None
 
 AD_BACKENDS = [b for b in BACKENDS if b != "numpy"]
-CLASSES = [TruncatedNFWPotential, TruncatedHernquistPotential]
+
+
+def _beta(beta, interpolate=False):
+    # an outer slope without a closed form, as a class like the other two
+    class cls(TruncatedTwoPowerSphericalPotential):
+        def __init__(self, **kw):
+            TruncatedTwoPowerSphericalPotential.__init__(
+                self, beta=beta, interpolate=interpolate, **kw
+            )
+
+    cls.__name__ = (
+        f"TruncatedTwoPowerSphericalPotential(beta={beta}, interpolate={interpolate})"
+    )
+    return cls
+
+
+CLASSES = [TruncatedNFWPotential, TruncatedHernquistPotential, _beta(2.7)]
+_TABLES = _beta(2.7, interpolate=True)
+# (with interpolate=True, the backends integrate where numpy interpolates its
+# tables, ~1e-11)
+_TOL = {CLASSES[0]: 1e-13, CLASSES[1]: 1e-13, CLASSES[2]: 1e-13, _TABLES: 1e-10}
 
 # a = 0.6, rc = 1.7: the series below r = 0.06 and the outer series beyond
 # r = 17, so these points cover all three regimes
@@ -67,7 +93,7 @@ def _kwargs(tdep, backend_name="numpy"):
 
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
 @pytest.mark.parametrize("tdep", [False, True])
-@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("cls", CLASSES + [_TABLES])
 def test_value_parity(backend_name, tdep, cls):
     # backend inputs, and backend parameters, give the numpy values
     pn = cls(amp=1.2, a=0.6, **_kwargs(tdep))
@@ -81,12 +107,12 @@ def test_value_parity(backend_name, tdep, cls):
                         _asarray(backend_name, R), _asarray(backend_name, z), t=1.3
                     )
                 )
-                assert numpy.fabs(got / want - 1.0) < 1e-13, (
+                assert numpy.fabs(got / want - 1.0) < _TOL[cls], (
                     f"{cls.__name__} {m} at (R,z)=({R},{z}) on {backend_name}"
                 )
         r = numpy.sqrt(R * R + z * z)
         got = as_numpy(pb.mass(_asarray(backend_name, r), t=1.3))
-        assert numpy.fabs(got / pn.mass(r, t=1.3) - 1.0) < 1e-13
+        assert numpy.fabs(got / pn.mass(r, t=1.3) - 1.0) < _TOL[cls]
     return None
 
 
@@ -128,7 +154,7 @@ def test_param_grad_vs_fd(backend_name, cls, n):
 
 
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
-@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("cls", CLASSES + [_beta(1.5)])
 def test_total_mass_grad_vs_fd(backend_name, cls):
     # the total mass (r = inf) and its derivatives with respect to a and rc
     # (r = inf does not reach a, where 0 * inf would make them NaN)
@@ -255,4 +281,120 @@ def test_movingobject_timedep_orbit_grad():
     scale = max(numpy.amax(numpy.fabs(fd_rt)), numpy.fabs(fd_a))
     assert numpy.amax(numpy.fabs(as_numpy(g_rt) - fd_rt)) < 1e-5 * scale
     assert numpy.fabs(float(g_a) - fd_a) < 1e-5 * scale
+    return None
+
+
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+@pytest.mark.parametrize("tdep", [False, True])
+@pytest.mark.parametrize("n", [1, 2])
+def test_beta_grad_vs_fd(backend_name, tdep, n):
+    # a backend outer slope: the quadratures and the series (whose coefficients
+    # then depend on it) are differentiable with respect to it, in every
+    # regime; d/dbeta against central differences of the numpy tables, and the
+    # values at the closed-form slopes against the closed forms
+    h = 1e-5
+    kw = _kwargs(tdep) | dict(n=n)
+    for R, z in _PTS:
+        for m in ("__call__", "Rforce", "R2deriv", "dens"):
+            f = lambda beta: getattr(
+                TruncatedTwoPowerSphericalPotential(amp=1.2, a=0.6, beta=beta, **kw), m
+            )(R, z, t=1.3)
+            (g,) = _grad(backend_name, f, 2.7)
+            fd = (f(2.7 + h) - f(2.7 - h)) / (2 * h)
+            assert numpy.fabs(g - fd) < 1e-7 * numpy.fabs(f(2.7)), (
+                f"n={n} d{m}/dbeta at R={R} on {backend_name}: AD {g} FD {fd}"
+            )
+        for cls, beta in (
+            (TruncatedNFWPotential, 3.0),
+            (TruncatedHernquistPotential, 4.0),
+        ):
+            p = TruncatedTwoPowerSphericalPotential(
+                amp=1.2, a=0.6, beta=_asarray(backend_name, beta), **kw
+            )
+            got = as_numpy(p(R, z, t=1.3))
+            want = cls(amp=1.2, a=0.6, **kw)(R, z, t=1.3)
+            assert numpy.fabs(got / want - 1.0) < 1e-10
+        r = numpy.sqrt(R * R + z * z)
+        f = lambda beta: TruncatedTwoPowerSphericalPotential(
+            amp=1.2, a=0.6, beta=beta, **kw
+        ).mass(r, t=1.3)
+        (g,) = _grad(backend_name, f, 2.7)
+        fd = (f(2.7 + h) - f(2.7 - h)) / (2 * h)
+        assert numpy.fabs(g - fd) < 1e-7 * numpy.fabs(f(2.7))
+    return None
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_beta_jit_grad():
+    # jitted value and gradient with respect to every parameter, beta included,
+    # match the eager ones
+    def f(beta, a, rc, amp):
+        p = TruncatedTwoPowerSphericalPotential(amp=amp, a=a, beta=beta, rc=rc, n=2)
+        r = jnp.asarray([1e-3, 0.03, 0.7, 3.0, 80.0, jnp.inf])
+        return jnp.sum(p.Rforce(r[:-1], 0.1) + p(r[:-1], 0.1)) + jnp.sum(p.mass(r))
+
+    args = tuple(jnp.float64(v) for v in (2.7, 0.6, 1.7, 1.2))
+    for F in (f, jax.grad(f, argnums=(0, 1, 2, 3))):
+        eager = jax.tree_util.tree_leaves(F(*args))
+        jitted = jax.tree_util.tree_leaves(jax.jit(F)(*args))
+        for e, j in zip(eager, jitted):
+            assert numpy.isfinite(float(e))
+            assert numpy.fabs(float(j) - float(e)) <= 1e-12 * numpy.fabs(float(e))
+    return None
+
+
+def test_beta_errors_and_c():
+    # beta <= 1 has no finite mass; interpolate=True with a traced beta builds
+    # no tables and integrates, like the backends always do
+    for beta in (1.0, 0.5):
+        with pytest.raises(ValueError, match="beta= must be > 1"):
+            TruncatedTwoPowerSphericalPotential(beta=beta)
+    assert TruncatedTwoPowerSphericalPotential(beta=2.7).hasC
+    if jax is not None:
+        assert TruncatedTwoPowerSphericalPotential(beta=jnp.float64(2.7)).hasC
+        want = TruncatedTwoPowerSphericalPotential(beta=2.7).Rforce(1.1, 0.2)
+        got = jax.jit(
+            lambda beta: TruncatedTwoPowerSphericalPotential(
+                beta=beta, interpolate=True
+            ).Rforce(1.1, 0.2)
+        )(jnp.float64(2.7))
+        assert numpy.fabs(float(got) / want - 1.0) < 1e-13
+    return None
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_movingobject_beta_orbit_grad():
+    # jax.grad of an orbit's final position through a MovingObjectPotential
+    # whose kernel has a time-dependent rc, with respect to the kernel's outer
+    # slope, against central differences of C orbits
+    from galpy import potential
+    from galpy.orbit import Orbit
+
+    host = potential.LogarithmicHaloPotential(normalize=1.0, q=0.9)
+    sat = Orbit([1.5, 0.0, 0.9, 0.2, 0.1, 0.0])
+    sat.integrate(numpy.linspace(-0.5, 1.5, 401), host, method="dop853_c")
+    tg = numpy.linspace(0.0, 1.0, 4)
+    ts = numpy.linspace(0.0, 1.0, 11)
+    ic = numpy.array([1.2, 0.1, 1.0, 0.1, 0.0, 0.3])
+
+    def final_x(beta, method="diffrax"):
+        kern = TruncatedTwoPowerSphericalPotential(
+            amp=0.05, a=0.1, beta=beta, rc=0.6 - 0.1 * tg, n=1, tgrid=tg
+        )
+        o = Orbit(jnp.asarray(ic) if method == "diffrax" else ic)
+        o.integrate(
+            ts,
+            host + potential.MovingObjectPotential(sat, pot=kern),
+            method=method,
+            rtol=1e-10,
+            atol=1e-10,
+        )
+        return o.x(ts[-1])
+
+    g = jax.grad(final_x)(jnp.float64(2.7))
+    h = 1e-4
+    fd = (final_x(2.7 + h, method="dop853_c") - final_x(2.7 - h, method="dop853_c")) / (
+        2 * h
+    )
+    assert numpy.fabs(float(g) - fd) < 1e-5 * numpy.fabs(fd)
     return None

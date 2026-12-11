@@ -1055,6 +1055,10 @@ _TRUNCATED_TWOPOWER = {
     "TruncatedHernquist": lambda: potential.TruncatedHernquistPotential(
         amp=1.3, a=0.8, rc=2.0, n=2
     ),
+    # another outer slope (integrated by quadrature), whose untruncated mass diverges
+    "TruncatedTwoPowerBeta2.5": lambda: potential.TruncatedTwoPowerSphericalPotential(
+        amp=1.3, a=1.5, beta=2.5, rc=8.0, n=2
+    ),
 }
 
 
@@ -1762,9 +1766,10 @@ def test_eddington_truncatedtwopower_dens_directint(name):
     return None
 
 
-@pytest.mark.parametrize("name", list(_TRUNCATED_TWOPOWER))
+@pytest.mark.parametrize("name", list(_TRUNCATED_TWOPOWER)[:2])
 def test_eddington_truncatedtwopower_sample(name):
     # sampled radii follow the mass profile, and sigma_r the Jeans equation
+    # (other slopes: test_eddington_truncatedtwopower_general_beta)
     pot = _TRUNCATED_TWOPOWER[name]()
     numpy.random.seed(10)
     samp = eddingtondf(pot=pot).sample(n=100000)
@@ -1785,6 +1790,82 @@ def test_eddington_truncatedtwopower_sample(name):
 @pytest.mark.parametrize("name", list(_TRUNCATED_TWOPOWER))
 def test_eddington_truncatedtwopower_dMdE_integral(name):
     check_dMdE_integral(eddingtondf(pot=_TRUNCATED_TWOPOWER[name]()), 1e-6)
+    return None
+
+
+# How an isotropic halo of free outer slope is sampled (e.g., an LMC with rc ~
+# 10-300 a, n = 2): beta = 2.5's slow tail, whose untruncated mass diverges, is
+# the hardest case for f(E) near E -> 0
+_TRUNCATED_GENERAL_EDDINGTON = {
+    "beta2.5-rc10": dict(beta=2.5, rc=10.0),
+    "beta2.5-rc30-tables": dict(beta=2.5, rc=30.0, interpolate=True),
+    "beta2.5-rc300-tables": dict(beta=2.5, rc=300.0, interpolate=True),
+    "beta3.3-rc30": dict(beta=3.3, rc=30.0),
+}
+
+
+@pytest.mark.parametrize("name", list(_TRUNCATED_GENERAL_EDDINGTON))
+def test_eddington_truncatedtwopower_general_beta(name):
+    pot = potential.TruncatedTwoPowerSphericalPotential(
+        amp=1.3, a=1.0, n=2, **_TRUNCATED_GENERAL_EDDINGTON[name]
+    )
+    dfh = eddingtondf(pot=pot)
+    # f(E) is positive and finite up to the DF's cut-off E = Phi(rmax)
+    Einf, Emin = float(as_numpy(dfh._potInf)), float(as_numpy(dfh._Emin))
+    E = Einf + (Emin - Einf) * numpy.geomspace(1e-8, 0.99, 31)
+    fE = as_numpy(dfh.fE(E))
+    assert numpy.all(numpy.isfinite(fE)) and numpy.all(fE > 0.0)
+    n = 100000
+    numpy.random.seed(1)
+    samp = dfh.sample(n=n)
+    Mtot = float(as_numpy(potential.mass(pot, numpy.inf)))
+    check_spherical_massprofile(
+        samp, lambda r: potential.mass(pot, r) / Mtot, 5e-3, skip=1000
+    )
+    # the density: counts in logarithmic shells out to 10 rc, within 4 sigma
+    rc = float(as_numpy(pot.rc))
+    edges = numpy.geomspace(0.01, 10.0 * rc, 21)
+    counts, _ = numpy.histogram(as_numpy(samp.r()), bins=edges)
+    expected = (
+        n * numpy.diff([float(as_numpy(potential.mass(pot, e))) for e in edges]) / Mtot
+    )
+    assert numpy.all(numpy.fabs(counts - expected) < 4.0 * numpy.sqrt(expected)), (
+        f"sampled shell counts {counts} vs expected {expected}"
+    )
+    # sigma_r against the isotropic Jeans equation: <v_r^2> in 10 logarithmic
+    # shells between the radii of 5% and 95% of the stars, against sigma_r^2
+    # averaged over the same stars, within 4 standard errors
+    r = as_numpy(samp.r())
+    vr2 = (as_numpy(samp.vR() * samp.R() + samp.vz() * samp.z()) / r) ** 2
+    edges = numpy.geomspace(*numpy.quantile(r, [0.05, 0.95]), 11)
+    rs = numpy.geomspace(edges[0], edges[-1], 41)
+    s2 = numpy.interp(
+        numpy.log(r),
+        numpy.log(rs),
+        [float(as_numpy(jeans.sigmar(pot, x))) ** 2 for x in rs],
+    )
+    shell = numpy.digitize(r, edges)
+    for ii in range(1, len(edges)):
+        v2, js2 = vr2[shell == ii], s2[shell == ii]
+        err = numpy.std(v2) / numpy.sqrt(len(v2))
+        assert numpy.fabs(numpy.mean(v2) - numpy.mean(js2)) < 4.0 * err, (
+            f"sigma_r^2 in shell {ii} does not match Jeans"
+        )
+    return None
+
+
+def test_eddington_truncatedtwopower_general_beta_hernquist():
+    # beta = 4 through the quadrature (+1e-10) with rc -> inf: the Hernquist DF
+    pot = potential.TruncatedTwoPowerSphericalPotential(
+        amp=1.3, a=1.0, beta=4.0 + 1e-10, rc=1e5, n=2
+    )
+    q = potential.HernquistPotential(amp=1.3, a=1.0)
+    dfe = eddingtondf(pot=pot)
+    dfi = isotropicHernquistdf(pot=q)
+    E = numpy.linspace(0.99, 0.01, 101) * float(as_numpy(q(0.0, 0.0)))
+    for f, tol in (("fE", 1e-5), ("dMdE", 1e-4)):
+        got, want = as_numpy(getattr(dfe, f)(E)), as_numpy(getattr(dfi, f)(E))
+        assert numpy.all(numpy.fabs(got / want - 1.0) < tol), f
     return None
 
 
@@ -3100,15 +3181,26 @@ def test_truncatedtwopower_rforce_jax():
     import jax.numpy as jnp
 
     rs = numpy.array([1e-6, 1e-3, 0.05, 0.13, 0.9, 4.0, 60.0, 1e3, 1e5])
-    for cls in (potential.TruncatedNFWPotential, potential.TruncatedHernquistPotential):
+    general = lambda **kw: potential.TruncatedTwoPowerSphericalPotential(beta=3.4, **kw)
+    tables = lambda **kw: general(interpolate=True, **kw)
+    # (with tables, jax integrates where numpy interpolates them, and their
+    # second derivative uses the exact density)
+    for cls, rtol, rtol_grad in (
+        (potential.TruncatedNFWPotential, 1e-14, 1e-13),
+        (potential.TruncatedHernquistPotential, 1e-14, 1e-13),
+        (general, 1e-13, 1e-13),
+        (tables, 1e-11, 1e-9),
+    ):
         for n, rc in ((1, 0.3), (3, 7.0)):
             pot = cls(amp=1.7, a=1.3, rc=rc, n=n)
             fj = numpy.asarray(jax.vmap(pot._rforce_jax)(jnp.asarray(rs)))
             # (XLA orders the arithmetic differently: a few ulps)
-            numpy.testing.assert_allclose(fj, pot._amp * pot._rforce(rs), rtol=1e-14)
+            numpy.testing.assert_allclose(fj, pot._amp * pot._rforce(rs), rtol=rtol)
             # d F_r / dr = -d^2 Phi / dr^2
             gj = numpy.asarray(jax.vmap(jax.grad(pot._rforce_jax))(jnp.asarray(rs)))
-            numpy.testing.assert_allclose(gj, -pot._amp * pot._r2deriv(rs), rtol=1e-13)
+            numpy.testing.assert_allclose(
+                gj, -pot._amp * pot._r2deriv(rs), rtol=rtol_grad
+            )
             # constantbetadf differentiates _ddenstwobetadr with jax
             for beta in (0.0, -0.5):
                 gd = jax.vmap(jax.grad(lambda r: pot._ddenstwobetadr(r, beta=beta)))

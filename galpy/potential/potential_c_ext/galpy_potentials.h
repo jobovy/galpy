@@ -945,6 +945,7 @@ double TruncatedTwoPowerSphericalPotentialrevaluate(double,double,struct potenti
 double TruncatedTwoPowerSphericalPotentialrforce(double,double,struct potentialArg *);
 double TruncatedTwoPowerSphericalPotentialr2deriv(double,double,struct potentialArg *);
 double TruncatedTwoPowerSphericalPotentialrdens(double,double,struct potentialArg *);
+int TruncatedTwoPowerSphericalPotential_nargs(double *);
 
 //TriaxialGaussian: uses EllipsoidalPotential, only need psi, dens, densDeriv
 double TriaxialGaussianPotentialpsi(double,double *);

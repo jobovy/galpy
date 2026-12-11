@@ -168,6 +168,7 @@ _SIMPLE = {
     "TriaxialNFWPotential": {"a": 2.0, "b": 0.9, "c": 0.8},
     "TruncatedHernquistPotential": {"a": 1.0, "rc": 3.0},
     "TruncatedNFWPotential": {"a": 1.0, "rc": 3.0},
+    "TruncatedTwoPowerSphericalPotential": {"a": 1.0, "rc": 3.0, "beta": 2.7},
     "TwoPowerSphericalPotential": {"a": 5.0, "alpha": 1.5, "beta": 3.5},
     "TwoPowerTriaxialPotential": {
         "a": 5.0,
