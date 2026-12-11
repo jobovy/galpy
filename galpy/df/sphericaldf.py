@@ -1179,6 +1179,24 @@ class sphericaldf(df):
             ximin = float(as_numpy_constant(ximin_b))
             ximax = float(as_numpy_constant(ximax_b))
         xis = numpy.arange(20000) / 20000.0 if jit else numpy.arange(ximin, ximax, 1e-4)
+        # beyond ~200 scale these xi are more than 1% apart in r: add 1% steps
+        # in r there (to rmax, or to 1e8 scale for rmax = inf)
+        if jit:
+            # fractions of [ximin, ximax]: 1% steps in 1 - u are <= 1% in r
+            xis = numpy.union1d(
+                xis,
+                1.0 - numpy.exp(numpy.arange(numpy.log(5e-3), numpy.log(1e-8), -0.01)),
+            )
+        else:
+            rmin_np, rmax_np = (
+                float(as_numpy_constant(v)) if is_backend_array(v) else v
+                for v in (self._rmin_sampling, self._rmax)
+            )
+            rlo = max(200.0 * _scale_np, rmin_np)
+            rhi = rmax_np if numpy.isfinite(rmax_np) else 1e8 * _scale_np
+            if rhi > rlo:
+                lnrs = numpy.arange(numpy.log(rlo), numpy.log(rhi), 0.01)
+                xis = numpy.union1d(xis, _RToxi(numpy.exp(lnrs), a=_scale_np))
         grad = xp is not numpy and (
             under_trace(self._scale) or requires_backend_grad(self._scale)
         )
