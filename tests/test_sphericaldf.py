@@ -1740,11 +1740,12 @@ def test_eddington_truncatedtwopower_dMdE_integral(name):
 
 
 # How an isotropic halo of free outer slope is sampled (e.g., an LMC with rc ~
-# 10-30 a, n = 2): beta = 2.5's slow tail, whose untruncated mass diverges, is
+# 10-300 a, n = 2): beta = 2.5's slow tail, whose untruncated mass diverges, is
 # the hardest case for f(E) near E -> 0
 _TRUNCATED_GENERAL_EDDINGTON = {
     "beta2.5-rc10": dict(beta=2.5, rc=10.0),
     "beta2.5-rc30-tables": dict(beta=2.5, rc=30.0, interpolate=True),
+    "beta2.5-rc300-tables": dict(beta=2.5, rc=300.0, interpolate=True),
     "beta3.3-rc30": dict(beta=3.3, rc=30.0),
 }
 
@@ -1773,10 +1774,23 @@ def test_eddington_truncatedtwopower_general_beta(name):
     assert numpy.all(numpy.fabs(counts - expected) < 4.0 * numpy.sqrt(expected)), (
         f"sampled shell counts {counts} vs expected {expected}"
     )
-    # sigma_r against the isotropic Jeans equation
-    check_sigmar_against_jeans(
-        samp, pot, 0.06, rmin=1.0 / 3.0, rmax=min(10.0, 2.0 * pot.rc), bins=11
+    # sigma_r against the isotropic Jeans equation: <v_r^2> in 10 logarithmic
+    # shells between the radii of 5% and 95% of the stars, against sigma_r^2
+    # averaged over the same stars, within 4 standard errors
+    r = samp.r()
+    vr2 = ((samp.vR() * samp.R() + samp.vz() * samp.z()) / r) ** 2
+    edges = numpy.geomspace(*numpy.quantile(r, [0.05, 0.95]), 11)
+    rs = numpy.geomspace(edges[0], edges[-1], 41)
+    s2 = numpy.interp(
+        numpy.log(r), numpy.log(rs), [jeans.sigmar(pot, x) ** 2 for x in rs]
     )
+    shell = numpy.digitize(r, edges)
+    for ii in range(1, len(edges)):
+        v2, js2 = vr2[shell == ii], s2[shell == ii]
+        err = numpy.std(v2) / numpy.sqrt(len(v2))
+        assert numpy.fabs(numpy.mean(v2) - numpy.mean(js2)) < 4.0 * err, (
+            f"sigma_r^2 in shell {ii} does not match Jeans"
+        )
     return None
 
 
