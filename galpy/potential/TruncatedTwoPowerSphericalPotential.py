@@ -497,11 +497,11 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         Parameters
         ----------
         amp : float or Quantity, optional
-            Amplitude to be applied to the potential (default: 1); can be a Quantity with units of mass or Gxmass. This matches the ``amp`` convention of :class:`TwoPowerSphericalPotential` (as :math:`r_c \\to \\infty` the two potentials coincide for equal ``amp``, ``a`` and ``beta`` when :math:`\\beta > 3`).
+            Amplitude to be applied to the potential (default: 1); can be a Quantity with units of mass or Gxmass. This matches the ``amp`` convention of :class:`TwoPowerSphericalPotential`: as :math:`r_c \\to \\infty`, the density, forces and second derivatives become those of ``TwoPowerSphericalPotential(alpha=1, beta=beta)`` with the same ``amp`` and ``a``, and so does the potential for :math:`\\beta > 2` (as :math:`(a/r_c)^{\\beta-2}`).
         a : float or Quantity, optional
             Scale radius.
         beta : float, optional
-            Outer power-law slope of the untruncated profile, > 1 (default: 4, Hernquist).
+            Outer power-law slope of the untruncated profile, > 1, as ``beta`` of :class:`TwoPowerSphericalPotential` with ``alpha=1`` (default: 4, Hernquist).
         rc : float, Quantity, or array, optional
             Truncation radius; with ``tgrid``, its values at the ``tgrid`` times.
         n : int, optional

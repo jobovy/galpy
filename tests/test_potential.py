@@ -6780,16 +6780,18 @@ def test_TruncatedTwoPower_general_closed_forms(interpolate):
 
 def test_TruncatedTwoPower_general_untruncated_limit():
     # rc -> infinity recovers TwoPowerSphericalPotential(alpha=1, beta) with the
-    # same amp convention (for beta > 3, where its mass is finite; rc = 1e8
-    # still differs by 1e-10 at beta = 3.5)
-    for beta in (3.5, 4.7):
+    # same amp convention: the density, forces and second derivatives for any
+    # beta, the potential for beta > 3 (for 2 < beta <= 3 it converges only as
+    # (a/rc)^(beta-2); rc = 1e8 still differs by 1e-10 at beta = 3.5)
+    for beta in (1.5, 2.5, 3.5, 4.7):
         q = potential.TwoPowerSphericalPotential(amp=1.3, a=0.8, alpha=1.0, beta=beta)
+        fs = ["Rforce", "zforce", "dens", "R2deriv", "Rzderiv"]
         for n in (1, 2):
             p = potential.TruncatedTwoPowerSphericalPotential(
                 amp=1.3, a=0.8, beta=beta, rc=1e10, n=n
             )
             for R, z in ((1e-4, 0.0), (0.5, 0.3), (3.0, -1.0), (40.0, 5.0)):
-                for f in ("__call__", "Rforce", "zforce", "dens", "R2deriv", "Rzderiv"):
+                for f in fs + ["__call__"] * (beta > 3):
                     got, want = getattr(p, f)(R, z), getattr(q, f)(R, z)
                     assert numpy.fabs(got - want) <= 1e-10 * numpy.fabs(want), (
                         f"beta={beta} n={n} does not reduce to TwoPower for {f} "
