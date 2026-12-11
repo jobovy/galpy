@@ -376,7 +376,9 @@ at release.]
   set up (to ~1e-11 relative, tens of times faster). Has a C implementation,
   e.g., for a satellite of any outer slope inside ``MovingObjectPotential``.
 
-- [slot 46]
+- Fixed the sampling of radii by the spherical DFs (e.g., eddingtondf) far
+  beyond the scale radius (more than ~200 scale radii), where a steep density
+  tail, e.g., a truncation far out, was sampled incorrectly.
 
 - [slot 47]
 
