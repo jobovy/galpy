@@ -18182,6 +18182,32 @@ def test_actionAngleLiftInverse_convergence():
     return None
 
 
+def test_actionAngleLiftInverse_shear():
+    # In a potential with a thin disk, the grid whose vertical angle is
+    # sheared along the curve on which the torus crosses the disk holds the
+    # torus with a few radial modes: with twelve it converges where the
+    # grid in the angles themselves stops far above the tolerance, to the
+    # same torus and frequencies
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    J = (0.05, 1.0, 0.02)
+    kw = dict(pot=MWPotential2014, jrs=J[0], Lzs=J[1], jzs=J[2], nmodes=(12, 64))
+    sheared = actionAngleLiftInverse(**kw)
+    plain = actionAngleLiftInverse(shear=False, **kw)
+    assert sheared.invariance_error(*J)[-1] < 1e-9
+    assert plain.invariance_error(*J)[-1] > 1e-6
+    th = numpy.linspace(0.0, 6.0, 40)
+    x = numpy.array(sheared(*J, th, 0.3, 2.0 * th))
+    xplain = numpy.array(plain(*J, th, 0.3, 2.0 * th))
+    assert numpy.fabs(x - xplain).max() < 1e-4
+    assert (
+        numpy.fabs(numpy.array(sheared.Freqs(*J)) - numpy.array(plain.Freqs(*J))).max()
+        < 1e-6
+    )
+    return None
+
+
 def test_actionAngleLiftInverse_units():
     # In a scale-free potential, tori of the same shape and different sizes
     # are the same torus in different units of length: the iteration
