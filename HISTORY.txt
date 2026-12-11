@@ -771,7 +771,15 @@ at release.]
   derivative of its frequency, from the torus alone), as in
   actionAngleSphericalInverse and actionAngleStaeckelInverse.
 
-- [slot 52]
+- ``TruncatedTwoPowerSphericalPotential`` takes any outer slope ``beta`` > 1:
+  the two-power density with an inner r^-1 cusp, ``amp / (4 pi a^3) /
+  [(r/a) (1 + r/a)^(beta-1)]``, with the truncation of Baltz, Marshall &
+  Oguri (2009) at a static or time-dependent radius ``rc``, so that its mass
+  is finite for any outer slope; ``beta=3`` and ``beta=4`` are
+  ``TruncatedNFWPotential`` and ``TruncatedHernquistPotential``. For other
+  slopes, the enclosed mass and the potential are tabulated when the
+  potential is set up (to ~1e-11 relative). Has a C implementation, e.g., for
+  a satellite of any outer slope inside ``MovingObjectPotential``.
 
 - [slot 53]
 
