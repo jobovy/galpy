@@ -593,7 +593,7 @@ void parse_leapFuncArgs(int npot,struct potentialArg * potentialArgs,
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;
-    case 48: //TruncatedTwoPowerSphericalPotential (truncated NFW and Hernquist)
+    case 48: //TruncatedTwoPowerSphericalPotential (NFW, Hernquist, any outer slope)
       potentialArgs->potentialEval= &SphericalPotentialEval;
       potentialArgs->planarRforce = &SphericalPotentialPlanarRforce;
       potentialArgs->planarphitorque= &ZeroPlanarForce;
@@ -603,9 +603,9 @@ void parse_leapFuncArgs(int npot,struct potentialArg * potentialArgs,
       potentialArgs->revaluate= &TruncatedTwoPowerSphericalPotentialrevaluate;
       potentialArgs->rforce= &TruncatedTwoPowerSphericalPotentialrforce;
       potentialArgs->r2deriv= &TruncatedTwoPowerSphericalPotentialr2deriv;
-      // amp, a, k, n, Nt, then rc (Nt = 0) or tgrid and 4 (Nt-1) spline coefficients
-      potentialArgs->nargs= (int) ( *(*pot_args+4) == 0 ? 6
-        : 5 + *(*pot_args+4) + 4 * ( *(*pot_args+4) - 1 ) );
+      // amp, a, k, n, Nt, then rc (Nt = 0) or tgrid and 4 (Nt-1) spline
+      // coefficients, and for k other than 2 and 3 the tables
+      potentialArgs->nargs= TruncatedTwoPowerSphericalPotential_nargs(*pot_args);
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;

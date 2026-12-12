@@ -2922,15 +2922,26 @@ def test_truncatedtwopower_rforce_jax():
     import jax.numpy as jnp
 
     rs = numpy.array([1e-6, 1e-3, 0.05, 0.13, 0.9, 4.0, 60.0, 1e3, 1e5])
-    for cls in (potential.TruncatedNFWPotential, potential.TruncatedHernquistPotential):
+    general = lambda **kw: potential.TruncatedTwoPowerSphericalPotential(beta=3.4, **kw)
+    tables = lambda **kw: general(interpolate=True, **kw)
+    # (with tables, d F_r / dr is the derivative of the interpolant and the
+    # second derivative that of the exact density)
+    for cls, rtol, rtol_grad in (
+        (potential.TruncatedNFWPotential, 1e-14, 1e-13),
+        (potential.TruncatedHernquistPotential, 1e-14, 1e-13),
+        (general, 1e-13, 1e-13),
+        (tables, 1e-13, 1e-9),
+    ):
         for n, rc in ((1, 0.3), (3, 7.0)):
             pot = cls(amp=1.7, a=1.3, rc=rc, n=n)
             fj = numpy.asarray(jax.vmap(pot._rforce_jax)(jnp.asarray(rs)))
             # (XLA orders the arithmetic differently: a few ulps)
-            numpy.testing.assert_allclose(fj, pot._amp * pot._rforce(rs), rtol=1e-14)
+            numpy.testing.assert_allclose(fj, pot._amp * pot._rforce(rs), rtol=rtol)
             # d F_r / dr = -d^2 Phi / dr^2
             gj = numpy.asarray(jax.vmap(jax.grad(pot._rforce_jax))(jnp.asarray(rs)))
-            numpy.testing.assert_allclose(gj, -pot._amp * pot._r2deriv(rs), rtol=1e-13)
+            numpy.testing.assert_allclose(
+                gj, -pot._amp * pot._r2deriv(rs), rtol=rtol_grad
+            )
             # constantbetadf differentiates _ddenstwobetadr with jax
             for beta in (0.0, -0.5):
                 gd = jax.vmap(jax.grad(lambda r: pot._ddenstwobetadr(r, beta=beta)))
