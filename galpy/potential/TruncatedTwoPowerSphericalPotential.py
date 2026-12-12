@@ -25,6 +25,7 @@ from ..backend._namespaces import (
     as_numpy_constant,
     namespace_from_arrays,
     picklable_state,
+    requires_backend_grad,
     restore_state,
     stop_gradient,
     under_trace,
@@ -584,7 +585,7 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         tgrid : numpy.ndarray or Quantity, optional
             Times at which ``rc`` is given, for a time-dependent truncation radius. ``log rc(t)`` is the not-a-knot cubic spline through the logarithms of the given values, so that ``rc`` stays positive (a spline through ``rc`` itself can dip below zero); like any spline it can overshoot between the given values (e.g., a radius that drops quickly and then levels off can rebound by a few percent before the last value). ``rc`` is held at its end values outside ``tgrid``; ``amp`` and ``a`` do not change, so the inner profile stays fixed while the mass beyond :math:`r_c` changes.
         interpolate : bool, optional
-            For ``beta`` other than 3 and 4, interpolate tables of the enclosed mass and of the potential, computed when the potential is set up (in ``r`` and, with ``tgrid``, in ``rc``), instead of integrating at every evaluation: tens of times faster, to ~1e-11 relative instead of ~1e-15 (default: False; on every backend, and differentiable with respect to backend parameters, also under jit).
+            For ``beta`` other than 3 and 4, interpolate tables of the enclosed mass and of the potential, computed when the potential is set up (in ``r`` and, with ``tgrid``, in ``rc``), instead of integrating at every evaluation: tens of times faster, to ~1e-11 relative instead of ~1e-15 (default: False; on every backend, and differentiable with respect to backend parameters, also under jit; with a time-dependent ``rc``, a gradient with respect to ``beta`` through many evaluations, e.g., an orbit integration, is faster without, as the two-dimensional tables then depend on ``beta``).
         normalize : bool or float, optional
             If True, normalize such that vc(1.,0.)=1., or, if given as a number, such that the force is this fraction of the force necessary to make vc(1.,0.)=1. (at t=0).
         ro : float or Quantity, optional
@@ -671,9 +672,9 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         else:
             self.rc = rc
         # the quadrature's panels (fixed for a traced rc/a) and the tables of
-        # interpolate=True: numpy (and C) for parameters that are values, else
-        # in their backend, so that they carry the parameters' derivatives
-        # (with fixed sizes under a trace)
+        # interpolate=True: numpy (and C) unless a parameter is differentiated,
+        # then in its backend, so that they carry its derivatives (with fixed
+        # sizes under a trace)
         self._lnF = None
         if self._general:
             if under_trace(a, rc):
@@ -682,14 +683,21 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
                 self._quad_P = _quad_panels(*self._tau_range())
             self._quad_rule = _quad_rule(self._quad_P)
             if interpolate:
-                pars = [v for v in (a, rc, self._k) if is_backend_array(v)]
-                xp = namespace_from_arrays(pars) if pars else numpy
-                N = None
-                if under_trace(*pars):
-                    N = (_TABLE_N_TRACED[0], _TABLE_N_TRACED[1] * self._tdep)
-                self._tab_grid, self._lnF, self._lnH = _ln_tables(
-                    xp, self._k, self._n, *self._tau_range(xp), N=N
-                )
+                pars = [
+                    v
+                    for v in (a, rc, self._k)
+                    if under_trace(v) or requires_backend_grad(v)
+                ]
+                if pars:
+                    xp = namespace_from_arrays(pars)
+                    N = None
+                    if under_trace(*pars):
+                        N = (_TABLE_N_TRACED[0], _TABLE_N_TRACED[1] * self._tdep)
+                    tabs = _ln_tables(xp, self._k, self._n, *self._tau_range(xp), N=N)
+                else:
+                    k = float(as_numpy(self._k))
+                    tabs = _ln_tables(numpy, k, self._n, *self._tau_range())
+                self._tab_grid, self._lnF, self._lnH = tabs
         if _normalize_requested(normalize):
             self.normalize(normalize)
         self.hasC = True

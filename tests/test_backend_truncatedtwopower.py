@@ -425,6 +425,27 @@ def test_tables_on_backend_inputs_cached_and_pickled(backend_name):
     return None
 
 
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+@pytest.mark.parametrize("tdep", [False, True])
+def test_tables_from_undifferentiated_backend_parameters_are_numpys(backend_name, tdep):
+    # backend parameters that are not differentiated give numpy's tables, also
+    # in C's arguments (whose log rc(t) spline is then the backend's own)
+    kw = dict(amp=1.2, beta=2.7, interpolate=True)
+    pn = TruncatedTwoPowerSphericalPotential(a=0.6, **kw, **_kwargs(tdep))
+    pb = TruncatedTwoPowerSphericalPotential(
+        a=_asarray(backend_name, 0.6),
+        **kw | dict(beta=_asarray(backend_name, 2.7)),
+        **_kwargs(tdep, backend_name),
+    )
+    assert isinstance(pb._lnF, numpy.ndarray)
+    assert numpy.array_equal(pb._lnF, pn._lnF)
+    assert numpy.array_equal(pb._lnH, pn._lnH)
+    ntab = len(pn._tab_grid) + pn._lnF.size + pn._lnH.size
+    cn, cb = (numpy.array(p._c_args()[-ntab:], dtype=float) for p in (pn, pb))
+    assert numpy.array_equal(cb, cn)
+    return None
+
+
 @pytest.mark.skipif(jax is None, reason="jax not installed")
 @pytest.mark.parametrize("tdep", [False, True])
 def test_tables_built_under_jit(tdep):
