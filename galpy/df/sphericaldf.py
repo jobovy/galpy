@@ -561,6 +561,13 @@ class sphericaldf(df):
         ximin = _RToxi(self._rmin_sampling, a=self._scale)
         ximax = _RToxi(self._rmax, a=self._scale)
         xis = numpy.arange(ximin, ximax, 1e-4)
+        # beyond ~200 scale these xi are more than 1% apart in r: add 1% steps
+        # in r there (to rmax, or to 1e8 scale for rmax = inf)
+        rlo = max(200.0 * self._scale, self._rmin_sampling)
+        rhi = self._rmax if numpy.isfinite(self._rmax) else 1e8 * self._scale
+        if rhi > rlo:
+            lnrs = numpy.arange(numpy.log(rlo), numpy.log(rhi), 0.01)
+            xis = numpy.union1d(xis, _RToxi(numpy.exp(lnrs), a=self._scale))
         rs = _xiToR(xis, a=self._scale)
         # try/except necessary when mass doesn't take arrays, also need to
         # switch to a more general mass method at some point...
