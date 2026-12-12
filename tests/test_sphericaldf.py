@@ -1800,16 +1800,18 @@ _TRUNCATED_GENERAL_EDDINGTON = {
     "beta2.5-rc10": dict(beta=2.5, rc=10.0),
     "beta2.5-rc30-tables": dict(beta=2.5, rc=30.0, interpolate=True),
     "beta2.5-rc300-tables": dict(beta=2.5, rc=300.0, interpolate=True),
+    # (the default rmax = 1e4 would cut 0.2% of the mass here)
+    "beta2.5-rc3000-tables": dict(beta=2.5, rc=3000.0, interpolate=True, rmax=3e5),
     "beta3.3-rc30": dict(beta=3.3, rc=30.0),
 }
 
 
 @pytest.mark.parametrize("name", list(_TRUNCATED_GENERAL_EDDINGTON))
 def test_eddington_truncatedtwopower_general_beta(name):
-    pot = potential.TruncatedTwoPowerSphericalPotential(
-        amp=1.3, a=1.0, n=2, **_TRUNCATED_GENERAL_EDDINGTON[name]
-    )
-    dfh = eddingtondf(pot=pot)
+    kw = dict(_TRUNCATED_GENERAL_EDDINGTON[name])
+    rmax = kw.pop("rmax", 1e4)
+    pot = potential.TruncatedTwoPowerSphericalPotential(amp=1.3, a=1.0, n=2, **kw)
+    dfh = eddingtondf(pot=pot, rmax=rmax)
     # f(E) is positive and finite up to the DF's cut-off E = Phi(rmax)
     Einf, Emin = float(as_numpy(dfh._potInf)), float(as_numpy(dfh._Emin))
     E = Einf + (Emin - Einf) * numpy.geomspace(1e-8, 0.99, 31)
@@ -1851,6 +1853,31 @@ def test_eddington_truncatedtwopower_general_beta(name):
         assert numpy.fabs(numpy.mean(v2) - numpy.mean(js2)) < 4.0 * err, (
             f"sigma_r^2 in shell {ii} does not match Jeans"
         )
+    return None
+
+
+def test_sample_r_steep_tail_far_out():
+    # the inverse mass profile that radii are drawn from resolves a steep tail
+    # far beyond the scale radius: its 1e-4 steps in xi = (r-a)/(r+a) alone
+    # are > 100% in r beyond ~2e4 a (sampled 12x too many stars at 25-50 rc)
+    pot = potential.TruncatedTwoPowerSphericalPotential(
+        amp=2.0, a=1.0, beta=2.5, rc=3000.0, n=2
+    )
+    dfh = eddingtondf(pot=pot, rmax=3e5)
+    dfh._rmin_sampling = 0.0
+    n = 1000000
+    numpy.random.seed(1)
+    counts, edges = numpy.histogram(
+        as_numpy(dfh._sample_r(n=n)), bins=numpy.geomspace(300.0, 1.5e5, 10)
+    )
+    expected = (
+        n
+        * numpy.diff([float(as_numpy(potential.mass(pot, e))) for e in edges])
+        / float(as_numpy(potential.mass(pot, 3e5)))
+    )
+    assert numpy.all(numpy.fabs(counts - expected) < 4.0 * numpy.sqrt(expected)), (
+        f"sampled shell counts {counts} vs expected {expected}"
+    )
     return None
 
 
