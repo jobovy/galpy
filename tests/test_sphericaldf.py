@@ -1005,6 +1005,10 @@ _TRUNCATED_TWOPOWER = {
     "TruncatedHernquist": lambda: potential.TruncatedHernquistPotential(
         amp=1.3, a=0.8, rc=2.0, n=2
     ),
+    # another outer slope (integrated by quadrature), whose untruncated mass diverges
+    "TruncatedTwoPowerBeta2.5": lambda: potential.TruncatedTwoPowerSphericalPotential(
+        amp=1.3, a=1.5, beta=2.5, rc=8.0, n=2
+    ),
 }
 
 
@@ -1704,9 +1708,10 @@ def test_eddington_truncatedtwopower_dens_directint(name):
     return None
 
 
-@pytest.mark.parametrize("name", list(_TRUNCATED_TWOPOWER))
+@pytest.mark.parametrize("name", list(_TRUNCATED_TWOPOWER)[:2])
 def test_eddington_truncatedtwopower_sample(name):
     # sampled radii follow the mass profile, and sigma_r the Jeans equation
+    # (other slopes: test_eddington_truncatedtwopower_general_beta)
     pot = _TRUNCATED_TWOPOWER[name]()
     numpy.random.seed(10)
     samp = eddingtondf(pot=pot).sample(n=100000)
@@ -1731,6 +1736,75 @@ def test_eddington_truncatedtwopower_sample(name):
 @pytest.mark.parametrize("name", list(_TRUNCATED_TWOPOWER))
 def test_eddington_truncatedtwopower_dMdE_integral(name):
     check_dMdE_integral(eddingtondf(pot=_TRUNCATED_TWOPOWER[name]()), 1e-6)
+    return None
+
+
+# How an isotropic halo of free outer slope is sampled (e.g., an LMC with rc ~
+# 10-300 a, n = 2): beta = 2.5's slow tail, whose untruncated mass diverges, is
+# the hardest case for f(E) near E -> 0
+_TRUNCATED_GENERAL_EDDINGTON = {
+    "beta2.5-rc10": dict(beta=2.5, rc=10.0),
+    "beta2.5-rc30-tables": dict(beta=2.5, rc=30.0, interpolate=True),
+    "beta2.5-rc300-tables": dict(beta=2.5, rc=300.0, interpolate=True),
+    "beta3.3-rc30": dict(beta=3.3, rc=30.0),
+}
+
+
+@pytest.mark.parametrize("name", list(_TRUNCATED_GENERAL_EDDINGTON))
+def test_eddington_truncatedtwopower_general_beta(name):
+    pot = potential.TruncatedTwoPowerSphericalPotential(
+        amp=1.3, a=1.0, n=2, **_TRUNCATED_GENERAL_EDDINGTON[name]
+    )
+    dfh = eddingtondf(pot=pot)
+    # f(E) is positive and finite up to the DF's cut-off E = Phi(rmax)
+    E = dfh._potInf + (dfh._Emin - dfh._potInf) * numpy.geomspace(1e-8, 0.99, 31)
+    fE = dfh.fE(E)
+    assert numpy.all(numpy.isfinite(fE)) and numpy.all(fE > 0.0)
+    n = 100000
+    numpy.random.seed(1)
+    samp = dfh.sample(n=n)
+    Mtot = potential.mass(pot, numpy.inf)
+    check_spherical_massprofile(
+        samp, lambda r: potential.mass(pot, r) / Mtot, 5e-3, skip=1000
+    )
+    # the density: counts in logarithmic shells out to 10 rc, within 4 sigma
+    edges = numpy.geomspace(0.01, 10.0 * pot.rc, 21)
+    counts, _ = numpy.histogram(samp.r(), bins=edges)
+    expected = n * numpy.diff([potential.mass(pot, e) for e in edges]) / Mtot
+    assert numpy.all(numpy.fabs(counts - expected) < 4.0 * numpy.sqrt(expected)), (
+        f"sampled shell counts {counts} vs expected {expected}"
+    )
+    # sigma_r against the isotropic Jeans equation: <v_r^2> in 10 logarithmic
+    # shells between the radii of 5% and 95% of the stars, against sigma_r^2
+    # averaged over the same stars, within 4 standard errors
+    r = samp.r()
+    vr2 = ((samp.vR() * samp.R() + samp.vz() * samp.z()) / r) ** 2
+    edges = numpy.geomspace(*numpy.quantile(r, [0.05, 0.95]), 11)
+    rs = numpy.geomspace(edges[0], edges[-1], 41)
+    s2 = numpy.interp(
+        numpy.log(r), numpy.log(rs), [jeans.sigmar(pot, x) ** 2 for x in rs]
+    )
+    shell = numpy.digitize(r, edges)
+    for ii in range(1, len(edges)):
+        v2, js2 = vr2[shell == ii], s2[shell == ii]
+        err = numpy.std(v2) / numpy.sqrt(len(v2))
+        assert numpy.fabs(numpy.mean(v2) - numpy.mean(js2)) < 4.0 * err, (
+            f"sigma_r^2 in shell {ii} does not match Jeans"
+        )
+    return None
+
+
+def test_eddington_truncatedtwopower_general_beta_hernquist():
+    # beta = 4 through the quadrature (+1e-10) with rc -> inf: the Hernquist DF
+    pot = potential.TruncatedTwoPowerSphericalPotential(
+        amp=1.3, a=1.0, beta=4.0 + 1e-10, rc=1e5, n=2
+    )
+    q = potential.HernquistPotential(amp=1.3, a=1.0)
+    dfe = eddingtondf(pot=pot)
+    dfi = isotropicHernquistdf(pot=q)
+    E = numpy.linspace(0.99, 0.01, 101) * q(0.0, 0.0)
+    assert numpy.all(numpy.fabs(dfe.fE(E) / dfi.fE(E) - 1.0) < 1e-5)
+    assert numpy.all(numpy.fabs(dfe.dMdE(E) / dfi.dMdE(E) - 1.0) < 1e-4)
     return None
 
 
@@ -2672,6 +2746,7 @@ def test_constantbeta_dehnencore_in_nfw_dens_directint(
     denspot = [potential.DehnenCoreSphericalPotential(amp=2.5, a=1.15)]
     betas = [0.25]
     for beta, dfh in zip(betas, constantbeta_dfs_dehnencore_in_nfw):
+        dfh._ensure_fE_interp()  # (not only when an earlier test built it)
         dfh.fE = lambda x: dfh._fE_interp(x)
         tol = 3e-4
         check_dens_directint(
@@ -2696,6 +2771,7 @@ def test_constantbeta_dehnencore_in_nfw_meanvr_directint(
     denspot = potential.DehnenCoreSphericalPotential(amp=2.5, a=1.15)
     betas = [0.25]
     for beta, dfh in zip(betas, constantbeta_dfs_dehnencore_in_nfw):
+        dfh._ensure_fE_interp()  # (not only when an earlier test built it)
         dfh.fE = lambda x: dfh._fE_interp(x)
         tol = 1e-8
         check_meanvr_directint(
@@ -2714,6 +2790,7 @@ def test_constantbeta_dehnencore_in_nfw_sigmar_directint(
     denspot = potential.DehnenCoreSphericalPotential(amp=2.5, a=1.15)
     betas = [0.25]
     for beta, dfh in zip(betas, constantbeta_dfs_dehnencore_in_nfw):
+        dfh._ensure_fE_interp()  # (not only when an earlier test built it)
         dfh.fE = lambda x: dfh._fE_interp(x)
         tol = 2e-4
         check_sigmar_against_jeans_directint(
