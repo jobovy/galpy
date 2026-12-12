@@ -373,8 +373,10 @@ at release.]
   every evaluation (to ~1e-15 relative), so that on the JAX and PyTorch
   backends they are differentiable with respect to every parameter, ``beta``
   included; ``interpolate=True`` instead tabulates them when the potential is
-  set up (to ~1e-11 relative, tens of times faster). Has a C implementation,
-  e.g., for a satellite of any outer slope inside ``MovingObjectPotential``.
+  set up (to ~1e-11 relative, tens of times faster), on every backend, with
+  tables built from backend parameters differentiable with respect to them,
+  also under jit. Has a C implementation, e.g., for a satellite of any outer
+  slope inside ``MovingObjectPotential``.
 
 - Fixed the sampling of radii by the spherical DFs (e.g., eddingtondf) far
   beyond the scale radius (more than ~200 scale radii), where a steep density

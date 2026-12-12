@@ -6832,9 +6832,11 @@ def _forced_backend():
 
 
 def _trunc_classes():
-    # under a forced backend, the other general slopes run the same backend
-    # quadrature as beta = 2.5 (the tables are numpy's and C's), so only it
-    return _TRUNC_CLASSES[:3] if _forced_backend() else _TRUNC_CLASSES
+    # under a forced backend, beta = 4.7 runs the same backend quadrature as
+    # beta = 2.5, so only it (and the tables)
+    if _forced_backend():
+        return _TRUNC_CLASSES[:3] + _TRUNC_TABLES
+    return _TRUNC_CLASSES
 
 
 @pytest.mark.parametrize("interpolate", [False, True])
@@ -6848,9 +6850,8 @@ def test_TruncatedTwoPower_general_vs_quadrature(beta, interpolate):
     # Gauss-Legendre quadrature (or the tables) in between
     from scipy import integrate
 
-    if interpolate and _forced_backend():
-        pytest.skip("the backends integrate with or without interpolate=")
-
+    if interpolate and beta != 2.5 and _forced_backend():
+        pytest.skip("the backends interpolate the tables the same at every slope")
     amp, a, k = 1.7, 0.6, beta - 1.0
     tol = 1e-10 if interpolate else 1e-12
     # int_X^inf g(s) ds as int_0^(1/X) g(1/v) / v^2 dv (scipy's infinite-range
@@ -6901,8 +6902,6 @@ def test_TruncatedTwoPower_general_closed_forms(interpolate):
     # beta = 3 and 4 are the NFW and Hernquist closed forms; the quadrature
     # (or the tables) at beta = 3 and 4 (+1e-13) agree with them, for a static
     # and a time-dependent rc
-    if interpolate and _forced_backend():
-        pytest.skip("the backends integrate with or without interpolate=")
     tgrid = numpy.linspace(0.0, 4.0, 9)
     R = numpy.array([1e-4, 0.05, 0.5, 2.0, 30.0, 400.0])
     z = numpy.array([0.0, 0.01, -0.2, 1.0, 10.0, 300.0])
@@ -7195,8 +7194,6 @@ def test_TruncatedTwoPower_c_evaluation():
     z = numpy.array([0.002, -0.01, 0.3, -1.0, 5.0, 20.0])
     tgrid = numpy.array([1.0, 2.0, 3.0, 4.0])
     for cls in _trunc_classes():
-        # (on the backends, Python integrates where C interpolates the tables)
-        tol = 1e-11 if cls in _TRUNC_TABLES else 1e-12
         for n in (1, 2):
             for p in (
                 cls(amp=1.5, a=0.8, rc=1.0, n=n),
@@ -7211,7 +7208,7 @@ def test_TruncatedTwoPower_c_evaluation():
                     (eval_2ndderiv_c(p, R, z, deriv="z2deriv")[0], p.z2deriv(R, z)),
                     (eval_2ndderiv_c(p, R, z, deriv="Rzderiv")[0], p.Rzderiv(R, z)),
                 ):
-                    assert numpy.all(numpy.fabs(got / as_numpy(want) - 1.0) < tol), (
+                    assert numpy.all(numpy.fabs(got / as_numpy(want) - 1.0) < 1e-12), (
                         f"{cls.__name__} n={n}: C and Python disagree: {got}, {want}"
                     )
         p = cls(amp=1.5, a=0.8, rc=[1.0, 2.0, 1.5, 1.2], tgrid=tgrid - 1.0, n=2)
