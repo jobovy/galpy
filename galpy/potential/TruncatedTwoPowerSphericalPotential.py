@@ -354,9 +354,10 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
             eval_ppoly(xp, self._tgrid, self._rc_c, t * 1.0, extrapolate="clip")
         )
 
-    def _xp_x_tau(self, r, t):
+    def _xp_x_tau(self, r, t, total=False):
         """(xp, x, tau, mu, nu): x = r/a and tau = rc(t)/a in one namespace,
-        mu = min(1, tau) and nu = max(1, tau)"""
+        mu = min(1, tau) and nu = max(1, tau); total=True keeps r = inf (the
+        total mass) from a, whose derivative would be 0 * inf there"""
         rc = self._rc(t)
         arrs = [v for v in (r, self.a, rc) if is_backend_array(v)]
         xp = namespace_from_arrays(arrs) if arrs else numpy
@@ -367,7 +368,12 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         # tau on r's shape, namespace and dtype (a plain-float rc otherwise stays
         # a Python float, which torch's elementwise ops reject)
         tau = (xp.zeros_like(r) + scalar_like(r, rc)) / a
-        return xp, r / a, tau, xp.clip(tau, None, 1.0), xp.clip(tau, 1.0, None)
+        if total:
+            fin = xp.isfinite(r)
+            x = xp.where(fin, xp.where(fin, r, xp.zeros_like(r)) / a, r)
+        else:
+            x = r / a
+        return xp, x, tau, xp.clip(tau, None, 1.0), xp.clip(tau, 1.0, None)
 
     def _Fx(self, xp, x, tau, mu, p):
         """F(x) / x^p, F the enclosed mass in units of amp: the Taylor series
@@ -473,7 +479,7 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
     def _mass(self, R, z=None, t=0.0):
         if z is not None:
             raise AttributeError  # use the general implementation
-        xp, x, tau, mu, _ = self._xp_x_tau(R, t)
+        xp, x, tau, mu, _ = self._xp_x_tau(R, t, total=True)
         fin = xp.isfinite(x)
         xf = xp.where(fin, x, xp.zeros_like(x))
         return xp.where(
