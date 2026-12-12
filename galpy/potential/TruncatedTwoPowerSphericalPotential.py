@@ -21,8 +21,15 @@ from ..backend import (
     is_backend_array,
     scalar_like,
 )
-from ..backend._namespaces import namespace_from_arrays, under_trace
-from ..backend.interpolate import cubic_spline_coeffs, eval_ppoly
+from ..backend._namespaces import (
+    as_numpy_constant,
+    namespace_from_arrays,
+    picklable_state,
+    restore_state,
+    stop_gradient,
+    under_trace,
+)
+from ..backend.interpolate import _index_dtype, _take0, cubic_spline_coeffs, eval_ppoly
 from ..util import conversion
 from ..util._optional_deps import _JAX_LOADED
 from .Potential import _normalize_requested
@@ -46,6 +53,10 @@ _TABLE_H = 0.05
 _GL_X, _GL_W = numpy.polynomial.legendre.leggauss(8)
 # the panels for a traced rc/a: < 1e-15 relative up to rc/a = 1e6, 4e-12 at 1e12
 _QUAD_P_TRACED = 32
+# the table intervals in ln(r/a) and ln(rc/a) for traced parameters, which
+# have no values to size them: as accurate as tables sized from values up to
+# rc/a = 1e6 and for rc(t) varying by up to a factor 200
+_TABLE_N_TRACED = (369, 64)
 
 
 def _binom_neg(m, i):
@@ -325,61 +336,60 @@ def _quad(xp, lo, hi, tau, k, n, p, rule):
     return L * xp.sum(f * const(w), axis=-1)
 
 
-def _series_eta(x, tau, k, n, which, q):
+def _series_eta(xp, x, tau, k, n, which, q):
     """The q-th derivative with respect to eta = ln tau of the enclosed-mass
     Taylor series (which = 0, through s^j = (x/tau)^(2j)) or of the outer
     integral's asymptotic series (which = 3, through w^(n+j) = (tau/x)^(2n+2j))"""
-    T = _series_tables(k, n)[which]
+    T = _tables(xp, k, n)[which]
     j = numpy.arange(T.shape[1])
+    w = (-2.0 * j) ** q if which == 0 else (2.0 * (n + j)) ** q
+    if is_backend_array(T):
+        w = asarray_on_device(xp, w, device_of(T), dtype=T.dtype)
     if which == 0:
-        return x**2 * _poly2(numpy, T * (-2.0 * j) ** q, x, (x / tau) ** 2)
+        return x**2 * _poly2(xp, T * w, x, (x / tau) ** 2)
     v = 1.0 / x
-    return (
-        tau ** (2 * n)
-        * v ** (k + 2 * n - 1)
-        * _poly2(numpy, T * (2.0 * (n + j)) ** q, v, (tau * v) ** 2)
-    )
+    return tau ** (2 * n) * v ** (k + 2 * n - 1) * _poly2(xp, T * w, v, (tau * v) ** 2)
 
 
-def _ln_integrand(xi, eta, k, n):
+def _ln_integrand(xp, xi, eta, k, n):
     """phi = x^2 / [(1+x)^k (1+x^2/tau^2)^n], the enclosed-mass integrand in
     xi = ln x, at x = e^xi and tau = e^eta, with the derivatives of ln phi: a
     (d/dxi), b (d/deta), c (d^2/dxi deta = -d^2/deta^2) and dc/dxi"""
-    x = numpy.exp(xi)
-    q = numpy.exp(2.0 * (xi - eta))
-    phi = numpy.exp(2.0 * xi - k * numpy.log1p(x) - n * numpy.log1p(q))
+    x = xp.exp(xi)
+    q = xp.exp(2.0 * (xi - eta))
+    phi = xp.exp(2.0 * xi - k * xp.log1p(x) - n * xp.log1p(q))
     a = 2.0 - k * x / (1.0 + x) - 2.0 * n * q / (1.0 + q)
     b = 2.0 * n * q / (1.0 + q)
     c = 4.0 * n * q / (1.0 + q) ** 2
     return phi, a, b, c, 8.0 * n * q * (1.0 - q) / (1.0 + q) ** 3
 
 
-def _to_log(D):
+def _to_log(xp, D):
     """The derivatives D[..., p, q] = d^(p+q) f / dxi^p deta^q (p, q <= 2) of
     f > 0 -> those of ln f"""
     r = lambda p, q: D[..., p, q] / D[..., 0, 0]
-    G = numpy.empty_like(D)
-    G[..., 0, 0] = numpy.log(D[..., 0, 0])
-    g10 = G[..., 1, 0] = r(1, 0)
-    g20 = G[..., 2, 0] = r(2, 0) - g10**2
+    g00 = xp.log(D[..., 0, 0])
+    g10 = r(1, 0)
+    g20 = r(2, 0) - g10**2
     if D.shape[-1] == 1:
-        return G
-    g01 = G[..., 0, 1] = r(0, 1)
-    g02 = G[..., 0, 2] = r(0, 2) - g01**2
-    g11 = G[..., 1, 1] = r(1, 1) - g10 * g01
-    g21 = G[..., 2, 1] = r(2, 1) - g01 * (g20 + g10**2) - 2.0 * g10 * g11
-    g12 = G[..., 1, 2] = r(1, 2) - g10 * (g02 + g01**2) - 2.0 * g01 * g11
-    G[..., 2, 2] = (
+        return xp.stack([g00, g10, g20], axis=-1)[..., None]
+    g01 = r(0, 1)
+    g02 = r(0, 2) - g01**2
+    g11 = r(1, 1) - g10 * g01
+    g21 = r(2, 1) - g01 * (g20 + g10**2) - 2.0 * g10 * g11
+    g12 = r(1, 2) - g10 * (g02 + g01**2) - 2.0 * g01 * g11
+    g22 = (
         r(2, 2)
         - g01 * (g01 * (g20 + g10**2) + g21 + 2.0 * g10 * g11)
         - g02 * (g20 + g10**2)
         - g01 * (g21 + 2.0 * g10 * g11)
         - 2.0 * (g11**2 + g10 * g12)
     )
-    return G
+    G = ((g00, g01, g02), (g10, g11, g12), (g20, g21, g22))
+    return xp.stack([xp.stack(g, axis=-1) for g in G], axis=-2)
 
 
-def _ln_tables(k, n, tau_min, tau_max):
+def _ln_tables(xp, k, n, tau_min, tau_max, N=None):
     """Tables of ln F (F the enclosed mass in units of amp) and ln H (H the
     outer integral, int_r^inf 4 pi r' rho dr' in units of amp/a) with their
     first and second derivatives in xi = ln(r/a) and, for tau_min < tau_max,
@@ -387,53 +397,66 @@ def _ln_tables(k, n, tau_min, tau_max):
     [ln _SMALL_X min(1, tau_min), ln _LARGE_X max(1, tau_max)] and eta in [ln
     tau_min, ln tau_max]. The xi derivatives are those of the integrands; F,
     H and their eta derivatives are Gauss-Legendre quadratures between the
-    nodes, started from the series at either end. Returns the grid (xi0, hxi,
-    Nxi, eta0, heta, Neta) and the two tables, [Neta+1, Nxi+1, 3, nq] with
-    nq = 3 (1 for a single tau) of d^(p+q) / dxi^p deta^q"""
-    xi0 = numpy.log(_SMALL_X * min(1.0, tau_min))
-    xi1 = numpy.log(_LARGE_X * max(1.0, tau_max))
-    Nxi = int(numpy.ceil((xi1 - xi0) / _TABLE_H))
+    nodes, started from the series at either end. N: the numbers of intervals
+    (Nxi, Neta) for a traced tau range, else they follow from it. Returns the
+    grid (xi0, hxi, Nxi, eta0, heta, Neta) and the two tables, [Neta+1,
+    Nxi+1, 3, nq] with nq = 3 (1 for a single tau) of d^(p+q) / dxi^p deta^q.
+    The grid is fixed: with backend parameters, their derivatives reach the
+    tables' values (through k, and a single tau), not the nodes"""
+    xi0 = stop_gradient(xp.log(_SMALL_X * xp.clip(tau_min, None, 1.0)))
+    xi1 = stop_gradient(xp.log(_LARGE_X * xp.clip(tau_max, 1.0, None)))
+    eta0, eta1 = xp.log(tau_min), xp.log(tau_max)
+    if N is None:
+        val = lambda v: float(as_numpy_constant(v))
+        Nxi = int(numpy.ceil(val(xi1 - xi0) / _TABLE_H))
+        Neta = int(numpy.ceil(val(eta1 - eta0) / _TABLE_H))
+    else:
+        Nxi, Neta = N
     hxi = (xi1 - xi0) / Nxi
-    eta0, eta1 = numpy.log(tau_min), numpy.log(tau_max)
-    Neta = int(numpy.ceil((eta1 - eta0) / _TABLE_H))
     heta = (eta1 - eta0) / Neta if Neta else 1.0
+    if Neta:
+        eta0, heta = stop_gradient(eta0), stop_gradient(heta)
     nq = 3 if Neta else 1
-    xi = xi0 + hxi * numpy.arange(Nxi + 1)
-    eta = (eta0 + heta * numpy.arange(Neta + 1))[:, None]
-    tau = numpy.exp(eta[:, 0])
+    const = lambda v: (
+        v if xp is numpy else asarray_on_device(xp, v, device_of(hxi), dtype=hxi.dtype)
+    )
+    xi = xi0 + hxi * const(numpy.arange(Nxi + 1))
+    eta = (eta0 + heta * const(numpy.arange(Neta + 1)))[:, None]
+    tau = xp.exp(eta[:, 0])
     # the quadrature nodes between the xi nodes
-    xn = 0.5 * (xi[:-1] + xi[1:])[:, None] + 0.5 * hxi * _GL_X
+    xn = 0.5 * (xi[:-1] + xi[1:])[:, None] + 0.5 * hxi * const(_GL_X)
+    concat = getattr(xp, "concat", None) or xp.concatenate
     tabs = []
     for p in (0, 1):  # F: x^2 rho; H: x rho, from the other end, so the sign
-        phi, a, b, c, cx = _ln_integrand(xi, eta, k, n)
-        phi, a, sign = phi * numpy.exp(-p * xi), a - p, 1.0 - 2.0 * p
-        D = numpy.empty((Neta + 1, Nxi + 1, 3, nq))
-        D[..., 1, 0] = sign * phi
-        D[..., 2, 0] = sign * phi * a
-        if nq > 1:
-            D[..., 1, 1] = sign * phi * b
-            D[..., 2, 1] = sign * phi * (a * b + c)
-            D[..., 1, 2] = sign * phi * (b * b - c)
-            D[..., 2, 2] = sign * phi * (a * (b * b - c) + 2.0 * b * c - cx)
-        phi, _, b, c, _ = _ln_integrand(xn, eta[..., None], k, n)
-        phi = phi * numpy.exp(-p * xn)
+        phi, a, b, c, cx = _ln_integrand(xp, xi, eta, k, n)
+        phi, a, sign = phi * xp.exp(-p * xi), a - p, 1.0 - 2.0 * p
+        # D[..., p, q] = d^(p+q) / dxi^p deta^q: the q-th derivatives of the
+        # values (D0) from the quadratures, the xi derivatives from the integrand
+        D0 = []
+        D1 = [sign * phi, sign * phi * b, sign * phi * (b * b - c)]
+        D2 = [
+            sign * phi * a,
+            sign * phi * (a * b + c),
+            sign * phi * (a * (b * b - c) + 2.0 * b * c - cx),
+        ]
+        phi, _, b, c, _ = _ln_integrand(xp, xn, eta[..., None], k, n)
+        phi = phi * xp.exp(-p * xn)
         for q, g in enumerate((1.0, b, b * b - c)[:nq]):
-            pan = 0.5 * hxi * numpy.sum(phi * g * _GL_W, axis=-1)
+            pan = 0.5 * hxi * xp.sum(phi * g * const(_GL_W), axis=-1)
             if p == 0:
-                start = _series_eta(numpy.exp(xi0), tau, k, n, 0, q)
-                D[:, 0, 0, q] = start
-                D[:, 1:, 0, q] = start[:, None] + numpy.cumsum(pan, axis=1)
+                start = _series_eta(xp, xp.exp(xi0), tau, k, n, 0, q)[:, None]
+                parts = [start, start + xp.cumsum(pan, axis=1)]
             else:
-                start = _series_eta(numpy.exp(xi1), tau, k, n, 3, q)
-                D[:, -1, 0, q] = start
-                D[:, :-1, 0, q] = (
-                    start[:, None] + numpy.cumsum(pan[:, ::-1], axis=1)[:, ::-1]
-                )
-        tabs.append(_to_log(D))
+                start = _series_eta(xp, xp.exp(xi1), tau, k, n, 3, q)[:, None]
+                cum = xp.flip(xp.cumsum(xp.flip(pan, axis=1), axis=1), axis=1)
+                parts = [start + cum, start]
+            D0.append(concat(parts, axis=1))
+        D = xp.stack([xp.stack(Dp[:nq], axis=-1) for Dp in (D0, D1, D2)], axis=-2)
+        tabs.append(_to_log(xp, D))
     return (xi0, hxi, Nxi, eta0, heta, Neta), tabs[0], tabs[1]
 
 
-def _qh_basis(t, h):
+def _qh_basis(xp, t, h):
     """The quintic Hermite basis on [0, 1] with node spacing h, [..., node,
     order]: the weights of the value and of the first and second derivatives
     at either end"""
@@ -441,9 +464,9 @@ def _qh_basis(t, h):
     t3 = t2 * t
     t4 = t3 * t
     t5 = t4 * t
-    return numpy.stack(
+    return xp.stack(
         [
-            numpy.stack(
+            xp.stack(
                 [
                     1.0 - 10.0 * t3 + 15.0 * t4 - 6.0 * t5,
                     (t - 6.0 * t3 + 8.0 * t4 - 3.0 * t5) * h,
@@ -451,7 +474,7 @@ def _qh_basis(t, h):
                 ],
                 axis=-1,
             ),
-            numpy.stack(
+            xp.stack(
                 [
                     10.0 * t3 - 15.0 * t4 + 6.0 * t5,
                     (-4.0 * t3 + 7.0 * t4 - 3.0 * t5) * h,
@@ -464,24 +487,33 @@ def _qh_basis(t, h):
     )
 
 
-def _tab_interp(grid, D, xi, eta):
+def _tab_interp(xp, grid, D, xi, eta):
     """The (bi)quintic Hermite interpolant of a table of _ln_tables at (xi,
     eta); eta is clamped to the table (rc(t) can only leave it by round-off)"""
     xi0, hxi, Nxi, eta0, heta, Neta = grid
+    index = lambda i: i.astype(int) if xp is numpy else xp.astype(i, _index_dtype(xp))
     u = (xi - xi0) / hxi
-    i = numpy.clip(numpy.floor(u), 0, Nxi - 1)
-    wx = _qh_basis(u - i, hxi)
-    i = i.astype(int)[..., None] + numpy.asarray([0, 1])
+    i = xp.clip(xp.floor(u), 0, Nxi - 1)
+    wx = _qh_basis(xp, u - i, hxi)
+    i = index(i)
+    i = xp.stack([i, i + 1], axis=-1)
     if Neta == 0:
-        return numpy.sum(D[0, i, :, 0] * wx, axis=(-2, -1))
-    v = (numpy.clip(eta, eta0, eta0 + Neta * heta) - eta0) / heta
-    j = numpy.clip(numpy.floor(v), 0, Neta - 1)
-    we = _qh_basis(v - j, heta)
-    j = j.astype(int)[..., None] + numpy.asarray([0, 1])
+        return xp.sum(_take0(xp, D[0, :, :, 0], i) * wx, axis=(-2, -1))
+    eta_c = xp.clip(eta, eta0, eta0 + Neta * heta)
+    if xp is not numpy:  # (round-off: keep the derivative at the edges)
+        eta_c = eta + stop_gradient(eta_c - eta)
+    v = (eta_c - eta0) / heta
+    j = xp.clip(xp.floor(v), 0, Neta - 1)
+    we = _qh_basis(xp, v - j, heta)
+    j = index(j)
+    j = xp.stack([j, j + 1], axis=-1)
     # D at the four corners: [..., b (eta), a (xi), p, q]
-    return numpy.einsum(
-        "...bapq,...ap,...bq->...", D[j[..., :, None], i[..., None, :]], wx, we
+    corners = _take0(
+        xp,
+        xp.reshape(D, (-1,) + tuple(D.shape[2:])),
+        j[..., :, None] * (Nxi + 1) + i[..., None, :],
     )
+    return xp.einsum("...bapq,...ap,...bq->...", corners, wx, we)
 
 
 class TruncatedTwoPowerSphericalPotential(SphericalPotential):
@@ -508,7 +540,8 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
     ``interpolate=True`` instead tabulates the quadrature in :math:`\ln r` (and
     in :math:`\ln r_c` for a time-dependent :math:`r_c`) when the potential is
     set up, to :math:`\sim 10^{-11}` relative, at about the cost of the closed
-    forms (in NumPy and C; the backends always integrate; for a static
+    forms (on the JAX and PyTorch backends, tables built from backend
+    parameters are differentiable with respect to them; for a static
     :math:`r_c`, :class:`interpSphericalPotential` is an alternative). Has a C
     implementation, enabling fast orbit integration and the full 3D
     variational equations (``Orbit.integrate_dxdv``).
@@ -551,7 +584,7 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         tgrid : numpy.ndarray or Quantity, optional
             Times at which ``rc`` is given, for a time-dependent truncation radius. ``log rc(t)`` is the not-a-knot cubic spline through the logarithms of the given values, so that ``rc`` stays positive (a spline through ``rc`` itself can dip below zero); like any spline it can overshoot between the given values (e.g., a radius that drops quickly and then levels off can rebound by a few percent before the last value). ``rc`` is held at its end values outside ``tgrid``; ``amp`` and ``a`` do not change, so the inner profile stays fixed while the mass beyond :math:`r_c` changes.
         interpolate : bool, optional
-            For ``beta`` other than 3 and 4, interpolate tables of the enclosed mass and of the potential, computed when the potential is set up (in ``r`` and, with ``tgrid``, in ``rc``), instead of integrating at every evaluation: tens of times faster, to ~1e-11 relative instead of ~1e-15 (default: False; NumPy and C only, the JAX and PyTorch backends always integrate).
+            For ``beta`` other than 3 and 4, interpolate tables of the enclosed mass and of the potential, computed when the potential is set up (in ``r`` and, with ``tgrid``, in ``rc``), instead of integrating at every evaluation: tens of times faster, to ~1e-11 relative instead of ~1e-15 (default: False; on every backend, and differentiable with respect to backend parameters, also under jit).
         normalize : bool or float, optional
             If True, normalize such that vc(1.,0.)=1., or, if given as a number, such that the force is this fraction of the force necessary to make vc(1.,0.)=1. (at t=0).
         ro : float or Quantity, optional
@@ -638,19 +671,25 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         else:
             self.rc = rc
         # the quadrature's panels (fixed for a traced rc/a) and the tables of
-        # interpolate=True (numpy and C, when the parameters have values)
+        # interpolate=True: numpy (and C) for parameters that are values, else
+        # in their backend, so that they carry the parameters' derivatives
+        # (with fixed sizes under a trace)
         self._lnF = None
         if self._general:
             if under_trace(a, rc):
                 self._quad_P = _QUAD_P_TRACED
             else:
-                tau_range = self._tau_range()
-                self._quad_P = _quad_panels(*tau_range)
-                if interpolate and not under_trace(self._k):
-                    self._tab_grid, self._lnF, self._lnH = _ln_tables(
-                        float(as_numpy(self._k)), self._n, *tau_range
-                    )
+                self._quad_P = _quad_panels(*self._tau_range())
             self._quad_rule = _quad_rule(self._quad_P)
+            if interpolate:
+                pars = [v for v in (a, rc, self._k) if is_backend_array(v)]
+                xp = namespace_from_arrays(pars) if pars else numpy
+                N = None
+                if under_trace(*pars):
+                    N = (_TABLE_N_TRACED[0], _TABLE_N_TRACED[1] * self._tdep)
+                self._tab_grid, self._lnF, self._lnH = _ln_tables(
+                    xp, self._k, self._n, *self._tau_range(xp), N=N
+                )
         if _normalize_requested(normalize):
             self.normalize(normalize)
         self.hasC = True
@@ -681,26 +720,80 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
             eval_ppoly(xp, self._tgrid, self._rc_c, t * 1.0, extrapolate="clip")
         )
 
-    def _tau_range(self):
+    def _tau_range(self, xp=numpy):
         """The smallest and largest rc(t)/a: at the nodes of tgrid or at the
-        extrema of the log rc spline between them"""
-        a = float(as_numpy(self.a))
-        if not self._tdep:
-            return float(as_numpy(self.rc)) / a, float(as_numpy(self.rc)) / a
-        c, dt = as_numpy(self._rc_c), numpy.diff(self._tgrid)
-        vals = [numpy.log(as_numpy(self._rc_grid))]
+        extrema of the log rc spline between them; floats, or for a backend xp
+        arrays that carry the parameters' derivatives"""
+        if xp is numpy:
+            arr, a = as_numpy, float(as_numpy(self.a))
+            if not self._tdep:
+                return float(as_numpy(self.rc)) / a, float(as_numpy(self.rc)) / a
+        else:
+            like = next(
+                v
+                for v in (self.a, self.rc, getattr(self, "_rc_c", None), self._k)
+                if is_backend_array(v)
+            )
+            arr = lambda v: asarray_on_device(xp, v, device_of(like), dtype=like.dtype)
+            a = arr(self.a)
+            if not self._tdep:
+                return arr(self.rc) / a, arr(self.rc) / a
+        c, dt = arr(self._rc_c), arr(numpy.diff(self._tgrid))
+        lnrc = xp.log(arr(self._rc_grid))
         A, B, C = 3.0 * c[0], 2.0 * c[1], c[2]  # the derivative in each interval
+        # its zeros where they exist, each operation kept finite elsewhere (AD)
+        D = B * B - 4.0 * A * C
+        quad, one = A != 0.0, xp.ones_like(A)
+        vals = [lnrc]
         for sgn in (1.0, -1.0):
-            with numpy.errstate(all="ignore"):
-                u = numpy.where(
-                    A != 0.0,
-                    (-B + sgn * numpy.sqrt(B * B - 4.0 * A * C)) / (2.0 * A),
-                    -C / B,
-                )
-            ok = numpy.isfinite(u) & (u > 0.0) & (u < dt)
-            vals.append((((c[0] * u + c[1]) * u + c[2]) * u + c[3])[ok])
-        v = numpy.concatenate(vals)
-        return numpy.exp(v.min()) / a, numpy.exp(v.max()) / a
+            u = xp.where(
+                quad,
+                (-B + sgn * xp.sqrt(xp.where(D > 0.0, D, one)))
+                / (2.0 * xp.where(quad, A, one)),
+                -C / xp.where(B != 0.0, B, one),
+            )
+            ok = xp.where(quad, D > 0.0, B != 0.0) & (u > 0.0) & (u < dt)
+            u = xp.where(ok, u, 0.0 * u)
+            val = ((c[0] * u + c[1]) * u + c[2]) * u + c[3]
+            vals.append(xp.where(ok, val, lnrc[:-1]))
+        v = (getattr(xp, "concat", None) or xp.concatenate)(vals)
+        return xp.exp(xp.min(v)) / a, xp.exp(xp.max(v)) / a
+
+    def _tables_on(self, xp, x):
+        """The grid and the (lnF, lnH) tables of interpolate=True in x's
+        namespace, device and dtype; numpy tables go to a backend once per
+        device (but every time under a trace, where jax returns tracers)"""
+        grid, tabs = self._tab_grid, (self._lnF, self._lnH)
+        if xp is numpy:
+            return grid, tabs
+        cast = lambda v: (
+            v
+            if not is_backend_array(v) or v.dtype == x.dtype
+            else xp.astype(v, x.dtype)
+        )
+        if is_backend_array(self._lnF):  # built from backend parameters
+            return tuple(cast(g) for g in grid), tuple(cast(T) for T in tabs)
+        # (Python floats: a numpy float64 would promote float32 data on jax)
+        grid = tuple(g if isinstance(g, int) else float(g) for g in grid)
+        dev = device_of(x)
+        if under_trace(x):
+            return grid, tuple(
+                asarray_on_device(xp, T, dev, dtype=x.dtype) for T in tabs
+            )
+        key = (xp.__name__, repr(dev), repr(x.dtype))
+        cache = self.__dict__.setdefault("_tab_dev_cache", {})
+        if key not in cache:
+            cache[key] = tuple(
+                asarray_on_device(xp, T, dev, dtype=x.dtype) for T in tabs
+            )
+        return grid, cache[key]
+
+    def __getstate__(self):
+        # (the device copies of the tables are rebuildable backend arrays)
+        return picklable_state(self, drop=("_tab_dev_cache",))
+
+    def __setstate__(self, state):
+        restore_state(self, state)
 
     def _F_general(self, xp, x, tau):
         """F(x) for the other outer slopes and x >= _SMALL_X min(1, tau): the
@@ -711,10 +804,9 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         X = _LARGE_X * xp.clip(tau, 1.0, None)
         large = x > X
         xm = xp.where(large, X, x)
-        if xp is numpy and self._lnF is not None:
-            F = numpy.exp(
-                _tab_interp(self._tab_grid, self._lnF, numpy.log(xm), numpy.log(tau))
-            )
+        if self._lnF is not None:
+            grid, tabs = self._tables_on(xp, xm)
+            F = xp.exp(_tab_interp(xp, grid, tabs[0], xp.log(xm), xp.log(tau)))
         else:
             x0 = _SMALL_X * xp.clip(tau, None, 1.0)
             F = _F_series(xp, x0, tau, k, n, 0) + _quad(
@@ -736,10 +828,9 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         X = _SMALL_X * xp.clip(tau, None, 1.0)
         small = x < X
         xm = xp.where(small, X, x)
-        if xp is numpy and self._lnF is not None:
-            H = numpy.exp(
-                _tab_interp(self._tab_grid, self._lnH, numpy.log(xm), numpy.log(tau))
-            )
+        if self._lnF is not None:
+            grid, tabs = self._tables_on(xp, xm)
+            H = xp.exp(_tab_interp(xp, grid, tabs[1], xp.log(xm), xp.log(tau)))
         else:
             x1 = _LARGE_X * xp.clip(tau, 1.0, None)
             H = _tail_series(xp, x1, tau, k, n, 0) + _quad(
@@ -764,8 +855,12 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         r = xp.asarray(r) * 1.0
         a = scalar_like(r, self.a)
         # tau on r's shape, namespace and dtype (a plain-float rc otherwise stays
-        # a Python float, which torch's elementwise ops reject)
-        tau = (xp.zeros_like(r) + scalar_like(r, rc)) / a
+        # a Python float, which torch's elementwise ops reject; rc(t) from a
+        # numpy table at a float64 backend time would promote float32 r on jax)
+        rc = scalar_like(r, rc)
+        if self._tdep and is_backend_array(rc) and not is_backend_array(self._rc_c):
+            rc = xp.astype(rc, r.dtype)
+        tau = (xp.zeros_like(r) + rc) / a
         if total:
             fin = xp.isfinite(r)
             x = xp.where(fin, xp.where(fin, r, xp.zeros_like(r)) / a, r)
@@ -927,9 +1022,9 @@ class TruncatedTwoPowerSphericalPotential(SphericalPotential):
         return (
             args
             + [1]
-            + list(self._tab_grid)
-            + list(self._lnF.ravel())
-            + list(self._lnH.ravel())
+            + [as_numpy_constant(g) for g in self._tab_grid]
+            + list(as_numpy_constant(self._lnF).ravel())
+            + list(as_numpy_constant(self._lnH).ravel())
         )
 
 

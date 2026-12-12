@@ -65,9 +65,7 @@ def _beta(beta, interpolate=False):
 
 CLASSES = [TruncatedNFWPotential, TruncatedHernquistPotential, _beta(2.7)]
 _TABLES = _beta(2.7, interpolate=True)
-# (with interpolate=True, the backends integrate where numpy interpolates its
-# tables, ~1e-11)
-_TOL = {CLASSES[0]: 1e-13, CLASSES[1]: 1e-13, CLASSES[2]: 1e-13, _TABLES: 1e-10}
+_TOL = {CLASSES[0]: 1e-13, CLASSES[1]: 1e-13, CLASSES[2]: 1e-13, _TABLES: 1e-13}
 
 # a = 0.6, rc = 1.7: the series below r = 0.06 and the outer series beyond
 # r = 17, so these points cover all three regimes
@@ -131,7 +129,7 @@ def _grad(backend_name, f, *args):
 
 
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
-@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("cls", CLASSES + [_TABLES])
 @pytest.mark.parametrize("n", [1, 2])
 def test_param_grad_vs_fd(backend_name, cls, n):
     # d/da and d/drc of the potential and the radial force, in every regime,
@@ -173,7 +171,7 @@ def test_total_mass_grad_vs_fd(backend_name, cls):
 
 
 @pytest.mark.skipif(jax is None, reason="jax not installed")
-@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("cls", CLASSES + [_TABLES])
 def test_jit_grad_matches_eager(cls):
     # jitted gradients match the eager ones and are finite on both sides of the
     # small-r and large-r switches (each branch is evaluated at a safe point
@@ -195,13 +193,15 @@ def test_jit_grad_matches_eager(cls):
         jitted = jax.jit(jax.grad(f, argnums=(0, 1)))(jnp.float64(a), jnp.float64(rc))
         for e, j in zip(eager, jitted):
             assert numpy.isfinite(float(e))
-            # XLA reorders the arithmetic under jit: tens of ulps
-            assert numpy.fabs(float(j) - float(e)) <= 1e-13 * numpy.fabs(float(e))
+            # XLA reorders the arithmetic under jit: tens of ulps (the tables'
+            # derivatives sum ~3000 quadrature terms: 5e-13 measured)
+            tol = 1e-12 if cls is _TABLES else 1e-13
+            assert numpy.fabs(float(j) - float(e)) <= tol * numpy.fabs(float(e))
     return None
 
 
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
-@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("cls", CLASSES + [_TABLES])
 def test_timedep_table_grad_vs_fd(backend_name, cls):
     # the derivative with respect to the tabulated rc values (through the
     # backend's not-a-knot spline solve) against central differences
@@ -287,13 +287,14 @@ def test_movingobject_timedep_orbit_grad():
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
 @pytest.mark.parametrize("tdep", [False, True])
 @pytest.mark.parametrize("n", [1, 2])
-def test_beta_grad_vs_fd(backend_name, tdep, n):
-    # a backend outer slope: the quadratures and the series (whose coefficients
-    # then depend on it) are differentiable with respect to it, in every
-    # regime; d/dbeta against central differences of the numpy tables, and the
-    # values at the closed-form slopes against the closed forms
+@pytest.mark.parametrize("interpolate", [False, True])
+def test_beta_grad_vs_fd(backend_name, tdep, n, interpolate):
+    # a backend outer slope: the quadratures, the series (whose coefficients
+    # then depend on it) and the tables built from them are differentiable with
+    # respect to it, in every regime; d/dbeta against central differences, and
+    # the values at the closed-form slopes against the closed forms
     h = 1e-5
-    kw = _kwargs(tdep) | dict(n=n)
+    kw = _kwargs(tdep) | dict(n=n, interpolate=interpolate)
     for R, z in _PTS:
         for m in ("__call__", "Rforce", "R2deriv", "dens"):
             f = lambda beta: getattr(
@@ -312,7 +313,7 @@ def test_beta_grad_vs_fd(backend_name, tdep, n):
                 amp=1.2, a=0.6, beta=_asarray(backend_name, beta), **kw
             )
             got = as_numpy(p(R, z, t=1.3))
-            want = cls(amp=1.2, a=0.6, **kw)(R, z, t=1.3)
+            want = cls(amp=1.2, a=0.6, **_kwargs(tdep) | dict(n=n))(R, z, t=1.3)
             assert numpy.fabs(got / want - 1.0) < 1e-10
         r = numpy.sqrt(R * R + z * z)
         f = lambda beta: TruncatedTwoPowerSphericalPotential(
@@ -345,7 +346,7 @@ def test_beta_jit_grad():
 
 def test_beta_errors_and_c():
     # beta <= 1 has no finite mass; interpolate=True with a traced beta builds
-    # no tables and integrates, like the backends always do
+    # its tables in the trace
     for beta in (1.0, 0.5):
         with pytest.raises(ValueError, match="beta= must be > 1"):
             TruncatedTwoPowerSphericalPotential(beta=beta)
@@ -397,4 +398,53 @@ def test_movingobject_beta_orbit_grad():
         2 * h
     )
     assert numpy.fabs(float(g) - fd) < 1e-5 * numpy.fabs(fd)
+    return None
+
+
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+def test_tables_on_backend_inputs_cached_and_pickled(backend_name):
+    # numpy tables evaluated on backend inputs go to the backend once per
+    # device and dtype (float32 stays float32); the copies are not pickled
+    import pickle
+
+    p = TruncatedTwoPowerSphericalPotential(
+        amp=1.2, a=0.6, beta=2.7, interpolate=True, **_kwargs(True)
+    )
+    R, z = numpy.array([0.03, 0.7, 3.0, 80.0]), numpy.array([0.02, 0.3, -1.0, 20.0])
+    want = p.Rforce(R, z, t=1.3)
+    got = p.Rforce(_asarray(backend_name, R), _asarray(backend_name, z), t=1.3)
+    assert numpy.all(numpy.fabs(as_numpy(got) / want - 1.0) < 1e-14)
+    assert len(p._tab_dev_cache) == 1
+    f32 = (jnp if backend_name == "jax" else torch).float32
+    x32 = (jnp.asarray if backend_name == "jax" else torch.tensor)(R, dtype=f32)
+    got32 = p.Rforce(x32, x32 * 0.0 + 0.1, t=1.3)
+    assert got32.dtype == f32 and len(p._tab_dev_cache) == 2
+    q = pickle.loads(pickle.dumps(p))
+    assert not hasattr(q, "_tab_dev_cache")
+    assert numpy.all(q.Rforce(R, z, t=1.3) == want)
+    return None
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+@pytest.mark.parametrize("tdep", [False, True])
+def test_tables_built_under_jit(tdep):
+    # tables built under jit, whose sizes cannot follow from the traced
+    # parameters, match the quadrature; jit of the evaluation alone matches
+    # numpy's tables
+    r = numpy.array([1e-4, 0.03, 0.7, 3.0, 80.0, 2e3])
+
+    def f(a, rc, beta, interpolate=True):
+        kw = _kwargs(tdep) | dict(rc=rc)
+        p = TruncatedTwoPowerSphericalPotential(
+            amp=1.2, a=a, beta=beta, interpolate=interpolate, **kw
+        )
+        return p.Rforce(r, 0.1, t=1.3) + p(r, 0.1, t=1.3)
+
+    rc = _RCS if tdep else 1.7
+    got = jax.jit(f)(jnp.float64(0.6), jnp.asarray(rc), jnp.float64(2.7))
+    want = f(0.6, rc, 2.7, interpolate=False)
+    assert numpy.all(numpy.fabs(as_numpy(got) / want - 1.0) < 1e-13)
+    p = _TABLES(amp=1.2, a=0.6, **_kwargs(tdep))
+    got = jax.jit(lambda r: p.Rforce(r, 0.1, t=1.3))(jnp.asarray(r))
+    assert numpy.all(numpy.fabs(as_numpy(got) / p.Rforce(r, 0.1, t=1.3) - 1.0) < 1e-14)
     return None
