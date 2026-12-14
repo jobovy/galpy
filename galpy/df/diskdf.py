@@ -857,6 +857,10 @@ class diskdf(df):
                 self._beta,
                 self._dftype,
             )
+            if xp.isdtype(E.dtype, "complex floating"):
+                # schwarzschild's numpy energy is complex at L < 0, where the
+                # DF vanishes
+                E = xp.real(E)
             return xp.reshape(self._eval_backend(E, L, 0.0, 0.0), VT.shape)
 
         # pass 1: the support in vT (the mass below 1e-7 on either side) on a
