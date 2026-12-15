@@ -395,7 +395,12 @@ at release.]
   cylindrical radius outwards (z, vz), from the inverse transformation
   alone; an orbit's crossings from Orbit.SOS lie on it.
 
-- [slot 49]
+- ``actionAngleStaeckelGrid.EccZmaxRperiRap`` works without
+  ``interpecc=True`` (it raised an ``AttributeError``): it then computes the
+  eccentricity, zmax, pericenter, and apocenter with ``actionAngleStaeckel``.
+  ``constantbetadf`` with a beta that is not a half-integer works in potentials
+  whose density underflows to zero far out, e.g., the default
+  ``PowerSphericalPotentialwCutoff`` (it raised an ``OverflowError``).
 
 - [slot 50]
 

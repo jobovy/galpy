@@ -625,10 +625,11 @@ class constantbetadf(_constantbetadf):
                 # integrated live by _fE_backend, so the gradient does not come
                 # through this table -- verified against FD, not assumed.
                 rmins = as_numpy_constant(self._rphi(Es))
-                while numpy.any(startval == 0.0):
+                tmax = rmins ** (1.0 - alpha_c)  # the small-r integral's upper limit
+                indx = numpy.ones_like(Es, dtype=bool)
+                while numpy.any(indx):
                     guesspow += 1
                     guesst = 10.0 ** (guesspow * (1.0 - alpha_c))
-                    indx = startval == 0.0
                     startt[indx] = guesst
                     # evaluate the FULL, fixed-shape arrays and keep the entries
                     # still calibrating: a shrinking subset has a new shape each
@@ -638,6 +639,14 @@ class constantbetadf(_constantbetadf):
                     startval[indx] = _fEintegrand_smallr(
                         startt, self._pot, Es, self._gradfunc, alpha_c, rmins
                     )[indx]
+                    indx = (startval == 0.0) * (guesst < tmax)
+                # Where the density underflows to zero, the integrand is zero
+                # (f(E) = 0): continue the start smoothly from the other energies
+                zero = startval == 0.0
+                if numpy.any(zero) and not numpy.all(zero):
+                    startt[zero] = 10.0 ** numpy.interp(
+                        Es[zero], Es[~zero], numpy.log10(startt[~zero])
+                    )
                 # numpy queries hit the scipy spline (byte-identical); backend
                 # queries evaluate the frozen table natively, so the traced fE
                 # path can keep its integration limits on-backend

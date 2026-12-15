@@ -84,7 +84,7 @@ class actionAngleStaeckelGrid(actionAngle):
         numcores : int
             The number of cores to use for multi-processing.
         interpecc : bool
-            If True, also interpolate the approximate eccentricity, zmax, rperi, and rapo.
+            If True, also interpolate the approximate eccentricity, zmax, rperi, and rapo (if False, EccZmaxRperiRap computes them with actionAngleStaeckel).
         c : bool, optional
             If True, build the grid (and evaluate off-grid points) with C. Default is False. A differentiated potential parameter or delta skips the grid for the exact actionAngleStaeckel, whose c=True then falls back to its backend c=False implementation for that derivative.
         ro : float or Quantity, optional
@@ -114,6 +114,7 @@ class actionAngleStaeckelGrid(actionAngle):
         self._aA = actionAngleStaeckel.actionAngleStaeckel(
             pot=self._pot, delta=self._delta, c=self._c
         )
+        self._interpecc = interpecc
         # No grid under a trace: the Lz nodes need rl root-finds that
         # materialise in numpy, and stop_gradient-ing them would make the table
         # constant in the differentiated parameter -- a silently zero gradient,
@@ -716,7 +717,9 @@ class actionAngleStaeckelGrid(actionAngle):
         xp = get_namespace(R, vR, vT, z, vz)
         if xp is not numpy:  # jax/torch: vectorised, differentiable grid eval
             R, vR, vT, z, vz = promote_scalars(xp, R, vR, vT, z, vz)
-            return self._evaluate_backend(R, vR, vT, z, vz)
+            out = self._evaluate_backend(R, vR, vT, z, vz)
+            # a 0-d point (e.g., an Orbit's) 0-d, as on the numpy path
+            return out if R.ndim else tuple(xp.reshape(o, ()) for o in out)
         Lz = R * vT
         Phi = _evaluatePotentials(self._pot, R, z)
         E = Phi + vR**2.0 / 2.0 + vT**2.0 / 2.0 + vz**2.0 / 2.0
@@ -942,10 +945,15 @@ class actionAngleStaeckelGrid(actionAngle):
             vT = self._eval_vT
             z = self._eval_z
             vz = self._eval_vz
+        if not self._interpecc:  # no tables: the Staeckel approximation itself
+            out = self._aA.EccZmaxRperiRap(R, vR, vT, z, vz, **kwargs)
+            return out if numpy.ndim(R) else tuple(o[0] for o in out)
         xp = get_namespace(R, vR, vT, z, vz)
         if xp is not numpy:  # jax/torch: vectorised, differentiable grid eval
             R, vR, vT, z, vz = promote_scalars(xp, R, vR, vT, z, vz)
-            return self._EccZmaxRperiRap_backend(R, vR, vT, z, vz)
+            out = self._EccZmaxRperiRap_backend(R, vR, vT, z, vz)
+            # a 0-d point (e.g., an Orbit's) 0-d, as on the numpy path
+            return out if R.ndim else tuple(xp.reshape(o, ()) for o in out)
         Lz = R * vT
         Phi = _evaluatePotentials(self._pot, R, z)
         E = Phi + vR**2.0 / 2.0 + vT**2.0 / 2.0 + vz**2.0 / 2.0
