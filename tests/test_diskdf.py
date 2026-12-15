@@ -2347,32 +2347,41 @@ def test_shudf_sample_sampleLOS():
 
 def test_schwarzschilddf_sampleVRVT_sampleLOS_hot():
     # the samplers' velocity meshes include counter-rotating velocities, where
-    # the Schwarzschild DF's (epicycle) energy is complex with numpy; in this hot
-    # disk the draws follow the DF's own moments (integrated directly here)
+    # the Schwarzschild DF's (epicycle) energy is complex with numpy and the DF
+    # is 0; it jumps there from a finite value, which a mesh row straddling
+    # L = 0 smeared into sigma_R (+2.5%) and counter-rotating draws. In this
+    # hot disk the draws follow the DF's own moments (midpoint cells, an edge
+    # at vT = 0)
     from galpy.df.diskdf import vRvTRToEL
 
     dfc = schwarzschilddf(beta=0.0, profileParams=(1.0 / 4.0, 1.0, 0.2))
     R = 1.2
     vR, vT = numpy.meshgrid(
-        numpy.linspace(-2.5, 2.5, 501), numpy.linspace(1e-6, 3.0, 601), indexing="ij"
+        -3.0 + 6.0 * (numpy.arange(1200) + 0.5) / 1200,
+        3.5 * (numpy.arange(1400) + 0.5) / 1400,
+        indexing="ij",
     )
     E, L = vRvTRToEL(vR.ravel(), vT.ravel(), R + 0.0 * vR.ravel(), 0.0, "schwarzschild")
     f = numpy.asarray(dfc._eval_backend(numpy.real(E), L, 0.0, 0.0)).reshape(vR.shape)
     mvT = numpy.sum(f * vT) / numpy.sum(f)
     sR = numpy.sqrt(numpy.sum(f * vR**2.0) / numpy.sum(f))
     sT = numpy.sqrt(numpy.sum(f * (vT - mvT) ** 2.0) / numpy.sum(f))
+    n = 100000
     numpy.random.seed(1)
-    vrvt = numpy.asarray(dfc.sampleVRVT(R, n=4000))
-    assert numpy.fabs(numpy.mean(vrvt[:, 0])) < 0.02, (
+    vrvt = numpy.asarray(dfc.sampleVRVT(R, n=n))
+    assert numpy.all(vrvt[:, 1] > 0.0), (
+        "counter-rotating samples of a DF that is 0 there"
+    )
+    assert numpy.fabs(numpy.mean(vrvt[:, 0])) < 4.0 * sR / numpy.sqrt(n), (
         "mean vR of the samples is not zero"
     )
-    assert numpy.fabs(numpy.mean(vrvt[:, 1]) - mvT) < 0.02, (
+    assert numpy.fabs(numpy.mean(vrvt[:, 1]) - mvT) < 4.0 * sT / numpy.sqrt(n), (
         "mean vT of the samples is not the DF's"
     )
-    assert numpy.fabs(numpy.std(vrvt[:, 0]) - sR) < 0.02, (
+    assert numpy.fabs(numpy.std(vrvt[:, 0]) - sR) < 4.0 * sR / numpy.sqrt(2 * n), (
         "sigma_R of the samples is not the DF's"
     )
-    assert numpy.fabs(numpy.std(vrvt[:, 1]) - sT) < 0.02, (
+    assert numpy.fabs(numpy.std(vrvt[:, 1]) - sT) < 4.0 * sT / numpy.sqrt(2 * n), (
         "sigma_T of the samples is not the DF's"
     )
     numpy.random.seed(1)

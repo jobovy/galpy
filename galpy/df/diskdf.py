@@ -757,6 +757,7 @@ class diskdf(df):
     _SAMPLE_XMAX = 40.0  # its extent in scale lengths (x Sigma(x) ~ 40 e^-40)
     _SAMPLE_NPHASE = 48  # radial-angle nodes per half orbit
     _SAMPLE_CHUNK = 2**21  # elements per array of a chunk of meshes or tables
+    _SAMPLE_COROTATING = False  # the DF is 0 at L <= 0: the vT mesh starts above 0
 
     def _sample_namespace(self, key):
         """The namespace a sampler computes in: a backend key's, else that of a
@@ -876,6 +877,8 @@ class diskdf(df):
         keep = (below > 1e-7) & (below < 1.0 - 1e-7)
         d = 2.0 * W / (nvT // 2)
         vTlo = xp.min(xp.where(keep, vTg, xp.inf), axis=1) - d
+        if self._SAMPLE_COROTATING:  # Schwarzschild's DF jumps to 0 at L = 0
+            vTlo = xp.where(vTlo > 1e-8, vTlo, 1e-8)
         vThi = xp.max(xp.where(keep, vTg, -xp.inf), axis=1) + d
         # pass 2: the mesh on the support
         vTg = vTlo[:, None] + 0.5 * (vThi - vTlo)[:, None] * (unitT[None, :] + 1.0)
@@ -2804,6 +2807,8 @@ class dehnendf(diskdf):
 
 class shudf(diskdf):
     """Shu's df (1969)"""
+
+    _SAMPLE_COROTATING = True
 
     def __init__(
         self,
