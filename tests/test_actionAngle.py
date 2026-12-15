@@ -5510,12 +5510,17 @@ def test_actionAngleStaeckelGrid_EccZmaxRperiRap_nointerpecc_c():
     )
     o = Orbit([1.01, 0.01, 1.0, 0.01, 0.01])
     for args in [(R, vR, vT, z, vz), (1.0, 0.1, 1.1, 0.1, 0.05), (o,)]:
+        grid, exact = aAG.EccZmaxRperiRap(*args), aAS.EccZmaxRperiRap(*args)
         assert numpy.all(
-            numpy.array(aAG.EccZmaxRperiRap(*args))
-            == numpy.array(aAS.EccZmaxRperiRap(*args))
+            numpy.array(grid) == numpy.array(exact).reshape(numpy.array(grid).shape)
         ), (
             "actionAngleStaeckelGrid without interpecc does not return the Staeckel EccZmaxRperiRap"
         )
+        # shaped as the input, as are the grid's actions
+        for out in (grid[0], aAG(*args)[0]):
+            assert numpy.shape(out) == numpy.shape(args[0]), (
+                "actionAngleStaeckelGrid does not return outputs shaped as its input"
+            )
     return None
 
 
