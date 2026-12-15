@@ -30,6 +30,7 @@ numpylog = numpy.lib.scimath.log  # somehow, this code produces log(negative), w
 from scipy import integrate, interpolate
 
 from ..actionAngle import actionAngleAdiabatic
+from ..actionAngle.actionAngle import _BACKEND_GL_ORDER
 from ..backend import (
     as_numpy,
     asarray_on_device,
@@ -755,6 +756,7 @@ class diskdf(df):
     _SAMPLE_NX = 1001  # nodes of the x Sigma(x) table
     _SAMPLE_XMAX = 40.0  # its extent in scale lengths (x Sigma(x) ~ 40 e^-40)
     _SAMPLE_NPHASE = 48  # radial-angle nodes per half orbit
+    _SAMPLE_CHUNK = 2**21  # elements per array of a chunk of meshes or tables
 
     def _sample_namespace(self, key):
         """The namespace a sampler computes in: a backend key's, else that of a
@@ -822,19 +824,16 @@ class diskdf(df):
         u = self._sample_uniform(xp, key, (n,), dg)
         return linear_inverse_cdf_sample(xp, dg, F, u)
 
-    def _sample_velocities(self, R, n, nsigma, target, key, xp):
-        """n (vR, vT) at the radii R ((1,) for every draw or (n,), one each)
-        from the inverse CDF of the DF on a velocity mesh: the marginal in vT,
-        then vR given vT (the vR CDF interpolated to the drawn vT). The mesh
-        follows the DF: a coarse pass over a box of a few circular velocities
-        finds the support in vT, and every vT row's extent in vR is nsigma
-        dispersions at that row's guiding radius -- the inner, hotter
+    def _sample_velocity_tables(self, R, nsigma, xp):
+        """The velocity meshes at the radii R: (the vT rows, their vR
+        half-widths, the CDF of vT, the CDFs of vR given each vT row). The
+        mesh follows the DF: a coarse pass over a box of a few circular
+        velocities finds the support in vT, and every vT row's extent in vR is
+        nsigma dispersions at that row's guiding radius -- the inner, hotter
         populations reach large radii on eccentric orbits (the Shu DF at
-        R = 2 has 6 per cent of its mass beyond five local dispersions).
-        ``target`` is accepted for compatibility; the mesh is the DF's own."""
+        R = 2 has 6 per cent of its mass beyond five local dispersions)."""
         nvT, nvR = self._SAMPLE_NVT, self._SAMPLE_NVR
         ns = self._SAMPLE_VNSIGMA if nsigma is None else nsigma
-        nR = R.shape[0]
         vc = R**self._beta
         vTc = vc - self.asymmetricdrift(R, use_physical=False)
         unitT = xp.linspace(-1.0, 1.0, nvT)
@@ -850,18 +849,20 @@ class diskdf(df):
             VT = vTg[:, :, None] + 0.0 * unitR[None, None, :]
             VR = vRh[:, :, None] * unitR[None, None, :] + 0.0 * VT
             RR = R[:, None, None] + 0.0 * VT
-            E, L = vRvTRToEL(
-                xp.reshape(VR, (-1,)),
-                xp.reshape(VT, (-1,)),
-                xp.reshape(RR, (-1,)),
-                self._beta,
-                self._dftype,
-            )
-            if xp.isdtype(E.dtype, "complex floating"):
-                # schwarzschild's numpy energy is complex at L < 0, where the
-                # DF vanishes
-                E = xp.real(E)
-            return xp.reshape(self._eval_backend(E, L, 0.0, 0.0), VT.shape)
+            # far out on the mesh exp overflows and L < 0 has no real
+            # (non-flat) Schwarzschild energy: the DF is 0 there
+            with numpy.errstate(over="ignore", invalid="ignore"):
+                E, L = vRvTRToEL(
+                    xp.reshape(VR, (-1,)),
+                    xp.reshape(VT, (-1,)),
+                    xp.reshape(RR, (-1,)),
+                    self._beta,
+                    self._dftype,
+                )
+                if xp.isdtype(E.dtype, "complex floating"):
+                    # schwarzschild's numpy energy is complex at L < 0
+                    E = xp.real(E)
+                return xp.reshape(self._eval_backend(E, L, 0.0, 0.0), VT.shape)
 
         # pass 1: the support in vT (the mass below 1e-7 on either side) on a
         # box of ns circular velocities, or dispersions when hotter, at half
@@ -883,26 +884,53 @@ class diskdf(df):
         FvT = self._sample_rows_increasing(
             xp, trapezoid_cdf(xp, trapezoid_sum(xp, f, unitR, 2) * vRh, unitT, 1)
         )
-        FvR = trapezoid_cdf(xp, f, unitR, 2)
+        return vTg, vRh, FvT, trapezoid_cdf(xp, f, unitR, 2)
+
+    def _sample_velocities(self, R, n, nsigma, target, key, xp):
+        """n (vR, vT) at the radii R ((1,) for every draw or (n,), one each)
+        from the inverse CDF of the DF on a velocity mesh: the marginal in vT,
+        then vR given vT (the vR CDF interpolated to the drawn vT); the meshes
+        and draws in chunks of bounded memory. ``target`` is accepted for
+        compatibility; the mesh is the DF's own."""
+        nvT, nvR = self._SAMPLE_NVT, self._SAMPLE_NVR
+        unitT = xp.linspace(-1.0, 1.0, nvT)
+        unitR = xp.linspace(-1.0, 1.0, nvR)
         u = self._sample_uniform(xp, key, (2, n), unitT)
-        row = xp.arange(n) if nR == n else xp.zeros(n, dtype=xp.int64)
-        qT = batched_inverse_cdf_sample(
-            xp, xp.astype(xp.arange(nvT), unitT.dtype), FvT[row], u[0]
-        )
-        vT, iT, wT = self._sample_lerp_rows(xp, vTg, row, qT)
-        # vR given vT: the conditional CDF and the row's extent, both
-        # interpolated between the neighbouring vT rows
-        FvRj = self._sample_rows_increasing(
-            xp, (1.0 - wT)[:, None] * FvR[row, iT] + wT[:, None] * FvR[row, iT + 1]
-        )
-        vRhj = (1.0 - wT) * vRh[row, iT] + wT * vRh[row, iT + 1]
-        qR = batched_inverse_cdf_sample(
-            xp, xp.astype(xp.arange(nvR), unitR.dtype), FvRj, u[1]
-        )
-        vRu, _, _ = self._sample_lerp_rows(
-            xp, unitR[None, :] + 0.0 * vRhj[:, None], xp.arange(n), qR
-        )
-        return xp.stack([vRu * vRhj, vT], axis=1)
+        per_radius = R.shape[0] == n
+        if per_radius:  # each draw its own mesh
+            chunk = max(1, self._SAMPLE_CHUNK // (nvT * nvR))
+        else:  # one mesh
+            chunk = max(1, self._SAMPLE_CHUNK // nvR)
+            tables = self._sample_velocity_tables(R, nsigma, xp)
+        out = []
+        for i in range(0, n, chunk):
+            k = slice(i, min(i + chunk, n))
+            m = k.stop - k.start
+            if per_radius:
+                tables = self._sample_velocity_tables(R[k], nsigma, xp)
+                row = xp.arange(m)
+            else:
+                row = xp.zeros(m, dtype=xp.int64)
+            vTg, vRh, FvT, FvR = tables
+            qT = batched_inverse_cdf_sample(
+                xp, xp.astype(xp.arange(nvT), unitT.dtype), FvT[row], u[0, k]
+            )
+            vT, iT, wT = self._sample_lerp_rows(xp, vTg, row, qT)
+            # vR given vT: the conditional CDF and the row's extent, both
+            # interpolated between the neighbouring vT rows
+            FvRj = self._sample_rows_increasing(
+                xp, (1.0 - wT)[:, None] * FvR[row, iT] + wT[:, None] * FvR[row, iT + 1]
+            )
+            vRhj = (1.0 - wT) * vRh[row, iT] + wT * vRh[row, iT + 1]
+            qR = batched_inverse_cdf_sample(
+                xp, xp.astype(xp.arange(nvR), unitR.dtype), FvRj, u[1, k]
+            )
+            vRu, _, _ = self._sample_lerp_rows(
+                xp, unitR[None, :] + 0.0 * vRhj[:, None], xp.arange(m), qR
+            )
+            out.append(xp.stack([vRu * vRhj, vT], axis=1))
+        concat = getattr(xp, "concat", None) or xp.concatenate
+        return concat(out, axis=0)
 
     @float64_default_if_torch_args
     @physical_conversion("position", pop=True)
@@ -2262,11 +2290,11 @@ class diskdf(df):
         def _b(p, r):  # the per-orbit parameters against r's trailing axes
             return xp.reshape(p, tuple(p.shape) + (1,) * (r.ndim - 1))
 
-        def rad(r):
+        def rad(r, k=slice(None)):  # k: the orbits of r's rows
             Phi = _beta_branch(
                 beta, lambda: xp.log(r), lambda b: r ** (2.0 * b) / (2.0 * b)
             )
-            return 2.0 * (_b(E, r) - Phi) - _b(L, r) ** 2.0 / r**2.0
+            return 2.0 * (_b(E[k], r) - Phi) - _b(L[k], r) ** 2.0 / r**2.0
 
         # brackets: halve from x down to the centrifugal barrier, double up to
         # the potential's wall (the draws are bound)
@@ -2278,10 +2306,11 @@ class diskdf(df):
         span = rap - rperi
         span_s = xp.where(span > 0.0, span, xp.ones_like(span))
 
-        def rad_a(r):  # anchored: zero at the turning points to round-off
-            return rad(r) - (
-                _b(dp, r) * (_b(rap, r) - r) + _b(da, r) * (r - _b(rperi, r))
-            ) / _b(span_s, r)
+        def rad_a(r, k=slice(None)):  # anchored: zero at the turning points
+            return rad(r, k) - (
+                _b(dp[k], r) * (_b(rap[k], r) - r)
+                + _b(da[k], r) * (r - _b(rperi[k], r))
+            ) / _b(span_s[k], r)
 
         Rmean = aAS._rmean_backend(xp, rperi, rap)
         sin_ = aAS._sqrt_pos(xp, Rmean - rperi)
@@ -2293,33 +2322,45 @@ class diskdf(df):
         # a circular draw (no libration): the epicycle frequency
         kappa = _sqrt(2.0 * (1.0 + beta)) * x ** (beta - 1.0)
         Or = xp.where(T > 0.0, 2.0 * numpy.pi / xp.where(T > 0.0, T, 1.0), kappa)
-        # the angle-radius table in the panels' variable: the inner panel from
-        # the pericentre up to Rmean, the outer one from the apocentre down to it
-        fin = xp.astype(xp.arange(K), sin_.dtype) / K  # 0 .. (K-1)/K
-        fout = 1.0 - xp.astype(xp.arange(K + 1), sin_.dtype) / K  # 1 .. 0
-        lin = sin_[:, None] * fin[None, :]  # (N, K) panel limits
-        lout = sout[:, None] * fout[None, :]  # (N, K+1)
-        th_in = Or[:, None] * aAS._panel_backend(
-            xp, lambda s: rperi[:, None, None] + s**2.0, lin, rad_a
-        )
-        th_out = numpy.pi - Or[:, None] * aAS._panel_backend(
-            xp, lambda s: rap[:, None, None] - s**2.0, lout, rad_a
-        )
-        concat = getattr(xp, "concat", None) or xp.concatenate
-        theta = concat([th_in, th_out], axis=1) / numpy.pi
-        rr = concat([rperi[:, None] + lin**2.0, rap[:, None] - lout**2.0], axis=1)
-        # a circular draw's table is degenerate: keep every row finite and
-        # increasing so that it cannot poison a gradient
-        qgrid = xp.astype(xp.arange(2 * K + 1), theta.dtype)
-        theta = xp.where(xp.isfinite(theta), theta, qgrid[None, :] / (2.0 * K))
-        rr = xp.where(xp.isfinite(rr), rr, xp.ones_like(rr))
-        theta = self._sample_rows_increasing(xp, theta)
         # the half orbit: outgoing (vR > 0) from the pericentre for u > 1/2,
         # ingoing from the apocentre otherwise, mirrored onto the same table
         out = u > 0.5
         up = xp.where(out, 2.0 * u - 1.0, 1.0 - 2.0 * u)
-        q = batched_inverse_cdf_sample(xp, qgrid, theta, up)
-        r, _, _ = self._sample_lerp_rows(xp, rr, xp.arange(q.shape[0]), q)
+        # the angle-radius table in the panels' variable: the inner panel from
+        # the pericentre up to Rmean, the outer one from the apocentre down to
+        # it, in chunks of orbits of bounded memory
+        fin = xp.astype(xp.arange(K), sin_.dtype) / K  # 0 .. (K-1)/K
+        fout = 1.0 - xp.astype(xp.arange(K + 1), sin_.dtype) / K  # 1 .. 0
+        concat = getattr(xp, "concat", None) or xp.concatenate
+        qgrid = xp.astype(xp.arange(2 * K + 1), sin_.dtype)
+        chunk = max(1, self._SAMPLE_CHUNK // ((2 * K + 1) * _BACKEND_GL_ORDER))
+        r = []
+        for i in range(0, x.shape[0], chunk):
+            k = slice(i, min(i + chunk, x.shape[0]))
+            lin = sin_[k, None] * fin[None, :]  # (N, K) panel limits
+            lout = sout[k, None] * fout[None, :]  # (N, K+1)
+            th_in = Or[k, None] * aAS._panel_backend(
+                xp,
+                lambda s: rperi[k, None, None] + s**2.0,
+                lin,
+                lambda r: rad_a(r, k),
+            )
+            th_out = numpy.pi - Or[k, None] * aAS._panel_backend(
+                xp,
+                lambda s: rap[k, None, None] - s**2.0,
+                lout,
+                lambda r: rad_a(r, k),
+            )
+            theta = concat([th_in, th_out], axis=1) / numpy.pi
+            rr = concat([rperi[k, None] + lin**2.0, rap[k, None] - lout**2.0], axis=1)
+            # a circular draw's table is degenerate: keep every row finite and
+            # increasing so that it cannot poison a gradient
+            theta = xp.where(xp.isfinite(theta), theta, qgrid[None, :] / (2.0 * K))
+            rr = xp.where(xp.isfinite(rr), rr, xp.ones_like(rr))
+            theta = self._sample_rows_increasing(xp, theta)
+            q = batched_inverse_cdf_sample(xp, qgrid, theta, up[k])
+            r.append(self._sample_lerp_rows(xp, rr, xp.arange(q.shape[0]), q)[0])
+        r = concat(r, axis=0)
         vr = xp.where(out, 1.0, -1.0) * aAS._sqrt_pos(xp, rad_a(r))
         return r, vr, L / r, Or
 

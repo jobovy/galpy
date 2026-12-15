@@ -385,7 +385,9 @@ at release.]
 - ``schwarzschilddf.sampleVRVT`` and ``sampleLOS`` (and ``sample`` along a
   line of sight) work again: they raised a ``TypeError`` in v2.0.0b1, where the
   inverse-transformation sampler's velocity mesh reaches counter-rotating
-  velocities, at which the Schwarzschild DF's NumPy energy is complex.
+  velocities, at which the Schwarzschild DF's NumPy energy is complex. The
+  disk-DF samplers' memory no longer grows with the number of samples
+  (``sampleLOS`` took 2.6 MB per sample, ``sample`` 120 kB).
 
 - Added the methods SOS and plotSOS to the inverse action-angle classes
   (actionAngleInverse): the surface of section of a torus, the closed curve

@@ -2387,6 +2387,37 @@ def test_schwarzschilddf_sampleVRVT_sampleLOS_hot():
     return None
 
 
+def test_sample_chunks_do_not_change_draws():
+    # the samplers build their velocity meshes and orbit tables in chunks of
+    # bounded memory; the draws do not depend on the chunk size (to round-off
+    # on a backend, whose reductions may group differently)
+    dfc = dehnendf(beta=0.0, profileParams=(1.0 / 3.0, 1.0, 0.2))
+    draws = []
+    for chunk in (None, 5000):  # 5000: one radius or orbit per chunk
+        if chunk is not None:
+            dfc._SAMPLE_CHUNK = chunk
+        numpy.random.seed(3)
+        os = dfc.sample(n=50, returnOrbit=True)
+        numpy.random.seed(4)
+        los = dfc.sampleLOS(30.0, n=5)
+        numpy.random.seed(5)
+        vrvt = numpy.asarray(dfc.sampleVRVT(1.1, n=100))
+        draws.append(
+            numpy.concatenate(
+                [
+                    numpy.array(
+                        [[o.R(), o.vR(), o.vT(), o.phi()] for o in os + los]
+                    ).ravel(),
+                    vrvt.ravel(),
+                ]
+            )
+        )
+    assert numpy.all(numpy.fabs(draws[0] - draws[1]) < 1e-10), (
+        "Disk-DF draws depend on the samplers' chunk size"
+    )
+    return None
+
+
 def test_dehnendf_sample_flat_returnROrbit():
     beta = 0.0
     dfc = dehnendf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
