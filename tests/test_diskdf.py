@@ -2391,6 +2391,87 @@ def test_shudf_sample_sampleLOS():
     return None
 
 
+def test_schwarzschilddf_sampleVRVT_sampleLOS_hot():
+    # the samplers' velocity meshes include counter-rotating velocities, where
+    # the Schwarzschild DF's (epicycle) energy is complex with numpy and the DF
+    # is 0; it jumps there from a finite value, which a mesh row straddling
+    # L = 0 would smear into sigma_R (+2.5%) and counter-rotating draws. In this
+    # hot disk the draws follow the DF's own moments (midpoint cells, an edge
+    # at vT = 0), which the rejection sampler before cut off
+    from galpy.df.diskdf import vRvTRToEL
+
+    dfc = schwarzschilddf(beta=0.0, profileParams=(1.0 / 4.0, 1.0, 0.2))
+    R = 1.2
+    vR, vT = numpy.meshgrid(
+        -3.0 + 6.0 * (numpy.arange(1200) + 0.5) / 1200,
+        3.5 * (numpy.arange(1400) + 0.5) / 1400,
+        indexing="ij",
+    )
+    E, L = vRvTRToEL(vR.ravel(), vT.ravel(), R + 0.0 * vR.ravel(), 0.0, "schwarzschild")
+    f = dfc._eval_array(numpy.real(E), L).reshape(vR.shape)
+    mvT = numpy.sum(f * vT) / numpy.sum(f)
+    sR = numpy.sqrt(numpy.sum(f * vR**2.0) / numpy.sum(f))
+    sT = numpy.sqrt(numpy.sum(f * (vT - mvT) ** 2.0) / numpy.sum(f))
+    n = 100000
+    numpy.random.seed(1)
+    vrvt = numpy.asarray(dfc.sampleVRVT(R, n=n))
+    assert numpy.all(vrvt[:, 1] > 0.0), (
+        "counter-rotating samples of a DF that is 0 there"
+    )
+    assert numpy.fabs(numpy.mean(vrvt[:, 0])) < 4.0 * sR / numpy.sqrt(n), (
+        "mean vR of the samples is not zero"
+    )
+    assert numpy.fabs(numpy.mean(vrvt[:, 1]) - mvT) < 4.0 * sT / numpy.sqrt(n), (
+        "mean vT of the samples is not the DF's"
+    )
+    assert numpy.fabs(numpy.std(vrvt[:, 0]) - sR) < 4.0 * sR / numpy.sqrt(2 * n), (
+        "sigma_R of the samples is not the DF's"
+    )
+    assert numpy.fabs(numpy.std(vrvt[:, 1]) - sT) < 4.0 * sT / numpy.sqrt(2 * n), (
+        "sigma_T of the samples is not the DF's"
+    )
+    numpy.random.seed(1)
+    os = dfc.sampleLOS(45.0, n=2, deg=True)
+    numpy.random.seed(1)
+    os2 = dfc.sample(los=45.0, n=2, losdeg=True)
+    for o, o2 in zip(os, os2):
+        assert numpy.all(numpy.isfinite([o.R(), o.vR(), o.vT()]))
+        assert (
+            numpy.fabs(o.R() - o2.R()) < 1e-10 and numpy.fabs(o.vT() - o2.vT()) < 1e-10
+        )
+    return None
+
+
+def test_sample_chunks_do_not_change_draws():
+    # the samplers build their velocity meshes and orbit tables in chunks of
+    # bounded memory; the draws do not depend on the chunk size
+    dfc = dehnendf(beta=0.0, profileParams=(1.0 / 3.0, 1.0, 0.2))
+    draws = []
+    for chunk in (None, 5000):  # 5000: one radius or orbit per chunk
+        if chunk is not None:
+            dfc._SAMPLE_CHUNK = chunk
+        numpy.random.seed(3)
+        os = dfc.sample(n=50, returnOrbit=True)
+        numpy.random.seed(4)
+        los = dfc.sampleLOS(30.0, n=5)
+        numpy.random.seed(5)
+        vrvt = dfc.sampleVRVT(1.1, n=100)
+        draws.append(
+            numpy.concatenate(
+                [
+                    numpy.array(
+                        [[o.R(), o.vR(), o.vT(), o.phi()] for o in os + los]
+                    ).ravel(),
+                    vrvt.ravel(),
+                ]
+            )
+        )
+    assert numpy.array_equal(draws[0], draws[1]), (
+        "Disk-DF draws depend on the samplers' chunk size"
+    )
+    return None
+
+
 def test_dehnendf_sample_flat_returnROrbit():
     beta = 0.0
     dfc = dehnendf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
@@ -2428,9 +2509,11 @@ def test_sample_nphi_rrange():
     assert len(os) == 80, "dehnendf.sample with nphi=2 does not return 2n orbits"
     Rs = numpy.array([o.R() for o in os])
     phis = numpy.array([o.phi() for o in os])
+    # each orbit's copies are consecutive (the same R) and number nphi times
+    # kappa / Omega_R, rounded at random: about two each here
     same = numpy.fabs(Rs[1:] - Rs[:-1]) < 1e-12
-    assert numpy.sum(same) >= 40, (
-        "dehnendf.sample with nphi=2 does not repeat the sampled orbits"
+    assert 30 <= numpy.sum(same) <= 50, (
+        "dehnendf.sample with nphi=2 does not repeat the sampled orbits about twice"
     )
     assert numpy.all(numpy.fabs(phis[1:] - phis[:-1])[same] > 0.0), (
         "dehnendf.sample with nphi=2 repeats orbits at the same azimuth"
@@ -3223,3 +3306,60 @@ def skew_pdist(s, ps):
     m2 = numpy.sum((s - m1) ** 2.0 * ps) / norm
     m3 = numpy.sum((s - m1) ** 3.0 * ps) / norm
     return m3 / m2**1.5
+
+
+def test_eval_array_matches_eval():
+    # the samplers' vectorized DFs equal eval, also for non-flat rotation curves
+    # and with no mass at L <= 0 for the Shu and Schwarzschild DFs
+    from galpy.df.diskdf import vRvTRToEL
+
+    vR, vT, R = numpy.meshgrid(
+        numpy.array([-0.4, 0.0, 0.3]),
+        numpy.array([-0.2, 0.4, 0.9, 1.3]),
+        numpy.array([0.6, 1.0, 1.7]),
+        indexing="ij",
+    )
+    vR, vT, R = vR.ravel(), vT.ravel(), R.ravel()
+    for cls in (dehnendf, shudf, schwarzschilddf):
+        for beta in (0.0, 0.1, -0.1):
+            dfc = cls(beta=beta, profileParams=(1.0 / 3.0, 1.0, 0.2))
+            dftype = "schwarzschild" if cls is schwarzschilddf else "dehnen"
+            E, L = vRvTRToEL(vR, vT, R, beta, dftype)
+            f = dfc._eval_array(numpy.real(E), numpy.real(L))
+            for ii in range(len(vR)):
+                Ei, Li = vRvTRToEL(vR[ii], vT[ii], R[ii], beta, dftype)
+                if Li <= 0.0 and cls is not dehnendf:
+                    assert f[ii] == 0.0, (
+                        f"{cls.__name__}._eval_array has mass at L <= 0"
+                    )
+                    continue
+                assert numpy.fabs(f[ii] - numpy.real(dfc.eval(Ei, Li))) <= 1e-10 * (
+                    1.0 + numpy.fabs(f[ii])
+                ), f"{cls.__name__}._eval_array does not equal eval at beta = {beta}"
+    return None
+
+
+def test_iterate_bracket_stops_after_n_steps():
+    # the turning points' bracket iteration stops at a fixed point, or after n
+    # steps
+    from galpy.df.diskdf import _iterate_bracket
+
+    assert _iterate_bracket(lambda x: x + 1.0, numpy.zeros(2), 3)[0] == 3.0
+    assert (
+        _iterate_bracket(lambda x: numpy.minimum(x + 1.0, 2.0), numpy.zeros(2), 5)[0]
+        == 2.0
+    )
+    return None
+
+
+def test_dlToRphi_array_matches_scalar():
+    # the samplers pass arrays of distances; the far-side branch (d > 1/cos l) included
+    from galpy.df.diskdf import _dlToRphi
+
+    ds = numpy.array([0.3, 0.9, 1.5, 2.5])
+    l = numpy.pi / 4.0
+    R, phi = _dlToRphi(ds, l)
+    for d, r, p in zip(ds, R, phi):
+        rs, ps = _dlToRphi(float(d), l)
+        assert abs(r - rs) < 1e-15 and abs(p - ps) < 1e-15
+    return None

@@ -791,7 +791,15 @@ at release.]
   inner and outer slopes, ``DehnenSphericalPotential`` and ``JaffePotential``
   (it raised an ``AttributeError``), and its setup is several times faster.
 
-- [slot 55]
+- The samplers of the two-dimensional disk DFs (``dehnendf``, ``shudf``,
+  ``schwarzschilddf``: ``sample``, ``sampleVRVT``, ``sampleLOS``,
+  ``sampledSurfacemassLOS``) draw by inverse transformation of tabulated
+  distributions instead of by rejection sampling: ``sample`` is tens of times
+  faster, and ``sampleVRVT`` and ``sampleLOS`` follow hot DFs, whose velocity
+  tails the rejection sampler cut off (for a hot ``schwarzschilddf`` the mean
+  azimuthal velocity of the samples was 6 per cent too high). The samples for a
+  given random seed change; ``nsigma`` is now the half-width of the velocity
+  grid in dispersions (default 5).
 
 - [slot 56]
 

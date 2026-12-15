@@ -15,11 +15,10 @@ _NSIGMA = 4.0
 _INTERPDEGREE = 3
 _RMIN = 10.0**-10.0
 _MAXD_REJECTLOS = 4.0
-# nodes of the actual surface density's table along a line of sight
-_NDSAMPLE_ACTUAL = 201
 _PROFILE = False
 import copy
 import functools
+import math
 import os
 import os.path
 
@@ -27,13 +26,19 @@ import numpy
 import scipy
 
 numpylog = numpy.lib.scimath.log  # somehow, this code produces log(negative), which scipy (now numpy.lib.scimath.log) implements as log(|negative|) + i pi while numpy gives NaN and we want the scipy behavior; not sure where the log(negative) comes from though! I think it's for sigma=0 DFs (this test fails with numpy.log) where the DF eval has a log(~zero) that can be slightly negative because of numerical precision issues
-from scipy import integrate, interpolate, optimize, stats
+from scipy import integrate, interpolate
 
 from ..actionAngle import actionAngleAdiabatic
 from ..orbit import Orbit
 from ..potential import PowerSphericalPotential
 from ..util import conversion, load_pickle, quadpack, save_pickles
-from ..util.ars import ars
+from ..util._sampling import (
+    batched_inverse_cdf_sample,
+    ensure_strictly_increasing,
+    linear_inverse_cdf_sample,
+    trapezoid_cdf,
+    trapezoid_sum,
+)
 from ..util.conversion import (
     _APY_LOADED,
     _APY_UNITS,
@@ -554,6 +559,155 @@ class diskdf(df):
                 * d
             )
 
+    # The samplers draw by inverse transformation of tabulated CDFs: the
+    # line-of-sight distance from Sigma(R(d)) d, the velocities from the DF on
+    # a velocity mesh (the marginal in vT, then vR given vT), and in sample the
+    # guiding-centre radius from x Sigma(x) and the orbital phase from the
+    # radial angle of the spherical action-angle quadrature (those of galpy
+    # 2.0; rejection sampling, adaptive rejection sampling and an orbit
+    # integration per sample before)
+    _SAMPLE_ND = 1001  # nodes of the line-of-sight distance table
+    _SAMPLE_ND_ACTUAL = (
+        201  # ... for the actual surface density (a quadrature per node)
+    )
+    _SAMPLE_NVT = 241  # velocity-mesh nodes in vT
+    _SAMPLE_NVR = 121  # ... in vR (61: sigma_R 0.5% high)
+    _SAMPLE_VNSIGMA = 5.0  # the mesh's half-width in dispersions
+    _SAMPLE_NX = 1001  # nodes of the x Sigma(x) table
+    _SAMPLE_XMAX = 40.0  # its extent in scale lengths (x Sigma(x) ~ 40 e^-40)
+    _SAMPLE_NPHASE = 48  # radial-angle nodes per half orbit
+    _SAMPLE_CHUNK = 2**21  # elements per array of a chunk of meshes or tables
+    _SAMPLE_COROTATING = False  # the DF is 0 at L <= 0: the vT mesh starts above 0
+
+    @staticmethod
+    def _sample_rows_increasing(rows):
+        """Rows strictly increasing along the last axis
+        (ensure_strictly_increasing works along the first)"""
+        return ensure_strictly_increasing(rows.T).T
+
+    @staticmethod
+    def _sample_lerp_rows(table, row, q):
+        """``table[row]`` at the fractional index ``q``: the inverse-CDF helpers
+        invert on the shared index axis, the per-row grid is interpolated here.
+        Returns (value, cell index, fraction)."""
+        n = table.shape[-1]
+        i0 = numpy.clip(numpy.floor(q), 0, n - 2).astype(numpy.int64)
+        frac = q - i0
+        return table[row, i0] * (1.0 - frac) + table[row, i0 + 1] * frac, i0, frac
+
+    def _sample_los_distances(self, l, n, maxd, target):
+        """n distances along the line of sight l (rad) from the inverse CDF of
+        Sigma(R(d)) d tabulated up to maxd"""
+        nnodes = self._SAMPLE_ND if target else self._SAMPLE_ND_ACTUAL
+        dg = numpy.linspace(0.0, 1.0, nnodes) * maxd
+        Rg = numpy.sqrt(1.0 + dg**2.0 - 2.0 * dg * numpy.cos(l))
+        if target:
+            dens = self._surfaceSigmaProfile.surfacemass(Rg) * dg
+        else:
+            dens = self.surfacemass(Rg, use_physical=False) * dg
+        F = ensure_strictly_increasing(trapezoid_cdf(dens, dg, 0))
+        return linear_inverse_cdf_sample(dg, F, numpy.random.uniform(size=n))
+
+    def _sample_velocity_tables(self, R, nsigma):
+        """The velocity meshes at the radii R: (the vT rows, their vR
+        half-widths, the CDF of vT, the CDFs of vR given each vT row). The
+        mesh follows the DF: a coarse pass over a box of a few circular
+        velocities finds the support in vT, and every vT row's extent in vR is
+        nsigma dispersions at that row's guiding radius -- the inner, hotter
+        populations reach large radii on eccentric orbits (the Shu DF at
+        R = 2 has 6 per cent of its mass beyond five local dispersions)."""
+        nvT, nvR = self._SAMPLE_NVT, self._SAMPLE_NVR
+        ns = self._SAMPLE_VNSIGMA if nsigma is None else nsigma
+        vc = R**self._beta
+        vTc = vc - self.asymmetricdrift(R, use_physical=False)
+        unitT = numpy.linspace(-1.0, 1.0, nvT)
+        unitR = numpy.linspace(-1.0, 1.0, nvR)
+        sigma2 = self._surfaceSigmaProfile.sigma2
+
+        def halfwidth(vTg):  # ns dispersions at the row's guiding radius
+            xrow = (R[:, None] * numpy.where(vTg > 0.0, vTg, 1e-8)) ** (
+                1.0 / (self._beta + 1.0)
+            )
+            return ns * numpy.sqrt(sigma2(xrow))
+
+        def density(vTg, vRh, unitR=unitR):  # f: vT rows, vR columns (nR, nvT, nvR)
+            VT = vTg[:, :, None] + 0.0 * unitR[None, None, :]
+            VR = vRh[:, :, None] * unitR[None, None, :] + 0.0 * VT
+            RR = R[:, None, None] + 0.0 * VT
+            # far out on the mesh exp overflows and L < 0 has no real
+            # (non-flat) Schwarzschild energy: the DF is 0 there
+            with numpy.errstate(over="ignore", invalid="ignore"):
+                E, L = vRvTRToEL(
+                    VR.ravel(), VT.ravel(), RR.ravel(), self._beta, self._dftype
+                )
+                if numpy.iscomplexobj(E):
+                    # schwarzschild's energy is complex at L < 0
+                    E = numpy.real(E)
+                return numpy.reshape(self._eval_array(E, L), VT.shape)
+
+        # pass 1: the support in vT (the mass below 1e-7 on either side) on a
+        # box of ns circular velocities, or dispersions when hotter, at half
+        # the resolution
+        W = ns * numpy.maximum(vc, numpy.sqrt(sigma2(R)))
+        coarseT = numpy.linspace(-1.0, 1.0, nvT // 2 + 1)
+        vTg = vTc[:, None] + W[:, None] * coarseT[None, :]
+        vRh = halfwidth(vTg)
+        m = trapezoid_sum(density(vTg, vRh, unitR[::2]), unitR[::2], 2) * vRh
+        below = numpy.cumsum(m, axis=1) / numpy.sum(m, axis=1, keepdims=True)
+        keep = (below > 1e-7) & (below < 1.0 - 1e-7)
+        d = 2.0 * W / (nvT // 2)
+        vTlo = numpy.min(numpy.where(keep, vTg, numpy.inf), axis=1) - d
+        if self._SAMPLE_COROTATING:  # Schwarzschild's DF jumps to 0 at L = 0
+            vTlo = numpy.where(vTlo > 1e-8, vTlo, 1e-8)
+        vThi = numpy.max(numpy.where(keep, vTg, -numpy.inf), axis=1) + d
+        # pass 2: the mesh on the support
+        vTg = vTlo[:, None] + 0.5 * (vThi - vTlo)[:, None] * (unitT[None, :] + 1.0)
+        vRh = halfwidth(vTg)
+        f = density(vTg, vRh)
+        FvT = self._sample_rows_increasing(
+            trapezoid_cdf(trapezoid_sum(f, unitR, 2) * vRh, unitT, 1)
+        )
+        return vTg, vRh, FvT, trapezoid_cdf(f, unitR, 2)
+
+    def _sample_velocities(self, R, n, nsigma):
+        """n (vR, vT) at the radii R ((1,) for every draw or (n,), one each)
+        from the inverse CDF of the DF on a velocity mesh: the marginal in vT,
+        then vR given vT (the vR CDF interpolated to the drawn vT); the meshes
+        and draws in chunks of bounded memory"""
+        nvT, nvR = self._SAMPLE_NVT, self._SAMPLE_NVR
+        unitR = numpy.linspace(-1.0, 1.0, nvR)
+        u = numpy.random.uniform(size=(2, n))
+        per_radius = R.shape[0] == n
+        if per_radius:  # each draw its own mesh
+            chunk = max(1, self._SAMPLE_CHUNK // (nvT * nvR))
+        else:  # one mesh
+            chunk = max(1, self._SAMPLE_CHUNK // nvR)
+            tables = self._sample_velocity_tables(R, nsigma)
+        out = []
+        for i in range(0, n, chunk):
+            k = slice(i, min(i + chunk, n))
+            m = k.stop - k.start
+            if per_radius:
+                tables = self._sample_velocity_tables(R[k], nsigma)
+                row = numpy.arange(m)
+            else:
+                row = numpy.zeros(m, dtype=numpy.int64)
+            vTg, vRh, FvT, FvR = tables
+            qT = batched_inverse_cdf_sample(numpy.arange(nvT) * 1.0, FvT[row], u[0, k])
+            vT, iT, wT = self._sample_lerp_rows(vTg, row, qT)
+            # vR given vT: the conditional CDF and the row's extent, both
+            # interpolated between the neighbouring vT rows
+            FvRj = self._sample_rows_increasing(
+                (1.0 - wT)[:, None] * FvR[row, iT] + wT[:, None] * FvR[row, iT + 1]
+            )
+            vRhj = (1.0 - wT) * vRh[row, iT] + wT * vRh[row, iT + 1]
+            qR = batched_inverse_cdf_sample(numpy.arange(nvR) * 1.0, FvRj, u[1, k])
+            vRu, _, _ = self._sample_lerp_rows(
+                unitR[None, :] + 0.0 * vRhj[:, None], numpy.arange(m), qR
+            )
+            out.append(numpy.stack([vRu * vRhj, vT], axis=1))
+        return numpy.concatenate(out, axis=0)
+
     @physical_conversion("position", pop=True)
     def sampledSurfacemassLOS(self, l, n=1, maxd=None, target=True):
         """
@@ -562,65 +716,30 @@ class diskdf(df):
         Parameters
         ----------
         l : float or Quantity
-            Galactic longitude.
+            Galactic longitude (rad).
         n : int, optional
             Number of distances to sample.
         maxd : float or Quantity, optional
-            Maximum distance to consider (for the rejection sampling).
+            Maximum distance to consider (the distance table's extent).
         target : bool, optional
             If True, sample from the 'target' surface mass density, rather than the actual surface mass density (default=True).
 
         Returns
         -------
-        list
-            List of samples.
+        numpy.ndarray
+            The sampled distances.
 
         Notes
         -----
         - 2011-03-24 - Written - Bovy (NYU)
+        - 2026-12-14 - Inverse-CDF sampling - Bovy (UofT)
 
         """
         l = conversion.parse_angle(l)
         maxd = conversion.parse_length(maxd, ro=self._ro)
         if maxd is None:
             maxd = _MAXD_REJECTLOS
-        # First calculate where the maximum is
-        if target:
-            minR = optimize.fmin_bfgs(
-                lambda x: (
-                    -self.targetSurfacemassLOS(x, l, use_physical=False, deg=False)
-                ),
-                0.0,
-                disp=False,
-            )[0]
-            maxSM = self.targetSurfacemassLOS(minR, l, deg=False, use_physical=False)
-        else:
-            # the actual surface density takes a quadrature per evaluation, so
-            # it is tabulated once along the line of sight and interpolated
-            dgrid = numpy.linspace(0.0, maxd, _NDSAMPLE_ACTUAL)
-            sgrid = numpy.array(
-                [
-                    self.surfacemassLOS(
-                        d, l, deg=False, target=False, use_physical=False
-                    )
-                    for d in dgrid
-                ]
-            )
-            maxSM = numpy.amax(sgrid)
-        # Now rejection-sample
-        out = []
-        while len(out) < n:
-            # sample
-            prop = numpy.random.random() * maxd
-            if target:
-                surfmassatprop = self.targetSurfacemassLOS(
-                    prop, l, deg=False, use_physical=False
-                )
-            else:
-                surfmassatprop = numpy.interp(prop, dgrid, sgrid)
-            if surfmassatprop / maxSM > numpy.random.random():  # accept
-                out.append(prop)
-        return numpy.array(out)
+        return self._sample_los_distances(l, n, maxd, target)
 
     @potential_physical_input
     @physical_conversion("velocity", pop=True)
@@ -633,44 +752,25 @@ class diskdf(df):
         R : float or Quantity
             Galactocentric distance.
         n : int, optional
-            Number of distances to sample.
+            Number of velocities to sample.
         nsigma : float, optional
-            Number of sigma to rejection-sample on.
+            Half-width of the velocity mesh in dispersions (default: 5).
         target : bool, optional
-            If True, sample using the 'target' sigma_R rather than the actual sigma_R (default=True).
+            Not used (the velocity mesh follows the DF itself); kept for backwards compatibility.
 
         Returns
         -------
-        list
-            List of samples.
+        numpy.ndarray
+            [vR, vT] samples, shape (n, 2).
 
         Notes
         -----
         - 2011-03-24 - Written - Bovy (NYU)
+        - 2026-12-14 - Inverse-CDF sampling - Bovy (UofT)
         """
-        # Determine where the max of the v-distribution is using asymmetric drift
-        maxVR = 0.0
-        maxVT = optimize.brentq(_vtmaxEq, 0.0, R**self._beta + 0.2, (R, self))
-        maxVD = self(Orbit([R, maxVR, maxVT]))
-        # Now rejection-sample
-        if nsigma == None:
-            nsigma = _NSIGMA
-        out = []
-        if target:
-            sigma = numpy.sqrt(self.targetSigma2(R, use_physical=False))
-        else:
-            sigma = numpy.sqrt(self.sigma2(R, use_physical=False))
-        while len(out) < n:
-            # sample
-            vrg, vtg = numpy.random.normal(), numpy.random.normal()
-            propvR = vrg * nsigma * sigma
-            propvT = vtg * nsigma * sigma / self._gamma + maxVT
-            VDatprop = self(Orbit([R, propvR, propvT]))
-            if VDatprop / maxVD > numpy.random.uniform() * numpy.exp(
-                -0.5 * (vrg**2.0 + vtg**2.0)
-            ):  # accept
-                out.append(numpy.array([propvR, propvT]))
-        return numpy.array(out)
+        return self._sample_velocities(
+            numpy.reshape(numpy.asarray(R, dtype=float), (-1,)), n, nsigma
+        )
 
     def sampleLOS(
         self,
@@ -690,17 +790,17 @@ class diskdf(df):
         los : float or Quantity
             Line of sight Galactic longitude.
         n : int, optional
-            Number of distances to sample.
+            Number of points to sample.
         deg : bool, optional
             If False, los is in radians.
         maxd : float or Quantity, optional
-            Maximum distance to consider (for the rejection sampling).
+            Maximum distance to consider (the distance table's extent).
         nsigma : float, optional
-            Number of sigma to integrate the velocities over.
+            Half-width of the velocity mesh in dispersions (default: 5).
         targetSurfmass : bool, optional
             If True, use target surface mass (default=True).
         targetSigma2 : bool, optional
-            If True, use target sigma_R^2 (default=True).
+            Not used (the velocity mesh follows the DF itself); kept for backwards compatibility.
 
         Returns
         -------
@@ -711,6 +811,7 @@ class diskdf(df):
         -----
         - target=False uses target distribution for derivatives (this is a detail)
         - 2011-03-24 - Written - Bovy (NYU)
+        - 2026-12-14 - Inverse-CDF sampling - Bovy (UofT)
         """
         if _APY_LOADED and isinstance(los, units.Quantity):
             l = conversion.parse_angle(los)
@@ -718,25 +819,17 @@ class diskdf(df):
             l = los * _DEGTORAD
         else:
             l = los
-        out = []
-        # sample distances
-        ds = self.sampledSurfacemassLOS(
-            l, n=n, maxd=maxd, target=targetSurfmass, use_physical=False
-        )
-        for ii in range(int(n)):
-            # Calculate R and phi
-            thisR, thisphi = _dlToRphi(ds[ii], l)
-            # sample velocities
-            vv = self.sampleVRVT(
-                thisR, n=1, nsigma=nsigma, target=targetSigma2, use_physical=False
-            )[0]
-            if self._roSet and self._voSet:
-                out.append(
-                    Orbit([thisR, vv[0], vv[1], thisphi], ro=self._ro, vo=self._vo)
-                )
-            else:
-                out.append(Orbit([thisR, vv[0], vv[1], thisphi]))
-        return out
+        maxd = conversion.parse_length(maxd, ro=self._ro)
+        if maxd is None:
+            maxd = _MAXD_REJECTLOS
+        ds = self._sample_los_distances(l, n, maxd, targetSurfmass)
+        R, phi = _dlToRphi(ds, l)
+        vv = self._sample_velocities(R, n, nsigma)
+        kw = {"ro": self._ro, "vo": self._vo} if self._roSet and self._voSet else {}
+        return [
+            Orbit(vxvv=row, **kw)
+            for row in numpy.stack([R, vv[:, 0], vv[:, 1], phi], axis=1)
+        ]
 
     @potential_physical_input
     @physical_conversion("velocity", pop=True)
@@ -1701,6 +1794,206 @@ class diskdf(df):
         """
         raise NotImplementedError("'sample' method for this disk df is not implemented")
 
+    def _sample_draws(
+        self,
+        n,
+        rrange,
+        returnROrbit,
+        returnOrbit,
+        nphi,
+        los,
+        losdeg,
+        nsigma,
+        maxd,
+        targetSurfmass,
+        targetSigma2,
+        use_physical,
+    ):
+        """sample's draws: the guiding-centre radius from the inverse CDF of
+        x Sigma(x), the angular momentum (dehnendf) or energy (shudf) by its
+        analytic inverse transform, the orbital phase from the inverse of the
+        radial angle-radius relation of the action-angle quadrature, and each
+        orbit replicated by the ratio of the epicycle frequency at its guiding
+        radius to its radial frequency"""
+        if not los is None:
+            return self.sampleLOS(
+                los,
+                deg=losdeg,
+                n=n,
+                maxd=maxd,
+                nsigma=nsigma,
+                targetSurfmass=targetSurfmass,
+                targetSigma2=targetSigma2,
+            )
+        if not rrange is None:
+            rrange = [
+                conversion.parse_length(rrange[0], ro=self._ro),
+                conversion.parse_length(rrange[1], ro=self._ro),
+            ]
+        EL_only = not returnROrbit and not returnOrbit
+        target = int(n * nphi)
+        chunks, total, need = [], 0, int(n)
+        while total < target:  # draw again when the weighting leaves too few
+            chunk = self._sample_chunk(need, nphi, rrange, returnOrbit, EL_only)
+            chunks.append(chunk)
+            total += int(chunk.shape[0])
+            need = max(1, int(n - total / nphi))
+        out = numpy.concatenate(chunks, axis=0)[:target]
+        if EL_only:
+            return [list(el) for el in out]
+        kw = (
+            {"ro": self._ro, "vo": self._vo}
+            if use_physical and self._roSet and self._voSet
+            else {}
+        )
+        return [Orbit(vxvv=row, **kw) for row in out]
+
+    def _sample_chunk(self, n, nphi, rrange, want_phi, EL_only):
+        """n draws of (E, Lz), or the weighted [R, vR, vT(, phi)] points of
+        their orbits"""
+        xg, F = self._sample_x_table()
+        u = numpy.random.uniform(size=(4, n))
+        x = linear_inverse_cdf_sample(xg, F, u[0])
+        E, L = self._sample_EL(x, u[1])
+        if EL_only:
+            return numpy.stack([E, L], axis=1)
+        R, vR, vT, Or = self._sample_phase(E, L, x, u[2])
+        # a draw with |L| above the circular orbit's at E is no orbit (the
+        # rare far tail of the Lz transform): dropped
+        valid = 2.0 * (E - self._psp(x, use_physical=False)) - L**2.0 / x**2.0 >= 0.0
+        idx = self._sample_multiplicity(x, R, Or, nphi, u[3], rrange, valid)
+        cols = [R[idx], vR[idx], vT[idx]]
+        if want_phi:
+            cols.append(2.0 * numpy.pi * numpy.random.uniform(size=idx.shape[0]))
+        return numpy.stack(cols, axis=1)
+
+    def _sample_x_table(self):
+        """(x grid, CDF of x Sigma(x) c_Sigma(x)): the guiding-centre radius of
+        a circular orbit's energy (dehnendf) or angular momentum (shudf)"""
+        xmax = self._SAMPLE_XMAX * self._surfaceSigmaProfile._params[0]
+        xg = numpy.linspace(0.0, 1.0, self._SAMPLE_NX) * xmax
+        logp = self._surfaceSigmaProfile.surfacemass(xg, log=True)
+        if self._correct:
+            logp = logp + self._corr.correct(xg, log=True)[0]
+        F = trapezoid_cdf(xg * numpy.exp(logp), xg, 0)
+        return xg, ensure_strictly_increasing(F)
+
+    def _sample_phase(self, E, L, x, u):
+        """(R, vR, vT, omega_R) of the orbits (E, L) at the uniform phase u of
+        their radial oscillation, in the DF's power-law potential: the turning
+        points by bracketed root-finding of the radial kinetic energy rad(r) =
+        2 [E - Phi(r)] - L^2 / r^2 (then anchored to vanish exactly at both),
+        the radial period and the angle-radius table from Gauss-Legendre
+        panels (r = rperi + s^2 from the pericentre, r = rap - s^2 from the
+        apocentre, the turning points' square roots absorbed), the radius at
+        the angle 2 pi u by inverting the table, vR from rad with the angle's
+        sign. x is the circular radius of E (dehnendf) or of L (shudf), a point
+        on the orbit."""
+        K = self._SAMPLE_NPHASE
+        beta = self._beta
+
+        def _b(p, r):  # the per-orbit parameters against r's trailing axes
+            return numpy.reshape(p, p.shape + (1,) * (r.ndim - 1))
+
+        def rad(r, k=slice(None)):  # k: the orbits of r's rows
+            Phi = numpy.log(r) if beta == 0.0 else r ** (2.0 * beta) / (2.0 * beta)
+            return 2.0 * (_b(E[k], r) - Phi) - _b(L[k], r) ** 2.0 / r**2.0
+
+        # brackets: halve from x down to the centrifugal barrier, double up to
+        # the potential's wall (the draws are bound)
+        rlo = _iterate_bracket(
+            lambda r: numpy.where(rad(r) > 0.0, r / 2.0, r), x / 2.0, 80
+        )
+        rhi = _iterate_bracket(
+            lambda r: numpy.where(rad(r) > 0.0, r * 2.0, r), 2.0 * x, 80
+        )
+        rperi = _bisect_root(rad, rlo, x, 1e-14)
+        rap = _bisect_root(rad, x, rhi, 1e-14)
+        dp, da = rad(rperi), rad(rap)
+        span = rap - rperi
+        span_s = numpy.where(span > 0.0, span, 1.0)
+
+        def rad_a(r, k=slice(None)):  # anchored: zero at the turning points
+            return rad(r, k) - (
+                _b(dp[k], r) * (_b(rap[k], r) - r)
+                + _b(da[k], r) * (r - _b(rperi[k], r))
+            ) / _b(span_s[k], r)
+
+        # the panels meet at the turning points' geometric mean
+        Rmean = numpy.where(
+            rperi > 0.0,
+            numpy.exp(
+                (numpy.log(numpy.where(rperi > 0.0, rperi, 1.0)) + numpy.log(rap)) / 2.0
+            ),
+            rap / 2.0,
+        )
+        sin_ = _sqrt_pos(Rmean - rperi)
+        sout = _sqrt_pos(rap - Rmean)
+        T = 2.0 * (
+            _sample_panel(lambda s: rperi[:, None] + s**2.0, sin_, rad_a)
+            + _sample_panel(lambda s: rap[:, None] - s**2.0, sout, rad_a)
+        )
+        # a circular draw (no libration): the epicycle frequency
+        Or = numpy.where(
+            T > 0.0, 2.0 * numpy.pi / numpy.where(T > 0.0, T, 1.0), _kappa(x, beta)
+        )
+        # the half orbit: outgoing (vR > 0) from the pericentre for u > 1/2,
+        # ingoing from the apocentre otherwise, mirrored onto the same table
+        out = u > 0.5
+        up = numpy.where(out, 2.0 * u - 1.0, 1.0 - 2.0 * u)
+        # the angle-radius table in the panels' variable: the inner panel from
+        # the pericentre up to Rmean, the outer one from the apocentre down to
+        # it, in chunks of orbits of bounded memory
+        fin = numpy.arange(K) / K  # 0 .. (K-1)/K
+        fout = 1.0 - numpy.arange(K + 1) / K  # 1 .. 0
+        qgrid = numpy.arange(2 * K + 1) * 1.0
+        chunk = max(1, self._SAMPLE_CHUNK // ((2 * K + 1) * _SAMPLE_GL_X.shape[0]))
+        r = []
+        for i in range(0, x.shape[0], chunk):
+            k = slice(i, min(i + chunk, x.shape[0]))
+            lin = sin_[k, None] * fin[None, :]  # (N, K) panel limits
+            lout = sout[k, None] * fout[None, :]  # (N, K+1)
+            th_in = Or[k, None] * _sample_panel(
+                lambda s: rperi[k, None, None] + s**2.0, lin, lambda r: rad_a(r, k)
+            )
+            th_out = numpy.pi - Or[k, None] * _sample_panel(
+                lambda s: rap[k, None, None] - s**2.0, lout, lambda r: rad_a(r, k)
+            )
+            theta = numpy.concatenate([th_in, th_out], axis=1) / numpy.pi
+            rr = numpy.concatenate(
+                [rperi[k, None] + lin**2.0, rap[k, None] - lout**2.0], axis=1
+            )
+            # a circular draw's table is degenerate: keep every row finite and
+            # increasing
+            theta = numpy.where(
+                numpy.isfinite(theta), theta, qgrid[None, :] / (2.0 * K)
+            )
+            rr = numpy.where(numpy.isfinite(rr), rr, 1.0)
+            theta = self._sample_rows_increasing(theta)
+            q = batched_inverse_cdf_sample(qgrid, theta, up[k])
+            r.append(self._sample_lerp_rows(rr, numpy.arange(q.shape[0]), q)[0])
+        r = numpy.concatenate(r)
+        vr = numpy.where(out, 1.0, -1.0) * _sqrt_pos(rad_a(r))
+        return r, vr, L / r, Or
+
+    def _sample_multiplicity(self, x, R, Or, nphi, u, rrange, valid):
+        """The index of every returned point: each orbit replicated
+        kappa(x)/omega_R nphi times on average (the integer part, plus one
+        with the fractional probability), none outside rrange or invalid.
+
+        The DF's measure is f(E, L) T_R dE dL; the draws of x and L (or E)
+        carry x Sigma(x) dx times the DF's exponential, and dE (or dL) along
+        the circular orbits is x kappa^2 / 2 (or x kappa^2 / 2 Omega) dx, so
+        the weight is T_R kappa^2 / Omega, i.e. kappa(x) / omega_R for a
+        power-law rotation curve (kappa / Omega constant)."""
+        ratio = _kappa(x, self._beta) / Or * nphi
+        mult = numpy.ceil(ratio) - 1.0
+        counts = (mult + (u < ratio - mult)).astype(numpy.int64)
+        counts = numpy.where(valid, counts, 0)
+        if not rrange is None:
+            counts = numpy.where((R >= rrange[0]) & (R <= rrange[1]), counts, 0)
+        return numpy.repeat(numpy.arange(R.shape[0]), counts)
+
     def _estimatemeanvR(self, R, phi=0.0, log=False):
         """
         Quickly estimate the mean radial velocity at a given radius R.
@@ -2007,144 +2300,67 @@ class dehnendf(diskdf):
         -----
         - 2010-07-10 - Started  - Bovy (NYU)
         """
-        if not los is None:
-            return self.sampleLOS(
-                los,
-                deg=losdeg,
-                n=n,
-                maxd=maxd,
-                nsigma=nsigma,
-                targetSurfmass=targetSurfmass,
-                targetSigma2=targetSigma2,
-            )
-        # First sample xE
-        if self._correct:
-            xE = numpy.array(
-                ars(
-                    [0.0, 0.0],
-                    [True, False],
-                    [0.05, 2.0],
-                    _ars_hx,
-                    _ars_hpx,
-                    nsamples=n,
-                    hxparams=(self._surfaceSigmaProfile, self._corr),
-                )
-            )
-        else:
-            xE = numpy.array(
-                ars(
-                    [0.0, 0.0],
-                    [True, False],
-                    [0.05, 2.0],
-                    _ars_hx,
-                    _ars_hpx,
-                    nsamples=n,
-                    hxparams=(self._surfaceSigmaProfile, None),
-                )
-            )
-        # Calculate E
+        return self._sample_draws(
+            n,
+            rrange,
+            returnROrbit,
+            returnOrbit,
+            nphi,
+            los,
+            losdeg,
+            nsigma,
+            maxd,
+            targetSurfmass,
+            targetSigma2,
+            kwargs.get("use_physical", True),
+        )
+
+    def _eval_array(self, E, L, logSigmaR=0.0, logsigmaR2=0.0):
+        """eval at arrays of E and L (the samplers' velocity meshes): the
+        scimath logarithms' real parts, exp(log(X) - SRE2) = X exp(-SRE2)"""
         if self._beta == 0.0:
-            E = numpylog(xE) + 0.5
-        else:  # non-flat rotation curve
+            xE = numpy.exp(E - 0.5)
+            olfac, bound = L / xE - 1.0, E == E  # Omega_E (L - L_E) numerator
+        else:
+            # a falling rotation curve has unbound energies (E >= 0, no
+            # circular radius): the DF vanishes there
+            base = 2.0 * E / (1.0 + 1.0 / self._beta)
+            bound = base > 0.0
+            xE = numpy.where(bound, base, 1.0) ** (1.0 / 2.0 / self._beta)
+            olfac = xE**self._beta * (L / xE - xE**self._beta)
+        correction = (
+            self._corr.correct(xE, log=True) if self._correct else numpy.zeros(2)
+        )
+        SRE2 = self._surfaceSigmaProfile.sigma2(xE, log=True) + correction[1]
+        value = (
+            self._gamma
+            * numpy.exp(
+                logsigmaR2
+                - SRE2
+                + self._surfaceSigmaProfile.surfacemass(xE, log=True)
+                - logSigmaR
+                + olfac * numpy.exp(-SRE2)
+                + correction[0]
+            )
+            / 2.0
+            / numpy.pi
+        )
+        return numpy.where(bound, value, 0.0)
+
+    def _sample_EL(self, xE, u):
+        """(E, Lz) at the guiding-centre radii xE: E the circular energy, Lz
+        exponential below the circular angular momentum (the DF's L
+        dependence), u uniform"""
+        if self._beta == 0.0:
+            E = numpy.log(xE) + 0.5
+        else:
             E = 0.5 * xE ** (2.0 * self._beta) * (1.0 + 1.0 / self._beta)
-        # Then sample Lz
         LCE = xE ** (self._beta + 1.0)
         OR = xE ** (self._beta - 1.0)
-        Lz = (
-            self._surfaceSigmaProfile.sigma2(xE)
-            * numpylog(stats.uniform.rvs(size=n))
-            / OR
-        )
+        Lz = self._surfaceSigmaProfile.sigma2(xE) * numpy.log(u) / OR
         if self._correct:
-            Lz *= self._corr.correct(xE, log=False)[1, :]
-        Lz += LCE
-        if not returnROrbit and not returnOrbit:
-            out = [[e, l] for e, l in zip(E, Lz)]
-        else:
-            if not rrange is None:
-                rrange[0] = conversion.parse_length(rrange[0], ro=self._ro)
-                rrange[1] = conversion.parse_length(rrange[1], ro=self._ro)
-            out = []
-            for ii in range(int(n)):
-                try:
-                    wR, rap, rperi = self._ELtowRRapRperi(E[ii], Lz[ii])
-                except ValueError:  # pragma: no cover
-                    # Tests don't get here anymore, because of improvements
-                    # in the rperi/rap calculation, but leaving the try/except
-                    # in because it can do no harm
-                    continue
-                TR = 2.0 * numpy.pi / wR
-                tr = stats.uniform.rvs() * TR
-                if tr > TR / 2.0:
-                    tr -= TR / 2.0
-                    thisOrbit = Orbit([rperi, 0.0, Lz[ii] / rperi])
-                else:
-                    thisOrbit = Orbit([rap, 0.0, Lz[ii] / rap])
-                thisOrbit.integrate(numpy.array([0.0, tr]), self._psp)
-                if returnOrbit:
-                    vxvv = thisOrbit(tr).vxvv[0]
-                    thisOrbit = Orbit(
-                        vxvv=numpy.array(
-                            [
-                                vxvv[0],
-                                vxvv[1],
-                                vxvv[2],
-                                stats.uniform.rvs() * numpy.pi * 2.0,
-                            ]
-                        ).reshape(4)
-                    )
-                else:
-                    thisOrbit = thisOrbit(tr)
-                # the weight is kappa at the guiding radius over the orbit's
-                # radial frequency (the DF's measure in the sampled variables)
-                kappa = _kappa(xE[ii], self._beta)
-                if not rrange == None:
-                    if (
-                        thisOrbit.vxvv[0, 0] < rrange[0]
-                        or thisOrbit.vxvv[0, 0] > rrange[1]
-                    ):
-                        continue
-                mult = numpy.ceil(kappa / wR * nphi) - 1.0
-                kappawR = kappa / wR * nphi - mult
-                while mult > 0:
-                    if returnOrbit:
-                        out.append(
-                            Orbit(
-                                vxvv=numpy.array(
-                                    [
-                                        vxvv[0],
-                                        vxvv[1],
-                                        vxvv[2],
-                                        stats.uniform.rvs() * numpy.pi * 2.0,
-                                    ]
-                                ).reshape(4)
-                            )
-                        )
-                    else:
-                        out.append(thisOrbit)
-                    mult -= 1
-                if stats.uniform.rvs() > kappawR:
-                    continue
-                out.append(thisOrbit)
-        # Recurse to get enough
-        if len(out) < n * nphi:
-            out.extend(
-                self.sample(
-                    n=int(n - len(out) / nphi),
-                    rrange=rrange,
-                    returnROrbit=returnROrbit,
-                    returnOrbit=returnOrbit,
-                    nphi=int(nphi),
-                    los=los,
-                    losdeg=losdeg,
-                )
-            )
-        # Trim to make sure output has the right size
-        out = out[0 : int(n * nphi)]
-        if kwargs.get("use_physical", True) and self._roSet and self._voSet:
-            if isinstance(out[0], Orbit):
-                dumb = [o.turn_physical_on(ro=self._ro, vo=self._vo) for o in out]
-        return out
+            Lz = Lz * self._corr.correct(xE, log=False)[1]
+        return E, Lz + LCE
 
     def _dlnfdR(self, R, vR, vT):
         # Calculate a bunch of stuff that we need
@@ -2261,6 +2477,8 @@ class dehnendf(diskdf):
 
 class shudf(diskdf):
     """Shu's df (1969)"""
+
+    _SAMPLE_COROTATING = True
 
     def __init__(
         self,
@@ -2426,133 +2644,64 @@ class shudf(diskdf):
         -----
         - 2010-07-10 - Started  - Bovy (NYU)
         """
-        if not los is None:
-            return self.sampleLOS(
-                los,
-                n=n,
-                maxd=maxd,
-                nsigma=nsigma,
-                targetSurfmass=targetSurfmass,
-                targetSigma2=targetSigma2,
-            )
-        # First sample xL
-        if self._correct:
-            xL = numpy.array(
-                ars(
-                    [0.0, 0.0],
-                    [True, False],
-                    [0.05, 2.0],
-                    _ars_hx,
-                    _ars_hpx,
-                    nsamples=n,
-                    hxparams=(self._surfaceSigmaProfile, self._corr),
-                )
-            )
-        else:
-            xL = numpy.array(
-                ars(
-                    [0.0, 0.0],
-                    [True, False],
-                    [0.05, 2.0],
-                    _ars_hx,
-                    _ars_hpx,
-                    nsamples=n,
-                    hxparams=(self._surfaceSigmaProfile, None),
-                )
-            )
-        # Calculate Lz
-        Lz = xL ** (self._beta + 1.0)
-        # Then sample E
+        return self._sample_draws(
+            n,
+            rrange,
+            returnROrbit,
+            returnOrbit,
+            nphi,
+            los,
+            losdeg,
+            nsigma,
+            maxd,
+            targetSurfmass,
+            targetSigma2,
+            kwargs.get("use_physical", True),
+        )
+
+    def _eval_array(self, E, L, logSigmaR=0.0, logsigmaR2=0.0):
+        """eval at arrays of E and L (the samplers' velocity meshes): the
+        scimath logarithms' real parts, exp(log(X) - SRE2) = X exp(-SRE2), and
+        no mass at L <= 0"""
+        Lsafe = numpy.where(L > 0.0, L, 1.0)
         if self._beta == 0.0:
-            ECL = numpylog(xL) + 0.5
+            xL = Lsafe
+            eclfac = E - 0.5 - numpy.log(Lsafe)  # E - E_c(L)
+        else:
+            xL = Lsafe ** (1.0 / (self._beta + 1.0))
+            eclfac = E - 0.5 * (1.0 / self._beta + 1.0) * xL ** (2.0 * self._beta)
+        correction = (
+            self._corr.correct(xL, log=True) if self._correct else numpy.zeros(2)
+        )
+        SRE2 = self._surfaceSigmaProfile.sigma2(xL, log=True) + correction[1]
+        value = (
+            self._gamma
+            * numpy.exp(
+                logsigmaR2
+                - SRE2
+                + self._surfaceSigmaProfile.surfacemass(xL, log=True)
+                - logSigmaR
+                - eclfac * numpy.exp(-SRE2)
+                + correction[0]
+            )
+            / 2.0
+            / numpy.pi
+        )
+        return numpy.where(L <= 0.0, 0.0, value)
+
+    def _sample_EL(self, xL, u):
+        """(E, Lz) at the guiding-centre radii xL: Lz the circular angular
+        momentum, E exponential above the circular energy (the DF's E
+        dependence), u uniform"""
+        Lz = xL ** (self._beta + 1.0)
+        if self._beta == 0.0:
+            ECL = numpy.log(xL) + 0.5
         else:
             ECL = 0.5 * (1.0 / self._beta + 1.0) * xL ** (2.0 * self._beta)
-        E = -self._surfaceSigmaProfile.sigma2(xL) * numpylog(stats.uniform.rvs(size=n))
+        E = -self._surfaceSigmaProfile.sigma2(xL) * numpy.log(u)
         if self._correct:
-            E *= self._corr.correct(xL, log=False)[1, :]
-        E += ECL
-        if not returnROrbit and not returnOrbit:
-            out = [[e, l] for e, l in zip(E, Lz)]
-        else:
-            if not rrange is None:
-                rrange[0] = conversion.parse_length(rrange[0], ro=self._ro)
-                rrange[1] = conversion.parse_length(rrange[1], ro=self._ro)
-            out = []
-            for ii in range(n):
-                try:
-                    wR, rap, rperi = self._ELtowRRapRperi(E[ii], Lz[ii])
-                except ValueError:  # pragma: no cover
-                    continue
-                TR = 2.0 * numpy.pi / wR
-                tr = stats.uniform.rvs() * TR
-                if tr > TR / 2.0:
-                    tr -= TR / 2.0
-                    thisOrbit = Orbit([rperi, 0.0, Lz[ii] / rperi])
-                else:
-                    thisOrbit = Orbit([rap, 0.0, Lz[ii] / rap])
-                thisOrbit.integrate(numpy.array([0.0, tr]), self._psp)
-                if returnOrbit:
-                    vxvv = thisOrbit(tr).vxvv[0]
-                    thisOrbit = Orbit(
-                        vxvv=numpy.array(
-                            [
-                                vxvv[0],
-                                vxvv[1],
-                                vxvv[2],
-                                stats.uniform.rvs() * numpy.pi * 2.0,
-                            ]
-                        ).reshape(4)
-                    )
-                else:
-                    thisOrbit = thisOrbit(tr)
-                # the weight is kappa at the guiding radius over the orbit's
-                # radial frequency (the DF's measure in the sampled variables)
-                kappa = _kappa(xL[ii], self._beta)
-                if not rrange == None:
-                    if (
-                        thisOrbit.vxvv[0, 0] < rrange[0]
-                        or thisOrbit.vxvv[0, 0] > rrange[1]
-                    ):
-                        continue
-                mult = numpy.ceil(kappa / wR * nphi) - 1.0
-                kappawR = kappa / wR * nphi - mult
-                while mult > 0:
-                    if returnOrbit:
-                        out.append(
-                            Orbit(
-                                vxvv=numpy.array(
-                                    [
-                                        vxvv[0],
-                                        vxvv[1],
-                                        vxvv[2],
-                                        stats.uniform.rvs() * numpy.pi * 2.0,
-                                    ]
-                                ).reshape(4)
-                            )
-                        )
-                    else:
-                        out.append(thisOrbit)
-                    mult -= 1
-                if stats.uniform.rvs() > kappawR:
-                    continue
-                out.append(thisOrbit)
-        # Recurse to get enough
-        if len(out) < n * nphi:
-            out.extend(
-                self.sample(
-                    n=int(n - len(out) / nphi),
-                    rrange=rrange,
-                    returnROrbit=returnROrbit,
-                    returnOrbit=returnOrbit,
-                    nphi=nphi,
-                )
-            )
-        # Trim to make sure output has the right size
-        out = out[0 : int(n * nphi)]
-        if kwargs.get("use_physical", True) and self._roSet and self._voSet:
-            if isinstance(out[0], Orbit):
-                dumb = [o.turn_physical_on(ro=self._ro, vo=self._vo) for o in out]
-        return out
+            E = E * self._corr.correct(xL, log=False)[1]
+        return E + ECL, Lz
 
     def _dlnfdR(self, R, vR, vT):
         # Calculate a bunch of stuff that we need
@@ -3121,76 +3270,72 @@ def axipotential(R, beta=0.0):
         return R ** (2.0 * beta) / 2.0 / beta
 
 
-def _ars_hx(x, args):
-    """
-    h(x) for ARS sampling of the input surfacemass profile
-
-    Parameters
-    ----------
-    x : float
-        R(/ro)
-    args : tuple
-        surfaceSigma - surfaceSigmaProfile instance
-        dfcorr - DFcorrection instance
-
-    Returns
-    -------
-    float
-        log(x)+log surface(x) + log(correction)
-
-    Notes
-    -----
-    - 2010-07-11 - Written - Bovy (NYU)
-    """
-
-    surfaceSigma, dfcorr = args
-    if dfcorr is None:
-        return numpylog(x) + surfaceSigma.surfacemass(x, log=True)
-    else:
-        return (
-            numpylog(x) + surfaceSigma.surfacemass(x, log=True) + dfcorr.correct(x)[0]
-        )
-
-
-def _ars_hpx(x, args):
-    """
-    h'(x) for ARS sampling of the input surfacemass profile
-
-    Parameters
-    ----------
-    x : float
-        R(/ro)
-    args : tuple
-        surfaceSigma - surfaceSigmaProfile instance
-        dfcorr - DFcorrection instance
-
-    Returns
-    -------
-    float
-        derivative of log(x)+log surface(x) + log(correction) wrt x
-
-    Notes
-    -----
-    - 2010-07-11 - Written - Bovy (NYU)
-    """
-    surfaceSigma, dfcorr = args
-    if dfcorr is None:
-        return 1.0 / x + surfaceSigma.surfacemassDerivative(x, log=True)
-    else:
-        return (
-            1.0 / x
-            + surfaceSigma.surfacemassDerivative(x, log=True)
-            + dfcorr.derivLogcorrect(x)[0]
-        )
-
-
 def _kappa(R, beta):
     """Internal function to give kappa(r)"""
     return numpy.sqrt(2.0 * (1.0 + beta)) * R ** (beta - 1)
 
 
+# the 50-point Gauss-Legendre rule on [0, 1] of the samplers' orbit panels
+_SAMPLE_GL_X, _SAMPLE_GL_W = numpy.polynomial.legendre.leggauss(50)
+_SAMPLE_GL_X = 0.5 * (_SAMPLE_GL_X + 1.0)
+_SAMPLE_GL_W = 0.5 * _SAMPLE_GL_W
+
+
+def _sample_panel(rofs, lim, rad):
+    """int_0^lim 2 s / sqrt(rad(r(s))) ds on the [0, 1] Gauss-Legendre panel
+    (s = lim * sigma folds the per-orbit limit into the integrand; lim == 0
+    gives 0); ``rofs`` maps s to r"""
+    s = lim[..., None] * _SAMPLE_GL_X
+    rd = rad(rofs(s))
+    rd = numpy.where(rd > 0.0, rd, 1.0)
+    return numpy.sum(
+        _SAMPLE_GL_W * (2.0 * s / numpy.sqrt(rd) * lim[..., None]), axis=-1
+    )
+
+
+def _sqrt_pos(x):  # sqrt(max(x, 0)); NaN stays NaN
+    return numpy.sqrt(numpy.where(x <= 0.0, 0.0, x))
+
+
+def _iterate_bracket(step, x0, n):
+    """x = step(x) n times (stopping early at a fixed point, which every later
+    step would keep)"""
+    for _ in range(n):
+        x1 = step(x0)
+        if numpy.all(x1 == x0):
+            return x1
+        x0 = x1
+    return x0
+
+
+def _bisect_root(f, a, b, xtol, maxiter=100):
+    """Vectorized bisection root of f on the brackets [a, b] (f(a) and f(b) of
+    opposite sign): the halvings that shrink the widest bracket below xtol"""
+    width = float(numpy.max(numpy.abs(b - a)))
+    nstep = (
+        max(1, min(int(math.ceil(math.log2(width / xtol))) + 1, maxiter))
+        if width > 0.0
+        else maxiter
+    )
+    lo, hi = a * 1.0, b * 1.0
+    slo = numpy.sign(f(lo))
+    for _ in range(nstep):
+        mid = 0.5 * (lo + hi)
+        same = numpy.sign(f(mid)) == slo
+        lo, hi = numpy.where(same, mid, lo), numpy.where(same, hi, mid)
+    return 0.5 * (lo + hi)
+
+
 def _dlToRphi(d, l):
     """Convert d and l to R and phi, l is in radians"""
+    if isinstance(d, numpy.ndarray) and d.ndim > 0:  # the samplers' arrays
+        R2 = 1.0 + d**2.0 - 2.0 * d * numpy.cos(l)
+        at0 = R2 == 0.0
+        R = numpy.where(at0, 0.0001, numpy.sqrt(numpy.where(at0, 1.0, R2)))
+        d = numpy.where(at0, d + 0.0001, d)
+        theta = numpy.arcsin(d / R * numpy.sin(l))
+        far = (1.0 / numpy.cos(l) < d) & (numpy.cos(l) > 0.0)
+        return (R, numpy.where(far, numpy.pi - theta, theta))
     R = numpy.sqrt(1.0 + d**2.0 - 2.0 * d * numpy.cos(l))
     if R == 0.0:
         R += 0.0001
@@ -3200,36 +3345,6 @@ def _dlToRphi(d, l):
     else:
         theta = numpy.arcsin(d / R * numpy.sin(l))
     return (R, theta)
-
-
-def _vtmaxEq(vT, R, diskdf):
-    """Equation to solve to find the max vT at R"""
-    # Calculate a bunch of stuff that we need
-    if diskdf._beta == 0.0:
-        E = vT**2.0 / 2.0 + numpylog(R)
-        xE = numpy.exp(E - 0.5)
-        OE = xE**-1.0
-        LCE = xE
-        dxEdvT = xE * vT
-    else:  # non-flat rotation curve
-        E = vT**2.0 / 2.0 + 1.0 / 2.0 / diskdf._beta * R ** (2.0 * diskdf._beta)
-        xE = (2.0 * E / (1.0 + 1.0 / diskdf._beta)) ** (1.0 / 2.0 / diskdf._beta)
-        OE = xE ** (diskdf._beta - 1.0)
-        LCE = xE ** (diskdf._beta + 1.0)
-        dxEdvT = xE / 2.0 / diskdf._beta / E * vT
-    L = R * vT
-    sigma2xE = diskdf._surfaceSigmaProfile.sigma2(xE, log=False)
-    return (
-        OE * R / sigma2xE
-        + (
-            diskdf._surfaceSigmaProfile.surfacemassDerivative(xE, log=True)
-            - (1.0 + OE * (L - LCE) / sigma2xE)
-            * diskdf._surfaceSigmaProfile.sigma2Derivative(xE, log=True)
-            + (L - LCE) / sigma2xE * (diskdf._beta - 1.0) * xE ** (diskdf._beta - 2.0)
-            - OE * (diskdf._beta + 1.0) / sigma2xE * xE**diskdf._beta
-        )
-        * dxEdvT
-    )
 
 
 def _marginalizeVperpIntegrandSinAlphaLarge(
