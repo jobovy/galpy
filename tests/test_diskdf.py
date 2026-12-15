@@ -2345,6 +2345,88 @@ def test_shudf_sample_sampleLOS():
     return None
 
 
+def test_schwarzschilddf_sampleVRVT_sampleLOS_hot():
+    # the samplers' velocity meshes include counter-rotating velocities, where
+    # the Schwarzschild DF's (epicycle) energy is complex with numpy and the DF
+    # is 0; it jumps there from a finite value, which a mesh row straddling
+    # L = 0 smeared into sigma_R (+2.5%) and counter-rotating draws. In this
+    # hot disk the draws follow the DF's own moments (midpoint cells, an edge
+    # at vT = 0)
+    from galpy.df.diskdf import vRvTRToEL
+
+    dfc = schwarzschilddf(beta=0.0, profileParams=(1.0 / 4.0, 1.0, 0.2))
+    R = 1.2
+    vR, vT = numpy.meshgrid(
+        -3.0 + 6.0 * (numpy.arange(1200) + 0.5) / 1200,
+        3.5 * (numpy.arange(1400) + 0.5) / 1400,
+        indexing="ij",
+    )
+    E, L = vRvTRToEL(vR.ravel(), vT.ravel(), R + 0.0 * vR.ravel(), 0.0, "schwarzschild")
+    f = numpy.asarray(dfc._eval_backend(numpy.real(E), L, 0.0, 0.0)).reshape(vR.shape)
+    mvT = numpy.sum(f * vT) / numpy.sum(f)
+    sR = numpy.sqrt(numpy.sum(f * vR**2.0) / numpy.sum(f))
+    sT = numpy.sqrt(numpy.sum(f * (vT - mvT) ** 2.0) / numpy.sum(f))
+    n = 100000
+    numpy.random.seed(1)
+    vrvt = numpy.asarray(dfc.sampleVRVT(R, n=n))
+    assert numpy.all(vrvt[:, 1] > 0.0), (
+        "counter-rotating samples of a DF that is 0 there"
+    )
+    assert numpy.fabs(numpy.mean(vrvt[:, 0])) < 4.0 * sR / numpy.sqrt(n), (
+        "mean vR of the samples is not zero"
+    )
+    assert numpy.fabs(numpy.mean(vrvt[:, 1]) - mvT) < 4.0 * sT / numpy.sqrt(n), (
+        "mean vT of the samples is not the DF's"
+    )
+    assert numpy.fabs(numpy.std(vrvt[:, 0]) - sR) < 4.0 * sR / numpy.sqrt(2 * n), (
+        "sigma_R of the samples is not the DF's"
+    )
+    assert numpy.fabs(numpy.std(vrvt[:, 1]) - sT) < 4.0 * sT / numpy.sqrt(2 * n), (
+        "sigma_T of the samples is not the DF's"
+    )
+    numpy.random.seed(1)
+    os = dfc.sampleLOS(45.0, n=2, deg=True)
+    numpy.random.seed(1)
+    os2 = dfc.sample(los=45.0, n=2, losdeg=True)
+    for o, o2 in zip(os, os2):
+        assert numpy.all(numpy.isfinite([o.R(), o.vR(), o.vT()]))
+        assert (
+            numpy.fabs(o.R() - o2.R()) < 1e-10 and numpy.fabs(o.vT() - o2.vT()) < 1e-10
+        )
+    return None
+
+
+def test_sample_chunks_do_not_change_draws():
+    # the samplers build their velocity meshes and orbit tables in chunks of
+    # bounded memory; the draws do not depend on the chunk size (to round-off
+    # on a backend, whose reductions may group differently)
+    dfc = dehnendf(beta=0.0, profileParams=(1.0 / 3.0, 1.0, 0.2))
+    draws = []
+    for chunk in (None, 5000):  # 5000: one radius or orbit per chunk
+        if chunk is not None:
+            dfc._SAMPLE_CHUNK = chunk
+        numpy.random.seed(3)
+        os = dfc.sample(n=50, returnOrbit=True)
+        numpy.random.seed(4)
+        los = dfc.sampleLOS(30.0, n=5)
+        numpy.random.seed(5)
+        vrvt = numpy.asarray(dfc.sampleVRVT(1.1, n=100))
+        draws.append(
+            numpy.concatenate(
+                [
+                    numpy.array(
+                        [[o.R(), o.vR(), o.vT(), o.phi()] for o in os + los]
+                    ).ravel(),
+                    vrvt.ravel(),
+                ]
+            )
+        )
+    assert numpy.all(numpy.fabs(draws[0] - draws[1]) < 1e-10), (
+        "Disk-DF draws depend on the samplers' chunk size"
+    )
+    return None
+
+
 def test_dehnendf_sample_flat_returnROrbit():
     beta = 0.0
     dfc = dehnendf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
