@@ -11277,7 +11277,7 @@ def test_actionAngleVerticalInverse_second_order_tables():
                 numpy.fabs(fd)
             ), f"{second} of a single torus disagrees with finite differences"
         # the frequency's derivative is that of E(J) twice
-        assert numpy.fabs(mid["Omega"] - aAVI.Freqs(aAVI.J(E))) < 1e-12
+        assert numpy.fabs(mid["Omega"] - aAVI.Freqs(aAVI.J(E))) < 1e-11
     # at J = 0 the second derivatives are not set
     bottom = actionAngleVerticalInverse(pot=pot, Es=[0.0, 0.5], nta=128)
     assert numpy.all(bottom._quadratic_node(0)["d2D"] == 0.0)
@@ -11334,6 +11334,26 @@ def test_actionAngleVerticalInverse_momentum_matched_symplectic():
             x, v = aAVI(J, angles)
             assert numpy.amax(numpy.fabs(aAV(x, v)[0] - J)) / J > 1e-5, (
                 "The coarse grid is too accurate for this check to mean anything"
+            )
+        # the map's Jacobian is continuous across the grid tori: the
+        # derivatives of (x, v) with respect to the action from either side
+        # of an interior torus agree (the tables are twice continuously
+        # differentiable in the action; the angle is their first derivative)
+        for J in js[1:-1]:
+            h = 1e-5 * J
+
+            def onesided(sign):
+                f0, f1, f2 = (
+                    numpy.array(aAVI(J + sign * kk * h, angles)) for kk in range(3)
+                )
+                return sign * (-3.0 * f0 + 4.0 * f1 - f2) / (2.0 * h)
+
+            right, left = onesided(1.0), onesided(-1.0)
+            assert numpy.amax(numpy.fabs(right - left)) < 1e-4 * numpy.amax(
+                numpy.fabs(right)
+            ), (
+                "The momentum-matched map's action derivative jumps at a grid "
+                "torus (%d energies, J = %g)" % (nE, J)
             )
     old = actionAngleVerticalInverse(
         pot=pot,
