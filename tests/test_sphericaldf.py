@@ -2898,6 +2898,67 @@ def test_constantbeta_exptruncnfw_dens_directint():
     return None
 
 
+def test_twopower_family_rforce_jax():
+    # TwoPowerSphericalPotential (general and its special cases), Dehnen and
+    # Jaffe: _rforce_jax and its derivative are the radial force and -R2deriv
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    import jax
+
+    from galpy.df.constantbetadf import _enable_x64
+
+    pots = [
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.5, beta=3.5),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=0.5, beta=2.5),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.2, beta=6.0),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.0, beta=3.0),
+        # the incomplete beta's branches: q = beta - 3 = 0, near 0, near -1,
+        # p + q = beta - alpha < 0, and = 0 (a terminating series)
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.5, beta=3.0),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.5, beta=3.02),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=0.5, beta=2.01),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=2.5, beta=2.2),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.5, beta=1.5),
+        potential.DehnenSphericalPotential(amp=1.3, a=1.2, alpha=1.5),
+        potential.DehnenSphericalPotential(amp=1.3, a=1.2, alpha=2.0),
+        potential.JaffePotential(amp=1.3, a=1.2),
+    ]
+    rs = numpy.array([0.01, 0.3, 1.2, 4.0, 30.0])
+    with _enable_x64(True):
+        for pot in pots:
+            F = numpy.asarray(pot._rforce_jax(rs))
+            dF = numpy.asarray(jax.vmap(jax.grad(pot._rforce_jax))(rs))
+            Fn = numpy.array([pot.rforce(r, 0.0, use_physical=False) for r in rs])
+            dFn = numpy.array([-pot.R2deriv(r, 0.0, use_physical=False) for r in rs])
+            assert numpy.all(numpy.fabs(F / Fn - 1.0) < 1e-12), (
+                f"_rforce_jax of {pot.__class__.__name__} is not its radial force"
+            )
+            assert numpy.all(numpy.fabs(dF / dFn - 1.0) < 1e-10), (
+                f"d _rforce_jax / dr of {pot.__class__.__name__} is not -R2deriv"
+            )
+    return None
+
+
+def test_constantbeta_twopower_general_dens_directint():
+    # constantbetadf in a general TwoPowerSphericalPotential (twobeta=-1: the
+    # half-integer case's nested derivative of _rforce_jax) reproduces the
+    # density (Dehnen and Jaffe: test_twopower_family_rforce_jax)
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    pot = potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.5, beta=3.5)
+    dfh = constantbetadf(pot=pot, twobeta=-1, rmax=100.0)
+    check_dens_directint(
+        dfh,
+        pot,
+        1e-3,
+        lambda r: pot.dens(r, 0),
+        rmin=pot.a / 5.0,
+        rmax=pot.a * 5.0,
+        bins=3,
+    )
+    return None
+
+
 def test_exptruncnfw_ddenstwobetadr_and_rforce_jax():
     # Direct checks of the two JAX functions that the anisotropic (OM /
     # constant-beta) DFs use for ExpTruncNFWPotential.

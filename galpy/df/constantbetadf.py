@@ -12,13 +12,27 @@ from .sphericaldf import _handle_rmin, anisotropicsphericaldf, sphericaldf
 
 if _JAX_LOADED:
     import jax
-    from jax import grad, vmap
+    import jax.numpy as jnp
 
     # float64 for galpy's own jax calls, leaving the user's default alone
     # (jax < 0.8: jax.experimental's)
     _enable_x64 = (
         jax.enable_x64 if hasattr(jax, "enable_x64") else jax.experimental.enable_x64
     )
+
+
+def _egrad(f):
+    """Elementwise derivative of f: grad(sum(f)), the per-radius values of
+    vmap(grad(f)) with fewer primitives for eager jax to dispatch"""
+    return lambda r: jax.grad(lambda rr: jnp.sum(f(rr)))(r)
+
+
+def _bucket_size(n):
+    """Smallest 4**k >= n, at least 16 (0 stays 0): the padded lengths that eager
+    jax compiles each op for once"""
+    if n <= 0:
+        return 0
+    return max(16, 1 << 2 * ((n - 1).bit_length() + 1 >> 1))
 
 
 # This is the general constantbeta superclass, implementation of general
@@ -242,7 +256,7 @@ class constantbetadf(_constantbetadf):
                 / self._pot._rforce_jax(r)
             )
             while ii > 0:
-                func = lambda r, func=func: grad(func)(r) / self._pot._rforce_jax(r)
+                func = lambda r, func=func: _egrad(func)(r) / self._pot._rforce_jax(r)
                 ii -= 1
         else:
             self._m = int(numpy.floor(1.5 - self._beta))
@@ -266,15 +280,21 @@ class constantbetadf(_constantbetadf):
                 )
             while ii > 0:
                 if ii == 1:
-                    func = lambda r, func=func: grad(func)(r)
+                    func = lambda r, func=func: _egrad(func)(r)
                 else:
-                    func = lambda r, func=func: grad(func)(r) / self._pot._rforce_jax(r)
+                    func = lambda r, func=func: (
+                        _egrad(func)(r) / self._pot._rforce_jax(r)
+                    )
                 ii -= 1
-        vgradfunc = vmap(func)
 
         def gradfunc(r):  # numpy out, so no jax arithmetic follows outside x64
+            # the quadratures' sizes vary call to call and eager jax compiles
+            # every op per new shape: pad to a bucket (edge copies)
+            r = numpy.asarray(r)
+            n = r.size
+            rp = numpy.pad(numpy.ravel(r), (0, _bucket_size(n) - n), mode="edge")
             with _enable_x64(True):
-                return numpy.asarray(vgradfunc(r))
+                return numpy.asarray(func(rp))[:n].reshape(r.shape)
 
         self._gradfunc = gradfunc
         # Min and max energy

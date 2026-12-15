@@ -294,6 +294,22 @@ class TwoPowerSphericalPotential(Potential):
             return self._specialSelf._zforce(R, z, phi=phi, t=t)
         return -z * self._radial(numpy.sqrt(R**2.0 + z**2.0), False)[0]
 
+    def _rforce_jax(self, r):
+        # the radial force in jax (e.g., for constantbetadf's derivatives)
+        if self._specialSelf is not None:
+            return self._amp * self._specialSelf._rforce_jax(r)
+        from ..util._special_jax import tp_radial_mass
+
+        x = r / self.a
+        # (as amp * _Rforce(r, 0))
+        return self._amp * (
+            -r
+            * (
+                tp_radial_mass(self.alpha, self.beta, x / (1.0 + x), 1.0 / (1.0 + x))
+                / self.a**3.0
+            )
+        )
+
     def _dens(self, R, z, phi=0.0, t=0.0):
         r = numpy.sqrt(R**2.0 + z**2.0)
         return (
@@ -474,6 +490,14 @@ class DehnenSphericalPotential(TwoPowerSphericalPotential):
                 * (self.a + r) ** (self.alpha - 3.0)
                 / (3.0 - self.alpha)
             )
+
+    def _rforce_jax(self, r):
+        # No need for actual JAX!
+        if self._specialSelf is not None:
+            return self._amp * self._specialSelf._rforce_jax(r)
+        return self._amp * (
+            -r / r**self.alpha * (self.a + r) ** (self.alpha - 3.0) / (3.0 - self.alpha)
+        )
 
     def _R2deriv(self, R, z, phi=0.0, t=0.0):
         if self._specialSelf is not None:
@@ -813,6 +837,10 @@ class JaffePotential(DehnenSphericalPotential):
     def _Rforce(self, R, z, phi=0.0, t=0.0):
         sqrtRz = numpy.sqrt(R**2.0 + z**2.0)
         return -R / sqrtRz**3.0 / (1.0 + self.a / sqrtRz)
+
+    def _rforce_jax(self, r):
+        # No need for actual JAX!
+        return self._amp * (-r / r**3.0 / (1.0 + self.a / r))
 
     def _zforce(self, R, z, phi=0.0, t=0.0):
         sqrtRz = numpy.sqrt(R**2.0 + z**2.0)

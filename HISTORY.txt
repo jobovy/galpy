@@ -787,7 +787,9 @@ at release.]
   beyond the scale radius (more than ~200 scale radii), where a steep density
   tail, e.g., a truncation far out, was sampled incorrectly.
 
-- [slot 54]
+- ``constantbetadf`` works in ``TwoPowerSphericalPotential`` with general
+  inner and outer slopes, ``DehnenSphericalPotential`` and ``JaffePotential``
+  (it raised an ``AttributeError``), and its setup is several times faster.
 
 - [slot 55]
 
