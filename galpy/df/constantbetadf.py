@@ -315,10 +315,12 @@ class constantbetadf(_constantbetadf):
             guesst = 10.0 ** (guesspow * (1.0 - self._alpha))
             startt = numpy.ones_like(Es) * guesst
             startval = numpy.zeros_like(Es)
-            while numpy.any(startval == 0.0):
+            # upper limit of the small-r integral
+            tmax = self._rphi(Es) ** (1.0 - self._alpha)
+            indx = numpy.ones_like(Es, dtype=bool)
+            while numpy.any(indx):
                 guesspow += 1
                 guesst = 10.0 ** (guesspow * (1.0 - self._alpha))
-                indx = startval == 0.0
                 startt[indx] = guesst
                 startval[indx] = _fEintegrand_smallr(
                     startt[indx],
@@ -327,6 +329,14 @@ class constantbetadf(_constantbetadf):
                     self._gradfunc,
                     self._alpha,
                     self._rphi(Es[indx]),
+                )
+                indx = (startval == 0.0) * (guesst < tmax)
+            # Where the density underflows to zero, the integrand is zero
+            # (f(E) = 0): continue the start smoothly from the other energies
+            zero = startval == 0.0
+            if numpy.any(zero) and not numpy.all(zero):
+                startt[zero] = 10.0 ** numpy.interp(
+                    Es[zero], Es[~zero], numpy.log10(startt[~zero])
                 )
             self._logstartt = interpolate.InterpolatedUnivariateSpline(
                 Es, numpy.log10(startt) + 10.0 / 3.0 * (1.0 - self._alpha), k=3

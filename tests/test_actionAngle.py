@@ -5493,6 +5493,32 @@ def test_actionAngleStaeckelGrid_basic_EccZmaxRperiRap_c():
     return None
 
 
+# Without interpecc, the grid's EccZmaxRperiRap is the Staeckel approximation's
+def test_actionAngleStaeckelGrid_EccZmaxRperiRap_nointerpecc_c():
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelGrid
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential
+
+    aAG = actionAngleStaeckelGrid(pot=MWPotential, delta=0.71, c=True, nLz=20)
+    aAS = actionAngleStaeckel(pot=MWPotential, delta=0.71, c=True)
+    R, vR, vT, z, vz = (
+        numpy.array([1.0, 0.8]),
+        numpy.array([0.1, -0.2]),
+        numpy.array([1.1, 0.9]),
+        numpy.array([0.1, 0.0]),
+        numpy.array([0.05, 0.1]),
+    )
+    o = Orbit([1.01, 0.01, 1.0, 0.01, 0.01])
+    for args in [(R, vR, vT, z, vz), (1.0, 0.1, 1.1, 0.1, 0.05), (o,)]:
+        assert numpy.all(
+            numpy.array(aAG.EccZmaxRperiRap(*args))
+            == numpy.array(aAS.EccZmaxRperiRap(*args))
+        ), (
+            "actionAngleStaeckelGrid without interpecc does not return the Staeckel EccZmaxRperiRap"
+        )
+    return None
+
+
 # Test the actions of an actionAngleStaeckel
 def test_actionAngleStaeckelGrid_conserved_EccZmaxRperiRap_c():
     from galpy.actionAngle import actionAngleStaeckelGrid
