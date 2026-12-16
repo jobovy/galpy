@@ -7081,9 +7081,7 @@ def test_actionAngleAdiabaticApprox_calibrate_angles():
     # precision of the orbit integration: the offset is the same function of
     # the actions in both
     back = numpy.array(
-        actionAngleAdiabaticApprox.from_inverse(
-            aAAI, npoints=0, calibrate_angles=True
-        ).actionsFreqsAngles(*xv)
+        actionAngleAdiabaticApprox.from_inverse(aAAI, npoints=0).actionsFreqsAngles(*xv)
     )
     assert numpy.all(
         numpy.fabs(back[:3] - numpy.array([jr, lz, jz])) < 1e-8
@@ -7100,15 +7098,24 @@ def test_actionAngleAdiabaticApprox_calibrate_angles():
     )
     jfa = numpy.array(aAA.actionsFreqsAngles(*x))
     xb = numpy.array(
-        actionAngleAdiabaticApproxInverse.from_forward(aAA, calibrate_angles=True)(
-            *jfa[:3], *jfa[6:]
-        )
+        actionAngleAdiabaticApproxInverse.from_forward(aAA)(*jfa[:3], *jfa[6:])
     )
     assert numpy.all(numpy.fabs(xb[:5] - numpy.array(x)[:5]) < 1e-6) and numpy.all(
         numpy.fabs(wrap(xb[5] - x[5])) < 1e-6
     ), (
         "actionAngleAdiabaticApproxInverse with calibrate_angles=True does not "
         "return the points that actionAngleAdiabaticApprox was given"
+    )
+    # (the class methods take the convention of the angles from the instance
+    # that they are given, unless told otherwise)
+    raw = numpy.array(
+        actionAngleAdiabaticApproxInverse.from_forward(aAA, calibrate_angles=False)(
+            *jfa[:3], *jfa[6:]
+        )
+    )
+    assert numpy.any(numpy.fabs(raw[:5] - numpy.array(x)[:5]) > 1e-3), (
+        "actionAngleAdiabaticApproxInverse.from_forward(calibrate_angles=False) "
+        "of a calibrated actionAngleAdiabaticApprox uses calibrated angles"
     )
 
     # calibration needs the forward transformation
