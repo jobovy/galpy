@@ -14151,13 +14151,18 @@ def test_from_name_simbad_mirror_fallback(monkeypatch):
     unreachable = "127.0.0.1:1"  # nothing listens on port 1: refused at once
     monkeypatch.setattr(conf, "servers_list", [unreachable, *conf.servers_list])
     monkeypatch.setattr(Orbits, "_SIMBAD_SERVER", unreachable)
-    # Record the mirrors tried
-    tried = []
+    # Record the mirrors tried, and those that failed
+    tried, failed = [], []
     lookup = Orbits._from_name_simbad
 
     def recording_lookup(name, server):
         tried.append(server)
-        return lookup(name, server)
+        try:
+            return lookup(name, server)
+        except Exception as exc:
+            if Orbits._simbad_connection_error(exc):
+                failed.append(server)
+            raise
 
     monkeypatch.setattr(Orbits, "_from_name_simbad", recording_lookup)
     with warnings.catch_warnings(record=True) as caught:
@@ -14178,10 +14183,12 @@ def test_from_name_simbad_mirror_fallback(monkeypatch):
     assert numpy.isclose(o.dist(), 1 / 130.23), (
         "Parallax of Vega does not match SIMBAD value"
     )
-    # The mirror that answered is the only one tried from now on
-    del tried[:]
+    # The mirror that answered is tried first from now on, and the only one
+    # unless it fails meanwhile (SIMBAD's mirrors are at times too busy)
+    del tried[:], failed[:]
+    answered = Orbits._SIMBAD_SERVER
     o = Orbit.from_name("Lacaille 8760")
-    assert tried == [Orbits._SIMBAD_SERVER], (
+    assert tried[0] == answered and tried[:-1] == failed, (
         "from_name did not go straight to the SIMBAD mirror that answered before"
     )
     assert numpy.isclose(o.pmra(), -3258.996), (
