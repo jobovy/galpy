@@ -250,10 +250,44 @@ jobs:
       run: |
          sudo apt-get update
          sudo apt-get install -y libgsl-dev
+    # No Intel bottles: Homebrew builds GSL and libomp (and cmake for libomp) from source,
+    # ~34 minutes, so cache the built kegs, keyed on the formulae's versions
+    - name: Homebrew's GSL and OpenMP versions
+      id: brew-kegs
+      if: ${{ runner.os == 'macOS' && runner.arch == 'X64' }}
+      run: |
+         echo "cellar=$(brew --cellar)" >> $GITHUB_OUTPUT
+         echo "versions=$(brew info --json=v2 gsl libomp | jq -r '[.formulae[] | "\(.name)-\(.versions.stable)_\(.revision)"] | join("-")')" >> $GITHUB_OUTPUT
+    - name: Restore the GSL and OpenMP built on Intel macOS
+      id: brew-cache
+      if: ${{ runner.os == 'macOS' && runner.arch == 'X64' }}
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ steps.brew-kegs.outputs.cellar }}/gsl
+          ${{ steps.brew-kegs.outputs.cellar }}/libomp
+        key: ${{ matrix.os }}-brew-${{ steps.brew-kegs.outputs.versions }}
     - name: Install the GSL and OpenMP
       if: ${{ contains(matrix.os, 'macos') }}
       run: |
-         brew install gsl libomp
+         if [ "${{ steps.brew-cache.outputs.cache-hit }}" = true ]; then
+           # the restored kegs, linked as Homebrew does (dylibs refer to opt/)
+           for f in gsl libomp; do ln -sfn "$(brew --cellar)/$f/$(ls "$(brew --cellar)/$f")" "$(brew --prefix)/opt/$f"; done
+           echo "$(brew --prefix)/opt/gsl/bin" >> $GITHUB_PATH
+         else
+           if [ "$(uname -m)" = x86_64 ]; then
+             # Homebrew's GNU servers often time out, so fetch the GSL source from other mirrors
+             # first (Homebrew falls back to its own URLs)
+             read -r url sha < <(brew info --json=v2 gsl | jq -r '.formulae[0].urls.stable | "\(.url) \(.checksum)"')
+             tarball=$(brew --cache -s gsl); mkdir -p "$(dirname "$tarball")"
+             for mirror in https://mirrors.ocf.berkeley.edu/gnu https://mirror.csclub.uwaterloo.ca/gnu https://mirrors.kernel.org/gnu; do
+               curl -fsSL --connect-timeout 15 --max-time 300 -o "$tarball" "$mirror/gsl/${url##*/}" \
+                 && echo "$sha  $tarball" | shasum -a 256 -c - && break
+               rm -f "$tarball"
+             done
+           fi
+           brew install gsl libomp
+         fi
          brew info libomp
          # We don't setup the GSL env variables here, because they are auto-added by setup.py
          echo "CFLAGS=-I$(brew --prefix)/opt/libomp/include" >> $GITHUB_ENV
@@ -261,6 +295,14 @@ jobs:
          echo "LDFLAGS=-L$(brew --prefix)/opt/libomp/lib" >> $GITHUB_ENV
          echo "LD_LIBRARY_PATH=$(brew --prefix)/opt/libomp/lib" >> $GITHUB_ENV
          echo "DYLD_LIBRARY_PATH=$(brew --prefix)/opt/libomp/lib" >> $GITHUB_ENV
+    - name: Save the GSL and OpenMP built on Intel macOS
+      if: ${{ steps.brew-cache.outcome == 'success' && steps.brew-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ${{ steps.brew-kegs.outputs.cellar }}/gsl
+          ${{ steps.brew-kegs.outputs.cellar }}/libomp
+        key: ${{ steps.brew-cache.outputs.cache-primary-key }}
     - uses: actions/cache@v6
       with:
         path: ~/.cache/pip
