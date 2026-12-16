@@ -12832,6 +12832,44 @@ def test_actionAngleSphericalInverse_symplectic_perturbed(spherical_inverse_inte
     return None
 
 
+def test_actionAngleSphericalInverse_jacobian_continuous(spherical_inverse_interp):
+    # The map's Jacobian is continuous across the grid tori: the derivatives
+    # of (x, v) with respect to J_r (across a grid line in u) and to J_z
+    # (across one in L) from either side of an interior torus of the grid
+    # agree (the tables are twice continuously differentiable in both grid
+    # variables, and the map holds their first derivatives); a family cubic
+    # in L would leave a jump of 2e-6 to 2e-5 in the J_z-derivative here
+    aAI = spherical_inverse_interp
+    Lgrid = numpy.geomspace(0.7, 1.4, 8)
+    angler = numpy.linspace(0.1, 6.1, 7)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+    for ii, jj in ((3, 4), (5, 2), (2, 5)):
+        L = Lgrid[jj]
+        jr = float(as_numpy(aAI.Jr(_spherical_inverse_E_of_u(ii / 7.0, L), L)))
+        jphi, jz = 0.6 * L, 0.4 * L
+        for name, xv, x0 in (
+            ("J_r", lambda x: aAI(x, jphi, jz, angler, anglephi, anglez), jr),
+            ("J_z", lambda x: aAI(jr, jphi, x, angler, anglephi, anglez), jz),
+        ):
+            h = 1e-4 * x0
+
+            def onesided(sign):
+                f0, f1, f2 = (
+                    numpy.array([as_numpy(a) for a in xv(x0 + sign * kk * h)])
+                    for kk in range(3)
+                )
+                return sign * (-3.0 * f0 + 4.0 * f1 - f2) / (2.0 * h)
+
+            right, left = onesided(1.0), onesided(-1.0)
+            jump = numpy.amax(numpy.fabs(right - left)) / numpy.amax(numpy.fabs(right))
+            assert jump < 1e-7, (
+                "The map's %s-derivative jumps at the grid torus (u, L) = (%g, %g): %g"
+                % (name, ii / 7.0, L, jump)
+            )
+    return None
+
+
 def test_actionAngleSphericalInverse_extremes():
     # A grid spanning a factor ~7 in angular momentum, with tori up to
     # eccentricity ~0.9: the defect stays at the floor and the round trip is
