@@ -404,7 +404,11 @@ at release.]
 
 - [slot 50]
 
-- [slot 51]
+- Fixed actionAngleAdiabaticApproxInverse.from_forward and
+  actionAngleAdiabaticApprox.from_inverse using uncalibrated angles for an
+  instance that was set up with calibrate_angles=True: the class methods now
+  take calibrate_angles= from the instance that they are given (it can still
+  be set explicitly), so that they return its inverse.
 
 - [slot 52]
 
