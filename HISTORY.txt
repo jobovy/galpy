@@ -416,7 +416,11 @@ at release.]
 
 - [slot 52]
 
-- [slot 53]
+- actionAngleVerticalInverse: the family of tori is interpolated in the action
+  with quintic rather than cubic Hermite polynomials, using the exact second
+  derivatives of the stored quantities at the grid tori, such that the Jacobian
+  of the transformation is continuous across the tori of the grid (also on the
+  jax and PyTorch backends).
 
 - [slot 54]
 

@@ -103,6 +103,34 @@ def slope_at_zero(js, ys, dys, xp=numpy):
     return xp.reshape(xp.linalg.solve(A, xp.reshape(b, (4, -1)))[0], tuple(ys[0].shape))
 
 
+def cell_cubic_second(x, y, dy, ii, jj):
+    """The second derivative at node ii of the cubic Hermite polynomial
+    through the values y and slopes dy at the nodes ii and jj of x (leading
+    axis: the nodes); any array namespace"""
+    h = x[jj] - x[ii]
+    return 6.0 * (y[jj] - y[ii]) / h**2.0 - (4.0 * dy[ii] + 2.0 * dy[jj]) / h
+
+
+def quintic_hermite_spline(x, y, dy, d2y):
+    """The piecewise-quintic Hermite interpolant along the first axis
+    through the values y, the slopes dy, and the second derivatives d2y at
+    the nodes x (a scipy PPoly): twice continuously differentiable, where a
+    cubic Hermite interpolant of the values and slopes is once.  Nodes
+    without a second derivative (d2y not finite there; only the first and
+    last nodes may be) get that of the cubic Hermite polynomial of their
+    one cell, which leaves that cell's interpolant as accurate as a cubic
+    Hermite's"""
+    from scipy.interpolate import BPoly, PPoly
+
+    y, dy, d2y = (numpy.array(a, dtype="float") for a in (y, dy, d2y))
+    for ii, jj in ((0, 1), (-1, -2)):
+        if not numpy.all(numpy.isfinite(d2y[ii])):
+            d2y[ii] = cell_cubic_second(x, y, dy, ii, jj)
+    return PPoly.from_bernstein_basis(
+        BPoly.from_derivatives(x, numpy.stack([y, dy, d2y], axis=1))
+    )
+
+
 class LinearHermite:
     """A single node with its slope, as the value and derivative of a
     linear function of the action: the one-torus family."""

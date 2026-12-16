@@ -40,7 +40,12 @@ from ..potential.Potential import (
     _pot_grad_namespace,
 )
 from ..util import conversion, galpyWarning
-from ..util._hermite import LinearHermite, cubic_hermite_coeffs
+from ..util._hermite import (
+    LinearHermite,
+    cell_cubic_second,
+    quintic_hermite_coeffs,
+    quintic_hermite_spline,
+)
 from .actionAngleInverseUtil import _chunked, _harmonics_xp, _sdot
 
 if conversion._APY_LOADED:
@@ -967,10 +972,12 @@ class actionAngleVerticalInverse(actionAngleInverse):
         self._mm_dD = dD
         self._mm_dK = dK
         # The second derivatives with respect to the action, again from each
-        # torus alone (_momentum_matched_second): the interpolants do not
-        # take them, but they make each torus's own one-node family
-        # quadratic, which the action derivative of the map at that torus
-        # needs (_quadratic_node)
+        # torus alone (_momentum_matched_second): with them the interpolants
+        # are quintic Hermite polynomials, twice continuously differentiable
+        # in the action, so that the map (which holds the first derivative
+        # of its tables through the angle) has a continuous Jacobian across
+        # the grid tori; they also make each torus's own one-node family
+        # quadratic (_quadratic_node)
         self._mm_d2D = numpy.zeros((self._nE, mm_npt))
         self._mm_d2K = numpy.zeros(self._nE)
         self._mm_dOmega = numpy.zeros(self._nE)
@@ -994,18 +1001,29 @@ class actionAngleVerticalInverse(actionAngleInverse):
 
     def _mm_build_splines(self):
         """The family's Hermite interpolants in the action (numpy/scipy), from
-        the node values and slopes _mm_D, _mm_dD, _mm_K, _mm_dK, _Es, _Omegas."""
+        the node values, slopes, and second derivatives _mm_D, _mm_dD, _mm_d2D,
+        _mm_K, _mm_dK, _mm_d2K, _Es, _Omegas, _mm_dOmega."""
         D, dD, K, dK = self._mm_D, self._mm_dD, self._mm_K, self._mm_dK
         if self._nE > 1:
-            self._mm_Dspl = interpolate.CubicHermiteSpline(self._js, D, dD, axis=0)
-            self._mm_Kspl = interpolate.CubicHermiteSpline(self._js, K, dK)
+            # (the torus at the bottom of the well has no second derivatives:
+            # the interpolants take those of their one cell there)
+            none = self._js <= 0.0
+            self._mm_Dspl = quintic_hermite_spline(
+                self._js, D, dD, numpy.where(none[:, None], numpy.nan, self._mm_d2D)
+            )
+            self._mm_Kspl = quintic_hermite_spline(
+                self._js, K, dK, numpy.where(none, numpy.nan, self._mm_d2K)
+            )
             # E(J) is interpolated as a Hermite spline, matching the energies
             # at the nodes AND their slopes, because those slopes are already
             # known exactly: dE/dJ is the frequency.  Fitting E alone and
             # differentiating would throw that information away and leave the
             # map's frequency disagreeing with the tabulated one.
-            self._mm_E = interpolate.CubicHermiteSpline(
-                self._js, self._Es, self._Omegas
+            self._mm_E = quintic_hermite_spline(
+                self._js,
+                self._Es,
+                self._Omegas,
+                numpy.where(none, numpy.nan, self._mm_dOmega),
             )
         else:
             # a single torus: the family is one node with its slopes
@@ -1036,7 +1054,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
           derivative of the fitted coefficients;
         * the slopes dD/dJ, dK/dJ as in _momentum_matched_slopes, solved
           through the normal equations;
-        * the Hermite tables as coefficient arrays (cubic_hermite_coeffs).
+        * the Hermite tables as coefficient arrays (quintic_hermite_coeffs).
 
         The differentiable tables are kept in self._mm_bk, which every
         evaluation then reads (in xp, whatever the inputs). When the values are
@@ -1263,10 +1281,19 @@ class actionAngleVerticalInverse(actionAngleInverse):
         # the Hermite tables
         if self._nE > 1:
             h = js[1:] - js[:-1]
+            # quintic, as _mm_build_splines; the bottom torus takes the second
+            # derivatives of its one cell's cubic Hermite polynomial
+            first = js[0] <= 0.0
+
+            def table(y, dy, d2y):
+                d20 = xp.where(first, cell_cubic_second(js, y, dy, 0, 1), d2y[0])
+                d2y = cat([d20[None], d2y[1:]], axis=0)
+                return js, quintic_hermite_coeffs(xp, y, dy, d2y, h)
+
             tabs = {
-                "D": (js, cubic_hermite_coeffs(xp, Ds, dDs, h)),
-                "K": (js, cubic_hermite_coeffs(xp, Ks, dKs, h)),
-                "E": (js, cubic_hermite_coeffs(xp, Es, Oms, h)),
+                "D": table(Ds, dDs, d2Ds),
+                "K": table(Ks, dKs, d2Ks),
+                "E": table(Es, Oms, dOms),
             }
         else:
             tabs = {
