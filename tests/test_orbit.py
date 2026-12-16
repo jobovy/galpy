@@ -14265,13 +14265,14 @@ def test_from_name_simbad_unlisted_mirror(monkeypatch):
     return None
 
 
-@pytest.mark.parametrize("failure", ["refused", "truncated"])
-def test_from_name_simbad_connection_lost(monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["refused", "truncated", "busy"])
+def test_from_name_simbad_mirror_fails(monkeypatch, failure):
     # A connection lost after a mirror's capabilities were read reaches
     # from_name wrapped in pyvo's DALFormatError: requests' ConnectionError
     # when the TAP query cannot be sent, urllib3's ProtocolError when its
-    # response is cut short; from_name must still fall back (Codex reviews of
-    # #1770)
+    # response is cut short (Codex reviews of #1770); a mirror that is too busy
+    # to run the TAP query answers with an error, pyvo's DALQueryError (CDS,
+    # 2026-12-16); from_name must still fall back
     from galpy.util._optional_deps import _AQ_GT_47
 
     if not _AQ_GT_47:
@@ -14291,15 +14292,25 @@ def test_from_name_simbad_connection_lost(monkeypatch, failure):
         pyvo.dal.exceptions.DALFormatError(ValueError("malformed VOTable"))
     ), "pyvo's DALFormatError wrapping a parse error is taken as a connection failure"
 
-    # Where the lost TAP queries go: a port that refuses connections, or a
-    # local server whose responses end before their declared length
-    class Truncating(http.server.BaseHTTPRequestHandler):
+    # Where the failing TAP queries go: a port that refuses connections, or a
+    # local server whose responses end before their declared length or that
+    # reports that it is too busy
+    class Failing(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            body = b'<?xml version="1.0"?><VOTABLE version="1.4"><RESOURCE>'
+            if failure == "busy":
+                body = (
+                    b'<?xml version="1.0"?><VOTABLE version="1.4"><RESOURCE '
+                    b'type="results"><INFO name="QUERY_STATUS" value="ERROR">'
+                    b"TAP service too busy!</INFO></RESOURCE></VOTABLE>"
+                )
+                length = len(body)
+            else:
+                body = b'<?xml version="1.0"?><VOTABLE version="1.4"><RESOURCE>'
+                length = len(body) + 1000
             self.send_response(200)
             self.send_header("Content-Type", "text/xml")
-            self.send_header("Content-Length", str(len(body) + 1000))
+            self.send_header("Content-Length", str(length))
             self.end_headers()
             self.wfile.write(body)
             self.close_connection = True
@@ -14307,13 +14318,16 @@ def test_from_name_simbad_connection_lost(monkeypatch, failure):
         def log_message(self, *args):
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Truncating)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Failing)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    error = pyvo.dal.exceptions.DALFormatError
     if failure == "refused":
         lost, cause = "http://127.0.0.1:1/sync", requests.ConnectionError
     else:
         lost = f"http://127.0.0.1:{server.server_address[1]}/sync"
         cause = urllib3.exceptions.ProtocolError
+    if failure == "busy":
+        error, cause = pyvo.dal.exceptions.DALQueryError, None
     try:
         # Find a mirror that answers, then lose the connection of its next
         # `times` TAP queries
@@ -14332,15 +14346,15 @@ def test_from_name_simbad_connection_lost(monkeypatch, failure):
 
             return lossy_post
 
-        # The wrapped error is recognized as a connection failure...
+        # The error is recognized as the mirror's failure...
         monkeypatch.setattr(requests.Session, "post", lose_connection(1))
-        with pytest.raises(pyvo.dal.exceptions.DALFormatError) as excinfo:
+        with pytest.raises(error) as excinfo:
             Orbits._from_name_simbad("Vega", answering)
-        assert isinstance(excinfo.value.cause, cause), (
+        assert cause is None or isinstance(excinfo.value.cause, cause), (
             f"pyvo did not wrap the lost connection's {cause.__name__}"
         )
         assert Orbits._simbad_connection_error(excinfo.value), (
-            "pyvo's DALFormatError wrapping a lost connection is not recognized as a connection failure"
+            f"pyvo's {error.__name__} ({failure}) is not recognized as the mirror's failure"
         )
         assert len(redirected) == 1 and answering in redirected[0], (
             "the connection of the mirror's TAP query was not lost"
@@ -14352,10 +14366,14 @@ def test_from_name_simbad_connection_lost(monkeypatch, failure):
         assert numpy.isclose(o.pmra(), -3258.996), (
             "PMRA of Lacaille 8760 does not match SIMBAD value"
         )
-        # ... and reports a connection failure when it happens on every mirror
+        # ... and reports a connection failure, caused by the last mirror's,
+        # when it happens on every mirror
         monkeypatch.setattr(requests.Session, "post", lose_connection(float("inf")))
-        with pytest.raises(OSError, match="failed to connect to SIMBAD"):
+        with pytest.raises(OSError, match="failed to connect to SIMBAD") as excinfo:
             Orbit.from_name("Vega")
+        assert isinstance(excinfo.value.__cause__, error), (
+            "from_name did not report the last SIMBAD mirror's failure as the cause"
+        )
     finally:
         server.shutdown()
         server.server_close()

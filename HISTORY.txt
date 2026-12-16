@@ -402,7 +402,10 @@ at release.]
   whose density underflows to zero far out, e.g., the default
   ``PowerSphericalPotentialwCutoff`` (it raised an ``OverflowError``).
 
-- [slot 50]
+- ``Orbit.from_name`` also falls back on another SIMBAD mirror when one is too
+  busy to run the query (it raised pyvo's ``DALQueryError``), and the
+  ``OSError`` raised when no mirror answers has the last mirror's error as its
+  cause.
 
 - [slot 51]
 
