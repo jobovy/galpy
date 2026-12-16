@@ -449,11 +449,11 @@ class actionAngleAdiabaticApprox(actionAngle):
         Parameters
         ----------
         aAAI : actionAngleAdiabaticApproxInverse instance
-            The inverse transformation; the potential, the duration of the transformation, and the orbit-integration settings are taken from it, and its aAI= is the aAI= of the new instance.
+            The inverse transformation; the potential, the duration of the transformation, the orbit-integration settings, and calibrate_angles= are taken from it, and its aAI= is the aAI= of the new instance.
         aA : actionAngle instance, optional
             Action-angle instance of the auxiliary potential; only necessary when aAAI was set up without one and its aAI= is not an actionAngleIsochroneInverse, actionAngleSphericalInverse, or actionAngleStaeckelInverse instance.
         **kwargs
-            Other keywords of actionAngleAdiabaticApprox (npoints=, npoints_dt=, calibrate_angles=, niter=, ntintJ=, ro=, vo=).
+            Other keywords of actionAngleAdiabaticApprox (npoints=, npoints_dt=, niter=, ntintJ=, ro=, vo=; calibrate_angles= to use another convention for the angles than aAAI does).
 
         Returns
         -------
@@ -463,6 +463,7 @@ class actionAngleAdiabaticApprox(actionAngle):
         Notes
         -----
         - 2026-11-24 - Written as a class method (was the aAAI= keyword) - Bovy (UofT)
+        - 2026-12-16 - calibrate_angles= is that of aAAI by default - Bovy (UofT)
 
         """
         if aA is None:
@@ -475,6 +476,7 @@ class actionAngleAdiabaticApprox(actionAngle):
                 "transformation of"
             )
         kwargs.setdefault("aAI", aAAI._aAI)
+        kwargs.setdefault("calibrate_angles", aAAI._calibrate)
         return cls(
             pot=aAAI._pot,
             aA=aA,
