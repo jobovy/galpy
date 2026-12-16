@@ -591,14 +591,13 @@ class diskdf(df):
     def _velocity_support(self, R, ns):
         """The DF's support in velocity at the radii R: (vTlo, vThi, the vR
         half-width of vT rows, the DF on vT rows x vR columns). A coarse pass
-        over a box of a few circular velocities finds the support in vT and a
-        second one over that support refines it; every vT row's extent in vR
-        is ns dispersions at that row's guiding radius -- the inner, hotter
-        populations reach large radii on eccentric orbits (the Shu DF at R = 2
-        has 6 per cent of its mass beyond five local dispersions)."""
+        over a box of a few circular velocities finds the support in vT and
+        further ones over the support found refine it; every vT row's extent
+        in vR is ns dispersions at that row's guiding radius -- the inner,
+        hotter populations reach large radii on eccentric orbits (the Shu DF
+        at R = 2 has 6 per cent of its mass beyond five local dispersions)."""
         nvT, nvR = self._SAMPLE_NVT, self._SAMPLE_NVR
         vc = R**self._beta
-        vTc = vc - self.asymmetricdrift(R, use_physical=False)
         unitR = numpy.linspace(-1.0, 1.0, nvR)
 
         def halfwidth(vTg):
@@ -620,13 +619,14 @@ class diskdf(df):
                 return numpy.reshape(self._eval_array(E, L), VT.shape)
 
         # pass 1: the support in vT (the mass below 1e-7 on either side) on a
-        # box of ns circular velocities, or dispersions when hotter, at half
-        # the resolution; then again on that support, which resolves a DF
-        # narrower than the box's spacing
-        W = ns * numpy.maximum(vc, numpy.sqrt(self._surfaceSigmaProfile.sigma2(R)))
-        vTlo, vThi = vTc - W, vTc + W
+        # box of ns circular velocities around the circular velocity, or
+        # dispersions when hotter, at half the resolution; then again on each
+        # support found, which zooms in on a DF narrower than the spacing (by
+        # about the number of rows per pass: dispersions down to 1e-6 vc)
+        W = numpy.maximum(ns * vc, self._vR_halfwidth(R, vc, ns))  # Rg(vc) = R
+        vTlo, vThi = vc - W, vc + W
         coarseT = numpy.linspace(0.0, 1.0, nvT // 2 + 1)
-        for _ in range(2):
+        for _ in range(4):
             vTg = vTlo[:, None] + (vThi - vTlo)[:, None] * coarseT[None, :]
             vRh = halfwidth(vTg)
             m = trapezoid_sum(density(vTg, vRh, unitR[::2]), unitR[::2], 2) * vRh
@@ -642,10 +642,14 @@ class diskdf(df):
         return vTlo, vThi, halfwidth, density
 
     def _vR_halfwidth(self, R, vT, ns):
-        """The DF's half-width in vR at (R, vT): ns dispersions at the guiding
-        radius of vT"""
+        """The DF's half-width in vR at (R, vT): ns of its dispersions at the
+        guiding radius of vT (corrected, for a corrected DF)"""
         Rg = (R * numpy.where(vT > 0.0, vT, 1e-8)) ** (1.0 / (self._beta + 1.0))
-        return ns * numpy.sqrt(self._surfaceSigmaProfile.sigma2(Rg))
+        sigma2 = self._surfaceSigmaProfile.sigma2(Rg)
+        if self._correct:
+            corr = self._corr.correct(numpy.ravel(Rg))[1]
+            sigma2 = sigma2 * numpy.reshape(corr, numpy.shape(Rg))
+        return ns * numpy.sqrt(sigma2)
 
     def _support_at(self, R, nsigma):
         """The DF's support in velocity at the radius R (_velocity_support):
