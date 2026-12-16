@@ -455,7 +455,13 @@ at release.]
   PyTorch backends, where the added term is held in the derivatives, as the
   Staeckel potentials are.
 
-- [slot 57]
+- Added the keyword ncalibrate= to actionAngleAdiabaticApprox and
+  actionAngleAdiabaticApproxInverse: with calibrate_angles=True, the offset of
+  each torus is the mean of the offsets measured at ncalibrate^2 points of the
+  torus rather than that at one point, which makes the calibrated angles
+  canonically conjugate to the actions to second rather than first order in
+  the error of the adiabatic transformation (also on the jax and PyTorch
+  backends).
 
 - [slot 58]
 
