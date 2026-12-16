@@ -403,9 +403,10 @@ at release.]
   ``PowerSphericalPotentialwCutoff`` (it raised an ``OverflowError``).
 
 - ``Orbit.from_name`` also falls back on another SIMBAD mirror when one is too
-  busy to run the query (it raised pyvo's ``DALQueryError``), and the
-  ``OSError`` raised when no mirror answers has the last mirror's error as its
-  cause.
+  busy to run the query (it raised pyvo's ``DALQueryError``); when no mirror
+  answered and one was too busy, it tries them again, up to four times, after
+  waits of 1 to 8 s. The ``OSError`` raised when no mirror answers has the last
+  mirror's error as its cause.
 
 - [slot 51]
 
