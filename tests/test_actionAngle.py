@@ -13496,6 +13496,77 @@ def test_actionAngleStaeckelInverse_symplectic_perturbed(staeckel_inverse_interp
     return None
 
 
+def test_actionAngleStaeckelInverse_jacobian_continuous():
+    # The map's Jacobian is continuous across the grid tori in each of the
+    # grid's three directions: the derivatives of (x, v) along each grid
+    # variable from either side of an interior node agree (the tables are
+    # twice continuously differentiable in all three variables; the map
+    # holds their first derivatives). The node is placed from the grid's
+    # definition: L_z uniform in its logarithm between the circular orbits
+    # of Rmin and Rmax; the energy variable x = w_E^2, the fraction of the
+    # way in the logarithm of the apocentre of the planar orbit without
+    # angular momentum from the circular orbit's energy to that of the
+    # planar orbit with apocentre Rinf; with axis_weight=0, y = sin^2(pi
+    # w_I / 2), the fraction of the way from the planar to the shell
+    # orbit's I_3; w_E and w_I uniform
+    from scipy.optimize import brentq
+
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import evaluatePotentials, rl, vcirc
+
+    pot, delta = _staeckel_inverse_potential(), _STAECKEL_INVERSE_DELTA
+    Rmin, Rmax, Rinf, n = 0.7, 1.6, 3.5, 5
+    aAI = actionAngleStaeckelInverse(
+        pot=pot,
+        setup_interp=True,
+        Rmin=Rmin,
+        Rmax=Rmax,
+        Rinf=Rinf,
+        nE=n,
+        nLz=n,
+        nI3=n,
+        mm_npt=32,
+        axis_weight=0.0,
+        progressbar=False,
+    )
+
+    def phi(R):
+        return evaluatePotentials(pot, R, 0.0)
+
+    def integrals(x, y, Lz):
+        # (E, L_z, I_3) at the grid coordinates (x, y, L_z)
+        Rc = rl(pot, Lz)
+        Ec, Emax = (phi(R) + Lz**2 / (2.0 * R**2) for R in (Rc, Rinf))
+        R0c = brentq(lambda R: phi(R) - Ec, Rc, Rinf, xtol=1e-14)
+        R0m = brentq(lambda R: phi(R) - Emax, Rinf, 10.0 * Rinf, xtol=1e-14)
+        fE = (phi(R0c * (R0m / R0c) ** x) - Ec) / (Emax - Ec)
+        return _staeckel_inverse_general_labels(pot, delta, Rinf, Lz, fE, y)
+
+    grids = (
+        numpy.linspace(0.0, 1.0, n) ** 2,
+        numpy.sin(0.5 * numpy.pi * numpy.linspace(0.0, 1.0, n)) ** 2,
+        numpy.geomspace(Rmin * vcirc(pot, Rmin), Rmax * vcirc(pot, Rmax), n),
+    )
+    angles = numpy.array([[0.3, 1.0, 2.0], [2.5, 2.0, 5.1], [4.4, 3.0, 3.3]]).T
+    node = numpy.array([grid[2] for grid in grids])
+    for k, name in enumerate(("energy", "third-integral", "angular-momentum")):
+        h = 1e-3 * (grids[k][3] - grids[k][2])
+        tori = []
+        for t in numpy.arange(-2, 3) * h:
+            E, Lz, I3 = integrals(*(node + t * numpy.eye(3)[k]))
+            tori.append([aAI.JR(E, Lz, I3), Lz, aAI.Jz(E, Lz, I3)])
+        tori = numpy.repeat(numpy.array(tori), angles.shape[1], axis=0).T
+        out = numpy.array(aAI(*tori, *numpy.tile(angles, 5))).reshape(6, 5, -1)
+        right = (-3.0 * out[:, 2] + 4.0 * out[:, 3] - out[:, 4]) / (2.0 * h)
+        left = (3.0 * out[:, 2] - 4.0 * out[:, 1] + out[:, 0]) / (2.0 * h)
+        jump = numpy.amax(numpy.fabs(right - left)) / numpy.amax(numpy.fabs(right))
+        assert jump < 1e-5, (
+            "The map's Jacobian jumps at a grid torus along the %s variable "
+            "by %g" % (name, jump)
+        )
+    return None
+
+
 def test_actionAngleStaeckelInverse_small_action(staeckel_inverse_interp):
     # Actions down to round-off above zero resolve to the edges' immediate
     # neighbourhood, not to the edges themselves: the frequencies stay
@@ -17095,8 +17166,8 @@ def test_actionAngleStaeckelInverse_setup_not_kept():
     # mm_nta anomalies and their lifts onto the auxiliary) is not kept: an
     # instance holds its tables (and a family the interpolants built from
     # them), whose size is set by mm_npt, so that a pickled family or set of
-    # explicit tori has the same size whatever mm_nta is, of order ten kB
-    # per torus, and evaluates identically
+    # explicit tori has the same size whatever mm_nta is, a few tens of kB
+    # per torus at most, and evaluates identically
     import pickle
 
     from galpy.actionAngle import actionAngleStaeckelInverse
@@ -17122,9 +17193,9 @@ def test_actionAngleStaeckelInverse_setup_not_kept():
             "The size of a pickled actionAngleStaeckelInverse instance depends on "
             "mm_nta: samples of the set-up are kept"
         )
-        assert sizes[1] < 2**16 + ntori * 2**14, (
+        assert sizes[1] < 2**16 + ntori * 2**15, (
             "A pickled actionAngleStaeckelInverse instance holds more than "
-            "about ten kB per torus"
+            "a few tens of kB per torus"
         )
     return None
 

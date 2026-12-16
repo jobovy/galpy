@@ -843,7 +843,13 @@ at release.]
   actions and frequencies between the grid's tori are also more accurate.
   The interpolant holds 1.5 times as many coefficients.
 
-- [slot 63]
+- actionAngleStaeckelInverse: the interpolated family of tori is now quintic
+  (twice continuously differentiable) in all three of its variables (it was
+  cubic in the third-integral and L_z variables), such that the Jacobian of
+  the transformation is continuous across the grid's tori in every direction
+  and the map is canonical there too; between the grid's tori the actions
+  are as accurate or more. An interpolated family holds about twice the
+  node data, and one pickled with an earlier version has to be rebuilt.
 
 - [slot 64]
 

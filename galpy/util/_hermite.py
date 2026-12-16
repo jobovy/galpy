@@ -3,8 +3,8 @@
 #   the nodes, shared by the inverse action-angle transformations: a single
 #   node with its slope (the one-torus family), the slope at the harmonic
 #   or circular edge of a family from the next nodes, and tensor-product
-#   Hermite interpolants on rectangular grids, quintic in both variables in
-#   two dimensions and quintic in one and cubic in the others in three
+#   Hermite interpolants on rectangular grids in two and three dimensions,
+#   quintic in every variable
 ###############################################################################
 import numpy
 from scipy.interpolate import CubicSpline
@@ -280,19 +280,19 @@ class HermiteFamily2D:
 
 
 class HermiteFamily3D:
-    """A tensor-product Hermite interpolant on a rectangular grid in three
-    variables, quintic in the first and cubic in the other two, of one table
-    or of a stack of tables on the same grid.  The values and the three
-    first partials are prescribed at every node and reproduced exactly
-    there; the mixed partials the tensor product needs, and the second
-    partials in the first variable (which make the interpolant's first
-    derivative in that variable accurate to one order beyond a cubic
-    Hermite's), are estimated by differentiating cubic splines of the
-    prescribed first partials, as HermiteFamily2D does.  Called like
-    ip(x, y, z, dx=, dy=, dz=)[0, 0], which is the vector of the stack's
-    values."""
+    """A tensor-product quintic Hermite interpolant on a rectangular grid in
+    three variables, of one table or of a stack of tables on the same grid,
+    twice continuously differentiable in all three.  The values and the
+    three first partials are prescribed at every node and reproduced
+    exactly there; the second and mixed partials that the tensor product
+    needs are estimated by differentiating cubic splines of the prescribed
+    first partials, as HermiteFamily2D does in its first variable, except
+    those of second order along the third variable, which come from the
+    quintics through the values and first partials of three neighbouring
+    nodes along it.  Called like ip(x, y, z, dx=, dy=, dz=)[0, 0], which is
+    the vector of the stack's values."""
 
-    _Mq, _Mc = HermiteFamily2D._Mq, HermiteFamily2D._Mc
+    _Mq = HermiteFamily2D._Mq
 
     def __init__(self, x, y, z, f, fx, fy, fz, nkeep=None):
         # f, fx, fy, fz: (nx, ny, nz, k) for a stack of k tables on the same
@@ -301,26 +301,66 @@ class HermiteFamily3D:
         # for HermiteFamily2D: every quantity of a node's tables beyond that
         # number is set to zero at the node, so that the tables beyond the
         # largest number of a cell's eight nodes vanish exactly in the cell
-        self._x, self._y, self._z = (numpy.asarray(t, dtype="float") for t in (x, y, z))
+        grids = tuple(numpy.asarray(t, dtype="float") for t in (x, y, z))
+        self._x, self._y, self._z = grids
         f, fx, fy, fz = (numpy.asarray(t, dtype="float") for t in (f, fx, fy, fz))
         keep = nkeep is None or (
             numpy.arange(f.shape[-1]) < numpy.asarray(nkeep)[..., None]
         )
-        f, fx, fy, fz = (numpy.where(keep, t, 0.0) for t in (f, fx, fy, fz))
+        q = {
+            o: numpy.where(keep, t, 0.0)
+            for o, t in zip(
+                ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)), (f, fx, fy, fz)
+            )
+        }
 
-        def d(tab, axis, nodes):
-            return numpy.where(keep, CubicSpline(nodes, tab, axis=axis)(nodes, 1), 0.0)
+        def part(o):
+            # the partial of orders o along (x, y, z): the derivative, by a
+            # cubic spline through the nodes, of the partial of one order
+            # less along the first variable of second order, or else along
+            # the last variable of first order; of second order along z and
+            # not along x or y, from the partials of orders zero and one
+            # along z (_second)
+            if o not in q:
+                s = o.index(2) if 2 in o else max(a for a in range(3) if o[a])
+                lo = o[:s] + (o[s] - 1,) + o[s + 1 :]
+                if s == 2 and o[2] == 2:
+                    val = self._second(
+                        grids[s], part(o[:s] + (0,) + o[s + 1 :]), part(lo), s
+                    )
+                else:
+                    val = CubicSpline(grids[s], part(lo), axis=s)(grids[s], 1)
+                q[o] = numpy.where(keep, val, 0.0)
+            return q[o]
 
-        fxy, fxz, fyz = d(fx, 1, self._y), d(fx, 2, self._z), d(fy, 2, self._z)
-        fxyz = d(fxy, 2, self._z)
-        fxx, fxxy, fxxz = d(fx, 0, self._x), d(fxy, 0, self._x), d(fxz, 0, self._x)
-        fxxyz = d(fxyz, 0, self._x)
-        # the twelve quantities of a node, ordered as (f, f_x, f_xx) for each
-        # of (as is, d/dy, d/dz, d^2/dy dz), stored node by node as
-        # (nx, ny, nz, 12, k) so that a node's quantities are one block
+        # the 27 partials of a node of orders (a, b, c) <= 2 along (x, y, z),
+        # at a + 3 b + 9 c, stored node by node as (nx, ny, nz, 27, k) so
+        # that a node's quantities are one block
         self._nodes = numpy.stack(
-            [f, fx, fxx, fy, fxy, fxxy, fz, fxz, fxxz, fyz, fxyz, fxxyz], axis=3
+            [part((a, b, c)) for c in range(3) for b in range(3) for a in range(3)],
+            axis=3,
         )
+
+    @staticmethod
+    def _second(nodes, f, d, axis):
+        """The second derivative along axis at the nodes of a table given
+        there with its derivative: that of the quintic through the values
+        and derivatives at the node and its two neighbours (the next two at
+        an edge)"""
+        n, k = len(nodes), numpy.arange(6)
+        W = numpy.zeros((2, n, n))
+        for i in range(n):
+            j = min(max(i - 1, 0), n - 3)
+            h = nodes[j + 2] - nodes[j]
+            t = (nodes[j : j + 3, None] - nodes[i]) / h
+            A = numpy.vstack([t**k, k * t ** numpy.maximum(k - 1, 0)])
+            c2 = numpy.linalg.inv(A)[2]
+            W[:, i, j : j + 3] = 2.0 * c2[:3] / h**2, 2.0 * c2[3:] / h
+        out = sum(
+            numpy.tensordot(w, numpy.moveaxis(tab, axis, 0), 1)
+            for w, tab in zip(W, (f, d))
+        )
+        return numpy.moveaxis(out, 0, axis)
 
     @staticmethod
     def _cell(nodes, val):
@@ -341,36 +381,33 @@ class HermiteFamily3D:
     def batch_all(self, x, y, z, ntab=None):
         """The interpolant and its three first partials at many points at
         once, as four (npoints, k) arrays (of the first ntab tables of the
-        stack only when ntab is given): the twelve quantities of each of
-        a point's eight nodes are gathered as blocks and contracted with
-        the Hermite weights one variable after the other, each contraction
+        stack only when ntab is given): the 27 quantities of each of a
+        point's eight nodes are gathered as blocks and contracted with the
+        Hermite weights one variable after the other, each contraction
         serving every output that shares it, in chunks that keep the
         gathered blocks to a few megabytes"""
         x, y, z = (numpy.asarray(q, dtype="float").ravel() for q in (x, y, z))
         blocks = self._nodes[..., :ntab]
 
-        def cells(nodes, vals, M):
+        def cells(nodes, vals):
             # the cell of every point and the Hermite weights of its nodes'
-            # quantities as (npoints, 2, node, order): for the interpolant
-            # and for its derivative, with the powers of the cell's width
-            # that the node's derivatives carry
-            (i, h, s), n = self._cell(nodes, vals), len(M)
+            # (f, f', f'') as (npoints, 2, 6), the lower node's first: for
+            # the interpolant and for its derivative, with the powers of the
+            # cell's width that the node's derivatives carry
+            i, h, s = self._cell(nodes, vals)
             P = HermiteFamily2D._powers
-            w = numpy.stack([P(s, h, False, n) @ M, P(s, h, True, n) @ M], axis=1)
-            if n == 4:  # cubic: the values at both nodes, then the slopes
-                w = w.reshape(-1, 2, 2, 2).transpose(0, 1, 3, 2)
-            else:  # quintic: (f, f_x, f_xx) at the lower node, then the upper
-                w = w.reshape(-1, 2, 2, 3)
-            return i, w * numpy.stack([h**a for a in range(n // 2)], axis=1)[
-                :, None, None, :
+            w = numpy.stack([P(s, h, False, 6), P(s, h, True, 6)], axis=1) @ self._Mq
+            return i, w * numpy.tile(numpy.stack([h**0, h, h * h], axis=1), 2)[
+                :, None, :
             ]
 
-        i, A = cells(self._x, x, self._Mq)
-        j, B = cells(self._y, y, self._Mc)
-        l, C = cells(self._z, z, self._Mc)
+        (i, A), (j, B), (l, C) = (
+            cells(nodes, vals)
+            for nodes, vals in zip((self._x, self._y, self._z), (x, y, z))
+        )
         k, o = blocks.shape[-1], numpy.arange(2)
         out = numpy.empty((4, len(x), k))
-        step = max(1, 500_000 // (96 * k))
+        step = max(1, 500_000 // (216 * k))
         for lo in range(0, len(x), step):
             sl = slice(lo, lo + step)
             n = len(i[sl])
@@ -380,47 +417,27 @@ class HermiteFamily3D:
                 i[sl, None, None, None] + o,
                 j[sl, None, None, None] + o[:, None],
                 l[sl, None, None, None] + o[:, None, None],
-            ].reshape(n, 2, 2, 2, 2, 2, 3, k)
+            ].reshape(n, 2, 2, 2, 3, 3, 3, k)
             G = numpy.ascontiguousarray(G.transpose(0, 1, 4, 2, 5, 3, 6, 7))
             # z, then y, then x: each product carries the interpolant and
             # the derivative in its variable
-            G = C[sl].reshape(n, 2, 4) @ G.reshape(n, 4, 24 * k)
-            G = B[sl].reshape(n, 1, 2, 4) @ G.reshape(n, 2, 4, 6 * k)
+            G = C[sl] @ G.reshape(n, 6, 36 * k)
+            G = B[sl].reshape(n, 1, 2, 6) @ G.reshape(n, 2, 6, 6 * k)
             G = A[sl].reshape(n, 1, 1, 2, 6) @ G.reshape(n, 2, 2, 6, k)
             out[:, sl] = G[:, 0, 0, 0], G[:, 0, 0, 1], G[:, 0, 1, 0], G[:, 1, 0, 0]
         return tuple(out)
 
     def __call__(self, x, y, z, dx=0, dy=0, dz=0):
-        i, hx, s = self._cell(self._x, x)
-        j, hy, t = self._cell(self._y, y)
-        l, hz, w = self._cell(self._z, z)
-        if dx == 0:
-            ps = s ** numpy.arange(6)
-        else:
-            ps = (
-                numpy.array([0.0, 1.0, 2.0 * s, 3.0 * s**2, 4.0 * s**3, 5.0 * s**4])
-                / hx
-            )
-        pt = (
-            t ** numpy.arange(4)
-            if dy == 0
-            else numpy.array([0.0, 1.0, 2.0 * t, 3.0 * t**2]) / hy
-        )
-        pw = (
-            w ** numpy.arange(4)
-            if dz == 0
-            else numpy.array([0.0, 1.0, 2.0 * w, 3.0 * w**2]) / hz
-        )
-        wa, wb, wc = self._Mq.T @ ps, self._Mc.T @ pt, self._Mc.T @ pw
-        # the cell's data tensor: rows (f, hx f_x, hx^2 f_xx) at x_i then at
-        # x_{i+1}; columns the values at y_j, y_{j+1}, then hy times the
-        # y-derivatives there; likewise along z
-        blk = numpy.moveaxis(self._nodes[i : i + 2, j : j + 2, l : l + 2], 3, 0)
-        F = numpy.empty((6, 4, 4, blk.shape[-1]))
-        for r, sr in enumerate((1.0, hx, hx * hx)):
-            for cy, sy in enumerate((1.0, hy)):
-                for cz, sz in enumerate((1.0, hz)):
-                    F[r:6:3, 2 * cy : 2 * cy + 2, 2 * cz : 2 * cz + 2] = blk[
-                        r + 3 * cy + 6 * cz
-                    ] * (sr * sy * sz)
-        return numpy.einsum("a,b,c,abcK->K", wa, wb, wc, F)[None, None, :]
+        # the Hermite weights of the cell's (f, h f', h^2 f'') at its lower
+        # node and then at its upper one, along each variable
+        w, cell, a = [], [], numpy.arange(6)
+        for nodes, val, d in zip((self._x, self._y, self._z), (x, y, z), (dx, dy, dz)):
+            i, h, s = self._cell(nodes, val)
+            p = a * s ** numpy.maximum(a - 1, 0) / h if d else s**a
+            w.append(p @ self._Mq * numpy.tile(h ** a[:3], 2))
+            cell.append(slice(i, i + 2))
+        # the cell's quantities as (x node, x order, y node, y order, z
+        # node, z order)
+        F = self._nodes[tuple(cell)].reshape(2, 2, 2, 3, 3, 3, -1)
+        F = F.transpose(0, 5, 1, 4, 2, 3, 6).reshape(6, 6, 6, -1)
+        return numpy.einsum("a,b,c,abcK->K", *w, F)[None, None, :]
