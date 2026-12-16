@@ -835,7 +835,13 @@ at release.]
   canonically conjugate to the actions to second rather than first order in
   the error of the adiabatic transformation.
 
-- [slot 62]
+- actionAngleSphericalInverse: the interpolated family of tori is now quintic
+  (twice continuously differentiable) in the angular-momentum variable as
+  well as in the energy variable (it was cubic in the former), such that the
+  Jacobian of the transformation is continuous across the grid's tori in
+  every direction and the map is canonical there too; the interpolated
+  actions and frequencies between the grid's tori are also more accurate.
+  The interpolant holds 1.5 times as many coefficients.
 
 - [slot 63]
 
