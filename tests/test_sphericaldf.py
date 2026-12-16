@@ -2877,6 +2877,20 @@ def test_constantbeta_differentpotentials_dens_directint():
     return None
 
 
+def test_constantbeta_powerspherwcut_densityunderflow_dens_directint():
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    # The default PowerSphericalPotentialwCutoff's density underflows to zero
+    # far out, where f(E) = 0; the start of the f(E) integral for a
+    # non-half-integer beta was searched for until it overflowed there
+    pot = potential.PowerSphericalPotentialwCutoff()
+    dfh = constantbetadf(pot=pot, beta=0.3)
+    check_dens_directint(
+        dfh, pot, 1e-4, lambda r: pot.dens(r, 0), rmin=3.0, rmax=3.0, bins=1
+    )
+    return None
+
+
 def test_constantbeta_exptruncnfw_dens_directint():
     if WIN32:
         return None  # skip on Windows, because no JAX

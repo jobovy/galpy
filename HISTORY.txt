@@ -801,7 +801,12 @@ at release.]
   given random seed change; ``nsigma`` is now the half-width of the velocity
   grid in dispersions (default 5).
 
-- [slot 56]
+- ``actionAngleStaeckelGrid.EccZmaxRperiRap`` works without
+  ``interpecc=True`` (it raised an ``AttributeError``): it then computes the
+  eccentricity, zmax, pericenter, and apocenter with ``actionAngleStaeckel``.
+  ``constantbetadf`` with a beta that is not a half-integer works in potentials
+  whose density underflows to zero far out, e.g., the default
+  ``PowerSphericalPotentialwCutoff`` (it raised an ``OverflowError``).
 
 - [slot 57]
 

@@ -61,7 +61,7 @@ class actionAngleStaeckelGrid(actionAngle):
         numcores : int
             The number of cores to use for multi-processing.
         interpecc : bool
-            If True, also interpolate the approximate eccentricity, zmax, rperi, and rapo.
+            If True, also interpolate the approximate eccentricity, zmax, rperi, and rapo (if False, EccZmaxRperiRap computes them with actionAngleStaeckel).
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -89,6 +89,7 @@ class actionAngleStaeckelGrid(actionAngle):
         self._aA = actionAngleStaeckel.actionAngleStaeckel(
             pot=self._pot, delta=self._delta, c=self._c
         )
+        self._interpecc = interpecc
         # Build grid
         self._Lzmin = 0.01
         self._Lzs = numpy.linspace(
@@ -579,6 +580,9 @@ class actionAngleStaeckelGrid(actionAngle):
             vT = self._eval_vT
             z = self._eval_z
             vz = self._eval_vz
+        if not self._interpecc:  # no tables: the Staeckel approximation itself
+            out = self._aA.EccZmaxRperiRap(R, vR, vT, z, vz, **kwargs)
+            return out if numpy.ndim(R) else tuple(o[0] for o in out)
         Lz = R * vT
         Phi = _evaluatePotentials(self._pot, R, z)
         E = Phi + vR**2.0 / 2.0 + vT**2.0 / 2.0 + vz**2.0 / 2.0
