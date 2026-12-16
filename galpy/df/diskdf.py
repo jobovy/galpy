@@ -11,6 +11,9 @@
 #                     and sigma_R(R) to get closer to the targets
 ###############################################################################
 _EPSREL = 10.0**-14.0
+# the mass the moments leave out on either side in vT: negligible, so that the
+# moments are smooth in the DF's parameters
+_MOMENT_TAIL = 1e-15
 _NSIGMA = 5.0
 _INTERPDEGREE = 3
 _RMIN = 10.0**-10.0
@@ -58,6 +61,25 @@ _SCIPY_VERSION = parse_version(scipy.__version__)
 _SCIPY_VERSION_BREAK = parse_version("0.9")
 _CORRECTIONSDIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "data")
 _DEGTORAD = numpy.pi / 180.0
+
+
+def _mass_crossings(v, m, eps, dv):
+    """Where the mass on the rows v (spacing dv) of the normalized row masses m
+    reaches eps from below and from above, interpolated linearly between the
+    rows (each row's mass spread over the dv before or after it)"""
+    below = numpy.cumsum(m, axis=1)
+    above = numpy.cumsum(m[:, ::-1], axis=1)[:, ::-1]
+    zero = numpy.zeros_like(below[:, :1])
+    prev = numpy.concatenate([zero, below[:, :-1]], axis=1)  # below the row
+    nxt = numpy.concatenate([above[:, 1:], zero], axis=1)  # above the row
+    lo = (below > eps) & (prev <= eps)
+    hi = (above > eps) & (nxt <= eps)
+    flo = (eps - prev) / numpy.where(lo, below - prev, 1.0)
+    fhi = (above - eps) / numpy.where(hi, above - nxt, 1.0)
+    return (
+        numpy.sum(numpy.where(lo, v - dv + flo * dv, 0.0), axis=1),
+        numpy.sum(numpy.where(hi, v + fhi * dv, 0.0), axis=1),
+    )
 
 
 def _loop_array_R(method):
@@ -588,14 +610,15 @@ class diskdf(df):
         F = ensure_strictly_increasing(trapezoid_cdf(dens, dg, 0))
         return linear_inverse_cdf_sample(dg, F, numpy.random.uniform(size=n))
 
-    def _velocity_support(self, R, ns):
+    def _velocity_support(self, R, ns, eps=1e-7):
         """The DF's support in velocity at the radii R: (vTlo, vThi, the vR
         half-width of vT rows, the DF on vT rows x vR columns). A coarse pass
         over a box of a few circular velocities finds the support in vT and
         further ones over the support found refine it; every vT row's extent
         in vR is ns dispersions at that row's guiding radius -- the inner,
         hotter populations reach large radii on eccentric orbits (the Shu DF
-        at R = 2 has 6 per cent of its mass beyond five local dispersions)."""
+        at R = 2 has 6 per cent of its mass beyond five local dispersions).
+        eps is the mass left out on either side in vT."""
         nvT, nvR = self._SAMPLE_NVT, self._SAMPLE_NVR
         vc = R**self._beta
         unitR = numpy.linspace(-1.0, 1.0, nvR)
@@ -618,7 +641,7 @@ class diskdf(df):
                     E = numpy.real(E)
                 return numpy.reshape(self._eval_array(E, L), VT.shape)
 
-        # pass 1: the support in vT (the mass below 1e-7 on either side) on a
+        # pass 1: the support in vT (the mass below eps on either side) on a
         # box of ns circular velocities around the circular velocity, or
         # dispersions when hotter, at half the resolution; then again on each
         # support found, which zooms in on a DF narrower than the spacing (by
@@ -631,30 +654,28 @@ class diskdf(df):
             vRh = halfwidth(vTg)
             m = trapezoid_sum(density(vTg, vRh, unitR[::2]), unitR[::2], 2) * vRh
             m = m / numpy.sum(m, axis=1, keepdims=True)
-            below = numpy.cumsum(m, axis=1)
-            # the rows whose share of the mass reaches into (1e-7, 1 - 1e-7)
-            keep = (below > 1e-7) & (below - m < 1.0 - 1e-7)
             d = (vThi - vTlo) / (nvT // 2)
-            vTlo = numpy.min(numpy.where(keep, vTg, numpy.inf), axis=1) - d
+            # where the mass below and above reaches eps, interpolated between
+            # the rows (continuous in the DF's parameters), one row further out
+            vTlo, vThi = _mass_crossings(vTg, m, eps, d[:, None])
+            vTlo, vThi = vTlo - d, vThi + d
             if self._SAMPLE_COROTATING:  # Schwarzschild's DF jumps to 0 at L = 0
                 vTlo = numpy.where(vTlo > 1e-8, vTlo, 1e-8)
-            vThi = numpy.max(numpy.where(keep, vTg, -numpy.inf), axis=1) + d
         return vTlo, vThi, halfwidth, density
 
     def _vR_halfwidth(self, R, vT, ns):
-        """The DF's half-width in vR at (R, vT): ns of its dispersions at the
-        guiding radius of vT (corrected, for a corrected DF)"""
+        """The DF's half-width in vR at (R, vT): ns of the (uncorrected)
+        dispersions at the guiding radius of vT; not the corrected ones, which
+        near R = 0 would feed back into the corrections"""
         Rg = (R * numpy.where(vT > 0.0, vT, 1e-8)) ** (1.0 / (self._beta + 1.0))
-        sigma2 = self._surfaceSigmaProfile.sigma2(Rg)
-        if self._correct:
-            corr = self._corr.correct(numpy.ravel(Rg))[1]
-            sigma2 = sigma2 * numpy.reshape(corr, numpy.shape(Rg))
-        return ns * numpy.sqrt(sigma2)
+        return ns * numpy.sqrt(self._surfaceSigmaProfile.sigma2(Rg))
 
     def _support_at(self, R, nsigma):
         """The DF's support in velocity at the radius R (_velocity_support):
         (vTlo, vThi, the vR half-width as a function of vT)"""
-        vTlo, vThi, _, _ = self._velocity_support(numpy.atleast_1d(R), nsigma)
+        vTlo, vThi, _, _ = self._velocity_support(
+            numpy.atleast_1d(R), nsigma, eps=_MOMENT_TAIL
+        )
         return vTlo[0], vThi[0], lambda vT: self._vR_halfwidth(R, vT, nsigma)
 
     def _sample_velocity_tables(self, R, nsigma):
@@ -3127,6 +3148,9 @@ class DFcorrection:
                 searchIter -= 1
         if searchIter == 0:
             corrections = numpy.ones((self._npoints, 2))
+        # R = _RMIN stops updating once its update grows: its moments depend on
+        # how far a velocity plateau is integrated, and the iteration diverges
+        update0, last0 = True, numpy.inf
         for ii in range(searchIter, self._niter):
             if ii == 0:
                 currentDF = self._dftype(
@@ -3142,8 +3166,8 @@ class DFcorrection:
                     savedir=self._savedir,
                     interp_k=self._interp_k,
                 )
-            newcorrections = numpy.zeros((self._npoints, 2))
-            for jj in range(self._npoints):
+            newcorrections = numpy.ones((self._npoints, 2))
+            for jj in range(0 if update0 else 1, self._npoints):
                 thisSurface = currentDF.surfacemass(self._rs[jj], use_physical=False)
                 newcorrections[jj, 0] = (
                     currentDF.targetSurfacemass(self._rs[jj], use_physical=False)
@@ -3155,6 +3179,11 @@ class DFcorrection:
                     / currentDF.sigma2surfacemass(self._rs[jj], use_physical=False)
                 )
                 # print(jj, newcorrections[jj,:])
+            if update0:
+                amp0 = numpy.amax(numpy.fabs(numpy.log(newcorrections[0])))
+                update0, last0 = amp0 <= last0, amp0
+                if not update0:
+                    newcorrections[0] = 1.0
             corrections *= newcorrections
         # Save
         picklethis = []

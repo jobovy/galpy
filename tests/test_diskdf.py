@@ -3037,12 +3037,12 @@ def test_dehnendf_flat_DFcorrection_deriv_mag():
     assert numpy.fabs(tcorr[1]) < 0.1, (
         "dehnendf correction derivative is larger than expected"
     )
-    # small R, derivative should be large (sigma2's ~0.84)
+    # small R, derivative should be very large
     tcorr = ddf_correct2_flat._corr.derivLogcorrect(10.0**-12.0)
     assert numpy.fabs(tcorr[0]) > 1.0, (
         "dehnendf correction derivative is smaller than expected"
     )
-    assert numpy.fabs(tcorr[1]) > 0.5, (
+    assert numpy.fabs(tcorr[1]) > 1.0, (
         "dehnendf correction derivative is larger than expected"
     )
     # large R

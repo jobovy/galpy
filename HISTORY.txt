@@ -811,12 +811,14 @@ at release.]
   dispersions around the circular velocity, which cut off hot DFs (for the
   default ``schwarzschilddf``, ``meanvT(1.)`` was 0.850 instead of 0.762);
   ``nsigma`` is now the range in vR in dispersions at the guiding radius of
-  each azimuthal velocity (default 5), and the tabulated ``dehnendf``
-  corrections are recomputed. ``dehnendf`` is zero at unbound energies
-  in a falling rotation curve (it returned complex values or NaN), and
-  ``shudf`` and ``schwarzschilddf`` evaluate arrays of energies and angular
-  momenta (they raised a ``ValueError``) and are zero at negative angular
-  momentum in a non-flat rotation curve (they raised a ``TypeError``).
+  each azimuthal velocity (default 5); ``DFcorrection`` keeps its first
+  correction at R -> 0, where iterating it diverged, and the tabulated
+  ``dehnendf`` corrections are recomputed. ``dehnendf`` is zero at unbound
+  energies in a falling rotation curve (it returned complex values or NaN),
+  and ``shudf`` and ``schwarzschilddf`` evaluate arrays of energies and
+  angular momenta (they raised a ``ValueError``) and are zero at negative
+  angular momentum in a non-flat rotation curve (they raised a
+  ``TypeError``).
 
 - [slot 58]
 

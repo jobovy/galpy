@@ -538,7 +538,7 @@ def test_diskdf():
         assert (
             numpy.fabs(
                 numpy.log(df.surfacemass(0.5) / df.targetSurfacemass(0.5))
-                + 0.05657787572588522
+                + 0.05657772440669644
             )
             < 10.0**-4.0
         ), "diskdf does not behave as expected"
@@ -555,7 +555,7 @@ def test_diskdf():
         numpy.log(df.sigmaR2(0.5) / df.targetSigma2(0.5))
         assert (
             numpy.fabs(
-                numpy.log(df.sigmaR2(0.5) / df.targetSigma2(0.5)) + 0.12755918898054236
+                numpy.log(df.sigmaR2(0.5) / df.targetSigma2(0.5)) + 0.12755919019308826
             )
             < 10.0**-4.0
         ), "diskdf does not behave as expected"
@@ -581,7 +581,7 @@ def test_diskdf():
 
         dfc(Orbit([0.9, 0.1, 0.8]))
         assert (
-            numpy.fabs(dfc(Orbit([0.9, 0.1, 0.8])) - numpy.array(0.16811992938379497))
+            numpy.fabs(dfc(Orbit([0.9, 0.1, 0.8])) - numpy.array(0.16810401640754516))
             < 10.0**-4.0
         ), "diskdf does not behave as expected"
         # Calculate the mean velocities
@@ -589,7 +589,7 @@ def test_diskdf():
         assert numpy.fabs(df.meanvR(0.9)) < 10.0**-4.0, (
             "diskdf does not behave as expected"
         )
-        assert numpy.fabs(df.meanvT(0.9) - 0.9108409644960239) < 10.0**-4.0, (
+        assert numpy.fabs(df.meanvT(0.9) - 0.9108407681450379) < 10.0**-4.0, (
             "diskdf does not behave as expected"
         )
         # Calculate the velocity dispersions
@@ -598,22 +598,22 @@ def test_diskdf():
             numpy.fabs(numpy.sqrt(dfc.sigmaR2(0.9)) - 0.22103383792719539) < 10.0**-4.0
         ), "diskdf does not behave as expected"
         assert (
-            numpy.fabs(numpy.sqrt(dfc.sigmaT2(0.9)) - 0.17909158392772803) < 10.0**-4.0
+            numpy.fabs(numpy.sqrt(dfc.sigmaT2(0.9)) - 0.17908596511169178) < 10.0**-4.0
         ), "diskdf does not behave as expected"
         # Calculate the skew of the velocity distribution
         df.skewvR(0.9), df.skewvT(0.9)
         assert numpy.fabs(df.skewvR(0.9)) < 10.0**-4.0, (
             "diskdf does not behave as expected"
         )
-        assert numpy.fabs(df.skewvT(0.9) + 0.5187824496532127) < 10.0**-4.0, (
+        assert numpy.fabs(df.skewvT(0.9) + 0.5188373047036287) < 10.0**-4.0, (
             "diskdf does not behave as expected"
         )
         # Calculate the kurtosis of the velocity distribution
         df.kurtosisvR(0.9), df.kurtosisvT(0.9)
-        assert numpy.fabs(df.kurtosisvR(0.9) + 0.13444284658768568) < 10.0**-4.0, (
+        assert numpy.fabs(df.kurtosisvR(0.9) + 0.13444273794473105) < 10.0**-4.0, (
             "diskdf does not behave as expected"
         )
-        assert numpy.fabs(df.kurtosisvT(0.9) - 0.31755131867920117) < 10.0**-4.0, (
+        assert numpy.fabs(df.kurtosisvT(0.9) - 0.3179714421162947) < 10.0**-4.0, (
             "diskdf does not behave as expected"
         )
         # Calculate a higher-order moment of the velocity DF
@@ -627,10 +627,10 @@ def test_diskdf():
         ), "diskdf does not behave as expected"
         # Calculate the Oort functions
         dfc.oortA(1.0), dfc.oortB(1.0), dfc.oortC(1.0), dfc.oortK(1.0)
-        assert numpy.fabs(dfc.oortA(1.0) - 0.40218703435798453) < 10.0**-4.0, (
+        assert numpy.fabs(dfc.oortA(1.0) - 0.40218704047286263) < 10.0**-4.0, (
             "diskdf does not behave as expected"
         )
-        assert numpy.fabs(dfc.oortB(1.0) + 0.4995770980618821) < 10.0**-4.0, (
+        assert numpy.fabs(dfc.oortB(1.0) + 0.49957512216275485) < 10.0**-4.0, (
             "diskdf does not behave as expected"
         )
         assert numpy.fabs(dfc.oortC(1.0)) < 10.0**-4.0, (
