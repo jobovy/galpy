@@ -440,7 +440,20 @@ at release.]
   node data, and one pickled with an earlier version has to be rebuilt
   (also on the jax and PyTorch backends).
 
-- [slot 56]
+- actionAngleAdiabaticApprox and actionAngleAdiabaticApproxInverse with an
+  auxiliary that has a Staeckel potential for each torus (a family of
+  actionAngleStaeckelInverse tori whose focal length or reference curve follow
+  the torus): the angles are now canonically conjugate to the actions for any
+  duration of the transformation. Because the Staeckel potential that a point
+  is transformed to depends on its actions, the angles in that potential are
+  not (their Poisson brackets with each other were of order unity and grew
+  with tintJ); the returned angles add the generator of the change of the
+  transformation with the Staeckel potential times the derivative of that
+  potential's parameters with respect to the actions (one quadrature along
+  the transformation; new keyword nflow=). Uncalibrated angles of such an
+  auxiliary change; actions and frequencies do not. Also on the jax and
+  PyTorch backends, where the added term is held in the derivatives, as the
+  Staeckel potentials are.
 
 - [slot 57]
 
