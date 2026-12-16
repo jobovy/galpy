@@ -13990,19 +13990,19 @@ def test_from_name_simbad_mirror_fallback(monkeypatch):
         lambda: [s for s in servers() if s in (unreachable, answering)],
     )
     monkeypatch.setattr(Orbits, "_SIMBAD_SERVER", unreachable)
-    del tried[:]
+    del tried[:], failed[:]
     with pytest.raises(ValueError, match="failed to find abc123 in SIMBAD"):
         Orbit.from_name("abc123")
-    assert tried == [unreachable, answering], (
+    assert tried[0] == unreachable and tried[-1] == answering, (
         "from_name did not fall back on the next SIMBAD mirror for a missing object"
     )
-    assert Orbits._SIMBAD_SERVER == answering, (
+    assert tried[:-1] == failed and Orbits._SIMBAD_SERVER == answering, (
         "from_name did not remember the SIMBAD mirror that answered for a missing object"
     )
-    del tried[:]
+    del tried[:], failed[:]
     with pytest.raises(ValueError, match="failed to find abc123 in SIMBAD"):
         Orbit.from_name("abc123")
-    assert tried == [answering], (
+    assert tried[0] == tried[-1] == answering and tried[:-1] == failed, (
         "from_name did not go straight to the SIMBAD mirror that answered before"
     )
     return None
@@ -14030,8 +14030,8 @@ def test_from_name_simbad_unlisted_mirror(monkeypatch):
         *[s for s in Orbits._SIMBAD_MIRRORS if s != conf.server],
     ], "from_name does not try galpy's SIMBAD mirrors after astroquery's"
     # A lookup on the mirror that answered, which astroquery is not configured
-    # for either
-    monkeypatch.setattr(Orbits, "_SIMBAD_SERVER", answering)
+    # for either (on it alone, which is tried again when it is too busy)
+    monkeypatch.setattr(Orbits, "_simbad_servers", lambda: [answering])
     set_server = Orbits._simbad_set_server
     used = []
 
@@ -14045,7 +14045,7 @@ def test_from_name_simbad_unlisted_mirror(monkeypatch):
     )
     with conf.set_temp("server", other):
         o = Orbit.from_name("Lacaille 8760")
-    assert used == [answering], (
+    assert used and set(used) == {answering}, (
         "from_name did not look the object up on the SIMBAD mirror that astroquery does not list"
     )
     assert conf.servers_list == [unreachable], (
@@ -14159,12 +14159,18 @@ def test_from_name_simbad_mirror_fails(monkeypatch, failure):
             "PMRA of Lacaille 8760 does not match SIMBAD value"
         )
         # ... and reports a connection failure, caused by the last mirror's,
-        # when it happens on every mirror
+        # when it happens on every mirror, after trying them all again when one
+        # was too busy
+        monkeypatch.setattr(Orbits, "_SIMBAD_BUSY_WAITS", (0.0,))
         monkeypatch.setattr(requests.Session, "post", lose_connection(float("inf")))
+        del redirected[:]
         with pytest.raises(OSError, match="failed to connect to SIMBAD") as excinfo:
             Orbit.from_name("Vega")
         assert isinstance(excinfo.value.__cause__, error), (
             "from_name did not report the last SIMBAD mirror's failure as the cause"
+        )
+        assert len(redirected) == (4 if failure == "busy" else 2), (
+            "from_name did not try the SIMBAD mirrors again exactly when one was too busy"
         )
     finally:
         server.shutdown()

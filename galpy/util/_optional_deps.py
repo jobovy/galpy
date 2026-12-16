@@ -36,6 +36,8 @@ _AQ_GT_47 = None
 # .cause)
 _SIMBAD_CONNECTION_ERRORS = (OSError,)
 _SIMBAD_WRAPPER_ERRORS = ()
+# Of those, the errors of a mirror that may run the query a little later
+_SIMBAD_BUSY_ERRORS = ()
 try:
     from astroquery.simbad import Simbad
 except ImportError:
@@ -61,6 +63,7 @@ else:
             Urllib3TimeoutError,
         )
         _SIMBAD_WRAPPER_ERRORS = (DALFormatError,)
+        _SIMBAD_BUSY_ERRORS = (DALQueryError,)
 
 # numexpr
 _NUMEXPR_LOADED = True
