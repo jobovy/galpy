@@ -8867,7 +8867,7 @@ def _simbad_servers():
 
 def _simbad_connection_error(exc):
     """
-    Decide whether an exception raised by astroquery means that the SIMBAD mirror could not be reached.
+    Decide whether an exception raised by astroquery means that the SIMBAD mirror could not be reached or could not run the query.
 
     Parameters
     ----------
@@ -8877,11 +8877,12 @@ def _simbad_connection_error(exc):
     Returns
     -------
     bool
-        True for requests' errors (OSError), pyvo's DALServiceError and urllib3's ProtocolError and TimeoutError (a response cut short), also when pyvo wraps one of those in a DALFormatError, as it does for any error of a TAP query (sent after the mirror's capabilities were read). Only pyvo's wrapper is looked through: Python attaches any exception that the caller is handling to a new exception as its context, which says nothing about SIMBAD.
+        True for requests' errors (OSError), pyvo's DALServiceError, pyvo's DALQueryError (the mirror reports that it could not run the query, e.g., because it is too busy) and urllib3's ProtocolError and TimeoutError (a response cut short), also when pyvo wraps one of those in a DALFormatError, as it does for any error of a TAP query (sent after the mirror's capabilities were read). Only pyvo's wrapper is looked through: Python attaches any exception that the caller is handling to a new exception as its context, which says nothing about SIMBAD.
 
     Notes
     -----
     - 2026-10-28 - Written - Bovy (UofT)
+    - 2026-12-16 - Also a mirror that could not run the query - Bovy (UofT)
 
     """
     while not isinstance(exc, _SIMBAD_CONNECTION_ERRORS):
@@ -8912,6 +8913,7 @@ def _from_name_oneobject(name, obs):
     - 2018-07-15 - Written - Mathew Bub (UofT)
     - 2019-06-16 - Added named_objects - Bovy (UofT)
     - 2026-10-28 - Fall back on the other SIMBAD mirrors when one cannot be reached - Bovy (UofT)
+    - 2026-12-16 - Also when one cannot run the query (too busy) - Bovy (UofT)
 
     """
     global _SIMBAD_SERVER
@@ -8945,21 +8947,26 @@ def _from_name_oneobject(name, obs):
             "Orbit.from_name when not using a known "
             "object (i.e., when querying Simbad)"
         )
-    # Look the object up on the first SIMBAD mirror that can be reached; the
-    # mirrors hold the same data, so falling back on another one is silent
+    # Look the object up on the first SIMBAD mirror that can be reached and
+    # runs the query; the mirrors hold the same data, so falling back on
+    # another one is silent
     servers = _simbad_servers()
+    failure = None
     for server in servers:
         try:
             vxvv = _from_name_simbad(name, server)
         except Exception as exc:
             if _simbad_connection_error(exc):
+                failure = exc
                 continue
             # The mirror answered: remember it, then report the problem
             _SIMBAD_SERVER = server
             raise
         _SIMBAD_SERVER = server
         return vxvv
-    raise OSError(f"failed to connect to SIMBAD (tried {', '.join(servers)})")
+    raise OSError(
+        f"failed to connect to SIMBAD (tried {', '.join(servers)})"
+    ) from failure
 
 
 def _simbad_set_server(simbad, server):
