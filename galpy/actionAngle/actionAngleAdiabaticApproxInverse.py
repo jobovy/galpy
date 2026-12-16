@@ -23,6 +23,9 @@ from .actionAngleAdiabaticApprox import (
 from .actionAngleInverse import actionAngleInverse
 from .actionAngleIsochrone import actionAngleIsochrone
 
+# The fixed point of the angles of a family of Staeckel potentials (_morph)
+_SHIFT_MAXITER, _SHIFT_TOL = 20, 1e-10
+
 
 class actionAngleAdiabaticApproxInverse(actionAngleInverse):
     """Inverse action-angle formalism using an adiabatic transformation from an explicitly-integrable potential: the exact inverse of actionAngleAdiabaticApprox for the same transformation"""
@@ -41,6 +44,8 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
             Action-angle instance of the same auxiliary potential, for the frequencies and for calibrate_angles=True; set up automatically for the three classes above.
         tintJ : float or Quantity, optional
             Duration of the adiabatic transformation. Default: 100.
+        nflow : int, optional
+            For an aAI= that has a Staeckel potential for each torus: nflow= of actionAngleAdiabaticApprox (the angles are those of its transformation, canonically conjugate to the actions; the points are then found by iteration, at the cost of a few more orbit integrations). Default: 128.
         calibrate_angles : bool, optional
             If True, the angles are those of the usual convention (those of actionAngleAdiabaticApprox with calibrate_angles=True) rather than angles with an offset that is constant on each torus; this makes the transformation three to four times as expensive. Default: False.
         integrate_method : str, optional
@@ -91,6 +96,7 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
                 aA=aA,
                 tintJ=self._tintJ,
                 ntintJ=2,
+                nflow=kwargs.get("nflow", 128),
                 integrate_method=self._integrate_method,
                 dt=self._integrate_dt,
             )
@@ -141,6 +147,7 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
                 "instance does not have the inverse of its aA="
             )
         kwargs.setdefault("calibrate_angles", aAA._calibrate)
+        kwargs.setdefault("nflow", aAA._nflow)
         return cls(
             pot=aAA._pot,
             aAI=aAI,
@@ -230,8 +237,25 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
     def _morph(self, acts, angles):
         """The points of the tori of aAI= with these actions and angles,
         transformed to pot"""
-        xv, models = self._auxiliary(acts, angles)
         flip = numpy.array([1.0, -1.0, -1.0, 1.0, -1.0, 1.0])
+        xv, models = self._auxiliary(acts, angles)
+        if models is not None:
+            # A Staeckel potential for each torus: the angles hold the
+            # forward transformation's _family_shift, which depends on the
+            # point (weakly: it is the same over a torus in the adiabatic
+            # limit): the fixed point of the angles in the Staeckel
+            # potential, by iteration
+            aAA, shift = self._aAA, numpy.zeros_like(angles)
+            for _ in range(_SHIFT_MAXITER):
+                freqs = aAA._aux(*xv, models)[3:6]
+                out, flow = aAA._deform_flow(flip * xv.T, models, freqs, back=True)
+                new = aAA._family_shift(acts, xv, models, flow)
+                left = numpy.nanmax(numpy.fabs(new - shift), initial=0.0)
+                shift = new
+                if left < _SHIFT_TOL:
+                    break
+                xv, models = self._auxiliary(acts, angles - shift)
+            return tuple((flip * out).T)
         out = flip * _deform(
             self._pot,
             self._auxiliary_pot,
