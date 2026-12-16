@@ -712,10 +712,8 @@ def test_backend_orbit_offgrid_matches_per_orbit_splines(backend, pd, nt):
             )
             got = as_numpy(o._call_internal(arr(tq)))
             ref = as_numpy(_per_orbit_splines(o, arr(tq)))
-            # bit for bit, but for the last bit of jax's batched lines (XLA
-            # multiplies by the reciprocal of the broadcast grid spacing)
-            tol = 1e-15 if backend == "jax" and nt <= 3 else 0.0
-            numpy.testing.assert_allclose(got, ref, rtol=tol, atol=tol)
+            # bit for bit
+            numpy.testing.assert_allclose(got, ref, rtol=0.0, atol=0.0)
             # at a stored time (t=0, an end of the grid): the stored state
             numpy.testing.assert_allclose(
                 got[:, 0], as_numpy(o.orbit[:, 0, :]).T, rtol=1e-14, atol=1e-14

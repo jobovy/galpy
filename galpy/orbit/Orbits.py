@@ -7892,14 +7892,12 @@ class Orbit:
         )
 
     def _backend_spline_orbit_prep(self, orb, grid):
-        """The spline of ``_backend_spline_orbit``, built once: ``(grid, k, ncols,
-        coeffs or per-column Spline1Ds)``."""
-        from ..backend.interpolate import Spline1D, cubic_spline_coeffs
+        """The spline of ``_backend_spline_orbit``, built once: ``(grid, ncols,
+        coeffs)``."""
+        from ..backend.interpolate import cubic_spline_coeffs, linear_spline_coeffs
 
         xp = namespace_from_arrays((orb,))
         pd = self.phasedim()
-        k = 3 if grid.shape[0] > 3 else 1
-        bc = "not-a-knot" if k == 3 else "natural"
 
         # The columns to spline (x,y instead of R,phi for pd 4/6 to dodge the 2pi
         # wrap), all on the SAME grid.
@@ -7909,27 +7907,23 @@ class Orbit:
         else:
             ycols = [orb[:, ii] for ii in range(pd)]
 
-        if k == 3:
-            # One multi-RHS cubic solve for ALL columns at once (the tridiagonal
-            # matrix is grid-geometry only, shared across columns) -> pd-fold fewer
-            # dense factorizations than one Spline1D per column.
-            fit = cubic_spline_coeffs(xp, grid, xp.stack(ycols, axis=-1), bc=bc)
+        # One multi-RHS fit for ALL columns at once (a line for a <=3-point
+        # grid), the same arithmetic as the shared-grid fit (_backend_interp_prep)
+        ycols = xp.stack(ycols, axis=-1)
+        if grid.shape[0] > 3:
+            fit = cubic_spline_coeffs(xp, grid, ycols, bc="not-a-knot")
         else:
-            fit = [Spline1D(grid, y, k=k, ext=0, bc=bc) for y in ycols]
-        return grid, k, len(ycols), fit
+            fit = linear_spline_coeffs(xp, grid, ycols)
+        return grid, ycols.shape[-1], fit
 
     def _backend_spline_orbit_eval(self, prep, tq):
         from ..backend.interpolate import eval_ppoly
 
-        grid, k, ncols, fit = prep
+        grid, ncols, fit = prep
         pd = self.phasedim()
-        if k == 3:  # ext=0 is the eval_ppoly default (extrapolate=True)
-            vals = eval_ppoly(
-                namespace_from_arrays((fit,)), grid, fit, tq
-            )  # (nt_q, ncols)
-            splined = [vals[..., j] for j in range(ncols)]
-        else:
-            splined = [spl(tq) for spl in fit]
+        # (ext=0 is the eval_ppoly default, extrapolate=True)
+        vals = eval_ppoly(namespace_from_arrays((fit,)), grid, fit, tq)  # (nt_q, ncols)
+        splined = [vals[..., j] for j in range(ncols)]
         xp = namespace_from_arrays((splined[0],))
 
         if pd == 4 or pd == 6:
