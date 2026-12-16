@@ -568,9 +568,14 @@ def test_forced_plain_inputs_return_backend(backend, cls, monkeypatch):
         for k, c in calls.items():
             got = c()
             assert is_backend_array(got), f"{k}: returned {type(got)}"
-            # meanvR/skewvR vanish: absolute floor
+            # meanvR/skewvR vanish: absolute floor; the kurtoses' cancellations
+            # amplify scipy's dblquad (raw moments to ~1e-12) about 2000x
             numpy.testing.assert_allclose(
-                float(as_numpy(got)), refs[k], rtol=1e-9, atol=1e-12, err_msg=k
+                float(as_numpy(got)),
+                refs[k],
+                rtol=5e-9 if k.startswith("kurtosis") else 1e-9,
+                atol=1e-12,
+                err_msg=k,
             )
     assert not used, "a forced-backend moment fell back to scipy's dblquad"
 
@@ -651,9 +656,13 @@ def test_backend_corrections_match_numpy(backend, tmp_path):
     # the backend corrections skip the (parameter-keyed) save file
     assert sorted(tmp_path.iterdir()) == files
     assert is_backend_array(got._corr._corrections)
-    # GL (order 100) vs adaptive dblquad, compounded over the iterations
+    # GL (order 100) vs adaptive dblquad, compounded over the iterations; at
+    # R = 1e-10 the velocity plateau crosses the steep inner spline (GL ~1e-7)
     numpy.testing.assert_allclose(
-        as_numpy(got._corr._corrections), ref._corr._corrections, rtol=1e-8
+        as_numpy(got._corr._corrections)[1:], ref._corr._corrections[1:], rtol=1e-8
+    )
+    numpy.testing.assert_allclose(
+        as_numpy(got._corr._corrections)[0], ref._corr._corrections[0], rtol=2e-7
     )
     # small-R slope: the least-squares cubic == UnivariateSpline(k=3, default s)
     # and the not-a-knot cubic == InterpolatedUnivariateSpline(k=3)
@@ -791,10 +800,11 @@ def test_corrected_grad_vs_fd(backend, param, mode, corr_outputs):
         )
         fv = lambda x: as_numpy(f(torch.tensor(x, requires_grad=True), tt).detach())
     d = lambda h: (fv(p0[param] + h) - fv(p0[param] - h)) / (2.0 * h)
-    d1, d2 = d(1e-3), d(5e-4)
+    # small steps: the innermost correction (R = 1e-10) is strongly nonlinear in
+    # sigma0 (at 1e-3, Richardson is 30x the tolerance off; at 2e-5, 0.03x)
+    d1, d2 = d(2e-5), d(1e-5)
     fd = (4.0 * d2 - d1) / 3.0
     assert numpy.all(numpy.fabs(d2 - d1) < 1e-3 * numpy.fabs(fd) + 1e-10)
-    # Richardson truncation ~1e-12; measured AD-vs-FD <= 2e-10
     numpy.testing.assert_allclose(g, fd, rtol=1e-8, atol=1e-11)
 
 
