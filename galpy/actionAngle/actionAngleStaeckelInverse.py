@@ -379,8 +379,9 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     gauge V(pi/2) = 0"""
 
     # the format of an interpolated family's tables, stored with the family:
-    # 2 since the half-widths are stored as the variables of _halfwidth
-    _FAMILY_FORMAT = 2
+    # 4 since the interpolants hold the node partials of a quintic in every
+    # variable (the half-widths are stored as the variables of _halfwidth)
+    _FAMILY_FORMAT = 4
 
     # the number of trial points that a pass of the label inversion's Newton
     # iteration evaluates at most for a torus (_newton_labels)
@@ -4652,8 +4653,10 @@ class actionAngleStaeckelInverse(actionAngleInverse):
 
     def _rebuild_interp(self):
         """(Re)build the interpolants from the stored tables: Hermite
-        interpolants, quintic along the energy variable and cubic along the
-        other two, all with their first partials exact at the nodes. A node
+        interpolants, quintic along all three variables, all with their
+        first partials exact at the nodes; twice continuously
+        differentiable, so that the map, which holds their first partials,
+        has a continuous Jacobian across the grid's tori. A node
         keeps the coefficients of each map up to the last that is not zero
         in its tables (_nharm_node_u, _nharm_node_v; the v map's are those
         of its even harmonics), and the interpolant's own mixed and second
