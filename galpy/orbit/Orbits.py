@@ -5,6 +5,7 @@ _PY3 = sys.version > "3"
 import copy
 import json
 import string
+import time
 import warnings
 from functools import wraps
 from random import choice
@@ -103,6 +104,7 @@ from ..util._optional_deps import (
     _AQ_GT_47,
     _ASTROQUERY_LOADED,
     _NUMEXPR_LOADED,
+    _SIMBAD_BUSY_ERRORS,
     _SIMBAD_CONNECTION_ERRORS,
     _SIMBAD_WRAPPER_ERRORS,
 )
@@ -10254,6 +10256,9 @@ _SIMBAD_SERVER = None
 # astroquery lists, which may lack some (astroquery <= 0.4.11 does not list the
 # IDIA one)
 _SIMBAD_MIRRORS = ("simbad.cds.unistra.fr", "simbad.harvard.edu", "simbad.idia.ac.za")
+# When a mirror was too busy to run the query, the mirrors are tried again after
+# these waits (s)
+_SIMBAD_BUSY_WAITS = (1.0, 2.0, 4.0, 8.0)
 
 
 def _simbad_servers():
@@ -10286,7 +10291,7 @@ def _simbad_servers():
 
 def _simbad_connection_error(exc):
     """
-    Decide whether an exception raised by astroquery means that the SIMBAD mirror could not be reached.
+    Decide whether an exception raised by astroquery means that the SIMBAD mirror could not be reached or could not run the query.
 
     Parameters
     ----------
@@ -10295,19 +10300,20 @@ def _simbad_connection_error(exc):
 
     Returns
     -------
-    bool
-        True for requests' errors (OSError), pyvo's DALServiceError and urllib3's ProtocolError and TimeoutError (a response cut short), also when pyvo wraps one of those in a DALFormatError, as it does for any error of a TAP query (sent after the mirror's capabilities were read). Only pyvo's wrapper is looked through: Python attaches any exception that the caller is handling to a new exception as its context, which says nothing about SIMBAD.
+    Exception or None
+        The error that means so, or None: requests' errors (OSError), pyvo's DALServiceError, pyvo's DALQueryError (the mirror reports that it could not run the query, e.g., because it is too busy) and urllib3's ProtocolError and TimeoutError (a response cut short), also when pyvo wraps one of those in a DALFormatError, as it does for any error of a TAP query (sent after the mirror's capabilities were read). Only pyvo's wrapper is looked through: Python attaches any exception that the caller is handling to a new exception as its context, which says nothing about SIMBAD.
 
     Notes
     -----
     - 2026-10-28 - Written - Bovy (UofT)
+    - 2026-12-16 - Also a mirror that could not run the query; return the error - Bovy (UofT)
 
     """
     while not isinstance(exc, _SIMBAD_CONNECTION_ERRORS):
         if not isinstance(exc, _SIMBAD_WRAPPER_ERRORS):
-            return False
+            return None
         exc = exc.cause
-    return True
+    return exc
 
 
 def _from_name_oneobject(name, obs):
@@ -10331,6 +10337,7 @@ def _from_name_oneobject(name, obs):
     - 2018-07-15 - Written - Mathew Bub (UofT)
     - 2019-06-16 - Added named_objects - Bovy (UofT)
     - 2026-10-28 - Fall back on the other SIMBAD mirrors when one cannot be reached - Bovy (UofT)
+    - 2026-12-16 - Also when one cannot run the query (too busy), and try again when one was too busy - Bovy (UofT)
 
     """
     global _SIMBAD_SERVER
@@ -10364,21 +10371,33 @@ def _from_name_oneobject(name, obs):
             "Orbit.from_name when not using a known "
             "object (i.e., when querying Simbad)"
         )
-    # Look the object up on the first SIMBAD mirror that can be reached; the
-    # mirrors hold the same data, so falling back on another one is silent
+    # Look the object up on the first SIMBAD mirror that can be reached and
+    # runs the query; the mirrors hold the same data, so falling back on
+    # another one is silent. When one was too busy, try them again a little later
     servers = _simbad_servers()
-    for server in servers:
-        try:
-            vxvv = _from_name_simbad(name, server)
-        except Exception as exc:
-            if _simbad_connection_error(exc):
-                continue
-            # The mirror answered: remember it, then report the problem
+    failure = None
+    for wait in (0.0, *_SIMBAD_BUSY_WAITS):
+        time.sleep(wait)
+        busy = False
+        for server in servers:
+            try:
+                vxvv = _from_name_simbad(name, server)
+            except Exception as exc:
+                error = _simbad_connection_error(exc)
+                if error is not None:
+                    failure = exc
+                    busy = busy or isinstance(error, _SIMBAD_BUSY_ERRORS)
+                    continue
+                # The mirror answered: remember it, then report the problem
+                _SIMBAD_SERVER = server
+                raise
             _SIMBAD_SERVER = server
-            raise
-        _SIMBAD_SERVER = server
-        return vxvv
-    raise OSError(f"failed to connect to SIMBAD (tried {', '.join(servers)})")
+            return vxvv
+        if not busy:
+            break
+    raise OSError(
+        f"failed to connect to SIMBAD (tried {', '.join(servers)})"
+    ) from failure
 
 
 def _simbad_set_server(simbad, server):
