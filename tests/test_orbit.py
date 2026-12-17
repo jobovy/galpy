@@ -13925,6 +13925,16 @@ def test_from_name_errors():
     )
 
 
+# Tests that need one particular SIMBAD mirror to answer: from_name's OSError
+# when it is down or too busy is an expected failure, any other a failure
+_needs_simbad_mirror = pytest.mark.xfail(
+    raises=OSError,
+    strict=False,
+    reason="needs one particular SIMBAD mirror, which may be down or too busy",
+)
+
+
+@_needs_simbad_mirror
 def test_from_name_simbad_mirror_fallback(monkeypatch):
     # When the SIMBAD mirror tried first cannot be reached, from_name silently
     # falls back on the next one and then keeps using the one that answered
@@ -13936,13 +13946,18 @@ def test_from_name_simbad_mirror_fallback(monkeypatch):
     unreachable = "127.0.0.1:1"  # nothing listens on port 1: refused at once
     monkeypatch.setattr(conf, "servers_list", [unreachable, *conf.servers_list])
     monkeypatch.setattr(Orbits, "_SIMBAD_SERVER", unreachable)
-    # Record the mirrors tried
-    tried = []
+    # Record the mirrors tried, and those that failed
+    tried, failed = [], []
     lookup = Orbits._from_name_simbad
 
     def recording_lookup(name, server):
         tried.append(server)
-        return lookup(name, server)
+        try:
+            return lookup(name, server)
+        except Exception as exc:
+            if Orbits._simbad_connection_error(exc):
+                failed.append(server)
+            raise
 
     monkeypatch.setattr(Orbits, "_from_name_simbad", recording_lookup)
     with warnings.catch_warnings(record=True) as caught:
@@ -13963,10 +13978,12 @@ def test_from_name_simbad_mirror_fallback(monkeypatch):
     assert numpy.isclose(o.dist(), 1 / 130.23), (
         "Parallax of Vega does not match SIMBAD value"
     )
-    # The mirror that answered is the only one tried from now on
-    del tried[:]
+    # The mirror that answered is tried first from now on, and the only one
+    # unless it fails meanwhile (SIMBAD's mirrors are at times too busy)
+    del tried[:], failed[:]
+    answered = Orbits._SIMBAD_SERVER
     o = Orbit.from_name("Lacaille 8760")
-    assert tried == [Orbits._SIMBAD_SERVER], (
+    assert tried[0] == answered and tried[:-1] == failed, (
         "from_name did not go straight to the SIMBAD mirror that answered before"
     )
     assert numpy.isclose(o.pmra(), -3258.996), (
@@ -13983,24 +14000,25 @@ def test_from_name_simbad_mirror_fallback(monkeypatch):
         lambda: [s for s in servers() if s in (unreachable, answering)],
     )
     monkeypatch.setattr(Orbits, "_SIMBAD_SERVER", unreachable)
-    del tried[:]
+    del tried[:], failed[:]
     with pytest.raises(ValueError, match="failed to find abc123 in SIMBAD"):
         Orbit.from_name("abc123")
-    assert tried == [unreachable, answering], (
+    assert tried[0] == unreachable and tried[-1] == answering, (
         "from_name did not fall back on the next SIMBAD mirror for a missing object"
     )
-    assert Orbits._SIMBAD_SERVER == answering, (
+    assert tried[:-1] == failed and Orbits._SIMBAD_SERVER == answering, (
         "from_name did not remember the SIMBAD mirror that answered for a missing object"
     )
-    del tried[:]
+    del tried[:], failed[:]
     with pytest.raises(ValueError, match="failed to find abc123 in SIMBAD"):
         Orbit.from_name("abc123")
-    assert tried == [answering], (
+    assert tried[0] == tried[-1] == answering and tried[:-1] == failed, (
         "from_name did not go straight to the SIMBAD mirror that answered before"
     )
     return None
 
 
+@_needs_simbad_mirror
 def test_from_name_simbad_unlisted_mirror(monkeypatch):
     # from_name also tries the SIMBAD mirrors that astroquery does not list
     # (astroquery <= 0.4.11 does not list the IDIA one), after those that it
@@ -14023,8 +14041,8 @@ def test_from_name_simbad_unlisted_mirror(monkeypatch):
         *[s for s in Orbits._SIMBAD_MIRRORS if s != conf.server],
     ], "from_name does not try galpy's SIMBAD mirrors after astroquery's"
     # A lookup on the mirror that answered, which astroquery is not configured
-    # for either
-    monkeypatch.setattr(Orbits, "_SIMBAD_SERVER", answering)
+    # for either (on it alone, which is tried again when it is too busy)
+    monkeypatch.setattr(Orbits, "_simbad_servers", lambda: [answering])
     set_server = Orbits._simbad_set_server
     used = []
 
@@ -14038,7 +14056,7 @@ def test_from_name_simbad_unlisted_mirror(monkeypatch):
     )
     with conf.set_temp("server", other):
         o = Orbit.from_name("Lacaille 8760")
-    assert used == [answering], (
+    assert used and set(used) == {answering}, (
         "from_name did not look the object up on the SIMBAD mirror that astroquery does not list"
     )
     assert conf.servers_list == [unreachable], (
@@ -14050,13 +14068,15 @@ def test_from_name_simbad_unlisted_mirror(monkeypatch):
     return None
 
 
-@pytest.mark.parametrize("failure", ["refused", "truncated"])
-def test_from_name_simbad_connection_lost(monkeypatch, failure):
+@_needs_simbad_mirror
+@pytest.mark.parametrize("failure", ["refused", "truncated", "busy"])
+def test_from_name_simbad_mirror_fails(monkeypatch, failure):
     # A connection lost after a mirror's capabilities were read reaches
     # from_name wrapped in pyvo's DALFormatError: requests' ConnectionError
     # when the TAP query cannot be sent, urllib3's ProtocolError when its
-    # response is cut short; from_name must still fall back (Codex reviews of
-    # #1770)
+    # response is cut short (Codex reviews of #1770); a mirror that is too busy
+    # to run the TAP query answers with an error, pyvo's DALQueryError (CDS,
+    # 2026-12-16); from_name must still fall back
     from galpy.util._optional_deps import _AQ_GT_47
 
     if not _AQ_GT_47:
@@ -14076,15 +14096,25 @@ def test_from_name_simbad_connection_lost(monkeypatch, failure):
         pyvo.dal.exceptions.DALFormatError(ValueError("malformed VOTable"))
     ), "pyvo's DALFormatError wrapping a parse error is taken as a connection failure"
 
-    # Where the lost TAP queries go: a port that refuses connections, or a
-    # local server whose responses end before their declared length
-    class Truncating(http.server.BaseHTTPRequestHandler):
+    # Where the failing TAP queries go: a port that refuses connections, or a
+    # local server whose responses end before their declared length or that
+    # reports that it is too busy
+    class Failing(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            body = b'<?xml version="1.0"?><VOTABLE version="1.4"><RESOURCE>'
+            if failure == "busy":
+                body = (
+                    b'<?xml version="1.0"?><VOTABLE version="1.4"><RESOURCE '
+                    b'type="results"><INFO name="QUERY_STATUS" value="ERROR">'
+                    b"TAP service too busy!</INFO></RESOURCE></VOTABLE>"
+                )
+                length = len(body)
+            else:
+                body = b'<?xml version="1.0"?><VOTABLE version="1.4"><RESOURCE>'
+                length = len(body) + 1000
             self.send_response(200)
             self.send_header("Content-Type", "text/xml")
-            self.send_header("Content-Length", str(len(body) + 1000))
+            self.send_header("Content-Length", str(length))
             self.end_headers()
             self.wfile.write(body)
             self.close_connection = True
@@ -14092,13 +14122,16 @@ def test_from_name_simbad_connection_lost(monkeypatch, failure):
         def log_message(self, *args):
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Truncating)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Failing)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    error = pyvo.dal.exceptions.DALFormatError
     if failure == "refused":
         lost, cause = "http://127.0.0.1:1/sync", requests.ConnectionError
     else:
         lost = f"http://127.0.0.1:{server.server_address[1]}/sync"
         cause = urllib3.exceptions.ProtocolError
+    if failure == "busy":
+        error, cause = pyvo.dal.exceptions.DALQueryError, None
     try:
         # Find a mirror that answers, then lose the connection of its next
         # `times` TAP queries
@@ -14117,15 +14150,15 @@ def test_from_name_simbad_connection_lost(monkeypatch, failure):
 
             return lossy_post
 
-        # The wrapped error is recognized as a connection failure...
+        # The error is recognized as the mirror's failure...
         monkeypatch.setattr(requests.Session, "post", lose_connection(1))
-        with pytest.raises(pyvo.dal.exceptions.DALFormatError) as excinfo:
+        with pytest.raises(error) as excinfo:
             Orbits._from_name_simbad("Vega", answering)
-        assert isinstance(excinfo.value.cause, cause), (
+        assert cause is None or isinstance(excinfo.value.cause, cause), (
             f"pyvo did not wrap the lost connection's {cause.__name__}"
         )
         assert Orbits._simbad_connection_error(excinfo.value), (
-            "pyvo's DALFormatError wrapping a lost connection is not recognized as a connection failure"
+            f"pyvo's {error.__name__} ({failure}) is not recognized as the mirror's failure"
         )
         assert len(redirected) == 1 and answering in redirected[0], (
             "the connection of the mirror's TAP query was not lost"
@@ -14137,10 +14170,20 @@ def test_from_name_simbad_connection_lost(monkeypatch, failure):
         assert numpy.isclose(o.pmra(), -3258.996), (
             "PMRA of Lacaille 8760 does not match SIMBAD value"
         )
-        # ... and reports a connection failure when it happens on every mirror
+        # ... and reports a connection failure, caused by the last mirror's,
+        # when it happens on every mirror, after trying them all again when one
+        # was too busy
+        monkeypatch.setattr(Orbits, "_SIMBAD_BUSY_WAITS", (0.0,))
         monkeypatch.setattr(requests.Session, "post", lose_connection(float("inf")))
-        with pytest.raises(OSError, match="failed to connect to SIMBAD"):
+        del redirected[:]
+        with pytest.raises(OSError, match="failed to connect to SIMBAD") as excinfo:
             Orbit.from_name("Vega")
+        assert isinstance(excinfo.value.__cause__, error), (
+            "from_name did not report the last SIMBAD mirror's failure as the cause"
+        )
+        assert len(redirected) == (4 if failure == "busy" else 2), (
+            "from_name did not try the SIMBAD mirrors again exactly when one was too busy"
+        )
     finally:
         server.shutdown()
         server.server_close()
