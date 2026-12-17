@@ -999,8 +999,9 @@ class actionAngleSphericalInverse(actionAngleInverse):
         """(Re)build the interpolants from the stored tables: Hermite
         interpolants of J_r (in the normalized energy), of the turning
         points and of the anomaly-map coefficients (in u), quintic along
-        the energy variable and cubic along L, all with their first
-        partials exact at the nodes. A node keeps the harmonics of the
+        both the energy variable and L, all with their first partials
+        exact at the nodes, so that the map's Jacobian is continuous across
+        the grid's tori. A node keeps the harmonics of the
         anomaly map up to the last that is not zero in its tables
         (_nharm_node); the interpolant's own second derivatives are set to
         zero above that number too, so that a cell's interpolation
