@@ -13925,9 +13925,12 @@ def test_from_name_errors():
     )
 
 
-# Tests that need one particular SIMBAD mirror to answer: from_name's OSError
-# when it is down or too busy is an expected failure, any other a failure
+# Tests that need one particular SIMBAD mirror to answer: when they query
+# SIMBAD itself (not its recorded responses, tests/simbad_replay.py),
+# from_name's OSError when it is down or too busy is an expected failure, any
+# other a failure
 _needs_simbad_mirror = pytest.mark.xfail(
+    os.environ.get("GALPY_TEST_SIMBAD", "replay") != "replay",
     raises=OSError,
     strict=False,
     reason="needs one particular SIMBAD mirror, which may be down or too busy",

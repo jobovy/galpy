@@ -2,7 +2,8 @@ name: Scheduled runs on v2
 
 # GitHub fires `schedule` triggers from the default branch only, so the routine
 # runs that main gets from the cron entries in build.yml, build_windows.yml,
-# backend-tests.yml, test-doc-notebooks.yml and update-doc-notebooks.yml never
+# backend-tests.yml, simbad-live.yml, test-doc-notebooks.yml and
+# update-doc-notebooks.yml never
 # happen on v2. This workflow runs on main's clock and dispatches those
 # workflows on the v2 ref (each accepts workflow_dispatch there), so v2 gets the
 # same routine coverage: the weekly build matrices and backend tests, and the
@@ -16,7 +17,8 @@ name: Scheduled runs on v2
 # This file lives on main only (it would be inert on v2).
 on:
   schedule:
-    # Weekly: build.yml, build_windows.yml, backend-tests.yml (same time as on main).
+    # Weekly: build.yml, build_windows.yml, backend-tests.yml, simbad-live.yml
+    # (same time as on main).
     - cron: '0 20 * * 2'
     # Monthly: test-doc-notebooks.yml, 3 h after main's run (00:00), so that
     # main's refreshed data caches exist (see above).
@@ -49,7 +51,7 @@ jobs:
       - name: Weekly build matrices and backend tests
         if: github.event.schedule == '0 20 * * 2' || inputs.which == 'weekly'
         run: |
-          for wf in build.yml build_windows.yml backend-tests.yml; do
+          for wf in build.yml build_windows.yml backend-tests.yml simbad-live.yml; do
             gh workflow run "$wf" --ref v2
             echo "dispatched $wf on v2"
           done

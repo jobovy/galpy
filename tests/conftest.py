@@ -1,3 +1,6 @@
+import pytest
+
+
 def _liouville3d_tdep_amp(t):
     # Smooth, strictly-positive time-dependent amplitude used by the
     # TimeDependentAmplitudeWrapperPotential registry entry (module-level so it
@@ -1229,3 +1232,24 @@ def pytest_generate_tests(metafunc):
         tols = [tol[p] if p in tol else tol["default"] for p in pots]
         metafunc.parametrize("p,ttol", list(zip(pots, tols)), ids=pots)
     return None
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _simbad_responses():
+    # SIMBAD's queries are answered from recorded responses, unless
+    # GALPY_TEST_SIMBAD=live (tests/simbad_replay.py)
+    import simbad_replay
+
+    uninstall = simbad_replay.install()
+    yield
+    uninstall()
+
+
+def pytest_terminal_summary(terminalreporter):
+    import simbad_replay
+
+    if simbad_replay.missed:
+        terminalreporter.write_line(
+            f"SIMBAD: {len(simbad_replay.missed)} requests were not recorded and "
+            "went to SIMBAD; record them with GALPY_TEST_SIMBAD=record"
+        )
