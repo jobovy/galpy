@@ -20,7 +20,7 @@ from ..potential import evaluatelinearForces, evaluatelinearPotentials
 from ..potential.linearPotential import _evaluatelinearx2derivs
 from ..potential.Potential import _check_potential_list_and_deprecate
 from ..util import conversion, galpyWarning
-from ..util._hermite import LinearHermite
+from ..util._hermite import LinearHermite, quintic_hermite_spline
 from .actionAngleInverseUtil import _chunked, _harmonics, _sdot
 
 if conversion._APY_LOADED:
@@ -774,10 +774,12 @@ class actionAngleVerticalInverse(actionAngleInverse):
         self._mm_dD = dD
         self._mm_dK = dK
         # The second derivatives with respect to the action, again from each
-        # torus alone (_momentum_matched_second): the interpolants do not
-        # take them, but they make each torus's own one-node family
-        # quadratic, which the action derivative of the map at that torus
-        # needs (_quadratic_node)
+        # torus alone (_momentum_matched_second): with them the interpolants
+        # are quintic Hermite polynomials, twice continuously differentiable
+        # in the action, so that the map (which holds the first derivative
+        # of its tables through the angle) has a continuous Jacobian across
+        # the grid tori; they also make each torus's own one-node family
+        # quadratic (_quadratic_node)
         self._mm_d2D = numpy.zeros((self._nE, mm_npt))
         self._mm_d2K = numpy.zeros(self._nE)
         self._mm_dOmega = numpy.zeros(self._nE)
@@ -797,15 +799,25 @@ class actionAngleVerticalInverse(actionAngleInverse):
                     mm_nta=mm_nta,
                 )
         if self._nE > 1:
-            self._mm_Dspl = interpolate.CubicHermiteSpline(self._js, D, dD, axis=0)
-            self._mm_Kspl = interpolate.CubicHermiteSpline(self._js, K, dK)
+            # (the torus at the bottom of the well has no second derivatives:
+            # the interpolants take those of their one cell there)
+            none = self._js <= 0.0
+            self._mm_Dspl = quintic_hermite_spline(
+                self._js, D, dD, numpy.where(none[:, None], numpy.nan, self._mm_d2D)
+            )
+            self._mm_Kspl = quintic_hermite_spline(
+                self._js, K, dK, numpy.where(none, numpy.nan, self._mm_d2K)
+            )
             # E(J) is interpolated as a Hermite spline, matching the energies
             # at the nodes AND their slopes, because those slopes are already
             # known exactly: dE/dJ is the frequency.  Fitting E alone and
             # differentiating would throw that information away and leave the
             # map's frequency disagreeing with the tabulated one.
-            self._mm_E = interpolate.CubicHermiteSpline(
-                self._js, self._Es, self._Omegas
+            self._mm_E = quintic_hermite_spline(
+                self._js,
+                self._Es,
+                self._Omegas,
+                numpy.where(none, numpy.nan, self._mm_dOmega),
             )
         else:
             # a single torus: the family is one node with its slopes

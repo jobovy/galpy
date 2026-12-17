@@ -810,6 +810,49 @@ at release.]
 
 - [slot 57]
 
+- actionAngleVerticalInverse: the family of tori is interpolated in the action
+  with quintic rather than cubic Hermite polynomials, using the exact second
+  derivatives of the stored quantities at the grid tori, such that the Jacobian
+  of the transformation is continuous across the tori of the grid.
+
+- [slot 60]
+
+- [slot 61]
+
+- [slot 62]
+
+- [slot 63]
+
+- [slot 64]
+
+- [slot 65]
+
+- [slot 66]
+
+- [slot 67]
+
+- [slot 68]
+
+- [slot 69]
+
+- [slot 70]
+
+- [slot 71]
+
+- [slot 72]
+
+- [slot 73]
+
+- [slot 74]
+
+- [slot 75]
+
+- [slot 76]
+
+- [slot 77]
+
+- [slot 78]
+
 - Fixed actionAngleAdiabaticApproxInverse.from_forward and
   actionAngleAdiabaticApprox.from_inverse using uncalibrated angles for an
   instance that was set up with calibrate_angles=True: the class methods now
