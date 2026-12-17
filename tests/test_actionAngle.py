@@ -7005,6 +7005,67 @@ def test_actionAngleAdiabaticApprox_staeckel_family():
     return None
 
 
+def test_actionAngleAdiabaticApprox_staeckel_family_canonical():
+    # With a family of tori whose Staeckel potential follows its tori as the
+    # auxiliary, the Staeckel potential that a point is transformed to
+    # depends on its actions: the returned angles hold the terms that make
+    # them canonically conjugate to the actions for any duration of the
+    # transformation (without them, their Poisson brackets with each other
+    # are of order unity)
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleStaeckel,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import MWPotential2014
+
+    fam = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        u0="torus",
+        setup_interp=True,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=32,
+        progressbar=False,
+    )
+    aAS = actionAngleStaeckel.from_inverse(fam)
+    aAA = actionAngleAdiabaticApprox(
+        pot=MWPotential2014, aA=aAS, tintJ=10.0, npoints=0, niter=8
+    )
+    # The Poisson brackets of (angles, actions) with respect to the
+    # canonical (R,phi,z,pR,Lz,pz), by central differences
+    x0, h = numpy.array([1.0, 0.4, 0.15, 0.14, 0.85, 0.1]), 1e-4
+    R, phi, z, pR, Lz, pz = numpy.concatenate(
+        [x0 + h * numpy.eye(6), x0 - h * numpy.eye(6)]
+    ).T
+    out = numpy.array(aAA.actionsFreqsAngles(R, pR, Lz / R, z, pz, phi))
+    diff = (out[[6, 7, 8, 0, 1, 2], :6] - out[[6, 7, 8, 0, 1, 2], 6:]).T
+    diff[:, :3] = (diff[:, :3] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    jac = (diff / 2.0 / h).T
+    symp = numpy.block(
+        [[numpy.zeros((3, 3)), numpy.eye(3)], [-numpy.eye(3), numpy.zeros((3, 3))]]
+    )
+    assert numpy.amax(numpy.fabs(jac @ symp @ jac.T - symp)) < 3e-4, (
+        "The angles of actionAngleAdiabaticApprox with a Staeckel family as "
+        "the auxiliary are not canonically conjugate to the actions"
+    )
+    # Without updates of each point's Staeckel potential the angles are
+    # still returned
+    assert numpy.all(
+        numpy.isfinite(
+            actionAngleAdiabaticApprox(
+                pot=MWPotential2014, aA=aAS, tintJ=2.0, npoints=0, niter=0
+            ).actionsFreqsAngles(*x0[[0, 3]], x0[4], x0[2], x0[5], x0[1])
+        )[[0, 1, 2, 6, 7, 8]]
+    ), (
+        "actionAngleAdiabaticApprox with a Staeckel family as the auxiliary "
+        "and niter=0 does not return actions and angles"
+    )
+    return None
+
+
 def test_actionAngleAdiabaticApprox_calibrate_angles():
     from galpy.actionAngle import (
         actionAngleAdiabaticApprox,
