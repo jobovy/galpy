@@ -31,6 +31,9 @@ jobs:
       REPO: ${{ github.repository }}
       # The check-run name of THIS job, so we can exclude it from the poll.
       SELF: all-clear
+      # A check that may fail without blocking: Orbit.from_name's tests against
+      # SIMBAD itself, which fail when SIMBAD is down (simbad-live.yml).
+      NONBLOCKING: SIMBAD (live)
       # Initial grace period so sibling checks have time to register before we
       # first conclude "nothing is pending" (avoids a premature pass).
       INITIAL_DELAY_SECONDS: "60"
@@ -66,7 +69,7 @@ jobs:
             # their expanded names, so it is not a result and is dropped.
             checks=$(gh api --paginate \
               "repos/$REPO/commits/$SHA/check-runs?filter=all&per_page=100" \
-              -q '.check_runs[] | select(.name != env.SELF)
+              -q '.check_runs[] | select(.name != env.SELF and .name != env.NONBLOCKING)
                   | select((.conclusion == "cancelled" and (.name | contains("$" + "{{"))) | not)
                   | {app: .app.slug, name, id, status, conclusion}' 2>/dev/null \
               | jq -sc 'group_by([.app, .name])[] | max_by(.id)
