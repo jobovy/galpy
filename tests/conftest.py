@@ -565,7 +565,15 @@ def _record_jitcov_property(config, traced, not_traced, share):
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
-    """Report, and floor, the share of entry-point calls that actually traced."""
+    """Report the SIMBAD requests that were not recorded, and report, and
+    floor, the share of entry-point calls that actually traced."""
+    import simbad_replay
+
+    if simbad_replay.missed:
+        terminalreporter.write_line(
+            f"SIMBAD: {len(simbad_replay.missed)} requests were not recorded and "
+            "went to SIMBAD; record them with GALPY_TEST_SIMBAD=record"
+        )
     if not config.getoption("--jit") or config.getoption("--backend") == "numpy":
         return
     t, n = _JITCOV["traced"], _JITCOV["not_traced"]
@@ -2059,3 +2067,14 @@ def pytest_generate_tests(metafunc):
         tols = [tol[p] if p in tol else tol["default"] for p in pots]
         metafunc.parametrize("p,ttol", list(zip(pots, tols)), ids=pots)
     return None
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _simbad_responses():
+    # SIMBAD's queries are answered from recorded responses, unless
+    # GALPY_TEST_SIMBAD=live (tests/simbad_replay.py)
+    import simbad_replay
+
+    uninstall = simbad_replay.install()
+    yield
+    uninstall()
