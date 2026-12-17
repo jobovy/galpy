@@ -1,0 +1,64 @@
+name: SIMBAD (live)
+
+# Orbit.from_name's tests against SIMBAD itself. Every other job answers
+# SIMBAD's queries from the responses recorded in
+# tests/simbad_responses.json (tests/simbad_replay.py), so that a SIMBAD
+# outage fails only this job; all-clear does not wait for it, so that the
+# outage does not block merges.
+on:
+  push:
+    branches:
+      - main
+      - v2
+    paths:
+      - 'galpy/orbit/Orbits.py'
+      - 'galpy/util/_optional_deps.py'
+      - 'tests/conftest.py'
+      - 'tests/simbad_replay.py'
+      - 'tests/simbad_responses.json'
+      - 'tests/test_orbit.py'
+      - 'tests/test_orbits.py'
+      - '.github/workflows/simbad-live.yml'
+  pull_request:
+    paths:
+      - 'galpy/orbit/Orbits.py'
+      - 'galpy/util/_optional_deps.py'
+      - 'tests/conftest.py'
+      - 'tests/simbad_replay.py'
+      - 'tests/simbad_responses.json'
+      - 'tests/test_orbit.py'
+      - 'tests/test_orbits.py'
+      - '.github/workflows/simbad-live.yml'
+  schedule:
+    # Weekly with the build matrices (and on v2 through scheduled-v2.yml), so
+    # that a change in SIMBAD or astroquery shows also when no pull request
+    # touches from_name
+    - cron: '0 20 * * 2'
+  workflow_dispatch:
+
+jobs:
+  simbad-live:
+    name: SIMBAD (live)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install the GSL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgsl-dev
+      - name: Install galpy, astropy and astroquery
+        run: |
+          pip install --upgrade numpy scipy matplotlib numexpr setuptools cython astropy pyerfa astroquery pytest-timeout
+          python -m pip install -v ".[test]"
+          python -c "import astroquery, pyvo; print(f'astroquery: {astroquery.__version__}, pyvo: {pyvo.__version__}')"
+      - name: Test Orbit.from_name against SIMBAD
+        env:
+          GALPY_TEST_SIMBAD: live
+          MPLBACKEND: Agg
+        # A SIMBAD mirror can stall without answering: --timeout ends the test
+        run: pytest -v --timeout 300 tests/test_orbit.py tests/test_orbits.py -k from_name

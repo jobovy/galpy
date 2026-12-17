@@ -165,6 +165,25 @@ jobs:
               --dir doc/source/tutorials/orbits --clobber
             echo "used=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Answer SIMBAD's queries from the recorded responses
+        # On pull requests and pushes, the notebooks' SIMBAD lookups are
+        # answered from the responses that the tests use
+        # (tests/simbad_replay.py), so that a SIMBAD outage does not fail them;
+        # scheduled and manual runs query SIMBAD itself
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        run: |
+          startup="$(ipython locate profile default 2>/dev/null || echo "$HOME/.ipython/profile_default")/startup"
+          mkdir -p "$startup"
+          cat > "$startup/00-simbad-replay.py" <<EOF
+          import importlib.util
+
+          spec = importlib.util.spec_from_file_location(
+              "simbad_replay", "$GITHUB_WORKSPACE/tests/simbad_replay.py"
+          )
+          simbad_replay = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(simbad_replay)
+          simbad_replay.install()
+          EOF
       - name: Strip notebook outputs
         run: |
           for nb in $(find doc/source/tutorials -name '*.ipynb'); do
