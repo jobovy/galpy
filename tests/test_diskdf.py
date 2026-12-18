@@ -3159,6 +3159,33 @@ def test_DFcorrection_setup():
     return None
 
 
+def test_DFcorrection_innermost_stops_when_its_update_grows(tmp_path):
+    # The innermost radius stops updating once its update grows; for this hot
+    # disk that happens in the third iteration, while the others keep updating
+    corrs = []
+    for niter in (2, 3):
+        (tmp_path / str(niter)).mkdir()
+        corrs.append(
+            dehnendf(
+                beta=0.0,
+                profileParams=(1.0 / 3.0, 1.0, 0.3),
+                correct=True,
+                niter=niter,
+                npoints=5,
+                rmax=4.0,
+                interp_k=3,
+                savedir=str(tmp_path / str(niter)),
+            )._corr._corrections
+        )
+    assert numpy.array_equal(corrs[0][0], corrs[1][0]), (
+        "DFcorrection's innermost radius does not stop updating once its update grows"
+    )
+    assert numpy.amax(numpy.fabs(corrs[1][1:] / corrs[0][1:] - 1.0)) > 1e-2, (
+        "DFcorrection's other radii do not keep updating"
+    )
+    return None
+
+
 def test_dehnendf_sample_flat_returnROrbit_wcorrections():
     beta = 0.0
     dfc = ddf_correct2_flat
