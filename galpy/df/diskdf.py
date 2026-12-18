@@ -3388,7 +3388,9 @@ class DFcorrection:
         params = (*getattr(self._surfaceSigmaProfile, "_params", ()), self._beta)
         xp = prefer_backend_namespace(*params)
         rs = asarray_on_device(xp, self._rs, device_of(*params))
+        idx = asarray_on_device(xp, numpy.arange(self._npoints), device_of(*params))
         corrections = update0 = last0 = None
+        outer = self._npoints - 1
         for ii in range(self._niter):
             kw = (
                 {}
@@ -3413,7 +3415,8 @@ class DFcorrection:
                 ],
                 axis=1,
             )
-            amp0 = xp.max(xp.abs(xp.log(new[0])))
+            amp = xp.max(xp.abs(xp.log(new)), axis=1)
+            amp0 = amp[0]
             if corrections is not None:  # R = _RMIN: see _calc_corrections
                 grows = amp0 > last0
                 update0 = ~grows if update0 is None else update0 & ~grows
@@ -3422,6 +3425,13 @@ class DFcorrection:
                 new = concat([new0, new[1:]], axis=0)
             last0 = amp0
             corrections = new if corrections is None else corrections * new
+            # the outermost radii stop: see _calc_corrections
+            small = (amp <= numpy.log(2.0)) & (idx <= outer)
+            outer = xp.max(xp.where(small, idx, xp.zeros_like(idx)))
+            held = xp.where((idx == outer)[:, None], corrections, 0.0)
+            corrections = xp.where(
+                (idx <= outer)[:, None], corrections, xp.sum(held, axis=0)
+            )
         return corrections
 
     def _createSavefilename(self, niter):
@@ -3569,6 +3579,16 @@ class DFcorrection:
         # R = _RMIN stops updating once its update grows: its moments depend on
         # how far a velocity plateau is integrated, and the iteration diverges
         update0, last0 = True, numpy.inf
+        # The outermost radii whose update exceeds a factor of two stop and take the
+        # correction of the last radius inside them: eccentric orbits from the hot
+        # center set their moments, so that iterating their own diverges (shudf)
+        nupdate = self._npoints
+        while (
+            searchIter > 0
+            and nupdate > 1
+            and numpy.array_equal(corrections[nupdate - 1], corrections[nupdate - 2])
+        ):
+            nupdate -= 1  # (stopped in the saved iteration)
         for ii in range(searchIter, self._niter):
             if ii == 0:
                 currentDF = self._dftype(
@@ -3585,7 +3605,7 @@ class DFcorrection:
                     interp_k=self._interp_k,
                 )
             newcorrections = numpy.ones((self._npoints, 2))
-            for jj in range(0 if update0 else 1, self._npoints):
+            for jj in range(0 if update0 else 1, nupdate):
                 thisSurface = currentDF.surfacemass(self._rs[jj], use_physical=False)
                 newcorrections[jj, 0] = (
                     currentDF.targetSurfacemass(self._rs[jj], use_physical=False)
@@ -3597,12 +3617,15 @@ class DFcorrection:
                     / currentDF.sigma2surfacemass(self._rs[jj], use_physical=False)
                 )
                 # print(jj, newcorrections[jj,:])
+            amp = numpy.amax(numpy.fabs(numpy.log(newcorrections)), axis=1)
             if update0:
-                amp0 = numpy.amax(numpy.fabs(numpy.log(newcorrections[0])))
-                update0, last0 = amp0 <= last0, amp0
+                update0, last0 = amp[0] <= last0, amp[0]
                 if not update0:
                     newcorrections[0] = 1.0
+            while nupdate > 1 and not amp[nupdate - 1] <= numpy.log(2.0):
+                nupdate -= 1
             corrections *= newcorrections
+            corrections[nupdate:] = corrections[nupdate - 1]
         # Save
         picklethis = []
         for arr in list(corrections):
