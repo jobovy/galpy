@@ -10,7 +10,12 @@ import numpy
 import pytest
 
 from galpy.backend import as_numpy, is_backend_array, to_host
-from galpy.backend.linalg import cholesky_invert, psd_project, real_eig
+from galpy.backend.linalg import (
+    cholesky_invert,
+    generalized_eig,
+    psd_project,
+    real_eig,
+)
 
 pytestmark = pytest.mark.backend_managed
 
@@ -495,3 +500,76 @@ def test_solve_tridiagonal_matches_banded_lu(backend, n):
         arr = jnp.asarray if backend == "jax" else torch.tensor
     got = numpy.asarray(to_host(solve_tridiagonal(xp, arr(a), arr(b), arr(c), arr(d))))
     numpy.testing.assert_allclose(got, ref, rtol=1e-13, atol=1e-14)
+
+
+# --- generalized_eig ----------------------------------------------------------
+
+
+def _pencil(definite, xp=numpy, r=None):
+    # a = diag(n) and a banded b, positive definite or not (as the radial
+    # modes of actionAngleLiftInverse's sheared grid)
+    n = 9
+    r = (0.5 if definite else 3.0) if r is None else r
+    on = (lambda x: x) if xp is numpy else xp.asarray
+    off1 = on(numpy.eye(n, k=1) + numpy.eye(n, k=-1))
+    off2 = on(numpy.eye(n, k=2) + numpy.eye(n, k=-2))
+    b = on(numpy.eye(n)) - 0.5 * (0.3 + 0.6 * r) * off1 - 0.2 * r * off2
+    return on(numpy.diag(numpy.arange(-4.0, 5.0))), b
+
+
+def _apply(lam, X, Y):
+    # what the decomposition is for: X diag(1 / (lam + 1.3)) Y
+    return X @ (Y / (lam[:, None] + 1.3))
+
+
+@pytest.mark.parametrize("definite", [True, False])
+def test_generalized_eig_numpy_is_scipy(definite):
+    from scipy import linalg
+
+    a, b = _pencil(definite)
+    lam, X, Y = generalized_eig(a, b)
+    if definite:
+        lr, Xr = linalg.eigh(a, b)
+        assert lam.tobytes() == lr.tobytes() and X.tobytes() == Xr.tobytes()
+        assert Y.tobytes() == Xr.T.tobytes()
+    else:
+        with pytest.raises(linalg.LinAlgError):
+            linalg.eigh(a, b)
+        lr, Xr = linalg.eig(a, b)
+        assert numpy.iscomplexobj(lam) and lam.tobytes() == lr.tobytes()
+        assert Y.tobytes() == numpy.linalg.inv(b @ Xr).tobytes()
+    numpy.testing.assert_allclose(a @ X, b @ X * lam, atol=1e-12)
+    numpy.testing.assert_allclose(Y @ b @ X, numpy.eye(9), atol=1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("definite", [True, False])
+def test_generalized_eig_backend_matches_numpy(backend, definite):
+    ref = _apply(*generalized_eig(*_pencil(definite)))
+    out = generalized_eig(*_pencil(definite, jnp if backend == "jax" else torch))
+    assert all(is_backend_array(t) for t in out)
+    numpy.testing.assert_allclose(as_numpy(_apply(*out)), ref, atol=1e-13)
+    if backend == "jax":
+        # (under jax.jit: both branches traced, the one taken run)
+        out = jax.jit(lambda a, b: _apply(*generalized_eig(a, b)))(
+            *_pencil(definite, jnp)
+        )
+        numpy.testing.assert_allclose(numpy.asarray(out), ref, atol=1e-13)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("definite", [True, False])
+def test_generalized_eig_forward_derivative_vs_fd(backend, definite):
+    r0, h = (0.5 if definite else 3.0), 1e-4
+
+    def f(r, xp=numpy):
+        return _apply(*generalized_eig(*_pencil(definite, xp, r)))
+
+    fd = numpy.real(-f(r0 + 2 * h) + 8 * f(r0 + h) - 8 * f(r0 - h) + f(r0 - 2 * h)) / (
+        12 * h
+    )
+    if backend == "jax":
+        g = jax.jit(jax.jacfwd(lambda r: jnp.real(f(r, jnp))))(r0)
+    else:
+        g = torch.func.jacfwd(lambda r: torch.real(f(r, torch)))(torch.tensor(r0))
+    numpy.testing.assert_allclose(as_numpy(g), fd, atol=1e-9)
