@@ -11,7 +11,10 @@
 #                     and sigma_R(R) to get closer to the targets
 ###############################################################################
 _EPSREL = 10.0**-14.0
-_NSIGMA = 4.0
+# the mass the moments leave out on either side in vT: negligible, so that the
+# moments are smooth in the DF's parameters
+_MOMENT_TAIL = 1e-15
+_NSIGMA = 5.0
 _INTERPDEGREE = 3
 _RMIN = 10.0**-10.0
 _MAXD_REJECTLOS = 4.0
@@ -52,6 +55,7 @@ from ..backend._namespaces import (
     namespace_for_name,
     namespace_from_arrays,
     requires_backend_grad,
+    stop_gradient,
     under_trace,
 )
 from ..backend.interpolate import cubic_spline_coeffs, eval_ppoly, spline_to_ppoly
@@ -85,6 +89,26 @@ _SCIPY_VERSION = parse_version(scipy.__version__)
 _SCIPY_VERSION_BREAK = parse_version("0.9")
 _CORRECTIONSDIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "data")
 _DEGTORAD = numpy.pi / 180.0
+
+
+def _mass_crossings(v, m, eps, dv, xp):
+    """Where the mass on the rows v (spacing dv) of the normalized row masses m
+    reaches eps from below and from above, interpolated linearly between the
+    rows (each row's mass spread over the dv before or after it)"""
+    concat = getattr(xp, "concat", None) or xp.concatenate
+    below = xp.cumulative_sum(m, axis=1)
+    above = xp.flip(xp.cumulative_sum(xp.flip(m, axis=1), axis=1), axis=1)
+    zero = xp.zeros_like(below[:, :1])
+    prev = concat([zero, below[:, :-1]], axis=1)  # below the row
+    nxt = concat([above[:, 1:], zero], axis=1)  # above the row
+    lo = (below > eps) & (prev <= eps)
+    hi = (above > eps) & (nxt <= eps)
+    flo = (eps - prev) / xp.where(lo, below - prev, 1.0)
+    fhi = (above - eps) / xp.where(hi, above - nxt, 1.0)
+    return (
+        xp.sum(xp.where(lo, v - dv + flo * dv, 0.0), axis=1),
+        xp.sum(xp.where(hi, v + fhi * dv, 0.0), axis=1),
+    )
 
 
 def _loop_array_R(method):
@@ -255,7 +279,7 @@ class diskdf(df):
         marginalizeVlos : bool, optional
             marginalize over line-of-sight velocity (only supported with 1a) for single orbits above)
         nsigma : float, optional
-            number of sigma to integrate over when marginalizing
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         **kwargs: dict, optional
             scipy.integrate.quad keywords
 
@@ -356,28 +380,18 @@ class diskdf(df):
         kwargs.pop("nsigma", None)
         sigmaR2 = self._ssp("sigma2", R)
         sigmaR1 = numpy.sqrt(sigmaR2)
-        # Use the asymmetric drift equation to estimate va
-        va = (
-            sigmaR2
-            / 2.0
-            / R**self._beta
-            * (
-                1.0 / self._gamma**2.0
-                - 1.0
-                - R * self._ssp("surfacemassDerivative", R, log=True)
-                - R * self._ssp("sigma2Derivative", R, log=True)
-            )
-        )
-        if numpy.fabs(va) > sigmaR1:
-            va = 0.0  # To avoid craziness near the center
+        # the line through the DF's support: in vT when nearly radial, in vR
+        # out to the largest half-width otherwise
+        vTlo, vThi, hw = self._support_at(R, nsigma)
+        vRmax = numpy.maximum(hw(vTlo), hw(vThi))
         if numpy.fabs(numpy.sin(alphalos)) < numpy.sqrt(1.0 / 2.0):
             cosalphalos = numpy.cos(alphalos)
             tanalphalos = numpy.tan(alphalos)
             return (
                 integrate.quad(
                     _marginalizeVperpIntegrandSinAlphaSmall,
-                    -self._gamma * va / sigmaR1 - nsigma,
-                    -self._gamma * va / sigmaR1 + nsigma,
+                    self._gamma * (vTlo - vcirc) / sigmaR1,
+                    self._gamma * (vThi - vcirc) / sigmaR1,
                     args=(
                         self,
                         R,
@@ -399,8 +413,8 @@ class diskdf(df):
             return (
                 integrate.quad(
                     _marginalizeVperpIntegrandSinAlphaLarge,
-                    -nsigma,
-                    nsigma,
+                    -vRmax / sigmaR1,
+                    vRmax / sigmaR1,
                     args=(
                         self,
                         R,
@@ -438,20 +452,10 @@ class diskdf(df):
         kwargs.pop("nsigma", None)
         sigmaR2 = self._ssp("sigma2", R)
         sigmaR1 = numpy.sqrt(sigmaR2)
-        # Use the asymmetric drift equation to estimate va
-        va = (
-            sigmaR2
-            / 2.0
-            / R**self._beta
-            * (
-                1.0 / self._gamma**2.0
-                - 1.0
-                - R * self._ssp("surfacemassDerivative", R, log=True)
-                - R * self._ssp("sigma2Derivative", R, log=True)
-            )
-        )
-        if numpy.fabs(va) > sigmaR1:
-            va = 0.0  # To avoid craziness near the center
+        # the line through the DF's support: in vT when nearly radial, in vR
+        # out to the largest half-width otherwise
+        vTlo, vThi, hw = self._support_at(R, nsigma)
+        vRmax = numpy.maximum(hw(vTlo), hw(vThi))
         if numpy.fabs(numpy.sin(alphaperp)) < numpy.sqrt(1.0 / 2.0):
             cosalphaperp = numpy.cos(alphaperp)
             tanalphaperp = numpy.tan(alphaperp)
@@ -459,8 +463,8 @@ class diskdf(df):
             return (
                 integrate.quad(
                     _marginalizeVperpIntegrandSinAlphaSmall,
-                    -self._gamma * va / sigmaR1 - nsigma,
-                    -self._gamma * va / sigmaR1 + nsigma,
+                    self._gamma * (vTlo - vcirc) / sigmaR1,
+                    self._gamma * (vThi - vcirc) / sigmaR1,
                     args=(
                         self,
                         R,
@@ -483,8 +487,8 @@ class diskdf(df):
             return (
                 integrate.quad(
                     _marginalizeVperpIntegrandSinAlphaLarge,
-                    -nsigma,
-                    nsigma,
+                    -vRmax / sigmaR1,
+                    vRmax / sigmaR1,
                     args=(
                         self,
                         R,
@@ -689,7 +693,7 @@ class diskdf(df):
         l : float or Quantity
             Galactic longitude (in deg, unless deg=False).
         nsigma : float, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         target : bool, optional
             If True, use target surfacemass (default).
         romberg : bool, optional
@@ -825,61 +829,105 @@ class diskdf(df):
         u = self._sample_uniform(xp, key, (n,), dg)
         return linear_inverse_cdf_sample(xp, dg, F, u)
 
-    def _sample_velocity_tables(self, R, nsigma, xp):
-        """The velocity meshes at the radii R: (the vT rows, their vR
-        half-widths, the CDF of vT, the CDFs of vR given each vT row). The
-        mesh follows the DF: a coarse pass over a box of a few circular
-        velocities finds the support in vT, and every vT row's extent in vR is
-        nsigma dispersions at that row's guiding radius -- the inner, hotter
-        populations reach large radii on eccentric orbits (the Shu DF at
-        R = 2 has 6 per cent of its mass beyond five local dispersions)."""
+    def _velocity_support(self, R, ns, xp, eps=1e-7):
+        """The DF's support in velocity at the radii R: (vTlo, vThi, the vR
+        half-width of vT rows, the DF on vT rows x vR columns). A coarse pass
+        over a box of a few circular velocities finds the support in vT and
+        further ones over the support found refine it; every vT row's extent
+        in vR is ns dispersions at that row's guiding radius -- the inner,
+        hotter populations reach large radii on eccentric orbits (the Shu DF
+        at R = 2 has 6 per cent of its mass beyond five local dispersions)."""
         nvT, nvR = self._SAMPLE_NVT, self._SAMPLE_NVR
-        ns = self._SAMPLE_VNSIGMA if nsigma is None else nsigma
         vc = R**self._beta
-        vTc = vc - self.asymmetricdrift(R, use_physical=False)
-        unitT = xp.linspace(-1.0, 1.0, nvT)
         unitR = xp.linspace(-1.0, 1.0, nvR)
 
-        def halfwidth(vTg):  # ns dispersions at the row's guiding radius
-            xrow = (R[:, None] * xp.where(vTg > 0.0, vTg, 1e-8)) ** (
-                1.0 / (self._beta + 1.0)
-            )
-            return ns * xp.sqrt(self._ssp("sigma2", xrow))
+        def halfwidth(vTg):
+            return self._vR_halfwidth(R[:, None], vTg, ns, xp)
+
+        # differentiated, the DF is evaluated on the mesh only where it is
+        # finite and positive (elsewhere at the circular orbit, then 0): far
+        # out it overflows, and unbound or at L < 0 its energy is NaN, as
+        # would the gradients be
+        corr = getattr(getattr(self, "_corr", None), "_corrections", None)
+        params = getattr(self._surfaceSigmaProfile, "_params", ())
+        grad = xp is not numpy and any(
+            under_trace(x) or requires_backend_grad(x)
+            for x in (R, self._beta, corr, *params)
+        )
 
         def density(vTg, vRh, unitR=unitR):  # f: vT rows, vR columns (nR, nvT, nvR)
             VT = vTg[:, :, None] + 0.0 * unitR[None, None, :]
             VR = vRh[:, :, None] * unitR[None, None, :] + 0.0 * VT
             RR = R[:, None, None] + 0.0 * VT
-            # far out on the mesh exp overflows and L < 0 has no real
-            # (non-flat) Schwarzschild energy: the DF is 0 there
-            with numpy.errstate(over="ignore", invalid="ignore"):
-                E, L = vRvTRToEL(
-                    xp.reshape(VR, (-1,)),
-                    xp.reshape(VT, (-1,)),
-                    xp.reshape(RR, (-1,)),
-                    self._beta,
-                    self._dftype,
-                )
-                if xp.isdtype(E.dtype, "complex floating"):
-                    # schwarzschild's numpy energy is complex at L < 0
-                    E = xp.real(E)
-                return xp.reshape(self._eval_backend(E, L, 0.0, 0.0), VT.shape)
+
+            def f(VR, VT):
+                # far out on the mesh exp overflows and L < 0 has no real
+                # (non-flat) Schwarzschild energy: the DF is 0 there
+                with numpy.errstate(over="ignore", invalid="ignore"):
+                    E, L = vRvTRToEL(
+                        xp.reshape(VR, (-1,)),
+                        xp.reshape(VT, (-1,)),
+                        xp.reshape(RR, (-1,)),
+                        self._beta,
+                        self._dftype,
+                    )
+                    if xp.isdtype(E.dtype, "complex floating"):
+                        # schwarzschild's numpy energy is complex at L < 0
+                        E = xp.real(E)
+                    return xp.reshape(self._eval_backend(E, L, 0.0, 0.0), VT.shape)
+
+            if not grad:
+                return f(VR, VT)
+            f0 = f(stop_gradient(VR), stop_gradient(VT))
+            ok = xp.isfinite(f0) & (f0 > 0.0)
+            VT = xp.where(ok, VT, vc[:, None, None])
+            return xp.where(ok, f(xp.where(ok, VR, 0.0), VT), 0.0)
 
         # pass 1: the support in vT (the mass below 1e-7 on either side) on a
-        # box of ns circular velocities, or dispersions when hotter, at half
-        # the resolution
-        W = ns * xp.maximum(vc, xp.sqrt(self._ssp("sigma2", R)))
-        coarseT = xp.linspace(-1.0, 1.0, nvT // 2 + 1)
-        vTg = vTc[:, None] + W[:, None] * coarseT[None, :]
-        vRh = halfwidth(vTg)
-        m = trapezoid_sum(xp, density(vTg, vRh, unitR[::2]), unitR[::2], 2) * vRh
-        below = xp.cumulative_sum(m, axis=1) / xp.sum(m, axis=1, keepdims=True)
-        keep = (below > 1e-7) & (below < 1.0 - 1e-7)
-        d = 2.0 * W / (nvT // 2)
-        vTlo = xp.min(xp.where(keep, vTg, xp.inf), axis=1) - d
-        if self._SAMPLE_COROTATING:  # Schwarzschild's DF jumps to 0 at L = 0
-            vTlo = xp.where(vTlo > 1e-8, vTlo, 1e-8)
-        vThi = xp.max(xp.where(keep, vTg, -xp.inf), axis=1) + d
+        # box of ns circular velocities around the circular velocity, or
+        # dispersions when hotter, at half the resolution; then again on each
+        # support found, which zooms in on a DF narrower than the spacing (by
+        # about the number of rows per pass: dispersions down to 1e-6 vc)
+        W = xp.maximum(ns * vc, self._vR_halfwidth(R, vc, ns, xp))  # Rg(vc) = R
+        vTlo, vThi = vc - W, vc + W
+        coarseT = xp.linspace(0.0, 1.0, nvT // 2 + 1)
+        for _ in range(4):
+            vTg = vTlo[:, None] + (vThi - vTlo)[:, None] * coarseT[None, :]
+            vRh = halfwidth(vTg)
+            m = trapezoid_sum(xp, density(vTg, vRh, unitR[::2]), unitR[::2], 2) * vRh
+            m = m / xp.sum(m, axis=1, keepdims=True)
+            d = (vThi - vTlo) / (nvT // 2)
+            # where the mass below and above reaches eps, interpolated between
+            # the rows (continuous in the DF's parameters), one row further out
+            vTlo, vThi = _mass_crossings(vTg, m, eps, d[:, None], xp)
+            vTlo, vThi = vTlo - d, vThi + d
+            if self._SAMPLE_COROTATING:  # Schwarzschild's DF jumps to 0 at L = 0
+                vTlo = xp.where(vTlo > 1e-8, vTlo, 1e-8)
+        return vTlo, vThi, halfwidth, density
+
+    def _vR_halfwidth(self, R, vT, ns, xp):
+        """The DF's half-width in vR at (R, vT): ns of the (uncorrected)
+        dispersions at the guiding radius of vT; not the corrected ones, which
+        near R = 0 would feed back into the corrections"""
+        Rg = (R * xp.where(vT > 0.0, vT, 1e-8)) ** (1.0 / (self._beta + 1.0))
+        return ns * xp.sqrt(self._ssp("sigma2", Rg))
+
+    def _support_at(self, R, nsigma):
+        """The DF's support in velocity at the radius R (_velocity_support):
+        (vTlo, vThi, the vR half-width as a function of vT)"""
+        vTlo, vThi, _, _ = self._velocity_support(
+            numpy.atleast_1d(R), nsigma, numpy, eps=_MOMENT_TAIL
+        )
+        return vTlo[0], vThi[0], lambda vT: self._vR_halfwidth(R, vT, nsigma, numpy)
+
+    def _sample_velocity_tables(self, R, nsigma, xp):
+        """The velocity meshes at the radii R: (the vT rows, their vR
+        half-widths, the CDF of vT, the CDFs of vR given each vT row), on the
+        DF's support (_velocity_support)."""
+        ns = self._SAMPLE_VNSIGMA if nsigma is None else nsigma
+        vTlo, vThi, halfwidth, density = self._velocity_support(R, ns, xp)
+        unitT = xp.linspace(-1.0, 1.0, self._SAMPLE_NVT)
+        unitR = xp.linspace(-1.0, 1.0, self._SAMPLE_NVR)
         # pass 2: the mesh on the support
         vTg = vTlo[:, None] + 0.5 * (vThi - vTlo)[:, None] * (unitT[None, :] + 1.0)
         vRh = halfwidth(vTg)
@@ -1118,40 +1166,54 @@ class diskdf(df):
 
     def _backend_moment_prep(self, R, nsigma):
         """Backend (jax/torch) prelude shared by the moment quadratures: returns
-        (xp, R, logSigmaR, logsigmaR2, sigmaR1, vTlo, vThi, gamma) for the
-        velocity box, R on xp: a differentiated profile parameter at a
-        Python-float R is data. All carry two trailing length-1 axes for the
-        (vR, vT) GL grid; gamma is the scalar_like-anchored self._gamma."""
+        (xp, R, logSigmaR, logsigmaR2, sigmaR1, gamma, quad), R on xp: a
+        differentiated profile parameter at a Python-float R is data. All
+        carry two trailing length-1 axes for the (vR, vT) GL grid; gamma is the
+        scalar_like-anchored self._gamma. quad(integrand, vRlo) integrates
+        integrand(vR, vT) (scaled as in the numpy path) over the DF's support
+        (_velocity_support): vT over its range and vR from vRlo (0 or -1)
+        times the half-width at that vT to the half-width."""
         xp, (R,) = self._backend_coerce(R)
-        R = xp.reshape(R, tuple(R.shape) + (1, 1))
+        vTlo, vThi, _, _ = self._velocity_support(
+            xp.reshape(R, (-1,)), nsigma, xp, eps=_MOMENT_TAIL
+        )
+        shape = tuple(R.shape) + (1, 1)
+        R = xp.reshape(R, shape)
         gamma = scalar_like(R, self._gamma)  # numpy.float64: see scalar_like
         logSigmaR = self._ssp("surfacemass", R, log=True)
         sigmaR2 = self._ssp("sigma2", R)
         sigmaR1 = xp.sqrt(sigmaR2)
         logsigmaR2 = xp.log(sigmaR2)
-        va = (
-            sigmaR2
-            / 2.0
-            / R**self._beta
-            * (
-                1.0 / gamma**2.0
-                - 1.0
-                - R * self._ssp("surfacemassDerivative", R, log=True)
-                - R * self._ssp("sigma2Derivative", R, log=True)
-            )
-        )
-        va = xp.where(xp.abs(va) > sigmaR1, 0.0, va)  # avoid craziness near center
-        vTcen = gamma * (R**self._beta - va) / sigmaR1
-        return (
-            xp,
-            R,
-            logSigmaR,
-            logsigmaR2,
-            sigmaR1,
-            vTcen - nsigma,
-            vTcen + nsigma,
-            gamma,
-        )
+        xlo = gamma * xp.reshape(vTlo, shape) / sigmaR1
+        xhi = gamma * xp.reshape(vThi, shape) / sigmaR1
+
+        # vT in three panels, the middle one 2 nsigma dispersions around the
+        # circular velocity: a cold DF's peak gets its own nodes when the
+        # hotter populations' range is much wider; the lowest one reaches at
+        # least half-way to the circular velocity
+        xc = gamma * R**self._beta / sigmaR1
+        a = xp.maximum(xc - 2.0 * nsigma * gamma, 0.5 * (xlo + xp.maximum(xc, xlo)))
+        a = xp.minimum(a, xhi)
+        b = xp.minimum(xp.maximum(xc + 2.0 * nsigma * gamma, xlo), xhi)
+        # vR = u x the half-width at vT; the corotating DFs can have mass up to
+        # L = 0, where they and their derivatives have powers of L: there the
+        # nodes in vT cluster, vT = lo + (hi - lo) s^4
+        p0 = 4 if self._SAMPLE_COROTATING else 1
+
+        def quad(integrand, vRlo):
+            def on_support(u, s):
+                out = 0.0
+                for lo, hi, p in ((xlo, a, p0), (a, b, 1), (b, xhi, 1)):
+                    x = lo + (hi - lo) * s**p
+                    h = self._vR_halfwidth(R, x * sigmaR1 / gamma, nsigma, xp)
+                    h = h / sigmaR1
+                    jac = h * p * s ** (p - 1) * (hi - lo)
+                    out = out + integrand(u * h, x) * jac
+                return out
+
+            return nested_quad(xp, on_support, [(vRlo, 1.0), (0.0, 1.0)], n=self._nquad)
+
+        return xp, R, logSigmaR, logsigmaR2, sigmaR1, gamma, quad
 
     @potential_physical_input
     @physical_conversion("surfacedensity", pop=True)
@@ -1168,7 +1230,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False)
         nsigma : float, optional
-            Number of sigma to integrate the velocities over
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         relative : bool, optional
             If True, return the relative surface mass at R (default: False)
 
@@ -1184,18 +1246,16 @@ class diskdf(df):
         if nsigma == None:
             nsigma = _NSIGMA
         if self._backend_path(R):
-            xp, R, logSigmaR, logsigmaR2, sigmaR1, vTlo, vThi, gamma = (
+            xp, R, logSigmaR, logsigmaR2, sigmaR1, gamma, quad = (
                 self._backend_moment_prep(R, nsigma)
             )
             norm = 1.0 if relative else xp.exp(logSigmaR[..., 0, 0])
             return (
-                nested_quad(
-                    xp,
+                quad(
                     lambda vR, vT: _surfaceIntegrand(
                         vR, vT, R, self, logSigmaR, logsigmaR2, sigmaR1, gamma
                     ),
-                    [(0.0, nsigma), (vTlo, vThi)],
-                    n=self._nquad,
+                    0.0,
                 )
                 / numpy.pi
                 * norm
@@ -1208,28 +1268,16 @@ class diskdf(df):
             norm = 1.0
         else:
             norm = numpy.exp(logSigmaR)
-        # Use the asymmetric drift equation to estimate va
-        va = (
-            sigmaR2
-            / 2.0
-            / R**self._beta
-            * (
-                1.0 / self._gamma**2.0
-                - 1.0
-                - R * self._ssp("surfacemassDerivative", R, log=True)
-                - R * self._ssp("sigma2Derivative", R, log=True)
-            )
-        )
-        if numpy.fabs(va) > sigmaR1:
-            va = 0.0  # To avoid craziness near the center
+        vTlo, vThi, hw = self._support_at(R, nsigma)
+        xlo, xhi = self._gamma * vTlo / sigmaR1, self._gamma * vThi / sigmaR1
         if romberg:
             return numpy.real(
                 bovy_dblquad(
                     _surfaceIntegrand,
-                    self._gamma * (R**self._beta - va) / sigmaR1 - nsigma,
-                    self._gamma * (R**self._beta - va) / sigmaR1 + nsigma,
+                    xlo,
+                    xhi,
                     lambda x: 0.0,
-                    lambda x: nsigma,
+                    lambda x: hw(x * sigmaR1 / self._gamma) / sigmaR1,
                     [R, self, logSigmaR, logsigmaR2, sigmaR1, self._gamma],
                     tol=10.0**-8,
                 )
@@ -1240,10 +1288,10 @@ class diskdf(df):
             return (
                 integrate.dblquad(
                     _surfaceIntegrand,
-                    self._gamma * (R**self._beta - va) / sigmaR1 - nsigma,
-                    self._gamma * (R**self._beta - va) / sigmaR1 + nsigma,
+                    xlo,
+                    xhi,
                     lambda x: 0.0,
-                    lambda x: nsigma,
+                    lambda x: hw(x * sigmaR1 / self._gamma) / sigmaR1,
                     (R, self, logSigmaR, logsigmaR2, sigmaR1, self._gamma),
                     epsrel=_EPSREL,
                 )[0]
@@ -1266,7 +1314,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False).
         nsigma : float, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         relative : bool, optional
             If True, return the relative density (default: False).
 
@@ -1283,18 +1331,16 @@ class diskdf(df):
         if nsigma == None:
             nsigma = _NSIGMA
         if self._backend_path(R):
-            xp, R, logSigmaR, logsigmaR2, sigmaR1, vTlo, vThi, gamma = (
+            xp, R, logSigmaR, logsigmaR2, sigmaR1, gamma, quad = (
                 self._backend_moment_prep(R, nsigma)
             )
             norm = 1.0 if relative else xp.exp((logSigmaR + logsigmaR2)[..., 0, 0])
             return (
-                nested_quad(
-                    xp,
+                quad(
                     lambda vR, vT: _sigma2surfaceIntegrand(
                         vR, vT, R, self, logSigmaR, logsigmaR2, sigmaR1, gamma
                     ),
-                    [(0.0, nsigma), (vTlo, vThi)],
-                    n=self._nquad,
+                    0.0,
                 )
                 / numpy.pi
                 * norm
@@ -1307,28 +1353,16 @@ class diskdf(df):
             norm = 1.0
         else:
             norm = numpy.exp(logSigmaR + logsigmaR2)
-        # Use the asymmetric drift equation to estimate va
-        va = (
-            sigmaR2
-            / 2.0
-            / R**self._beta
-            * (
-                1.0 / self._gamma**2.0
-                - 1.0
-                - R * self._ssp("surfacemassDerivative", R, log=True)
-                - R * self._ssp("sigma2Derivative", R, log=True)
-            )
-        )
-        if numpy.fabs(va) > sigmaR1:
-            va = 0.0  # To avoid craziness near the center
+        vTlo, vThi, hw = self._support_at(R, nsigma)
+        xlo, xhi = self._gamma * vTlo / sigmaR1, self._gamma * vThi / sigmaR1
         if romberg:
             return numpy.real(
                 bovy_dblquad(
                     _sigma2surfaceIntegrand,
-                    self._gamma * (R**self._beta - va) / sigmaR1 - nsigma,
-                    self._gamma * (R**self._beta - va) / sigmaR1 + nsigma,
+                    xlo,
+                    xhi,
                     lambda x: 0.0,
-                    lambda x: nsigma,
+                    lambda x: hw(x * sigmaR1 / self._gamma) / sigmaR1,
                     [R, self, logSigmaR, logsigmaR2, sigmaR1, self._gamma],
                     tol=10.0**-8,
                 )
@@ -1339,10 +1373,10 @@ class diskdf(df):
             return (
                 integrate.dblquad(
                     _sigma2surfaceIntegrand,
-                    self._gamma * (R**self._beta - va) / sigmaR1 - nsigma,
-                    self._gamma * (R**self._beta - va) / sigmaR1 + nsigma,
+                    xlo,
+                    xhi,
                     lambda x: 0.0,
-                    lambda x: nsigma,
+                    lambda x: hw(x * sigmaR1 / self._gamma) / sigmaR1,
                     (R, self, logSigmaR, logsigmaR2, sigmaR1, self._gamma),
                     epsrel=_EPSREL,
                 )[0]
@@ -1363,7 +1397,7 @@ class diskdf(df):
         m: int
             vT^m in the moment
         nsigma : int, optional
-            number of sigma to integrate the velocities over
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         romberg : bool, optional
             If True, use a romberg integrator (default: False)
         deriv : str, optional
@@ -1419,7 +1453,7 @@ class diskdf(df):
         if nsigma == None:
             nsigma = _NSIGMA
         if self._backend_path(R):
-            xp, R, logSigmaR, logsigmaR2, sigmaR1, vTlo, vThi, gamma = (
+            xp, R, logSigmaR, logsigmaR2, sigmaR1, gamma, quad = (
                 self._backend_moment_prep(R, nsigma)
             )
             norm = (
@@ -1446,12 +1480,10 @@ class diskdf(df):
                     m,
                     deriv,
                 )
-            return (
-                nested_quad(xp, integ, [(-nsigma, nsigma), (vTlo, vThi)], n=self._nquad)
-                / numpy.pi
-                * norm
-                / 2.0
-            )
+            # even in vR for even n: integrate vR >= 0 (twice the nodes)
+            even = n % 2 == 0
+            vRlo = 0.0 if even else -1.0
+            return quad(integ, vRlo) / numpy.pi * norm / (1.0 if even else 2.0)
         logSigmaR = self._ssp("surfacemass", R, log=True)
         sigmaR2 = self._ssp("sigma2", R)
         sigmaR1 = numpy.sqrt(sigmaR2)
@@ -1460,29 +1492,17 @@ class diskdf(df):
             norm = 1.0
         else:
             norm = numpy.exp(logSigmaR + logsigmaR2 * (n + m) / 2.0) / self._gamma**m
-        # Use the asymmetric drift equation to estimate va
-        va = (
-            sigmaR2
-            / 2.0
-            / R**self._beta
-            * (
-                1.0 / self._gamma**2.0
-                - 1.0
-                - R * self._ssp("surfacemassDerivative", R, log=True)
-                - R * self._ssp("sigma2Derivative", R, log=True)
-            )
-        )
-        if numpy.fabs(va) > sigmaR1:
-            va = 0.0  # To avoid craziness near the center
+        vTlo, vThi, hw = self._support_at(R, nsigma)
+        xlo, xhi = self._gamma * vTlo / sigmaR1, self._gamma * vThi / sigmaR1
         if deriv is None:
             if romberg:
                 return numpy.real(
                     bovy_dblquad(
                         _vmomentsurfaceIntegrand,
-                        self._gamma * (R**self._beta - va) / sigmaR1 - nsigma,
-                        self._gamma * (R**self._beta - va) / sigmaR1 + nsigma,
-                        lambda x: -nsigma,
-                        lambda x: nsigma,
+                        xlo,
+                        xhi,
+                        lambda x: -hw(x * sigmaR1 / self._gamma) / sigmaR1,
+                        lambda x: hw(x * sigmaR1 / self._gamma) / sigmaR1,
                         [R, self, logSigmaR, logsigmaR2, sigmaR1, self._gamma, n, m],
                         tol=10.0**-8,
                     )
@@ -1494,10 +1514,10 @@ class diskdf(df):
                 return (
                     integrate.dblquad(
                         _vmomentsurfaceIntegrand,
-                        self._gamma * (R**self._beta - va) / sigmaR1 - nsigma,
-                        self._gamma * (R**self._beta - va) / sigmaR1 + nsigma,
-                        lambda x: -nsigma,
-                        lambda x: nsigma,
+                        xlo,
+                        xhi,
+                        lambda x: -hw(x * sigmaR1 / self._gamma) / sigmaR1,
+                        lambda x: hw(x * sigmaR1 / self._gamma) / sigmaR1,
                         (R, self, logSigmaR, logsigmaR2, sigmaR1, self._gamma, n, m),
                         epsrel=_EPSREL,
                     )[0]
@@ -1510,10 +1530,10 @@ class diskdf(df):
                 return numpy.real(
                     bovy_dblquad(
                         _vmomentderivsurfaceIntegrand,
-                        self._gamma * (R**self._beta - va) / sigmaR1 - nsigma,
-                        self._gamma * (R**self._beta - va) / sigmaR1 + nsigma,
-                        lambda x: -nsigma,
-                        lambda x: nsigma,
+                        xlo,
+                        xhi,
+                        lambda x: -hw(x * sigmaR1 / self._gamma) / sigmaR1,
+                        lambda x: hw(x * sigmaR1 / self._gamma) / sigmaR1,
                         [
                             R,
                             self,
@@ -1535,10 +1555,10 @@ class diskdf(df):
                 return (
                     integrate.dblquad(
                         _vmomentderivsurfaceIntegrand,
-                        self._gamma * (R**self._beta - va) / sigmaR1 - nsigma,
-                        self._gamma * (R**self._beta - va) / sigmaR1 + nsigma,
-                        lambda x: -nsigma,
-                        lambda x: nsigma,
+                        xlo,
+                        xhi,
+                        lambda x: -hw(x * sigmaR1 / self._gamma) / sigmaR1,
+                        lambda x: hw(x * sigmaR1 / self._gamma) / sigmaR1,
                         (
                             R,
                             self,
@@ -1571,7 +1591,7 @@ class diskdf(df):
         phi : float, optional
             Azimuth (default: 0.0).
         nsigma : int, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         romberg : bool, optional
             If True, use a romberg integrator (default: False).
 
@@ -1616,7 +1636,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False).
         nsigma : float, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         phi : float, optional
             Azimuth angle (in radians) at which to calculate B.
 
@@ -1659,7 +1679,7 @@ class diskdf(df):
         R : float or Quantity
             Radius at which to calculate C (can be Quantity).
         nsigma : int, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         romberg : bool, optional
             If True, use a romberg integrator (default: False).
         phi : float, optional
@@ -1706,7 +1726,7 @@ class diskdf(df):
         phi : float, optional
             Azimuth angle (in radians) at which to calculate K.
         nsigma : int, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         romberg : bool, optional
             If True, use a romberg integrator (default: False).
 
@@ -1751,7 +1771,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False).
         nsigma : int, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         phi : float, optional
             Azimuth angle at which to calculate sigma_R^2 density.
 
@@ -1783,7 +1803,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False)
         nsigma : int, optional
-            Number of sigma to integrate the velocities over
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         phi : float, optional
             Azimuth (default: 0.0)
 
@@ -1820,7 +1840,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False).
         nsigma : int, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         phi : float, optional
             Azimuth (default: 0.0).
 
@@ -1850,7 +1870,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a Romberg integrator. Default is False.
         nsigma : float, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         phi : float, optional
             Azimuth angle at which to calculate the mean tangential velocity.
 
@@ -1881,7 +1901,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False).
         nsigma : float, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         phi : float, optional
             Azimuth angle at which to calculate <vR>.
 
@@ -1901,6 +1921,7 @@ class diskdf(df):
 
     @potential_physical_input
     @backend_input("R", "phi")
+    @_loop_array_R
     def skewvT(self, R, romberg=False, nsigma=None, phi=0.0):
         """
         Calculate skew in vT at R by marginalizing over velocity
@@ -1912,7 +1933,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False)
         nsigma : float, optional
-            Number of sigma to integrate the velocities over
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         phi : float, optional
             Azimuth (default: 0.0)
 
@@ -1942,6 +1963,7 @@ class diskdf(df):
 
     @potential_physical_input
     @backend_input("R", "phi")
+    @_loop_array_R
     def skewvR(self, R, romberg=False, nsigma=None, phi=0.0):
         """
         Calculate skew in vR at R by marginalizing over velocity.
@@ -1953,7 +1975,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False).
         nsigma : float, optional
-            Number of sigma to integrate the velocities over.
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         phi : float, optional
             Azimuth (in radians) at which to calculate the skew in vR.
 
@@ -1984,6 +2006,7 @@ class diskdf(df):
 
     @potential_physical_input
     @backend_input("R", "phi")
+    @_loop_array_R
     def kurtosisvT(self, R, romberg=False, nsigma=None, phi=0.0):
         """
         Calculate excess kurtosis in vT at R by marginalizing over velocity
@@ -1995,7 +2018,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False)
         nsigma : float, optional
-            Number of sigma to integrate the velocities over
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         phi : float, optional
             (default: 0.0)
 
@@ -2031,6 +2054,7 @@ class diskdf(df):
 
     @potential_physical_input
     @backend_input("R", "phi")
+    @_loop_array_R
     def kurtosisvR(self, R, romberg=False, nsigma=None, phi=0.0):
         """
         Calculate excess kurtosis in vR at R by marginalizing over velocity
@@ -2042,7 +2066,7 @@ class diskdf(df):
         romberg : bool, optional
             If True, use a romberg integrator (default: False)
         nsigma : float, optional
-            Number of sigma to integrate the velocities over
+            Velocity range in dispersions at the guiding radius of each azimuthal velocity (default: 5).
         phi : float or Quantity, optional
             Azimuth (default: 0.0)
 
@@ -2580,8 +2604,13 @@ class dehnendf(diskdf):
         if self._beta == 0.0:
             xE = numpy.exp(E - 0.5)
             logOLLE = numpylog(L / xE - 1.0)
+            bound = True
         else:  # non-flat rotation curve
-            xE = (2.0 * E / (1.0 + 1.0 / self._beta)) ** (1.0 / 2.0 / self._beta)
+            # a falling rotation curve has unbound energies (E >= 0, no
+            # circular radius): the DF vanishes there
+            base = 2.0 * E / (1.0 + 1.0 / self._beta)
+            bound = base > 0.0
+            xE = numpy.where(bound, base, 1.0)[()] ** (1.0 / 2.0 / self._beta)
             logOLLE = self._beta * numpylog(xE) + numpylog(L / xE - xE**self._beta)
         if _PROFILE:  # pragma: no cover
             one_time = time.time() - start
@@ -2621,7 +2650,8 @@ class dehnendf(diskdf):
             )
             return out
         else:
-            return (
+            return numpy.where(
+                bound,
                 self._gamma
                 * numpy.exp(
                     logsigmaR2
@@ -2632,8 +2662,9 @@ class dehnendf(diskdf):
                     + correction[0]
                 )
                 / 2.0
-                / numpy.pi
-            )
+                / numpy.pi,
+                0.0,
+            )[()]
 
     def _eval_backend(self, E, L, logSigmaR, logsigmaR2):
         """Backend (jax/torch) eval; byte-matches the numpy scimath real part.
@@ -2641,17 +2672,24 @@ class dehnendf(diskdf):
         replaced by the signed algebraic factor X (differentiable, no complex)."""
         xp, (E, L) = self._backend_coerce(E, L)
 
+        # where sigma^2(R_E) underflows, exp(-log sigma^2) overflows and the DF
+        # is 0: there (and at unbound energies) the guards evaluate a finite
+        # dead branch, whose gradient would otherwise be NaN
+        def resolved(xE):
+            return self._ssp("sigma2", xE, log=True) > -600.0
+
         def flat():
-            xE = xp.exp(E - 0.5)
-            return xE, L / xE - 1.0, E == E  # Omega_E (L - L_E) numerator
+            bound = resolved(xp.exp(E - 0.5))
+            xE = xp.exp(xp.where(bound, E, 0.5) - 0.5)
+            return xE, L / xE - 1.0, bound  # Omega_E (L - L_E) numerator
 
         def nonflat(beta):
             # a falling rotation curve has unbound energies (E >= 0, no
             # circular radius): the DF vanishes there (the numpy path's NaN
-            # was what the rejection samplers silently rejected); the guard
-            # keeps the dead branch finite for AD
+            # was what the rejection samplers silently rejected)
             base = 2.0 * E / (1.0 + 1.0 / beta)
             bound = base > 0.0
+            bound = bound & resolved(xp.where(bound, base, 1.0) ** (0.5 / beta))
             xE = xp.where(bound, base, 1.0) ** (1.0 / 2.0 / beta)
             return xE, xE**beta * (L / xE - xE**beta), bound
 
@@ -2886,6 +2924,9 @@ class shudf(diskdf):
         L = conversion.parse_angmom(L, ro=self._ro, vo=self._vo)
         if self._backend_path(E, L) or resolve_namespace() is not numpy:
             return self._eval_backend(E, L, logSigmaR, logsigmaR2)
+        # We must remove counter-rotating mass (L <= 0)
+        corotating = L > 0.0
+        L = numpy.where(corotating, L, 1.0)[()]
         # Calculate RL,LL, OmegaL
         if self._beta == 0.0:
             xL = L
@@ -2895,14 +2936,13 @@ class shudf(diskdf):
             logECLE = numpylog(
                 -0.5 * (1.0 / self._beta + 1.0) * xL ** (2.0 * self._beta) + E
             )
-        if xL < 0.0:  # We must remove counter-rotating mass
-            return 0.0
         if self._correct:
             correction = self._corr.correct(xL, log=True)
         else:
             correction = numpy.zeros(2)
         SRE2 = self._ssp("sigma2", xL, log=True) + correction[1]
-        return (
+        return numpy.where(
+            corotating,
             self._gamma
             * numpy.exp(
                 logsigmaR2
@@ -2913,8 +2953,9 @@ class shudf(diskdf):
                 + correction[0]
             )
             / 2.0
-            / numpy.pi
-        )
+            / numpy.pi,
+            0.0,
+        )[()]
 
     def _eval_backend(self, E, L, logSigmaR, logsigmaR2):
         """Backend (jax/torch) eval; byte-matches the numpy scimath real part.
@@ -3347,7 +3388,7 @@ class DFcorrection:
         params = (*getattr(self._surfaceSigmaProfile, "_params", ()), self._beta)
         xp = prefer_backend_namespace(*params)
         rs = asarray_on_device(xp, self._rs, device_of(*params))
-        corrections = None
+        corrections = update0 = last0 = None
         for ii in range(self._niter):
             kw = (
                 {}
@@ -3372,6 +3413,14 @@ class DFcorrection:
                 ],
                 axis=1,
             )
+            amp0 = xp.max(xp.abs(xp.log(new[0])))
+            if corrections is not None:  # R = _RMIN: see _calc_corrections
+                grows = amp0 > last0
+                update0 = ~grows if update0 is None else update0 & ~grows
+                concat = getattr(xp, "concat", None) or xp.concatenate
+                new0 = xp.where(update0, new[:1], xp.ones_like(new[:1]))
+                new = concat([new0, new[1:]], axis=0)
+            last0 = amp0
             corrections = new if corrections is None else corrections * new
         return corrections
 
@@ -3517,6 +3566,9 @@ class DFcorrection:
                 searchIter -= 1
         if searchIter == 0:
             corrections = numpy.ones((self._npoints, 2))
+        # R = _RMIN stops updating once its update grows: its moments depend on
+        # how far a velocity plateau is integrated, and the iteration diverges
+        update0, last0 = True, numpy.inf
         for ii in range(searchIter, self._niter):
             if ii == 0:
                 currentDF = self._dftype(
@@ -3532,8 +3584,8 @@ class DFcorrection:
                     savedir=self._savedir,
                     interp_k=self._interp_k,
                 )
-            newcorrections = numpy.zeros((self._npoints, 2))
-            for jj in range(self._npoints):
+            newcorrections = numpy.ones((self._npoints, 2))
+            for jj in range(0 if update0 else 1, self._npoints):
                 thisSurface = currentDF.surfacemass(self._rs[jj], use_physical=False)
                 newcorrections[jj, 0] = (
                     currentDF.targetSurfacemass(self._rs[jj], use_physical=False)
@@ -3545,6 +3597,11 @@ class DFcorrection:
                     / currentDF.sigma2surfacemass(self._rs[jj], use_physical=False)
                 )
                 # print(jj, newcorrections[jj,:])
+            if update0:
+                amp0 = numpy.amax(numpy.fabs(numpy.log(newcorrections[0])))
+                update0, last0 = amp0 <= last0, amp0
+                if not update0:
+                    newcorrections[0] = 1.0
             corrections *= newcorrections
         # Save
         picklethis = []

@@ -923,11 +923,12 @@ def test_cold_surfacemass():
 
 def test_surfacemass():
     dfc = dehnendf(beta=0.0, profileParams=(1.0 / 4.0, 1.0, 0.2))
+    # 0.0501: the DF over all of its velocities
     assert (
         numpy.fabs(
             numpy.log(dfc.surfacemass(0.9)) - numpy.log(dfc.targetSurfacemass(0.9))
         )
-        < 0.05
+        < 0.051
     ), (
         "True surfacemass deviates more from target surfacemass for Dehnen DF with documentation-example parameters than expected"
     )
@@ -1322,6 +1323,105 @@ def test_call_diffinputs():
         )
         < 10.0**-10.0
     ), "diskdf __call__ w/ E,L and t neq w/ array R,vR,vT"
+    return None
+
+
+# The moments integrate over the DF's support, which for a hot DF reaches far
+# beyond a few local dispersions: the default Schwarzschild DF's inner, hotter
+# populations (a window of four target dispersions gave <vT> = 0.850 at R = 1)
+def test_schwarzschilddf_moments_follow_the_df():
+    dfc = schwarzschilddf(beta=0.0, profileParams=(1.0 / 3.0, 1.0, 0.2))
+    R = 1.0
+    # the DF on a fine midpoint grid; it is zero at vT <= 0
+    vR = -3.0 + 6.0 * (numpy.arange(1200) + 0.5) / 1200
+    vT = 3.5 * (numpy.arange(700) + 0.5) / 700
+    VR, VT = numpy.meshgrid(vR, vT, indexing="ij")
+    f = numpy.asarray(dfc(numpy.array([R + 0.0 * VR.ravel(), VR.ravel(), VT.ravel()])))
+    mass = numpy.sum(f)
+    meanvT = numpy.sum(f * VT.ravel()) / mass
+    sigmaR2 = numpy.sum(f * VR.ravel() ** 2.0) / mass
+    sigmaT2 = numpy.sum(f * (VT.ravel() - meanvT) ** 2.0) / mass
+    # nsigma=7: vT = 0 is not on the support search's grid, where the flat
+    # Schwarzschild energy at L < 0 is complex
+    for nsigma in (None, 7.0):
+        assert numpy.fabs(dfc.meanvT(R, nsigma=nsigma) / meanvT - 1.0) < 1e-4, (
+            "meanvT of a hot schwarzschilddf does not agree with the DF integrated directly"
+        )
+        assert numpy.fabs(dfc.sigmaR2(R, nsigma=nsigma) / sigmaR2 - 1.0) < 1e-4, (
+            "sigmaR2 of a hot schwarzschilddf does not agree with the DF integrated directly"
+        )
+        assert numpy.fabs(dfc.sigmaT2(R, nsigma=nsigma) / sigmaT2 - 1.0) < 1e-4, (
+            "sigmaT2 of a hot schwarzschilddf does not agree with the DF integrated directly"
+        )
+    return None
+
+
+# The marginalizations integrate along the line through the DF's support
+def test_schwarzschilddf_marginalize_follows_the_df():
+    from galpy.orbit import Orbit
+
+    dfc = schwarzschilddf(beta=0.0, profileParams=(1.0 / 4.0, 1.0, 0.2))
+    o = Orbit([1.2, -0.2, 0.5, 2.0])
+    l = float(o.ll(obs=[1.0, 0.0, 0.0], ro=1.0)) / 180.0 * numpy.pi
+    R, phi = float(o.R()), float(o.phi())
+    obs = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    # midpoints in vT: the DF jumps to zero at vT = 0
+    vT = 7.0 * (numpy.arange(70000) + 0.5) / 70000
+
+    def line(a, v):  # the DF along vT sin(a) - vR cos(a) = v
+        vR = (vT * numpy.sin(a) - v) / numpy.cos(a)
+        f = numpy.asarray(dfc(numpy.array([R + 0.0 * vT, vR, vT])))
+        return numpy.sum(f) * 7.0 / 70000 / numpy.fabs(numpy.cos(a))
+
+    direct = line(phi + l, float(o.vlos(ro=1.0, vo=1.0, obs=obs)))
+    assert numpy.fabs(dfc(o, marginalizeVperp=True) / direct - 1.0) < 1e-4, (
+        "marginalizeVperp of schwarzschilddf does not agree with the DF integrated directly"
+    )
+    direct = line(numpy.pi / 2.0 + phi + l, float(o.vll(ro=1.0, vo=1.0, obs=obs)))
+    assert numpy.fabs(dfc(o, marginalizeVlos=True) / direct - 1.0) < 1e-4, (
+        "marginalizeVlos of schwarzschilddf does not agree with the DF integrated directly"
+    )
+    return None
+
+
+# The velocity mesh resolves a cold DF, narrower than the spacing of the
+# coarse search for its support
+def test_dehnendf_cold_sampleVRVT():
+    dfc = dehnendf(beta=0.0, profileParams=(1.0 / 3.0, 1.0, 0.02))
+    numpy.random.seed(1)
+    n = 10000
+    vrvt = dfc.sampleVRVT(1.0, n=n)
+    sigmaT = numpy.sqrt(dfc.sigmaT2(1.0))
+    assert numpy.fabs(
+        numpy.mean(vrvt[:, 1]) - dfc.meanvT(1.0)
+    ) < 4.0 * sigmaT / numpy.sqrt(n), (
+        "mean vT of the samples of a cold dehnendf does not agree with meanvT"
+    )
+    assert numpy.fabs(numpy.std(vrvt[:, 1]) / sigmaT - 1.0) < 4.0 / numpy.sqrt(
+        2.0 * n
+    ), "std vT of the samples of a cold dehnendf does not agree with sigmaT2"
+    return None
+
+
+# The DFs vanish where they are not defined: dehnendf at unbound energies in a
+# falling rotation curve, shudf at L <= 0
+def test_dehnendf_shudf_eval_outside_domain():
+    dfc = dehnendf(beta=-0.2)
+    assert dfc.eval(0.1, 1.0) == 0.0, "dehnendf is not zero at an unbound energy"
+    assert numpy.all(
+        numpy.isfinite(
+            numpy.asarray(dfc.eval(numpy.array([-2.0, 0.1]), numpy.array([1.0, 1.0])))
+        )
+    ), "dehnendf is not finite at an array of energies including an unbound one"
+    for beta in [0.0, -0.2]:
+        dfc = shudf(beta=beta)
+        assert dfc.eval(-1.0, -0.5) == 0.0, "shudf is not zero at L < 0"
+        out = numpy.asarray(
+            dfc.eval(numpy.array([-1.0, -1.0]), numpy.array([-0.5, 0.9]))
+        )
+        assert out[0] == 0.0 and out[1] > 0.0, (
+            "shudf is not zero at L < 0 for an array of L"
+        )
     return None
 
 
@@ -3059,6 +3159,33 @@ def test_DFcorrection_setup():
         os.remove(dfc._createSavefilename(1))
     except:
         raise AssertionError("removing DFcorrection's savefile did not work")
+    return None
+
+
+def test_DFcorrection_innermost_stops_when_its_update_grows(tmp_path):
+    # The innermost radius stops updating once its update grows; for this hot
+    # disk that happens in the third iteration, while the others keep updating
+    corrs = []
+    for niter in (2, 3):
+        (tmp_path / str(niter)).mkdir()
+        corrs.append(
+            dehnendf(
+                beta=0.0,
+                profileParams=(1.0 / 3.0, 1.0, 0.3),
+                correct=True,
+                niter=niter,
+                npoints=5,
+                rmax=4.0,
+                interp_k=3,
+                savedir=str(tmp_path / str(niter)),
+            )._corr._corrections
+        )
+    assert numpy.array_equal(corrs[0][0], corrs[1][0]), (
+        "DFcorrection's innermost radius does not stop updating once its update grows"
+    )
+    assert numpy.amax(numpy.fabs(corrs[1][1:] / corrs[0][1:] - 1.0)) > 1e-2, (
+        "DFcorrection's other radii do not keep updating"
+    )
     return None
 
 
