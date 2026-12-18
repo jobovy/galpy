@@ -1,6 +1,6 @@
 ###############################################################################
-# actionAngleLiftInverse.py: the tori of a general axisymmetric potential for
-#   the inverse action-angle transformation: the torus with given actions is the
+# actionAngleLiftInverse.py: inverse action-angle transformation for a
+#   general axisymmetric potential: the torus with given actions is the
 #   solution K(theta_R, theta_z) = (R, z, p_R, p_z) of the invariance
 #   equation X_H(K) = Omega . dK/dtheta (the flow of the potential moves
 #   along the torus at constant frequencies), found by Newton's method on
@@ -15,16 +15,28 @@
 #   vertical angle and in a Kepler-like anomaly of the radial angle, in
 #   which the series of an eccentric torus is short.
 ###############################################################################
+import warnings
+
 import numpy
 
 from ..backend import (
     as_numpy,
     asarray_on_device,
+    at_least_float64,
+    concretely_true,
     device_of,
+    get_namespace,
     has_concrete_truth_value,
     lazy_cond,
 )
-from ..backend._namespaces import is_backend_array, set_at, stop_gradient
+from ..backend._namespaces import (
+    host_copy,
+    is_backend_array,
+    set_at,
+    stop_gradient,
+    under_jax_trace,
+    under_trace,
+)
 from ..backend.linalg import generalized_eig
 from ..backend.optimize import iterate_bracket, iterate_to_fixed_point
 from ..potential import (
@@ -33,7 +45,18 @@ from ..potential import (
     evaluateRzderivs,
     evaluatez2derivs,
     evaluatezforces,
+    rl,
 )
+from ..potential.OblateStaeckelWrapperPotential import OblateStaeckelWrapperPotential
+from ..potential.Potential import (
+    _check_potential_list_and_deprecate,
+    _pot_data_namespace,
+    _pot_grad_namespace,
+)
+from ..util import conversion, galpyWarning
+from .actionAngleInverse import actionAngleInverse
+from .actionAngleStaeckel import _focal_length_of, estimateDeltaStaeckel
+from .actionAngleStaeckelInverse import actionAngleStaeckelInverse
 
 
 def _shear(g, tau, deriv=False, xp=numpy):
@@ -318,6 +341,20 @@ def _fourier_sum(F, er, ez):
         (len(er), F.shape[0], F.shape[2])
     )
     return numpy.einsum("tcj,tj->ct", part, ez)
+
+
+def _no_grad(x):
+    """x without derivative: a host float, or under a trace the stopped
+    tracer"""
+    x = stop_gradient(x)
+    return x if under_trace(x) else float(as_numpy(x))
+
+
+def _floor(err, floor, xp):
+    """The smaller of two errors (elementwise under a trace)"""
+    if under_trace(err, floor):
+        return xp.where(err < floor, err, floor)
+    return min(err, floor)
 
 
 def _symp(a, b):
@@ -629,3 +666,847 @@ class _LiftedTorus:
         """Omega_phi = <L_z / R^2> and the periodic part of phi - theta_phi"""
         rate = self.Lz / K[0] ** 2
         return self.G.mean(rate), self.G.solve(rate, Om, cut)
+
+
+class actionAngleLiftInverse(actionAngleInverse):
+    """Inverse action-angle transformation for a general axisymmetric potential: the potential's own tori, from the tori of its Staeckel approximation by Newton's method on the invariance equation
+
+    .. note::
+       The tori are set up natively under jax/torch (under a forced backend, for jax/torch actions, or for a potential with jax/torch parameters), differentiably in the actions and in the potential's parameters, and the evaluation is differentiable in the angles and traceable under ``jax.jit``.
+    """
+
+    def __init__(
+        self,
+        pot=None,
+        jrs=None,
+        Lzs=None,
+        jzs=None,
+        delta=None,
+        start="staeckel",
+        nmodes=None,
+        shear=True,
+        oversample=(4, 8),
+        maxmodes=(128, 160),
+        mode_tol=1e-7,
+        tol=1e-10,
+        maxiter=20,
+        cut=1e-3,
+        ro=None,
+        vo=None,
+    ):
+        """
+        Initialize an actionAngleLiftInverse object.
+
+        Parameters
+        ----------
+        pot : Potential or list of Potential instances
+            An axisymmetric potential with second derivatives.
+        jrs, Lzs, jzs : float, numpy.ndarray or Quantity
+            Radial action, angular momentum, and vertical action of the tori to set up (they broadcast against each other).
+        delta : float, Quantity, or numpy.ndarray, optional
+            Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own.
+        start : str, optional
+            Where the iteration of each torus starts: "staeckel" (default), the torus of the Staeckel approximation with the same actions; or "previous", the previous torus of (jrs, Lzs, jzs), moved to the new actions with its derivatives with respect to the actions and kept on its grid (the first torus, and any torus for which this fails, starts from the Staeckel approximation). A sequence of tori in small steps of the actions is then set up faster, and reaches tori that the Staeckel approximation is too far from.
+        nmodes : tuple of int, optional
+            Number of Fourier modes of the radial and of the vertical angle that a torus holds. By default, each torus starts with 32 in each angle and the number in an angle is doubled until the outer quarter of the torus's modes in that angle falls below mode_tol or maxmodes is reached, each refinement starting from the previous torus.
+        shear : bool, optional
+            If True (default), the vertical angle of a torus's grid is sheared along the curve on which the torus of the Staeckel approximation crosses z = 0. The force changes abruptly there in a potential with a thin disk, and the shear keeps the radial Fourier series of the torus short. If False, the grid is uniform in the vertical angle itself.
+        oversample : tuple of int, optional
+            Number of grid points per mode in the radial and in the vertical angle. The forces along a torus that crosses a thin disk have many more harmonics than the torus itself, so that the grid must be finer than the modes kept.
+        maxmodes : tuple of int, optional
+            Largest number of modes of the radial and of the vertical angle when nmodes is not given.
+        mode_tol : float, optional
+            Largest amplitude allowed among the outer quarter of a torus's modes in each angle, relative to its largest amplitude, when nmodes is not given.
+        tol : float, optional
+            Invariance error (rms of the two sides of the invariance equation over the torus, relative to the rms flow) at which the iteration stops.
+        maxiter : int, optional
+            Maximum number of Newton steps.
+        cut : float, optional
+            Fourier modes whose divisor n . Omega is smaller than cut times the size of the frequencies are left out of a Newton step.
+        ro : float or Quantity, optional
+            Distance scale for translation into internal units (default from configuration file).
+        vo : float or Quantity, optional
+            Velocity scale for translation into internal units (default from configuration file).
+
+        Notes
+        -----
+        - 2026-12-06 - Written - Bovy (UofT)
+        """
+        actionAngleInverse.__init__(self, ro=ro, vo=vo)
+        if pot is None:
+            raise OSError("Must specify pot= for actionAngleLiftInverse")
+        self._pot = _check_potential_list_and_deprecate(pot)
+        if jrs is None or Lzs is None or jzs is None:
+            raise OSError(
+                "Must specify jrs=, Lzs=, and jzs= for actionAngleLiftInverse"
+            )
+        # a potential of Staeckel form supplies its own focal length (as
+        # actionAngleStaeckelInverse decides)
+        self._staeckel = isinstance(self._pot, OblateStaeckelWrapperPotential) or (
+            _focal_length_of(self._pot) is not None
+        )
+        self._nmodes, self._oversample, self._shear = nmodes, oversample, shear
+        self._maxmodes, self._mode_tol = maxmodes, mode_tol
+        self._tol, self._maxiter, self._cut = tol, maxiter, cut
+        if start not in ("staeckel", "previous"):
+            raise ValueError('start= must be "staeckel" or "previous"')
+        # A forced backend, jax/torch actions, or a potential with jax/torch
+        # parameters set the tori up natively
+        xp = _pot_data_namespace([self._pot], jrs, Lzs, jzs)
+        self._bk = None
+        if xp is not numpy:
+            self._init_backend(xp, jrs, Lzs, jzs, delta, start)
+            return None
+        jrs, Lzs, jzs = (
+            numpy.atleast_1d(
+                conversion.parse_angmom(
+                    t if hasattr(t, "unit") else numpy.asarray(t, dtype="float"),
+                    ro=self._ro,
+                    vo=self._vo,
+                )
+            )
+            for t in (jrs, Lzs, jzs)
+        )
+        jrs, Lzs, jzs = numpy.broadcast_arrays(jrs, Lzs, jzs)
+        self._jrs, self._Lzs, self._jzs = (
+            numpy.array(t, dtype="float").ravel() for t in (jrs, Lzs, jzs)
+        )
+        if delta is None:
+            delta = [None] * len(self._jrs)
+        else:
+            delta = numpy.broadcast_to(
+                conversion.parse_length(
+                    delta
+                    if hasattr(delta, "unit")
+                    else numpy.asarray(delta, dtype="float"),
+                    ro=self._ro,
+                ),
+                self._jrs.shape,
+            )
+        self._tori = self._setup_tori(self._jrs, self._Lzs, self._jzs, delta, start)
+
+    def _setup_tori(self, jrs, Lzs, jzs, delta, start, xp=numpy, dev=None):
+        """The tori with the actions (jrs, Lzs, jzs), each started from the
+        previous one for start="previous\""""
+        tori, prev = [], None
+        chain = start == "previous"
+        # (under jax.jit: the tori after the first of a chain as a lax.scan,
+        # whose body the program holds once; the focal length of the Staeckel
+        # start is a host value: one for all tori of a scan)
+        traced = (
+            xp is not numpy
+            and under_jax_trace(jrs, Lzs, jzs)
+            and (delta[0] is None or bool(numpy.all(delta == delta[0])))
+        )
+        n = (1 if chain else 0) if traced else len(delta)
+        for i in range(n):
+            torus, state = self._setup_torus(
+                jrs[i], Lzs[i], jzs[i], delta[i], xp, dev, prev=prev
+            )
+            tori.append(torus)
+            if chain:
+                prev = state if state["usable"] else None
+        if traced and n < len(delta):
+            tori += self._scan_tori(jrs[n:], Lzs[n:], jzs[n:], delta[n:], prev, xp, dev)
+        return tori
+
+    def _scan_tori(self, jrs, Lzs, jzs, delta, prev, xp, dev):
+        """_setup_tori's tori under jax.jit as one lax.scan, each started
+        from the previous torus's state (prev, that of the torus before the
+        first) or from the Staeckel approximation"""
+        from ..backend._jax.cond import scan
+
+        def leaf(v):
+            return is_backend_array(v) or (
+                isinstance(v, tuple) and all(is_backend_array(t) for t in v)
+            )
+
+        static = {}
+
+        def body(carry, x):
+            jr, Lz, jz = x
+            if prev is not None:
+                p = dict(prev, K=carry[0], dK=carry[1], J=carry[2], floor=carry[3])
+            else:
+                p = None
+            torus, state = self._setup_torus(
+                jr,
+                Lz,
+                jz,
+                delta[0],
+                xp,
+                dev,
+                prev=p,
+            )
+            static.update({k: v for k, v in torus.items() if not leaf(v)})
+            if prev is not None:
+                carry = (state["K"], state["dK"], state["J"], state["floor"])
+            return carry, {k: v for k, v in torus.items() if leaf(v)}
+
+        carry = (
+            (prev["K"], prev["dK"], prev["J"], prev["floor"])
+            if prev is not None
+            else ()
+        )
+        ys = scan(body, carry, (jrs, Lzs, jzs))[1]
+        return [
+            dict(
+                static,
+                **{
+                    k: tuple(t[i] for t in v) if isinstance(v, tuple) else v[i]
+                    for k, v in ys.items()
+                },
+            )
+            for i in range(jrs.shape[0])
+        ]
+
+    def _start_parameters(self, jr, Lz, jz, delta):
+        """The focal length of the Staeckel approximation that a torus
+        starts from, the eccentricity of its radial anomaly, and the shear
+        of its vertical angle"""
+        coarse = _TorusGrid((8, 4), (4, 4))
+        if delta is None and not self._staeckel:
+            # the focal length that the potential has along the torus of
+            # the Staeckel approximation, starting from that of the circular
+            # orbit's neighbourhood
+            Rc = rl(self._pot, numpy.fabs(Lz), use_physical=False)
+            delta = estimateDeltaStaeckel(
+                self._pot, Rc * numpy.array([0.9, 1.1]), Rc * numpy.array([0.1, 0.2])
+            )
+            for _ in range(2):
+                K0 = self._staeckel_torus(jr, Lz, jz, delta, coarse)
+                delta = estimateDeltaStaeckel(self._pot, K0[0].ravel(), K0[1].ravel())
+        # the eccentricity of the radial anomaly, from the range of the
+        # torus in spherical radius
+        r = numpy.hypot(*self._staeckel_torus(jr, Lz, jz, delta, coarse)[:2])
+        e = (r.max() - r.min()) / (r.max() + r.min())
+        if not self._shear:
+            return delta, e, (0.0, 0.0)
+        # the shear, from the curve theta_z(tau) on which the torus of the
+        # Staeckel approximation crosses z = 0 upward: its first two
+        # harmonics (the curve is odd in tau)
+        G = _TorusGrid((8, 16), (4, 4), e)
+        Z = numpy.fft.fft(self._staeckel_torus(jr, Lz, jz, delta, G)[1], axis=1) / G.Nz
+        m = G.nz[0]
+        th = numpy.linspace(-1.5, 1.5, 61)
+        z = (Z @ numpy.exp(1j * numpy.outer(m, th))).real
+        up = (z[:, :-1] < 0.0) & (z[:, 1:] >= 0.0)
+        ii = numpy.argmin(numpy.where(up, numpy.fabs(th[:-1] + th[1:]), numpy.inf), 1)
+        th = 0.5 * (th[ii] + th[ii + 1])
+        for _ in range(8):
+            ph = Z * numpy.exp(1j * numpy.outer(th, m))
+            th = th - ph.sum(axis=1).real / (1j * m * ph).sum(axis=1).real
+        # (no shear at a tau without a crossing near theta_z = 0)
+        th = numpy.where(up.any(axis=1), th, 0.0)
+        tau = 2.0 * numpy.pi * numpy.arange(G.Nr) / G.Nr
+        return (
+            delta,
+            e,
+            tuple(2.0 * (th * numpy.sin(k * tau)).mean() for k in (1, 2)),
+        )
+
+    def _bk_start(self, jr, Lz, jz, delta, xp, dev, modes):
+        """_start_parameters in jax/torch, with the start on the grid of
+        these modes -> (delta, (e, the shear), the grid, the torus on it, the
+        Staeckel approximation). Each Staeckel approximation is set up once:
+        the last one gives e, the shear, and the start"""
+        coarse = _TorusGrid((8, 4), (4, 4), xp=xp, dev=dev)
+        if delta is None and not self._staeckel:
+            pot = self._start_pot()
+            Rc = rl(pot, xp.abs(stop_gradient(Lz)), use_physical=False)
+            delta = estimateDeltaStaeckel(
+                pot,
+                Rc * asarray_on_device(xp, [0.9, 1.1], dev),
+                Rc * asarray_on_device(xp, [0.1, 0.2], dev),
+            )
+            if under_jax_trace(delta):
+                # (the Staeckel approximation tabulates on the host)
+                raise ValueError(
+                    "Tori set up under jax.jit need the focal length of their "
+                    "start: set delta="
+                )
+            for _ in range(2):
+                K = self._staeckel_torus(jr, Lz, jz, delta, coarse)
+                delta = estimateDeltaStaeckel(
+                    pot, xp.reshape(K[0], (-1,)), xp.reshape(K[1], (-1,))
+                )
+        aAI = self._staeckel_inverse(jr, Lz, jz, delta, xp)
+        r = xp.hypot(*self._staeckel_torus(jr, Lz, jz, delta, coarse, aAI)[:2])
+        e = _no_grad((xp.max(r) - xp.min(r)) / (xp.max(r) + xp.min(r)))
+        e = (
+            e,
+            self._bk_shear(jr, Lz, jz, delta, e, aAI, xp, dev)
+            if self._shear
+            else (0.0, 0.0),
+        )
+        G = _TorusGrid(modes, self._oversample, *e, xp=xp, dev=dev)
+        return delta, e, G, self._staeckel_torus(jr, Lz, jz, delta, G, aAI), aAI
+
+    def _bk_shear(self, jr, Lz, jz, delta, e, aAI, xp, dev):
+        """The shear of _start_parameters in jax/torch, from the Staeckel
+        approximation aAI"""
+        G = _TorusGrid((8, 16), (4, 4), e, xp=xp, dev=dev)
+        Z = (
+            xp.fft.fft(self._staeckel_torus(jr, Lz, jz, delta, G, aAI)[1], axis=1)
+            / G.Nz
+        )
+        m = G.nz[0]
+        th = asarray_on_device(xp, numpy.linspace(-1.5, 1.5, 61), dev)
+        z = xp.real(Z @ xp.exp(1j * m[:, None] * th[None, :]))
+        up = (z[:, :-1] < 0.0) & (z[:, 1:] >= 0.0)
+        ii = xp.argmin(xp.where(up, xp.abs(th[:-1] + th[1:]), xp.inf), axis=1)
+        th = 0.5 * (xp.take(th, ii) + xp.take(th, ii + 1))
+        for _ in range(8):
+            ph = Z * xp.exp(1j * th[:, None] * m[None, :])
+            th = th - xp.real(xp.sum(ph, axis=1)) / xp.real(xp.sum(1j * m * ph, axis=1))
+        # (no shear at a tau without a crossing near theta_z = 0)
+        th = xp.where(xp.any(up, axis=1), th, 0.0)
+        tau = asarray_on_device(xp, 2.0 * numpy.pi * numpy.arange(G.Nr) / G.Nr, dev)
+        return tuple(_no_grad(2.0 * xp.mean(th * xp.sin(k * tau))) for k in (1, 2))
+
+    def _staeckel_inverse(self, jr, Lz, jz, delta, xp=numpy):
+        """The Staeckel approximation of focal length delta with these
+        actions (an actionAngleStaeckelInverse)"""
+        pot = self._pot
+        if xp is not numpy:
+            # the start carries no derivative (and the Staeckel inverse sets
+            # up tori from their actions in a model without differentiated
+            # parameters only)
+            jr, Lz, jz = (stop_gradient(t) for t in (jr, Lz, jz))
+            pot = self._start_pot()
+            # (an estimated focal length as a float, like a given one: eager
+            # jax then compiles the approximation's operations only once)
+            delta = None if delta is None else _no_grad(delta)
+        with warnings.catch_warnings():
+            # the start need not be a converged torus of the approximation
+            warnings.simplefilter("ignore", galpyWarning)
+            return actionAngleStaeckelInverse(
+                pot=pot,
+                **({} if delta is None else dict(delta=delta, u0="torus")),
+                jrs=jr,
+                Lzs=xp.abs(Lz),
+                jzs=jz,
+                progressbar=False,
+            )
+
+    def _staeckel_torus(self, jr, Lz, jz, delta, grid, aAI=None):
+        """The torus of the Staeckel approximation of focal length delta
+        with these actions (or of aAI), as (R, z, p_R, p_z) on the grid"""
+        xp = grid.xp
+        if aAI is None:
+            aAI = self._staeckel_inverse(jr, Lz, jz, delta, xp)
+        if xp is not numpy:
+            jr, Lz, jz = (stop_gradient(t) for t in (jr, Lz, jz))
+        o = xp.ones_like(xp.reshape(grid.tr, (-1,)))
+        R, vR, _, z, vz, _ = (
+            xp.reshape(asarray_on_device(xp, x, device_of(o)), grid.tr.shape)
+            for x in aAI(
+                jr * o,
+                xp.abs(Lz) * o,
+                jz * o,
+                xp.reshape(grid.tr, (-1,)),
+                0.0 * o,
+                xp.reshape(grid.tz, (-1,)),
+            )
+        )
+        return xp.stack([R, z, vR, vz])
+
+    def _setup_torus(self, jr, Lz, jz, delta, xp=numpy, dev=None, prev=None):
+        """Lift one torus -> its record (Fourier series, frequencies,
+        errors) and its state (grid, torus on the grid, derivatives with
+        respect to the actions) for a next torus to start from; prev is
+        such a state"""
+        auto, modes = self._nmodes is None, self._nmodes or (32, 32)
+
+        def more(tails, tol):
+            # the modes after doubling those of an angle whose tail is above tol
+            if not auto:
+                return modes
+            if xp is not numpy:
+                tails = (float(as_numpy(stop_gradient(t))) for t in tails)
+            return tuple(
+                min(2 * m, mx) if t > tol else m
+                for m, mx, t in zip(modes, self._maxmodes, tails)
+            )
+
+        if auto and under_jax_trace(jr, Lz, jz):
+            raise ValueError("Tori set up under jax.jit need their modes: set nmodes=")
+        if prev is None:
+            if xp is numpy:
+                delta, *e = self._start_parameters(jr, Lz, jz, delta)
+                K0 = aAI = None
+            else:
+                delta, e, G0, K0, aAI = self._bk_start(
+                    jr, Lz, jz, delta, xp, dev, modes
+                )
+            # the start, with modes that hold it: a Newton step needs them
+            while True:
+                if K0 is None:
+                    G0 = _TorusGrid(modes, self._oversample, *e, xp=xp, dev=dev)
+                    K0 = self._staeckel_torus(jr, Lz, jz, delta, G0, aAI)
+                new = more(G0.tails(K0), 100.0 * self._mode_tol)
+                if new == modes:
+                    break
+                modes, K0 = new, None
+        else:
+            # the previous torus moved to these actions, on its grid
+            G0, e = prev["G"], (prev["G"].e, prev["G"].shear)
+            modes = (G0.Mr, G0.Mz)
+            K0 = prev["K"] + xp.einsum(
+                "icab,i->cab", prev["dK"], xp.stack([jr, Lz, jz]) - prev["J"]
+            )
+        J = xp.stack([jr, jz])
+
+        def lift():
+            # the iteration at each number of modes -> the grid, the torus,
+            # its frequencies, the errors of all iterates
+            nonlocal modes
+            G, K, errs = G0, K0, None
+            while True:
+                torus = _LiftedTorus(self._pot, Lz, G)
+                K, Om, err = torus.lift(K, J, self._tol, self._maxiter, self._cut)
+                errs = err if errs is None else _concat(xp)([errs, err[1:]])
+                new = more(G.tails(K), self._mode_tol)
+                if new == modes:
+                    return torus, K, Om, errs
+                modes, coarse = new, G
+                G = _TorusGrid(modes, self._oversample, *e, xp=xp, dev=dev)
+                K = coarse.resample(K, G)
+
+        def failed(errs):
+            # (not known under a trace)
+            return has_concrete_truth_value(errs[-1]) and concretely_true(
+                (errs[-1] > 1e3 * self._tol) & (errs[-1] > 0.03 * errs[0])
+            )
+
+        jrf, Lzf, jzf = (t if xp is numpy else _no_grad(t) for t in (jr, Lz, jz))
+        torus, K, Om, errs = lift()
+        if (
+            prev is not None
+            and has_concrete_truth_value(errs[-1])
+            and not errs[-1] < max(self._tol, 10.0 * prev["floor"])
+        ):
+            # not converged to the level of the tori that this one descends
+            # from (the smallest error among them since the last start
+            # from the Staeckel approximation, so that the level cannot
+            # creep up along a sequence): then also from the Staeckel
+            # approximation, and the better of the two
+            other = self._setup_torus(jr, Lz, jz, delta, xp, dev)
+            if not errs[-1] < other[0]["errors"][-1]:
+                return other
+        if prev is None and failed(errs):
+            e0, e1 = (float(as_numpy(stop_gradient(x))) for x in (errs[0], errs[-1]))
+            warnings.warn(
+                f"The torus (J_R, L_z, J_z) = ({jrf}, {Lzf}, {jzf}) did not converge: "
+                f"its invariance error is {e1:.1e} (from {e0:.1e} for "
+                "the torus of the Staeckel approximation); it may lie at a "
+                "resonance or need more modes",
+                galpyWarning,
+            )
+        G = torus.G
+        Omphi, dphi = torus.azimuth(K, Om, self._cut)
+        # (a ten times larger cut on the divisors: a mode just above the
+        # cut would otherwise put the torus's truncation error, amplified,
+        # into the derivatives that a next torus starts from)
+        dK, hess = torus.derivatives(K, Om, 10.0 * self._cut)
+        coeffs, nr, nz = G.coefficients(_concat(xp)([K, dphi[None]]))
+        return dict(
+            coeffs=coeffs,
+            nr=nr,
+            nz=nz,
+            e=G.e,
+            shear=G.shear,
+            Om=(Om[0], Omphi, Om[1]),
+            errors=errs,
+            hessian=hess,
+        ), dict(
+            G=G,
+            K=K,
+            dK=dK,
+            J=xp.stack([jr, Lz, jz]),
+            floor=_floor(
+                errs[-1] if xp is numpy else _no_grad(errs[-1]),
+                prev["floor"] if prev is not None else numpy.inf,
+                xp,
+            ),
+            # (a torus that did not converge is not one to start the next torus
+            # from)
+            usable=prev is not None or not failed(errs),
+        )
+
+    def _start_pot(self):
+        """The potential of the start (and of its focal length) on a
+        backend, which carries no derivative: a host copy of a potential
+        with differentiated parameters (the Staeckel inverse sets up tori
+        from their actions in a model without them only)"""
+        if _pot_grad_namespace(self._pot) is not None:
+            if self._traced_pot():
+                raise ValueError(
+                    "Tori cannot be set up under jax.jit from a potential with "
+                    "traced parameters"
+                )
+            return host_copy(self._pot)
+        return self._pot
+
+    def _traced_pot(self):
+        """Whether the potential's parameters have no value (a jax.jit
+        trace's)"""
+        from ..backend._input import _grad_param
+
+        par = _grad_param(self._pot)
+        return par is not None and under_jax_trace(stop_gradient(par))
+
+    def _init_backend(self, xp, jrs, Lzs, jzs, delta, start):
+        """The set-up (as __init__) natively in xp, each torus by _setup_torus
+        on a grid in xp"""
+        from ..backend._input import _grad_param
+
+        par = _grad_param(self._pot)
+        acts = [t for t in (jrs, Lzs, jzs) if hasattr(t, "shape")]
+        dev = device_of(par if par is not None else (acts[0] if acts else None))
+
+        def on(t, parse, **kw):
+            t = parse(t, **kw) if hasattr(t, "unit") else t
+            t = at_least_float64(asarray_on_device(xp, t, dev))
+            return xp.reshape(t, (1,)) if t.ndim == 0 else t
+
+        jrs, Lzs, jzs = (
+            on(t, conversion.parse_angmom, ro=self._ro, vo=self._vo)
+            for t in (jrs, Lzs, jzs)
+        )
+        jrs, Lzs, jzs = (
+            xp.reshape(t, (-1,)) for t in xp.broadcast_arrays(jrs, Lzs, jzs)
+        )
+        # (the start's focal length carries no derivative: on the host)
+        if delta is None:
+            delta = [None] * jrs.shape[0]
+        else:
+            delta = numpy.broadcast_to(
+                conversion.parse_length(
+                    delta
+                    if hasattr(delta, "unit")
+                    else numpy.asarray(as_numpy(stop_gradient(delta)), dtype="float"),
+                    ro=self._ro,
+                ),
+                jrs.shape,
+            )
+        tori = self._setup_tori(jrs, Lzs, jzs, delta, start, xp, device_of(jrs))
+        self._bk = {
+            "xp": xp,
+            "dev": device_of(jrs),
+            "jrs": jrs,
+            "Lzs": Lzs,
+            "jzs": jzs,
+            "coeffs": [t["coeffs"] for t in tori],
+            "nr": [t["nr"] for t in tori],
+            "nz": [t["nz"] for t in tori],
+            "e": xp.stack(
+                [asarray_on_device(xp, t["e"], device_of(jrs)) for t in tori]
+            ),
+            "shear": xp.stack(
+                [
+                    xp.stack(
+                        [asarray_on_device(xp, g, device_of(jrs)) for g in t["shear"]]
+                    )
+                    for t in tori
+                ]
+            ),
+            "Om": xp.stack([xp.stack(t["Om"]) for t in tori]),
+            "errors": [t["errors"] for t in tori],
+            "hessian": xp.stack([t["hessian"] for t in tori]),
+        }
+        if has_concrete_truth_value(jrs[0]):
+            self._jrs, self._Lzs, self._jzs = (
+                numpy.array(as_numpy(stop_gradient(t))) for t in (jrs, Lzs, jzs)
+            )
+
+    def _match(self, jr, jphi, jz):
+        """The index of the set-up torus with these actions"""
+        dev = (
+            numpy.fabs(self._jrs - jr)
+            + numpy.fabs(self._Lzs - jphi)
+            + numpy.fabs(self._jzs - jz)
+        )
+        ii = numpy.argmin(dev)
+        if dev[ii] > 1e-8 * (1.0 + numpy.fabs(jr) + numpy.fabs(jphi) + numpy.fabs(jz)):
+            raise ValueError(
+                f"(J_R, L_z, J_z) = ({jr}, {jphi}, {jz}) is not one of the set-up tori"
+            )
+        return ii
+
+    def _unique_tori(self, jr, jphi, jz):
+        """The distinct tori among actions that broadcast against each
+        other -> their indices among the set-up tori, the index of the
+        torus of each element, and the broadcast shape"""
+        jr, jphi, jz = numpy.broadcast_arrays(
+            *(numpy.atleast_1d(numpy.asarray(t, dtype="float")) for t in (jr, jphi, jz))
+        )
+        acts, inv = numpy.unique(
+            numpy.stack([t.ravel() for t in (jr, jphi, jz)], axis=1),
+            axis=0,
+            return_inverse=True,
+        )
+        return [self._match(*a) for a in acts], inv.ravel(), jr.shape
+
+    def _evaluate(self, jr, jphi, jz, angler, anglephi, anglez, **kwargs):
+        return self._xvFreqs(jr, jphi, jz, angler, anglephi, anglez, **kwargs)[:6]
+
+    def _xvFreqs(self, jr, jphi, jz, angler, anglephi, anglez, **kwargs):
+        xp = self._namespace(get_namespace(jr, jphi, jz, angler, anglephi, anglez))
+        if xp is not numpy:
+            return self._bk_xvFreqs(xp, jr, jphi, jz, angler, anglephi, anglez)
+        scalar = all(numpy.ndim(t) == 0 for t in (jr, jphi, jz))
+        shape = numpy.broadcast_shapes(
+            *(numpy.shape(t) for t in (jr, jphi, jz, angler, anglephi, anglez))
+        )
+        jr, jphi, jz, angler, anglephi, anglez = numpy.broadcast_arrays(
+            *(
+                numpy.atleast_1d(numpy.asarray(t, dtype="float"))
+                for t in (jr, jphi, jz, angler, anglephi, anglez)
+            )
+        )
+        out = numpy.empty((9, jr.size))
+        thr, thp, thz = angler.ravel(), anglephi.ravel(), anglez.ravel()
+        tori, inv, _ = self._unique_tori(jr, jphi, jz)
+        for k, ii in enumerate(tori):
+            sel = inv == k
+            t = self._tori[ii]
+            tau = _anomaly(t["e"], thr[sel])
+            zeta = thz[sel] - _shear(t["shear"], tau)
+            er = numpy.exp(1j * t["nr"][None, :] * tau[:, None])
+            ez = numpy.exp(1j * t["nz"][None, :] * zeta[:, None])
+            R, z, pR, pz, dphi = _fourier_sum(t["coeffs"], er, ez).real
+            out[:6, sel] = (R, pR, self._Lzs[ii] / R, z, pz, thp[sel] + dphi)
+            out[6:, sel] = numpy.array(t["Om"])[:, None]
+        xv = tuple(o.reshape(shape) for o in out[:6])
+        if scalar:
+            return xv + tuple(out[6:, 0])
+        return xv + tuple(o.reshape(shape) for o in out[6:])
+
+    def _Freqs(self, jr, jphi, jz, **kwargs):
+        xp = self._namespace(get_namespace(jr, jphi, jz))
+        if xp is not numpy:
+            return self._bk_Freqs(xp, jr, jphi, jz)
+        scalar = all(numpy.ndim(t) == 0 for t in (jr, jphi, jz))
+        shape = numpy.broadcast_shapes(*(numpy.shape(t) for t in (jr, jphi, jz)))
+        tori, inv, _ = self._unique_tori(jr, jphi, jz)
+        Om = numpy.array([self._tori[ii]["Om"] for ii in tori]).T[:, inv]
+        if scalar:
+            return tuple(Om[:, 0])
+        return tuple(o.reshape(shape) for o in Om)
+
+    def hessianFreqs(self, jr, jphi, jz, nosym=False):
+        """
+        Return the Hessian d Omega / d J and the frequencies of a set-up torus.
+
+        Parameters
+        ----------
+        jr : float or Quantity
+            Radial action.
+        jphi : float or Quantity
+            Azimuthal action.
+        jz : float or Quantity
+            Vertical action.
+        nosym : bool, optional
+            If True, do not explicitly symmetrize the Hessian (its asymmetry measures its error). Default is False.
+
+        Returns
+        -------
+        tuple
+            Tuple containing:
+            - dO/dJ, the matrix of second derivatives of the Hamiltonian with respect to the actions in the order (R, phi, z), in internal units
+            - Omegar
+            - Omegaphi
+            - Omegaz
+
+        Notes
+        -----
+        - The Hessian comes from the torus itself (the linearized invariance equation for a change of each action), not from differences between tori.
+        - 2026-12-07 - Written - Bovy (UofT)
+        """
+        acts = [
+            conversion.parse_angmom(t, ro=self._ro, vo=self._vo) for t in (jr, jphi, jz)
+        ]
+        xp = self._namespace(get_namespace(*acts))
+        if xp is numpy:
+            t = self._torus(*acts)
+            hess, Om = t["hessian"], t["Om"]
+        else:
+            (jr, jphi, jz), _, tabs = self._bk_inputs(xp, *acts)
+            ii = self._bk_match(xp, tabs, jr, jphi, jz)[:1]
+            hess = xp.take(tabs["hessian"], ii, axis=0)[0]
+            Om = xp.take(tabs["Om"], ii, axis=0)[0]
+            Om = tuple(Om[c] for c in range(3))
+        if not nosym:
+            hess = 0.5 * (hess + hess.T)
+        elif xp is numpy:
+            hess = hess.copy()
+        return (hess, *Om)
+
+    def invariance_error(self, jr, jphi, jz):
+        """
+        Return the invariance error of a set-up torus after each Newton step.
+
+        Parameters
+        ----------
+        jr : float or Quantity
+            Radial action.
+        jphi : float or Quantity
+            Azimuthal action.
+        jz : float or Quantity
+            Vertical action.
+
+        Returns
+        -------
+        numpy.ndarray
+            The rms over the torus of the difference between the flow of the potential and the motion along the torus at its frequencies, relative to the rms flow, within the modes that the torus holds: for the torus of the Staeckel approximation that the iteration starts from and after each Newton step.
+
+        Notes
+        -----
+        - 2026-12-06 - Written - Bovy (UofT)
+        """
+        return self._torus(jr, jphi, jz)["errors"]
+
+    def _torus(self, jr, jphi, jz):
+        """The record of the set-up torus with these actions"""
+        acts = [
+            conversion.parse_angmom(t, ro=self._ro, vo=self._vo) for t in (jr, jphi, jz)
+        ]
+        if self._bk is not None:
+            xp = self._bk["xp"]
+            (jr, jphi, jz), _, tabs = self._bk_inputs(xp, *acts)
+            k = int(as_numpy(self._bk_match(xp, tabs, jr, jphi, jz)[0]))
+            return {key: self._bk[key][k] for key in ("errors", "Om", "hessian")}
+        return self._tori[self._match(*acts)]
+
+    # --- jax/torch evaluation -------------------------------------------------
+    def _namespace(self, xp):
+        """Tori set up on a backend evaluate there whatever the inputs, so
+        derivatives in the potential's parameters reach every output"""
+        return xp if self._bk is None else self._bk["xp"]
+
+    def _bk_tables(self, xp, dev, traced=False):
+        """The tori in xp: the backend-built ones, or the numpy ones copied
+        over (kept, unless copied under a trace, whose arrays they are)"""
+        if self._bk is not None:
+            return self._bk
+        key = (getattr(xp, "__name__", ""), str(dev))
+        cache = self.__dict__.setdefault("_bk_tables_on", {})
+        if traced and key not in cache:
+            cache = {}
+        if key not in cache:
+            on = lambda a: asarray_on_device(xp, numpy.asarray(a), dev)  # noqa: E731
+            cache[key] = {
+                "jrs": on(self._jrs),
+                "Lzs": on(self._Lzs),
+                "jzs": on(self._jzs),
+                "coeffs": [on(t["coeffs"]) for t in self._tori],
+                "nr": [t["nr"] for t in self._tori],
+                "nz": [t["nz"] for t in self._tori],
+                "e": on(numpy.array([t["e"] for t in self._tori])),
+                "shear": on(numpy.array([t["shear"] for t in self._tori])),
+                "Om": on(numpy.array([t["Om"] for t in self._tori])),
+                "hessian": on(numpy.array([t["hessian"] for t in self._tori])),
+            }
+            if under_trace(cache[key]["e"]):
+                # (constants of a jax.jit trace: not kept)
+                return cache.pop(key)
+        return cache[key]
+
+    def _bk_inputs(self, xp, *ts):
+        """The inputs as float64 arrays of xp, broadcast against each other
+        and flattened -> the flat arrays, their shape, and the tables"""
+        dev = self._bk["dev"] if self._bk is not None else None
+        if dev is None:
+            dev = next(
+                (device_of(t) for t in ts if hasattr(t, "shape") and device_of(t)),
+                None,
+            )
+        ts = xp.broadcast_arrays(
+            *(at_least_float64(asarray_on_device(xp, t, dev)) for t in ts)
+        )
+        shape = tuple(ts[0].shape)
+        tabs = self._bk_tables(xp, dev, under_trace(*ts))
+        return [xp.reshape(t, (-1,)) for t in ts], shape, tabs
+
+    def _bk_match(self, xp, tabs, jr, jphi, jz):
+        """The index of the set-up torus of each element of the actions
+        (raises for concrete actions that are not one; the nearest under a
+        trace)"""
+        dev = (
+            xp.abs(tabs["jrs"][None] - jr[:, None])
+            + xp.abs(tabs["Lzs"][None] - jphi[:, None])
+            + xp.abs(tabs["jzs"][None] - jz[:, None])
+        )
+        ii = xp.argmin(stop_gradient(dev), axis=1)
+        bad = xp.min(dev, axis=1) > 1e-8 * (
+            1.0 + xp.abs(jr) + xp.abs(jphi) + xp.abs(jz)
+        )
+        anybad = xp.any(bad)
+        if has_concrete_truth_value(anybad) and concretely_true(anybad):
+            kk = int(numpy.argmax(as_numpy(stop_gradient(bad))))
+            jrf, jphif, jzf = (
+                float(as_numpy(stop_gradient(t[kk]))) for t in (jr, jphi, jz)
+            )
+            raise ValueError(
+                f"(J_R, L_z, J_z) = ({jrf}, {jphif}, {jzf}) is not one of the set-up tori"
+            )
+        return ii
+
+    def _bk_xvFreqs(self, xp, jr, jphi, jz, angler, anglephi, anglez):
+        """_xvFreqs in jax/torch: each element's torus series, summed in the
+        angles"""
+        scalar = all(len(getattr(t, "shape", ())) == 0 for t in (jr, jphi, jz))
+        (jr, jphi, jz, thr, thp, thz), shape, tabs = self._bk_inputs(
+            xp, jr, jphi, jz, angler, anglephi, anglez
+        )
+        ii = self._bk_match(xp, tabs, jr, jphi, jz)
+        dev = device_of(tabs["coeffs"][0])
+
+        def series(k, coeffs, e, g):
+            nr = asarray_on_device(xp, tabs["nr"][k], dev)
+            nz = asarray_on_device(xp, tabs["nz"][k], dev)
+            tau = _anomaly(e, thr, xp)
+            ez = xp.exp(1j * nz[None, :] * (thz - _shear(g, tau, xp=xp))[:, None])
+            er = xp.exp(1j * nr[None, :] * tau[:, None])
+            return xp.real(xp.einsum("cij,ti,tj->ct", coeffs, er, ez))
+
+        T = len(tabs["coeffs"])
+        if (
+            T > 1
+            and under_jax_trace(thr)
+            and all(
+                tabs["coeffs"][k].shape == tabs["coeffs"][0].shape for k in range(T)
+            )
+        ):
+            # (under jax.jit, tori with the same modes: one torus's series
+            # in a lax.scan over them)
+            from ..backend._jax.cond import scan
+
+            out = scan(
+                lambda out, x: (xp.where(ii == x[3], series(0, *x[:3]), out), None),
+                xp.zeros((5, thr.shape[0]), dtype=thr.dtype, device=dev),
+                (xp.stack(tabs["coeffs"]), tabs["e"], tabs["shear"], xp.arange(T)),
+            )[0]
+        else:
+            out = None
+            for k in range(T):
+                # (the tori may hold different numbers of modes)
+                vk = series(k, tabs["coeffs"][k], tabs["e"][k], tabs["shear"][k])
+                out = vk if out is None else xp.where(ii == k, vk, out)
+        Lz = xp.take(tabs["Lzs"], ii)
+        Om = xp.take(tabs["Om"], ii, axis=0)
+        R, z, pR, pz, dphi = (out[c] for c in range(5))
+        xv = tuple(xp.reshape(o, shape) for o in (R, pR, Lz / R, z, pz, thp + dphi))
+        if scalar:
+            return xv + tuple(Om[0, c] for c in range(3))
+        return xv + tuple(xp.reshape(Om[:, c], shape) for c in range(3))
+
+    def _bk_Freqs(self, xp, jr, jphi, jz):
+        """_Freqs in jax/torch"""
+        scalar = all(len(getattr(t, "shape", ())) == 0 for t in (jr, jphi, jz))
+        (jr, jphi, jz), shape, tabs = self._bk_inputs(xp, jr, jphi, jz)
+        Om = xp.take(tabs["Om"], self._bk_match(xp, tabs, jr, jphi, jz), axis=0)
+        if scalar:
+            return tuple(Om[0, c] for c in range(3))
+        return tuple(xp.reshape(Om[:, c], shape) for c in range(3))
