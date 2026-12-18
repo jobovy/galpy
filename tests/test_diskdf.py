@@ -1341,15 +1341,18 @@ def test_schwarzschilddf_moments_follow_the_df():
     meanvT = numpy.sum(f * VT.ravel()) / mass
     sigmaR2 = numpy.sum(f * VR.ravel() ** 2.0) / mass
     sigmaT2 = numpy.sum(f * (VT.ravel() - meanvT) ** 2.0) / mass
-    assert numpy.fabs(dfc.meanvT(R) / meanvT - 1.0) < 1e-4, (
-        "meanvT of a hot schwarzschilddf does not agree with the DF integrated directly"
-    )
-    assert numpy.fabs(dfc.sigmaR2(R) / sigmaR2 - 1.0) < 1e-4, (
-        "sigmaR2 of a hot schwarzschilddf does not agree with the DF integrated directly"
-    )
-    assert numpy.fabs(dfc.sigmaT2(R) / sigmaT2 - 1.0) < 1e-4, (
-        "sigmaT2 of a hot schwarzschilddf does not agree with the DF integrated directly"
-    )
+    # nsigma=7: vT = 0 is not on the support search's grid, where the flat
+    # Schwarzschild energy at L < 0 is complex
+    for nsigma in (None, 7.0):
+        assert numpy.fabs(dfc.meanvT(R, nsigma=nsigma) / meanvT - 1.0) < 1e-4, (
+            "meanvT of a hot schwarzschilddf does not agree with the DF integrated directly"
+        )
+        assert numpy.fabs(dfc.sigmaR2(R, nsigma=nsigma) / sigmaR2 - 1.0) < 1e-4, (
+            "sigmaR2 of a hot schwarzschilddf does not agree with the DF integrated directly"
+        )
+        assert numpy.fabs(dfc.sigmaT2(R, nsigma=nsigma) / sigmaT2 - 1.0) < 1e-4, (
+            "sigmaT2 of a hot schwarzschilddf does not agree with the DF integrated directly"
+        )
     return None
 
 
