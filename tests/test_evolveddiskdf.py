@@ -348,7 +348,9 @@ def test_mildnonaxi_meanvt_direct():
     idf = dehnendf(beta=0.0)
     pot = LogarithmicHaloPotential(normalize=1.0)
     edf = evolveddiskdf(idf, pot=pot, to=-10.0)
-    mvt = edf.meanvT(0.9, phi=0.2, integrate_method="rk6_c", grid=False)
+    # the initial DF's moments are over its support, the evolved DF's over
+    # nsigma estimated dispersions, of which 4 cut off this hot DF's tails
+    mvt = edf.meanvT(0.9, phi=0.2, integrate_method="rk6_c", grid=False, nsigma=5.0)
     assert numpy.fabs(mvt - idf.meanvT(0.9)) < 0.001, (
         "meanvT of evolveddiskdf for axisymmetric potential is not equal to that of the initial dehnendf when using direct integration"
     )
@@ -633,7 +635,9 @@ def test_mildnonaxi_oortA_grid_tlist():
         derivGridpoints=_GRIDPOINTS,
     )
     ioa = idf.oortA(0.9)
-    assert numpy.all(numpy.fabs(oa - ioa) < 0.005), (
+    # ioa is over the initial DF's support, 0.0025 below the oortA over the
+    # 4 estimated dispersions of the grids
+    assert numpy.all(numpy.fabs(oa - ioa) < 0.006), (
         "oortA of evolveddiskdf for axisymmetric potential is not equal to that of initial DF"
     )
     oa = edf.oortA(
@@ -647,7 +651,7 @@ def test_mildnonaxi_oortA_grid_tlist():
         gridpoints=_GRIDPOINTS,
         derivGridpoints=_GRIDPOINTS,
     )
-    assert numpy.all(numpy.fabs(oa - ioa) < 0.005), (
+    assert numpy.all(numpy.fabs(oa - ioa) < 0.006), (
         "oortA of evolveddiskdf for axisymmetric potential is not equal to that of initial DF when calculated with pre-computed grid"
     )
     return None
