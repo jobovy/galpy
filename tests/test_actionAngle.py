@@ -7326,6 +7326,75 @@ def test_actionAngleAdiabaticApprox_staeckel_family_canonical():
     return None
 
 
+def test_actionAngleAdiabaticApprox_ncalibrate():
+    # The offset that calibrate_angles=True removes, measured at one point
+    # of each torus, is the gradient of a function of the actions up to the
+    # error of the angles: the calibrated angles then fail to commute with
+    # each other by that error. The mean of the offset over ncalibrate^2
+    # points of each torus is a gradient to second order
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleAdiabaticApproxInverse,
+        actionAngleIsochrone,
+    )
+    from galpy.potential import NFWPotential
+
+    pot = NFWPotential(a=2.0, normalize=1.0)
+    x0, h = numpy.array([1.0, 0.4, 0.15, 0.14, 0.85, 0.1]), 1e-4
+    R, phi, z, pR, Lz, pz = numpy.concatenate(
+        [x0 + h * numpy.eye(6), x0 - h * numpy.eye(6)]
+    ).T
+    symp = numpy.block(
+        [[numpy.zeros((3, 3)), numpy.eye(3)], [-numpy.eye(3), numpy.zeros((3, 3))]]
+    )
+    defect = {}
+    for ncalibrate in (1, 4):
+        aAA = actionAngleAdiabaticApprox(
+            pot=pot,
+            aA=actionAngleIsochrone(b=0.8),
+            tintJ=10.0,
+            npoints=0,
+            calibrate_angles=True,
+            ncalibrate=ncalibrate,
+        )
+        out = numpy.array(aAA.actionsFreqsAngles(R, pR, Lz / R, z, pz, phi))
+        diff = (out[[6, 7, 8, 0, 1, 2], :6] - out[[6, 7, 8, 0, 1, 2], 6:]).T
+        diff[:, :3] = (diff[:, :3] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        jac = (diff / 2.0 / h).T
+        defect[ncalibrate] = numpy.amax(numpy.fabs(jac @ symp @ jac.T - symp))
+    assert defect[1] > 1e-3 and defect[4] < 1e-4, (
+        "Averaging the offset of calibrate_angles=True over each torus with "
+        "ncalibrate= does not make the calibrated angles of "
+        "actionAngleAdiabaticApprox canonically conjugate to the actions"
+    )
+    # The class methods take ncalibrate= from the instance, such that they
+    # return its inverse
+    aAAI = actionAngleAdiabaticApproxInverse.from_forward(aAA)
+    assert numpy.allclose(
+        aAAI(*out[[0, 1, 2, 6, 7, 8], :2]),
+        [x[:2] for x in (R, pR, Lz / R, z, pz, phi)],
+        rtol=0.0,
+        atol=1e-8,
+    ), (
+        "actionAngleAdiabaticApproxInverse.from_forward does not invert "
+        "actionAngleAdiabaticApprox with ncalibrate="
+    )
+    assert numpy.allclose(
+        numpy.array(
+            actionAngleAdiabaticApprox.from_inverse(aAAI, npoints=0).actionsFreqsAngles(
+                R[:2], pR[:2], (Lz / R)[:2], z[:2], pz[:2], phi[:2]
+            )
+        )[[0, 1, 2, 6, 7, 8]],
+        out[[0, 1, 2, 6, 7, 8], :2],
+        rtol=0.0,
+        atol=1e-10,
+    ), (
+        "actionAngleAdiabaticApprox.from_inverse does not take ncalibrate= "
+        "from the instance"
+    )
+    return None
+
+
 def test_actionAngleAdiabaticApprox_calibrate_angles():
     from galpy.actionAngle import (
         actionAngleAdiabaticApprox,

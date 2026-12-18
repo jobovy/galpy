@@ -289,6 +289,44 @@ def test_actionAngleAdiabaticApproxInverse_backend(backend_name):
 
 
 @pytest.mark.parametrize("backend_name", BACKENDS)
+def test_actionAngleAdiabaticApprox_ncalibrate_backend(backend_name):
+    # ncalibrate=, the calibration's offset averaged over each torus, in the
+    # backend: numpy's values for traced (jax) and differentiated (torch)
+    # inputs, and the derivatives of finite differences, forward and inverse
+    from galpy.actionAngle import actionAngleAdiabaticApproxInverse
+
+    aAA = _setup(npoints=2, calibrate_angles=True, ncalibrate=2)
+    ref = numpy.array(aAA.actionsFreqsAngles(*_X))
+    one = numpy.array(_setup(npoints=2, calibrate_angles=True).actionsFreqsAngles(*_X))
+    assert numpy.amax(numpy.fabs(ref[6:] - one[6:])) > 1e-6
+    if backend_name == "jax":
+        got = jax.jit(lambda x: jax.numpy.stack(aAA.actionsFreqsAngles(*x)))(
+            jax.numpy.asarray(_X)
+        )
+    else:
+        got = torch.stack(
+            aAA.actionsFreqsAngles(*torch.tensor(_X, requires_grad=True))
+        ).detach()
+    diff = as_numpy(got) - ref
+    diff[6:] = (diff[6:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.amax(numpy.fabs(diff)) < 1e-8
+    assert numpy.allclose(
+        _derivative(backend_name, aAA.actionsFreqsAngles, _X, 6),
+        _finite_difference(aAA.actionsFreqsAngles, _X, 6, wrap=True),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    aAAI = actionAngleAdiabaticApproxInverse.from_forward(aAA)
+    ja = ref[[0, 1, 2, 6, 7, 8]]
+    assert numpy.allclose(
+        _derivative(backend_name, aAAI.xvFreqs, ja, 0),
+        _finite_difference(aAAI.xvFreqs, ja, 0),
+        rtol=1e-4,
+        atol=1e-4,
+    )
+
+
+@pytest.mark.parametrize("backend_name", BACKENDS)
 def test_actionAngleAdiabaticApprox_frequencies_npoints0(backend_name):
     # With npoints=0, the frequencies of backend inputs are dH/dJ at fixed
     # angles, by differentiating the transformation along each point's orbit
@@ -642,6 +680,17 @@ def test_staeckel_family_auxiliary_calibrated_backend_models(monkeypatch):
             ]
         )
         assert numpy.allclose(xb, xn, rtol=0.0, atol=1e-8)
+    # (with ncalibrate=, the offset averaged over each torus of the family)
+    aAA = actionAngleAdiabaticApprox(
+        pot=pot, aA=aAS, tintJ=2.0, npoints=0, calibrate_angles=True, ncalibrate=2
+    )
+    ref = numpy.array(aAA.actionsFreqsAngles(*_XF))
+    got = numpy.array(
+        [as_numpy(g) for g in aAA.actionsFreqsAngles(*(torch.tensor(x) for x in _XF))]
+    )
+    assert numpy.all(
+        numpy.fabs((got[6:] - ref[6:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) < 1e-8
+    )
     # (only tori that the family does not have: nan)
     off = aAAI(
         *(

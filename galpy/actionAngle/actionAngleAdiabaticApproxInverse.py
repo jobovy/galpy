@@ -50,6 +50,8 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
             Duration of the adiabatic transformation. Default: 100.
         nflow : int, optional
             For an aAI= that has a Staeckel potential for each torus: nflow= of actionAngleAdiabaticApprox (the angles are those of its transformation, canonically conjugate to the actions; the points are then found by iteration, at the cost of a few more orbit integrations). Default: 128.
+        ncalibrate : int, optional
+            ncalibrate= of actionAngleAdiabaticApprox: with calibrate_angles=True, the offset of each torus is the mean over ncalibrate^2 of its points. Default: 1.
         calibrate_angles : bool, optional
             If True, the angles are those of the usual convention (those of actionAngleAdiabaticApprox with calibrate_angles=True) rather than angles with an offset that is constant on each torus; this makes the transformation three to four times as expensive. Default: False.
         integrate_method : str, optional
@@ -104,6 +106,7 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
                 tintJ=self._tintJ,
                 ntintJ=2,
                 nflow=kwargs.get("nflow", 128),
+                ncalibrate=kwargs.get("ncalibrate", 1),
                 integrate_method=self._integrate_method,
                 integrate_kwargs=self._integrate_kwargs,
                 dt=self._integrate_dt,
@@ -163,6 +166,7 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
             )
         kwargs.setdefault("calibrate_angles", aAA._calibrate)
         kwargs.setdefault("nflow", aAA._nflow)
+        kwargs.setdefault("ncalibrate", aAA._ncalibrate)
         return cls(
             pot=aAA._pot,
             aAI=aAI,

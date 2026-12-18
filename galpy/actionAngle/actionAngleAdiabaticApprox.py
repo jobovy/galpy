@@ -494,6 +494,8 @@ class actionAngleAdiabaticApprox(actionAngle):
             Time on either side of each point that the npoints points cover; the frequencies in the auxiliary potential have to predict the change of each angle over this time to within pi. Default: 0.1.
         calibrate_angles : bool, optional
             If True, return the angles in the usual convention (zero radial angle at pericenter, zero vertical angle when moving upward through the plane) rather than with an offset that is constant on each torus (see the Notes); this triples the orbit integration. Default: False.
+        ncalibrate : int, optional
+            For calibrate_angles=True with the inverse of aA=: the offset of each torus is the mean of the offsets measured at ncalibrate radial times ncalibrate vertical angles of the torus rather than that measured at one point of it, at ncalibrate^2 times the cost. The offset measured at one point is the gradient of a function of the actions only up to the error of the angles, such that the calibrated angles are canonically conjugate to the actions up to that error; that of the mean is up to its square (see the Notes). Default: 1.
         aAI : actionAngleInverse instance, optional
             The inverse of aA=, which calibrate_angles=True uses to measure the offset at one fixed point of each torus (set up automatically for an actionAngleIsochrone instance and for actionAngleStaeckel.from_inverse); without it, the offset is measured at each point's own image, which requires the auxiliary potential to be close to pot.
         niter : int, optional
@@ -521,7 +523,9 @@ class actionAngleAdiabaticApprox(actionAngle):
         - For an aA= that has a Staeckel potential for each torus, the Staeckel potential that a point is transformed to is a function of its actions. The angles in that potential are then not canonically conjugate to the actions (their Poisson brackets with each other do not vanish, by an amount that grows with tintJ); the returned angles are, for any tintJ: they are those angles plus, for each of the focal length and u0, its derivative with respect to the actions times the generator of the change of the transformation with it (the integral along the point's transformation of the derivative of the Staeckel potential, weighted by its share of the potential at each time, plus the derivative of the generating function of the Staeckel potential's own action-angle coordinates at a fixed point and actions). The angles (not the actions) therefore cost one quadrature along the last integration, with nflow= points per orbital period.
         - 2025-09-23 - Started - Bovy (UofT).
         - 2025-10-15 - Allowed more general target potentials - Bovy (UofT).
+        - The uncalibrated angles are canonically conjugate to the actions. Calibrated angles are when the offset that is removed is the gradient of a function of the actions; the measured offset is one in the limit of a slow transformation. For a transformation of finite duration, the offset at one point of each torus differs from a gradient by the error of the angles (first order in the departure from adiabaticity), and its mean over the torus (ncalibrate= greater than one) by the square of that error.
         - 2026-12-16 - Canonical angles for an aA= with a Staeckel potential for each torus - Bovy (UofT).
+        - 2026-12-16 - ncalibrate= - Bovy (UofT).
 
         """
         actionAngle.__init__(self, ro=kwargs.get("ro", None), vo=kwargs.get("vo", None))
@@ -608,6 +612,7 @@ class actionAngleAdiabaticApprox(actionAngle):
         self._wrappers, self._tori, self._end_models = {}, {}, None
         self._end_flow = None
         self._calibrate = kwargs.get("calibrate_angles", False)
+        self._ncalibrate = int(kwargs.get("ncalibrate", 1))
         # The inverse of aA=, for the half turns of the calibrated angles
         self._aAI = kwargs.get("aAI", None)
         if self._target_pot is None:
@@ -641,7 +646,7 @@ class actionAngleAdiabaticApprox(actionAngle):
         aA : actionAngle instance, optional
             Action-angle instance of the auxiliary potential; only necessary when aAAI was set up without one and its aAI= is not an actionAngleIsochroneInverse, actionAngleSphericalInverse, or actionAngleStaeckelInverse instance.
         **kwargs
-            Other keywords of actionAngleAdiabaticApprox (npoints=, npoints_dt=, niter=, nflow=, ntintJ=, ro=, vo=; calibrate_angles= to use another convention for the angles than aAAI does).
+            Other keywords of actionAngleAdiabaticApprox (npoints=, npoints_dt=, niter=, nflow=, ncalibrate=, ntintJ=, ro=, vo=; calibrate_angles= to use another convention for the angles than aAAI does).
 
         Returns
         -------
@@ -666,6 +671,9 @@ class actionAngleAdiabaticApprox(actionAngle):
         kwargs.setdefault("aAI", aAAI._aAI)
         kwargs.setdefault("calibrate_angles", aAAI._calibrate)
         kwargs.setdefault("nflow", 128 if aAAI._aAA is None else aAAI._aAA._nflow)
+        kwargs.setdefault(
+            "ncalibrate", 1 if aAAI._aAA is None else aAAI._aAA._ncalibrate
+        )
         return cls(
             pot=aAAI._pot,
             aA=aA,
@@ -911,7 +919,26 @@ class actionAngleAdiabaticApprox(actionAngle):
             end = [numpy.where(ok, f, x) for f, x in zip(fixed, end)]
             if models is not None:
                 models = numpy.where(ok[:, None], torus, models)
-        return self._offset(*end, models=models)
+        off = self._offset(*end, models=models)
+        if self._aAI is None or self._ncalibrate < 2:
+            return off
+        # The mean over ncalibrate^2 points of each torus instead (about
+        # the offset of the first: it is known modulo pi), where the torus
+        # has them
+        nn, ntori = self._ncalibrate**2, len(end[0])
+        grid = (
+            2.0 * numpy.pi * (numpy.arange(self._ncalibrate) + 0.5) / self._ncalibrate
+        )
+        ar, az = (a.ravel() for a in numpy.meshgrid(grid, grid, indexing="ij"))
+        points, torus = self._aux_points(
+            tuple(numpy.repeat(numpy.ravel(a) * 1.0, nn) for a in actions),
+            (numpy.tile(ar, ntori), numpy.zeros(nn * ntori), numpy.tile(az, ntori)),
+        )
+        many = self._offset(*points, models=torus).reshape((3, ntori, nn))
+        mean = many[:, :, 0] + numpy.mean(
+            (many - many[:, :, :1] + 0.5 * numpy.pi) % numpy.pi - 0.5 * numpy.pi, axis=2
+        )
+        return numpy.where(numpy.isfinite(mean), mean, off)
 
     def _halfturns(self, angles, actions, R, vR, vT, z, vz, phi):
         """Whether each of the angles (jr,lz,jz order), known modulo pi,
@@ -1523,18 +1550,24 @@ class actionAngleAdiabaticApprox(actionAngle):
 
     def _bk_aux_tori(self, xp, actions, angles, derivs=False):
         """The tori of _bk_aux_points with these actions (set up for these
-        angles, once): a function of the angles returning their points,
-        the rows of their Staeckel potentials (or None) and, for a family
-        with derivs, those rows' derivatives with respect to the actions
+        angles, once): a function of the angles (and reps: the number of
+        points of each torus, consecutive) returning their points, the rows
+        of their Staeckel potentials (or None) and, for a family with
+        derivs, those rows' derivatives with respect to the actions
         (_family_model_derivs, held)"""
+
+        def repeat(a, reps):
+            return a if reps == 1 else xp.repeat(a, reps, axis=0)
+
         shape = actions[0].shape
         if self._target_pot is not None:
 
-            def points(angles):
+            def points(angles, reps=1):
+                acts = [repeat(xp.reshape(a, (-1,)), reps) for a in actions]
                 return xp.stack(
                     [
-                        xp.broadcast_to(xp.reshape(x, (-1,)), shape)
-                        for x in self._aAI(*actions, *angles, use_physical=False)
+                        xp.broadcast_to(xp.reshape(x, (-1,)), acts[0].shape)
+                        for x in self._aAI(*acts, *angles, use_physical=False)
                     ],
                     axis=-1,
                 )
@@ -1566,11 +1599,13 @@ class actionAngleAdiabaticApprox(actionAngle):
                         )
                     ]
 
-            def points(angles):
+            def points(angles, reps=1):
                 with use("numpy", force=True):
                     return like(
                         actions[0],
-                        self._aux_points(h[:3], numpyed(*angles))[0].T,
+                        self._aux_points(
+                            [numpy.repeat(a, reps) for a in h[:3]], numpyed(*angles)
+                        )[0].T,
                     )
 
             return points, like(actions[0], models), derivs or None
@@ -1586,7 +1621,11 @@ class actionAngleAdiabaticApprox(actionAngle):
         # (the tori that the family does not have on stand-ins, and nan)
         okc = ok if has_concrete_truth_value(xp.any(ok)) else None
         if okc is not None and not bool(xp.any(okc)):
-            return (lambda angles: xp.stack([nan] * 6, axis=-1)), models, derivs
+            return (
+                (lambda angles, reps=1: xp.stack([repeat(nan, reps)] * 6, axis=-1)),
+                models,
+                derivs,
+            )
         k = int(numpy.argmax(numpy.asarray(as_numpy(ok)))) if okc is not None else 0
         acts = [xp.where(ok, t, t[k]) for t in actions]
         mods = xp.where(ok[:, None], models, models[k])
@@ -1601,17 +1640,19 @@ class actionAngleAdiabaticApprox(actionAngle):
                 _models=(mods[:, 0], mods[:, 1]),
             )
 
-        def points(angles):
+        def points(angles, reps=1):
+            # (the explicit tori find each point's torus by its actions)
+            acts_r = [repeat(a, reps) for a in acts]
             with use(name_of_namespace(xp), force=True):
-                angles = xp.broadcast_arrays(*(a + 0.0 * acts[0] for a in angles))
+                angles = xp.broadcast_arrays(*(a + 0.0 * acts_r[0] for a in angles))
                 xv = xp.stack(
                     [
                         xp.reshape(x, (-1,))
-                        for x in tori(*acts, *angles, use_physical=False)
+                        for x in tori(*acts_r, *angles, use_physical=False)
                     ],
                     axis=-1,
                 )
-            return xp.where(ok[:, None], xv, numpy.nan)
+            return xp.where(repeat(ok, reps)[:, None], xv, numpy.nan)
 
         return points, models, derivs
 
@@ -1849,13 +1890,43 @@ class actionAngleAdiabaticApprox(actionAngle):
         """_offset_torus in the backend xp: the offset [3,M] of the tori with
         these actions, as a differentiable function of them where aAI=
         returns the tori's fixed points, else of the points end [M,6]
-        (models: their Staeckel potentials for a family as the auxiliary)"""
+        (models: their Staeckel potentials for a family as the auxiliary);
+        with ncalibrate=, the mean over ncalibrate^2 points of each torus"""
         if self._aAI is not None:
             fixed, torus = self._bk_aux_points(xp, actions, (1.0, 0.0, 1.0))
             ok = xp.all(xp.isfinite(fixed), axis=-1)
             end = xp.where(ok[:, None], fixed, end)
             if models is not None:
                 models = xp.where(ok[:, None], torus, models)
+        off = self._bk_offset(xp, end, models)
+        if self._aAI is None or self._ncalibrate < 2:
+            return off
+        # (as _offset_torus)
+        nn, ntori = self._ncalibrate**2, end.shape[0]
+        grid = (
+            2.0 * numpy.pi * (numpy.arange(self._ncalibrate) + 0.5) / self._ncalibrate
+        )
+        ar, az = (a.ravel() for a in numpy.meshgrid(grid, grid, indexing="ij"))
+        angles = like(
+            end, numpy.tile(ar, ntori), numpy.zeros(nn * ntori), numpy.tile(az, ntori)
+        )
+        points, torus, _ = self._bk_aux_tori(
+            xp, [xp.reshape(a, (-1,)) * 1.0 for a in actions], angles
+        )
+        if torus is not None:
+            torus = xp.repeat(torus, nn, axis=0)
+        many = xp.reshape(
+            self._bk_offset(xp, points(angles, reps=nn), torus), (3, ntori, nn)
+        )
+        mean = many[:, :, 0] + xp.mean(
+            (many - many[:, :, :1] + 0.5 * numpy.pi) % numpy.pi - 0.5 * numpy.pi, axis=2
+        )
+        return xp.where(xp.isfinite(mean), mean, off)
+
+    def _bk_offset(self, xp, end, models=None):
+        """_offset in the backend xp: the offset [3,M] of the angles of the
+        points end [M,6] (models: their Staeckel potentials for a family as
+        the auxiliary)"""
         if models is None:
             trip = _integrate_backend(
                 self,
