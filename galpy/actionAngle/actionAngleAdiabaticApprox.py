@@ -1442,8 +1442,8 @@ class actionAngleAdiabaticApprox(actionAngle):
     def _bk_flow_fmax(self, xp, xv, freqs):
         """The highest frequency for _deform_flow's quadrature of the points
         xv: that of freqs() (three rows) for concrete points, under a trace
-        that of the family's innermost circular orbit (the family is set up
-        on the host)"""
+        that of the family's innermost circular orbit, found on numpy from
+        the family's concrete grid (a quadrature length is an integer)"""
         if has_concrete_truth_value(xp.any(xv == xv)):
             f = xp.stack([xp.reshape(stop_gradient(o), (-1,)) for o in freqs()])
             return numpy.nanmax(numpy.fabs(as_numpy(f)), initial=0.0)
