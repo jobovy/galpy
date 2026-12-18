@@ -476,8 +476,8 @@ def _staeckel_setup(xp, R, vR, vT, z, vz, pot, delta, u0=None):
 
 def _held(xp, pot, *xs):
     """Whether no derivative can flow through turning points found from xs
-    and pot (numpy, or eager jax without a tracer): _refine_tp then only
-    returns its input"""
+    and pot (numpy, or eager jax without a tracer): _refine_tp is skipped
+    then (numpy keeps the bisection root EXACTLY)"""
     return xp is numpy or (
         "jax" in name_of_namespace(xp)
         and not under_jax_trace(*xs)
@@ -487,7 +487,7 @@ def _held(xp, pot, *xs):
 
 def _refine_tp(xp, f, df, u, skip):
     """Differentiable turning point: one Newton step off the frozen bisection
-    root, grafted so the VALUE is byte-identical (numpy: no refinement) but AD carries the TRUE implicit derivative du/dtheta =
+    root, grafted so the VALUE is byte-identical (numpy: never called, _held) but AD carries the TRUE implicit derivative du/dtheta =
     -f_theta(u)/f_u(u). The bisection roots (backend.optimize.bisect_root) build
     u from piecewise-constant xp.where comparisons, so their AD gradient is a
     meaningless bracket artifact; without this the Staeckel FREQUENCY gradients
@@ -495,10 +495,6 @@ def _refine_tp(xp, f, df, u, skip):
     turning-point boundary term that cancels the S^-3/2 integral divergence is
     missing). ``skip`` masks entries that are NOT simple roots (axis-reaching
     umin=0, circular umin=umax) where f_u~0."""
-    if xp is numpy:
-        return u  # numpy path has no autodiff: keep the root EXACTLY. (Grafting
-        # here is only ~machine-eps identity, which the 1/sqrt(S) frequency panels
-        # amplify to ~1e-13 -- a byte-identity break we must not introduce.)
     u0 = stop_gradient(u)
     fu0 = f(u0)
     # analytic slope: a finite difference's ~1e-9 relative error carries into
