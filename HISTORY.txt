@@ -422,7 +422,14 @@ at release.]
   of the transformation is continuous across the tori of the grid (also on the
   jax and PyTorch backends).
 
-- [slot 54]
+- actionAngleSphericalInverse: the interpolated family of tori is now quintic
+  (twice continuously differentiable) in the angular-momentum variable as
+  well as in the energy variable (it was cubic in the former), such that the
+  Jacobian of the transformation is continuous across the grid's tori in
+  every direction and the map is canonical there too; the interpolated
+  actions and frequencies between the grid's tori are also more accurate.
+  The interpolant holds 1.5 times as many coefficients (also on the jax and
+  PyTorch backends).
 
 - [slot 55]
 

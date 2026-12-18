@@ -2,9 +2,9 @@
 # _hermite.py: Hermite interpolants of families of tori with exact slopes at
 #   the nodes, shared by the inverse action-angle transformations: a single
 #   node with its slope (the one-torus family), the slope at the harmonic
-#   or circular edge of a family from the next nodes, and a tensor-product
-#   Hermite interpolant on a rectangular grid, quintic in one variable and
-#   cubic in the other
+#   or circular edge of a family from the next nodes, and tensor-product
+#   Hermite interpolants on rectangular grids, quintic in both variables in
+#   two dimensions and quintic in one and cubic in the others in three
 ###############################################################################
 import numpy
 from scipy.interpolate import CubicSpline
@@ -151,15 +151,15 @@ class LinearHermite:
 
 class HermiteFamily2D:
     """A tensor-product Hermite interpolant on a rectangular grid, quintic
-    in the first variable and cubic in the second, of one table or of a
-    stack of tables on the same grid.  The values and the first partials
-    are prescribed at every node and reproduced exactly there, together
-    with the first partial's derivative along the second variable; the
-    second derivatives in the first variable (and their derivative along
-    the second) are estimated by differentiating cubic splines of the
-    prescribed first partials, which makes the interpolant's first
-    derivative in that variable accurate to one order beyond a cubic
-    Hermite's.  Called like a RectBivariateSpline for one value: ip(x,
+    in both variables, of one table or of a stack of tables on the same
+    grid.  The values and the first partials are prescribed at every node
+    and reproduced exactly there; the second derivatives in each variable,
+    and the mixed partials the tensor product needs, are estimated by
+    differentiating cubic splines of the prescribed first partials (and of
+    the estimates in turn, one variable at a time), which makes the
+    interpolant twice continuously differentiable, so that its first
+    partials are continuous across the grid lines together with their own
+    derivatives.  Called like a RectBivariateSpline for one value: ip(x,
     y)[0, 0], which is a number for one table and a vector for a stack of
     tables; the derivatives, and many points at once, with ip.points(x, y,
     dx=, dy=), ip.points_dx and ip.points_grad, one row per point."""
@@ -207,7 +207,6 @@ class HermiteFamily2D:
         if xp is not numpy:
             return self._init_xp(xp, x, y, f, fx, fy, nkeep=nkeep)
         self._x, self._y = numpy.asarray(x), numpy.asarray(y)
-        nx, ny = len(x), len(y)
         f, fx, fy = (numpy.asarray(t, dtype="float") for t in (f, fx, fy))
         self._scalar = f.ndim == 2
         if self._scalar:
@@ -215,29 +214,36 @@ class HermiteFamily2D:
         k = f.shape[2]
         keep = nkeep is None or numpy.arange(k) < numpy.asarray(nkeep)[..., None]
         f, fx, fy = (numpy.where(keep, t, 0.0) for t in (f, fx, fy))
-        fxy = numpy.where(keep, CubicSpline(self._y, fx, axis=1)(self._y, 1), 0.0)
-        fxx = numpy.where(keep, CubicSpline(self._x, fx, axis=0)(self._x, 1), 0.0)
-        fxxy = numpy.where(keep, CubicSpline(self._x, fxy, axis=0)(self._x, 1), 0.0)
-        self._c = numpy.empty((nx - 1, ny - 1, 6, 4, k))
-        for i in range(nx - 1):
-            hx = self._x[i + 1] - self._x[i]
-            for j in range(ny - 1):
-                hy = self._y[j + 1] - self._y[j]
-                # rows: (f, hx f_x, hx^2 f_xx) at x_i then at x_{i+1};
-                # columns: values at y_j, y_{j+1}, then hy times the
-                # y-derivatives there
-                F = numpy.empty((6, 4, k))
-                for r, (tab, sc) in enumerate(((f, 1.0), (fx, hx), (fxx, hx * hx))):
-                    for q, ii in enumerate((i, i + 1)):
-                        F[r + 3 * q, 0] = tab[ii, j] * sc
-                        F[r + 3 * q, 1] = tab[ii, j + 1] * sc
-                for r, (tab, sc) in enumerate(
-                    ((fy, hy), (fxy, hx * hy), (fxxy, hx * hx * hy))
-                ):
-                    for q, ii in enumerate((i, i + 1)):
-                        F[r + 3 * q, 2] = tab[ii, j] * sc
-                        F[r + 3 * q, 3] = tab[ii, j + 1] * sc
-                self._c[i, j] = numpy.einsum("ab,bcK,dc->adK", self._Mq, F, self._Mc)
+
+        def d(tab, axis, nodes):
+            return numpy.where(keep, CubicSpline(nodes, tab, axis=axis)(nodes, 1), 0.0)
+
+        fxy, fyy = d(fx, 1, self._y), d(fy, 1, self._y)
+        fxx, fxxy, fxyy = d(fx, 0, self._x), d(fxy, 0, self._x), d(fxy, 1, self._y)
+        fxxyy = d(fxxy, 1, self._y)
+        # the nine quantities of a node, (f, f_x, f_xx) by (as is, d/dy,
+        # d^2/dy^2), times the powers of the cells' widths that the
+        # unit-interval quintics take: a cell's rows are (f, hx f_x, hx^2
+        # f_xx) at x_i then at x_{i+1}, its columns likewise along y
+        Q = numpy.stack(
+            [
+                numpy.stack(t, axis=2)
+                for t in ((f, fy, fyy), (fx, fxy, fxyy), (fxx, fxxy, fxxyy))
+            ],
+            axis=2,
+        )
+        hx = numpy.diff(self._x)[:, None, None, None] ** numpy.arange(3)[:, None]
+        hy = numpy.diff(self._y)[:, None, None] ** numpy.arange(3)
+        nx, ny = len(self._x) - 1, len(self._y) - 1
+        F = numpy.empty((nx, ny, 6, 6, k))
+        for p in (0, 1):
+            for q in (0, 1):
+                F[:, :, 3 * p : 3 * p + 3, 3 * q : 3 * q + 3] = (
+                    Q[p : nx + p, q : ny + q] * (hx * hy)[..., None]
+                )
+        self._c = numpy.einsum(
+            "ab,ijbcK,dc->ijadK", self._Mq, F, self._Mq, optimize=True
+        )
 
     def _init_xp(self, xp, x, y, f, fx, fy, nkeep=None):
         """The construction in jax/torch, all cells at once, differentiable
@@ -257,9 +263,10 @@ class HermiteFamily2D:
             f, fx, fy = f[..., None], fx[..., None], fy[..., None]
         nx, ny, k = f.shape
         if nkeep is None:
-            fxy = _spline_knot_slopes(xp, y, fx, 1, Dy)
-            fxx = _spline_knot_slopes(xp, x, fx, 0, Dx)
-            fxxy = _spline_knot_slopes(xp, x, fxy, 0, Dx)
+
+            def _kept(t):
+                return t
+
         else:  # as in __init__, a node's tables beyond nkeep are zero
             nkeep = (
                 nkeep
@@ -272,27 +279,37 @@ class HermiteFamily2D:
                 return xp.where(keep, t, 0.0 * t)
 
             f, fx, fy = (_kept(t) for t in (f, fx, fy))
-            fxy = _kept(_spline_knot_slopes(xp, y, fx, 1, Dy))
-            fxx = _kept(_spline_knot_slopes(xp, x, fx, 0, Dx))
-            fxxy = _kept(_spline_knot_slopes(xp, x, fxy, 0, Dx))
-        hx = (x[1:] - x[:-1])[:, None, None]
-        hy = (y[1:] - y[:-1])[None, :, None]
-        # the rows (f, hx f_x, hx^2 f_xx) at x_i then at x_{i+1}, and the
-        # columns: the values at y_j, y_{j+1}, then hy times the
-        # y-derivatives there, for every cell at once: F[a, b, i, j, K]
-        sc = (1.0, hx, hx * hx)
-        vals, ders = [], []
-        for sl in (slice(None, -1), slice(1, None)):
-            vals.extend(t[sl] * s for t, s in zip((f, fx, fxx), sc))
-            ders.extend(t[sl] * s for t, s in zip((fy, fxy, fxxy), sc))
-        V, D = xp.stack(vals), xp.stack(ders)  # (6, nx-1, ny, k)
-        F = xp.stack(
-            [V[:, :, :-1], V[:, :, 1:], hy * D[:, :, :-1], hy * D[:, :, 1:]],
-            axis=1,
-        )  # (6, 4, nx-1, ny-1, k)
+
+        def d(tab, axis):
+            nodes, D = (x, Dx) if axis == 0 else (y, Dy)
+            return _kept(_spline_knot_slopes(xp, nodes, tab, axis, D))
+
+        # as in __init__: the nine quantities of a node, (f, f_x, f_xx) by (as
+        # is, d/dy, d^2/dy^2), times the powers of the cells' widths
+        fxy, fyy = d(fx, 1), d(fy, 1)
+        fxx, fxxy, fxyy = d(fx, 0), d(fxy, 0), d(fxy, 1)
+        fxxyy = d(fxxy, 1)
+        Q = xp.stack(
+            [
+                xp.stack(t, axis=2)
+                for t in ((f, fy, fyy), (fx, fxy, fxyy), (fxx, fxxy, fxxyy))
+            ],
+            axis=2,
+        )  # (nx, ny, 3, 3, k)
+        pw = asarray_on_device(xp, numpy.arange(3.0), dev)
+        hx = (x[1:] - x[:-1])[:, None, None, None] ** pw[:, None]
+        hy = (y[1:] - y[:-1])[:, None, None] ** pw
+        W = (hx * hy)[..., None]
+        cat = getattr(xp, "concat", None) or xp.concatenate
+        F = cat(
+            [
+                cat([Q[p : nx - 1 + p, q : ny - 1 + q] * W for q in (0, 1)], axis=3)
+                for p in (0, 1)
+            ],
+            axis=2,
+        )  # (nx-1, ny-1, 6, 6, k)
         Mq = asarray_on_device(xp, self._Mq, dev)
-        Mc = asarray_on_device(xp, self._Mc, dev)
-        self._c = xp.einsum("ab,bcijK,dc->ijadK", Mq, F, Mc)
+        self._c = xp.einsum("ab,ijbcK,dc->ijadK", Mq, F, Mq)
         return None
 
     def _coeffs(self, xp, dev):
@@ -328,7 +345,7 @@ class HermiteFamily2D:
         shape = xp.broadcast_arrays(x, y)[0].shape
         i, j, sv, tv, hx, hy = self._bk_cells(xp, xg, yg, x, y)
         ps = _power_basis(xp, sv, 6, dx, hx)
-        pt = _power_basis(xp, tv, 4, dy, hy)
+        pt = _power_basis(xp, tv, 6, dy, hy)
         (v,) = self._bk_read(xp, c, i, j, (ps,), (pt,), shape)
         return v[..., 0] if self._scalar else v
 
@@ -349,8 +366,8 @@ class HermiteFamily2D:
         )
         shape = xp.broadcast_arrays(x, y)[0].shape
         i, j, sv, tv, hx, hy = self._bk_cells(xp, xg, yg, x, y)
-        ps, pt = _power_basis(xp, sv, 6, 0, hx), _power_basis(xp, tv, 4, 0, hy)
-        dps, dpt = _power_basis(xp, sv, 6, 1, hx), _power_basis(xp, tv, 4, 1, hy)
+        ps, pt = _power_basis(xp, sv, 6, 0, hx), _power_basis(xp, tv, 6, 0, hy)
+        dps, dpt = _power_basis(xp, sv, 6, 1, hx), _power_basis(xp, tv, 6, 1, hy)
         out = self._bk_read(xp, c, i, j, (ps, dps, ps), (pt, pt, dpt), shape)
         return tuple(v[..., 0] for v in out) if self._scalar else out
 
@@ -377,13 +394,13 @@ class HermiteFamily2D:
         k = c.shape[-1]
 
         def read(i, j, *p):
-            cij = xp.reshape(c[i, j], (-1, 6, 4 * k))
+            cij = xp.reshape(c[i, j], (-1, 6, 6 * k))
             return tuple(
-                (pt[:, None, :] @ xp.reshape(ps[:, None, :] @ cij, (-1, 4, k)))[:, 0]
+                (pt[:, None, :] @ xp.reshape(ps[:, None, :] @ cij, (-1, 6, k)))[:, 0]
                 for ps, pt in zip(p[: len(pss)], p[len(pss) :])
             )
 
-        out = map_row_chunks(xp, read, (i, j, *pss, *pts), max(1, _BK_ROWS // (24 * k)))
+        out = map_row_chunks(xp, read, (i, j, *pss, *pts), max(1, _BK_ROWS // (36 * k)))
         return tuple(xp.reshape(o, tuple(shape) + (k,)) for o in out)
 
     def __call__(self, x, y):
@@ -403,7 +420,7 @@ class HermiteFamily2D:
         sv = (x - self._x[i]) / (self._x[i + 1] - self._x[i])
         tv = (y - self._y[j]) / (self._y[j + 1] - self._y[j])
         v = numpy.einsum(
-            "a,abk,b->k", sv ** numpy.arange(6), self._c[i, j], tv ** numpy.arange(4)
+            "a,abk,b->k", sv ** numpy.arange(6), self._c[i, j], tv ** numpy.arange(6)
         )
         return v.reshape(1, 1) if self._scalar else v[None, None, :]
 
@@ -445,12 +462,12 @@ class HermiteFamily2D:
         coeffs = self._c if ntab is None else self._c[..., :ntab]
         n, k = len(i), coeffs.shape[-1]
         outs = numpy.empty((len(pss), n, k))
-        step = max(1, 500_000 // (24 * k))
+        step = max(1, 500_000 // (36 * k))
         for lo in range(0, n, step):
             sl = slice(lo, lo + step)
-            c = coeffs[i[sl], j[sl]].reshape(-1, 6, 4 * k)
+            c = coeffs[i[sl], j[sl]].reshape(-1, 6, 6 * k)
             for out, ps, pt in zip(outs, pss, pts):
-                out[sl] = (pt[sl, None, :] @ (ps[sl, None, :] @ c).reshape(-1, 4, k))[
+                out[sl] = (pt[sl, None, :] @ (ps[sl, None, :] @ c).reshape(-1, 6, k))[
                     :, 0
                 ]
         return [o[:, 0] if self._scalar else o for o in outs]
@@ -461,14 +478,14 @@ class HermiteFamily2D:
         (n, k) array for a stack of k tables"""
         i, j, sv, tv, hx, hy = self._cells(x, y)
         ps = self._powers(sv, hx, dx != 0, 6)
-        pt = self._powers(tv, hy, dy != 0, 4)
+        pt = self._powers(tv, hy, dy != 0, 6)
         return self._eval_cells(i, j, (ps,), (pt,))[0]
 
     def points_dx(self, x, y):
         """The interpolant and its first partial in x at the points (x_i, y_i),
         from one read of the coefficients"""
         i, j, sv, tv, hx, hy = self._cells(x, y)
-        pt = self._powers(tv, hy, False, 4)
+        pt = self._powers(tv, hy, False, 6)
         return self._eval_cells(
             i,
             j,
@@ -482,7 +499,7 @@ class HermiteFamily2D:
         tables of a stack only when ntab is given"""
         i, j, sv, tv, hx, hy = self._cells(x, y)
         ps, psx = self._powers(sv, hx, False, 6), self._powers(sv, hx, True, 6)
-        pt, pty = self._powers(tv, hy, False, 4), self._powers(tv, hy, True, 4)
+        pt, pty = self._powers(tv, hy, False, 6), self._powers(tv, hy, True, 6)
         return self._eval_cells(i, j, (ps, psx, ps), (pt, pt, pty), ntab=ntab)
 
 
