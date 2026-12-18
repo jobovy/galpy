@@ -14232,7 +14232,9 @@ def test_actionAngleLiftInverse_units():
         assert numpy.fabs(o / s - as_numpy(r)) < 1e-10
     errs = as_numpy(aAL.invariance_error(*acts))
     assert errs[-1] < 1e-6 < errs[0]
+    assert aAL.resonances(*acts) == []
     assert aAL.hessianFreqs(*acts)[0].shape == (3, 3)
+    assert len(aAL.resonance_distance(*acts)) == 0
     return None
 
 
