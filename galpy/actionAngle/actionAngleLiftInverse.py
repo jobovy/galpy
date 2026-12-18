@@ -116,6 +116,24 @@ class _TorusGrid:
         iz = numpy.flatnonzero(numpy.fabs(self.nz[0]) <= self.Mz)
         return F[..., ir[:, None], iz[None, :]], self.nr[ir, 0], self.nz[0, iz]
 
+    def tails(self, K):
+        """The largest amplitude among the outer quarter of the radial and
+        of the vertical modes that the torus K holds, relative to the
+        largest amplitude of all"""
+        F, nr, nz = self.coefficients(K)
+        F = numpy.abs(F).max(axis=0)
+        return (
+            F[numpy.fabs(nr) > 0.75 * self.Mr].max() / F.max(),
+            F[:, numpy.fabs(nz) > 0.75 * self.Mz].max() / F.max(),
+        )
+
+    def resample(self, K, grid):
+        """The torus K on another grid with the same anomaly"""
+        F, nr, nz = self.coefficients(K)
+        F2 = numpy.zeros(K.shape[:-2] + (grid.Nr, grid.Nz), dtype="complex")
+        F2[..., nr.astype("int")[:, None], nz.astype("int")[None, :]] = F
+        return numpy.fft.ifft2(F2).real * grid.Nr * grid.Nz
+
 
 def _symp(a, b):
     """a^T J b for phase-space vectors a, b = (q, p) on the grid"""
@@ -227,9 +245,10 @@ class _LiftedTorus:
 
     def lift(self, K0, J, tol, maxiter, cut):
         """Newton's iteration from the torus K0 at the actions J -> K, the
-        frequencies, and the invariance errors of the iterates. The
-        iteration stops when the error is below tol, when a step no longer
-        lowers it by a tenth, or after maxiter steps"""
+        frequencies, and the invariance errors of the iterates. A step
+        that does not lower the error by a tenth is halved, down to a
+        quarter. The iteration stops when the error is below tol, when no
+        step lowers it, or after maxiter steps"""
         K = self.G.trunc(K0)
         Om = self.frequencies(K)
         errs = [self.error(K, Om)]
@@ -237,12 +256,14 @@ class _LiftedTorus:
             if errs[-1] < tol:
                 break
             dK, dOm = self.step(K, Om, J, cut)
-            Kn, Omn = self.G.trunc(K + dK), Om + dOm
-            with numpy.errstate(all="ignore"):
-                en = self.error(Kn, Omn)
-            if (
-                not en < 0.9 * errs[-1]
-            ):  # also a step that leaves the potential's domain
+            for alpha in (1.0, 0.5, 0.25):
+                Kn, Omn = self.G.trunc(K + alpha * dK), Om + alpha * dOm
+                with numpy.errstate(all="ignore"):
+                    # (a step that leaves the potential's domain gives nan)
+                    en = self.error(Kn, Omn)
+                if en < 0.9 * errs[-1]:
+                    break
+            else:
                 break
             K, Om = Kn, Omn
             errs.append(en)
@@ -264,8 +285,10 @@ class actionAngleLiftInverse(actionAngleInverse):
         Lzs=None,
         jzs=None,
         delta=None,
-        nmodes=(32, 32),
+        nmodes=None,
         oversample=(4, 8),
+        maxmodes=(128, 160),
+        mode_tol=1e-7,
         tol=1e-10,
         maxiter=20,
         cut=1e-3,
@@ -284,9 +307,13 @@ class actionAngleLiftInverse(actionAngleInverse):
         delta : float, Quantity, or numpy.ndarray, optional
             Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own.
         nmodes : tuple of int, optional
-            Number of Fourier modes of the radial and of the vertical angle that a torus holds.
+            Number of Fourier modes of the radial and of the vertical angle that a torus holds. By default, each torus starts with 32 in each angle and the number in an angle is doubled until the outer quarter of the torus's modes in that angle falls below mode_tol or maxmodes is reached, each refinement starting from the previous torus.
         oversample : tuple of int, optional
             Number of grid points per mode in the radial and in the vertical angle. The forces along a torus that crosses a thin disk have many more harmonics than the torus itself, so that the grid must be finer than the modes kept.
+        maxmodes : tuple of int, optional
+            Largest number of modes of the radial and of the vertical angle when nmodes is not given.
+        mode_tol : float, optional
+            Largest amplitude allowed among the outer quarter of a torus's modes in each angle, relative to its largest amplitude, when nmodes is not given.
         tol : float, optional
             Invariance error (rms of the two sides of the invariance equation over the torus, relative to the rms flow) at which the iteration stops.
         maxiter : int, optional
@@ -346,6 +373,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         except OSError:
             self._staeckel = False
         self._nmodes, self._oversample = nmodes, oversample
+        self._maxmodes, self._mode_tol = maxmodes, mode_tol
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
         self._tori = [
             self._setup_torus(*args)
@@ -397,13 +425,38 @@ class actionAngleLiftInverse(actionAngleInverse):
         # the eccentricity of the radial anomaly, from the range of the
         # torus in spherical radius
         r = numpy.hypot(*self._staeckel_torus(jr, Lz, jz, delta, coarse)[:2])
-        G = _TorusGrid(
-            self._nmodes, self._oversample, (r.max() - r.min()) / (r.max() + r.min())
-        )
-        torus = _LiftedTorus(self._pot, Lz, G)
-        K0 = self._staeckel_torus(jr, Lz, jz, delta, G)
+        e = (r.max() - r.min()) / (r.max() + r.min())
+        auto, modes = self._nmodes is None, self._nmodes or (32, 32)
+
+        def more(tails, tol):
+            # the modes after doubling those of an angle whose tail is above tol
+            if not auto:
+                return modes
+            return tuple(
+                min(2 * m, mx) if t > tol else m
+                for m, mx, t in zip(modes, self._maxmodes, tails)
+            )
+
+        # the start, with modes that hold it: a Newton step needs them
+        while True:
+            G = _TorusGrid(modes, self._oversample, e)
+            K = self._staeckel_torus(jr, Lz, jz, delta, G)
+            new = more(G.tails(K), 100.0 * self._mode_tol)
+            if new == modes:
+                break
+            modes = new
         J = numpy.array([jr, jz])
-        K, Om, errs = torus.lift(K0, J, self._tol, self._maxiter, self._cut)
+        errs = numpy.empty(0)
+        while True:
+            torus = _LiftedTorus(self._pot, Lz, G)
+            K, Om, err = torus.lift(K, J, self._tol, self._maxiter, self._cut)
+            errs = numpy.append(errs, err[len(errs) > 0 :])
+            new = more(G.tails(K), self._mode_tol)
+            if new == modes:
+                break
+            modes, coarse = new, G
+            G = _TorusGrid(modes, self._oversample, e)
+            K = coarse.resample(K, G)
         if errs[-1] > 1e3 * self._tol and errs[-1] > 0.03 * errs[0]:
             warnings.warn(
                 f"The torus (J_R, L_z, J_z) = ({jr}, {Lz}, {jz}) did not converge: "
