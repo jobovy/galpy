@@ -21,16 +21,19 @@ from ..backend import (
     as_numpy,
     coerce_coords,
     like,
+    map_row_chunks,
     use,
 )
 from ..backend._coerce import lazy_cond
 from ..backend._input import _grad_param, numpy_or_backend
 from ..backend._namespaces import (
+    bucket_size,
     has_concrete_truth_value,
     inbackend_ode_method,
     jax_transformations,
     name_of_namespace,
     namespace_from_arrays,
+    pad_edge,
     param_grad_array,
     requires_backend_grad,
     stop_gradient,
@@ -46,16 +49,25 @@ from ..potential import (
     evaluateRforces,
     evaluatezforces,
 )
-from ..potential.Potential import _check_c
+from ..potential.Potential import (
+    _check_c,
+    _evaluatePotentials,
+    _evaluateRforces,
+    _evaluatezforces,
+)
 from ..potential.Potential import flatten as flatten_potential
-from ..util import conversion, galpyWarning
+from ..util import conversion, coords, galpyWarning
 from .actionAngle import actionAngle
 from .actionAngleAdiabatic import actionAngleAdiabatic
 from .actionAngleIsochrone import actionAngleIsochrone
 from .actionAngleSpherical import actionAngleSpherical
 from .actionAngleStaeckel import (
+    _dUddelta,
+    _dVddelta,
+    _dVdu0,
     _focal_length_of,
     _staeckel_actions_freqs_angles,
+    _staeckel_pot,
     actionAngleStaeckel,
 )
 
@@ -190,10 +202,11 @@ def _switch(start, end, tintJ):
     ) + DehnenSmoothWrapperPotential(pot=end, tform=0.0, tsteady=tintJ, decay=False)
 
 
-def _staeckel_models(aA, R, vR, vT, z, vz):
+def _staeckel_models(aA, R, vR, vT, z, vz, npts=None):
     """The Staeckel potential, as rows (delta, u0), of the torus through
     each point of the family that the actionAngleStaeckel instance aA was
-    set up from (nan for a point that is on none of its tori)"""
+    set up from (nan for a point that is on none of its tori; npts: the
+    number of points that count in its warning, the others padding)"""
     # (for a fixed focal length the C code keeps the reference curve to
     # itself)
     delta, u0 = aA._inverse_model(
@@ -205,6 +218,7 @@ def _staeckel_models(aA, R, vR, vT, z, vz):
         c=aA._inverse._delta_rule is not None,
         deriv=False,
         held=True,
+        npts=npts,
     )[:2]
     xp = namespace_from_arrays((R, delta, u0)) or numpy
     if xp is numpy:
@@ -212,19 +226,187 @@ def _staeckel_models(aA, R, vR, vT, z, vz):
     return xp.stack([delta + 0.0 * R, u0 + 0.0 * R], axis=-1)
 
 
-def _deform(pot, aux, vxvv, models, ts, method, dt, back=False, wrapper=None):
+def _dmodel_potential(pot, delta, u0, R, z, xp=numpy):
+    """The derivatives with respect to the focal length delta and the
+    reference curve u0, at a fixed position (R,z), of the Staeckel potential
+    (U(u) - V(v)) / (sinh^2 u + sin^2 v) of pot, with U(u) = cosh^2 u
+    Phi(u,pi/2) and V(v) = cosh^2 u0 Phi(u0,pi/2) - (sinh^2 u0 + sin^2 v)
+    Phi(u0,v); all arguments broadcast against each other (in namespace xp)"""
+    delta, u0, R, z = (
+        xp.reshape(x, (-1,)) * 1.0 for x in xp.broadcast_arrays(delta, u0, R, z)
+    )
+    u, v = coords.Rz_to_uv(R, z, delta=delta)
+    shu, chu, sv, cv = xp.sinh(u), xp.cosh(u), xp.sin(v), xp.cos(v)
+    sh0, ch0 = xp.sinh(u0), xp.cosh(u0)
+    pre = shu**2.0 + sv**2.0
+    RU, Rref = delta * shu, delta * sh0
+    R0, z0 = delta * sh0 * sv, delta * ch0 * cv
+    PhiU = _evaluatePotentials(pot, RU, 0.0 * RU)
+    Phi0 = _evaluatePotentials(pot, R0, z0)
+    dUdu = 2.0 * shu * chu * PhiU - chu**3.0 * delta * _evaluateRforces(
+        pot, RU, 0.0 * RU
+    )
+    dVdv = -2.0 * sv * cv * Phi0 + (sh0**2.0 + sv**2.0) * delta * (
+        _evaluateRforces(pot, R0, z0) * sh0 * cv
+        - _evaluatezforces(pot, R0, z0) * ch0 * sv
+    )
+    Phi = (
+        chu**2.0 * PhiU
+        - ch0**2.0 * _evaluatePotentials(pot, Rref, 0.0 * Rref)
+        + (sh0**2.0 + sv**2.0) * Phi0
+    ) / pre
+    # (u,v) of the fixed position move with the focal length
+    ud, vd = -shu * chu / pre / delta, sv * cv / pre / delta
+    return (
+        (
+            _dUddelta(u, delta, pot)
+            + dUdu * ud
+            - _dVddelta(v, u0, delta, pot)
+            - dVdv * vd
+            - 2.0 * Phi * (shu * chu * ud + sv * cv * vd)
+        )
+        / pre,
+        -_dVdu0(v, u0, delta, pot) / pre,
+    )
+
+
+def _flow_weights(tintJ, nflow, fmax, back):
+    """The times and weights of _deform_flow's quadrature over the
+    transformation: Simpson's rule at nflow points per period of the
+    frequency fmax, times the share of the Staeckel potential in the
+    potential at each time (back: that of pot)"""
+    fmax = fmax if numpy.isfinite(fmax) and fmax > 0.0 else 1.0
+    nt = 2 * int(numpy.ceil(tintJ * fmax * nflow / 4.0 / numpy.pi)) + 1
+    ts = numpy.linspace(0.0, tintJ, nt)
+    xi = 2.0 * ts / tintJ - 1.0
+    share = 3.0 / 16.0 * xi**5.0 - 5.0 / 8.0 * xi**3.0 + 15.0 / 16.0 * xi + 0.5
+    weights = numpy.ones(nt)
+    weights[1:-1:2], weights[2:-1:2] = 4.0, 2.0
+    weights *= (1.0 - share if back else share) * (ts[1] - ts[0]) / 3.0
+    return ts, weights
+
+
+def _path_flow(pot, models, path, weights, xp=numpy):
+    """The quadratures [M,2] with weights over the paths [M,nt,6] of the
+    derivatives of the Staeckel potential of each path's row (delta, u0) of
+    models (_dmodel_potential)"""
+    return xp.stack(
+        [
+            xp.sum(xp.reshape(deriv, tuple(path.shape[:2])) * weights, axis=1)
+            for deriv in _dmodel_potential(
+                pot,
+                models[:, 0, None],
+                models[:, 1, None],
+                path[..., 0],
+                path[..., 3],
+                xp=xp,
+            )
+        ],
+        axis=1,
+    )
+
+
+def _family_generators(xp, pot, aux, models, flow, batch=False):
+    """The generators [2,M] of the change of the transformation with each
+    of (delta, u0) at fixed actions, for the points aux (six rows) with
+    their Staeckel potentials (rows of models, all defined) and flow
+    (_deform_flow), in namespace xp: flow plus K = dS/d(delta, u0) at a
+    fixed point and actions; batch: K's two evaluations of the angles in
+    one call (a trace stages it once)"""
+    cat = getattr(xp, "concat", None) or xp.concatenate
+
+    def angles(ee, aux, models):
+        zero = xp.zeros_like(models[:, 0])
+        return xp.stack(
+            _staeckel_actions_freqs_angles(
+                xp,
+                *aux,
+                pot,
+                models[:, 0],
+                10,
+                u0=models[:, 1],
+                torus=True,
+                ddelta=xp.stack([ee, zero, zero]),
+                du0=(zero, zero, ee, zero),
+            )[6:8]
+        )
+
+    # (the angles with unit derivatives of delta in the radial and of
+    # u0 in the azimuthal angle, scaled down such that they do not wrap)
+    eps, one, n = 1e-3, xp.ones_like(models[:, 0]), models.shape[0]
+    if batch:
+        both = angles(
+            cat([eps * one, 0.0 * one]),
+            [cat([a, a]) for a in aux],
+            cat([models, models]),
+        )
+        gen = [both[:, :n], both[:, n:]]
+    else:
+        gen = [angles(ee * one, aux, models) for ee in (eps, 0.0)]
+    gen = ((gen[0] - gen[1] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) / eps
+    return gen + flow.T
+
+
+def _family_model_derivs(xp, act, models, models_of_tori, batch=False):
+    """The derivatives [3 x (M,2)] with respect to the actions act (three
+    rows) of the Staeckel potentials (rows of models) of the family's tori
+    with these actions, by central differences (one-sided at the edge of
+    the family), in namespace xp; models_of_tori(jr, lz, jz, fallback):
+    _models_of_tori; batch: its six evaluations in one call (a trace
+    stages it once), and with models None, the tori's own in it too,
+    returned with the derivatives"""
+    cat = getattr(xp, "concat", None) or xp.concatenate
+    n, nan = act[0].shape[0], numpy.nan + 0.0 * act[0]
+    hh = [1e-3 * xp.abs(a) + 1e-6 for a in act]
+    tori = [
+        [a + sg * hh[ii] if k == ii else a for k, a in enumerate(act)]
+        for ii in range(3)
+        for sg in (1.0, -1.0)
+    ]
+    own = models is None
+    tori = [list(act)] * own + tori
+    nan = xp.stack([nan, nan], axis=-1)
+    if batch:
+        out = models_of_tori(
+            *(cat([t[k] for t in tori]) for k in range(3)), cat([nan] * len(tori))
+        )
+        out = [out[k * n : (k + 1) * n] for k in range(len(tori))]
+    else:
+        out = [models_of_tori(*t, nan) for t in tori]
+    if own:
+        models, out = out[0], out[1:]
+    derivs = []
+    for ii in range(3):
+        up, down = out[2 * ii], out[2 * ii + 1]
+        hasup, hasdown = (xp.all(xp.isfinite(m), axis=1) for m in (up, down))
+        # (zero for a torus without neighbors, as for explicit tori)
+        nb = 1.0 * hasup + 1.0 * hasdown
+        derivs.append(
+            (
+                xp.where(hasup[:, None], up, models)
+                - xp.where(hasdown[:, None], down, models)
+            )
+            / (hh[ii] * xp.where(nb > 1.0, nb, 1.0))[:, None]
+        )
+    return (models, derivs) if own else derivs
+
+
+def _deform(
+    pot, aux, vxvv, models, ts, method, dt, back=False, wrapper=None, path=False
+):
     """The points vxvv [M,6] integrated over the times ts while pot
     changes to the potential that is transformed to (with back, while that
     potential changes to pot): aux or, without a single such potential,
     the Staeckel potential of each point's row (delta, u0) of models (the
     first of the pair that wrapper(delta, u0) returns), in which case the
     points are integrated each in its own potential (in C, all at once;
-    otherwise one Staeckel potential at a time)"""
+    otherwise one Staeckel potential at a time). With path, the points at
+    all of the times ts [M,len(ts),6] instead"""
     from ..orbit import Orbit
     from ..orbit.integrateFullOrbit import _ext_loaded as ext_loaded
     from ..orbit.integrateFullOrbit import _parse_indiv_pot, integrateFullOrbit_c
 
-    out = numpy.full_like(vxvv, numpy.nan)
+    out = numpy.full((len(vxvv), len(ts), 6), numpy.nan)
 
     def run(sel, aux):
         orb = Orbit(vxvv[sel])
@@ -237,7 +419,7 @@ def _deform(pot, aux, vxvv, models, ts, method, dt, back=False, wrapper=None):
         )
         out[sel] = numpy.stack(
             [
-                getattr(orb, q)(ts[-1], use_physical=False)
+                numpy.reshape(getattr(orb, q)(ts, use_physical=False), (len(sel), -1))
                 for q in ("R", "vR", "vT", "z", "vz", "phi")
             ],
             axis=-1,
@@ -245,7 +427,7 @@ def _deform(pot, aux, vxvv, models, ts, method, dt, back=False, wrapper=None):
 
     if aux is not None:
         run(numpy.arange(len(vxvv)), aux)
-        return out
+        return out if path else out[:, -1]
     ok = numpy.flatnonzero(numpy.all(numpy.isfinite(models), axis=1))
     uniq, inv = numpy.unique(models[ok], axis=0, return_inverse=True)
     if len(ok) > 0 and ext_loaded and method.endswith("_c") and _check_c(pot):
@@ -283,12 +465,12 @@ def _deform(pot, aux, vxvv, models, ts, method, dt, back=False, wrapper=None):
             dt=dt,
             progressbar=False,
             indiv_args=(idx, numpy.stack([delta, u0, reference(delta, u0)], axis=1)),
-        )[0][:, -1]
-        return out
+        )[0]
+        return out if path else out[:, -1]
     auxs = [wrapper(delta, u0)[0] for delta, u0 in uniq]
     for ii, aux in enumerate(auxs):
         run(ok[numpy.ravel(inv) == ii], aux)
-    return out
+    return out if path else out[:, -1]
 
 
 class actionAngleAdiabaticApprox(actionAngle):
@@ -316,6 +498,8 @@ class actionAngleAdiabaticApprox(actionAngle):
             The inverse of aA=, which calibrate_angles=True uses to measure the offset at one fixed point of each torus (set up automatically for an actionAngleIsochrone instance and for actionAngleStaeckel.from_inverse); without it, the offset is measured at each point's own image, which requires the auxiliary potential to be close to pot.
         niter : int, optional
             For an aA= that has a Staeckel potential for each torus (see the Notes): the number of times that each point's Staeckel potential is updated, each at the cost of another orbit integration. Default: 2.
+        nflow : int, optional
+            For an aA= that has a Staeckel potential for each torus (see the Notes): the number of points per orbital period of the quadrature along each point's transformation that the angles require. Default: 128.
         integrate_method : str, optional
             Orbit-integration method. With 'diffrax' (jax) or 'torchode'/'torchdiffeq' (PyTorch), jax/torch inputs are integrated in the backend, which is what derivatives with respect to parameters of the potentials and higher-order derivatives require (the C methods give first derivatives with respect to the phase-space point). Default: 'dop853_c'.
         integrate_kwargs : dict, optional
@@ -334,8 +518,10 @@ class actionAngleAdiabaticApprox(actionAngle):
         - Each point is integrated for tintJ while pot is slowly changed into the auxiliary potential, and its actions, frequencies, and angles are those of aA= at the end. actionAngleAdiabaticApproxInverse is the inverse; use actionAngleAdiabaticApprox.from_inverse to set up the transformation that an instance of it inverts. With npoints=0 the two are exact inverses of each other, to the precision of the orbit integration.
         - The angles advance at the orbital frequencies, but they differ from those of other action-angle methods by an offset that is constant on each torus. Many applications do not need the offset (any use together with actionAngleAdiabaticApproxInverse, for example); calibrate_angles=True removes it, by measuring it for each point's torus with a round trip of the transformation.
         - An actionAngleStaeckel instance as aA= sets the auxiliary potential in one of three ways. Set up for an OblateStaeckelWrapperPotential (or another potential of Staeckel form), it is that potential. Set up with delta= for another potential, it is the Staeckel potential OblateStaeckelWrapperPotential(pot=,delta=) that approximates that potential. Set up with actionAngleStaeckel.from_inverse from a family of tori of pot whose Staeckel potential follows its tori (actionAngleStaeckelInverse with setup_interp=True and delta='fit' or u0='torus'), each point is transformed to a Staeckel potential chosen to match its own torus, such that a single family serves all orbits of a galaxy: the potential of the family's torus with the point's actions, found by starting from the family's torus through the point and updating niter times with the actions that the transformation returns. actionAngleAdiabaticApproxInverse is then the inverse to the convergence of these updates (about two digits for each, such that the default two give a round trip of 1e-7 or better also for eccentric halo orbits; the precision of the actions does not depend on them). The C orbit integrators integrate all points in parallel, each in its own potential; other integrators integrate them one at a time.
+        - For an aA= that has a Staeckel potential for each torus, the Staeckel potential that a point is transformed to is a function of its actions. The angles in that potential are then not canonically conjugate to the actions (their Poisson brackets with each other do not vanish, by an amount that grows with tintJ); the returned angles are, for any tintJ: they are those angles plus, for each of the focal length and u0, its derivative with respect to the actions times the generator of the change of the transformation with it (the integral along the point's transformation of the derivative of the Staeckel potential, weighted by its share of the potential at each time, plus the derivative of the generating function of the Staeckel potential's own action-angle coordinates at a fixed point and actions). The angles (not the actions) therefore cost one quadrature along the last integration, with nflow= points per orbital period.
         - 2025-09-23 - Started - Bovy (UofT).
         - 2025-10-15 - Allowed more general target potentials - Bovy (UofT).
+        - 2026-12-16 - Canonical angles for an aA= with a Staeckel potential for each torus - Bovy (UofT).
 
         """
         actionAngle.__init__(self, ro=kwargs.get("ro", None), vo=kwargs.get("vo", None))
@@ -416,9 +602,11 @@ class actionAngleAdiabaticApprox(actionAngle):
             else _switch(self._pot, self._target_pot, self._tintJ)
         )
         self._niter = int(kwargs.get("niter", 2))
+        self._nflow = int(kwargs.get("nflow", 128))
         # (the Staeckel potentials of tori and their action-angle instances,
         # and tori of them: kept for one evaluation)
         self._wrappers, self._tori, self._end_models = {}, {}, None
+        self._end_flow = None
         self._calibrate = kwargs.get("calibrate_angles", False)
         # The inverse of aA=, for the half turns of the calibrated angles
         self._aAI = kwargs.get("aAI", None)
@@ -453,7 +641,7 @@ class actionAngleAdiabaticApprox(actionAngle):
         aA : actionAngle instance, optional
             Action-angle instance of the auxiliary potential; only necessary when aAAI was set up without one and its aAI= is not an actionAngleIsochroneInverse, actionAngleSphericalInverse, or actionAngleStaeckelInverse instance.
         **kwargs
-            Other keywords of actionAngleAdiabaticApprox (npoints=, npoints_dt=, niter=, ntintJ=, ro=, vo=; calibrate_angles= to use another convention for the angles than aAAI does).
+            Other keywords of actionAngleAdiabaticApprox (npoints=, npoints_dt=, niter=, nflow=, ntintJ=, ro=, vo=; calibrate_angles= to use another convention for the angles than aAAI does).
 
         Returns
         -------
@@ -477,6 +665,7 @@ class actionAngleAdiabaticApprox(actionAngle):
             )
         kwargs.setdefault("aAI", aAAI._aAI)
         kwargs.setdefault("calibrate_angles", aAAI._calibrate)
+        kwargs.setdefault("nflow", 128 if aAAI._aAA is None else aAAI._aAA._nflow)
         return cls(
             pot=aAAI._pot,
             aA=aA,
@@ -491,15 +680,25 @@ class actionAngleAdiabaticApprox(actionAngle):
         """The offset (jr,lz,jz order; modulo pi) of the angles of points
         of the potential that is transformed to: half of the change of
         their angles over the transformation back to pot and again to that
-        potential, both forward in time"""
+        potential, both forward in time (for a Staeckel potential for each
+        torus: plus what _family_shift adds to the angles on the way to
+        that potential)"""
         if models is None:
             models = self._models(R, vR, vT, z, vz)
-        start = self._aux(R, vR, vT, z, vz, phi, models)[6:]
-        xv = numpy.stack([R, vR, vT, z, vz, phi], axis=-1) * 1.0
-        for back in (True, False):
-            xv = self._deform(xv, models, back=back)
-        end = self._aux(*xv.T, models)[6:]
-        return 0.5 * ((end - start + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+        start = self._aux(R, vR, vT, z, vz, phi, models)
+        xv = self._deform(
+            numpy.stack([R, vR, vT, z, vz, phi], axis=-1) * 1.0, models, back=True
+        )
+        if models is None:
+            xv = self._deform(xv, models)
+        else:
+            xv, flow = self._deform_flow(xv, models, start[3:6])
+        end = self._aux(*xv.T, models)
+        off = 0.5 * ((end[6:] - start[6:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+        if models is not None:
+            # (the returned angles of a family also hold _family_shift)
+            off = off + self._family_shift(end[:3], xv.T, models, flow)
+        return off
 
     def _wrapper(self, delta, u0):
         """The Staeckel potential (delta, u0) of pot and the action-angle
@@ -623,20 +822,79 @@ class actionAngleAdiabaticApprox(actionAngle):
             return None
         return _staeckel_models(self._aA, R, vR, vT, z, vz)
 
-    def _deform(self, xv, models, back=False):
+    def _deform(self, xv, models, back=False, ts=None):
         """The points xv [M,6] at the end of the transformation to the
-        potential that is transformed to (back: from it to pot)"""
+        potential that is transformed to (back: from it to pot); with ts,
+        at all of these times [M,len(ts),6] instead"""
         return _deform(
             self._pot,
             self._target_pot,
             xv,
             models,
-            self._tsJ,
+            self._tsJ if ts is None else ts,
             self._integrate_method,
             self._integrate_dt,
             back=back,
             wrapper=self._wrapper,
+            path=ts is not None,
         )
+
+    def _deform_flow(self, xv, models, freqs, back=False):
+        """For an aA= with a Staeckel potential for each torus: _deform and
+        the integrals [M,2] over the transformation of the derivatives of
+        each point's Staeckel potential with respect to (delta, u0) along
+        its path, weighted by the share of that potential in the potential
+        at each time: the generator of the change of the end point with the
+        Staeckel potential that is transformed to. By Simpson's rule at
+        nflow= points per period of the highest of the frequencies freqs,
+        a few points at a time such that the paths fit in memory"""
+        ts, weights = _flow_weights(
+            self._tintJ,
+            self._nflow,
+            numpy.nanmax(numpy.fabs(freqs), initial=0.0),
+            back,
+        )
+        nt, pot = len(ts), _staeckel_pot(numpy, self._pot)
+        end, flow = (
+            numpy.full((len(xv), 6), numpy.nan),
+            numpy.full((len(xv), 2), numpy.nan),
+        )
+        step = max(1, 500000 // nt)
+        for ii in range(0, len(xv), step):
+            sel = slice(ii, ii + step)
+            path = self._deform(xv[sel], models[sel], back=back, ts=ts)
+            end[sel] = path[:, -1]
+            flow[sel] = _path_flow(pot, models[sel], path, weights)
+        return end, flow
+
+    def _family_shift(self, actions, aux, models, flow):
+        """For an aA= with a Staeckel potential for each torus: what the
+        angles (jr,lz,jz order) of the points aux [6,M] in their Staeckel
+        potentials (rows (delta, u0) of models) lack to be canonically
+        conjugate to the actions, because the Staeckel potential is a
+        function of the actions. It is the sum over (delta, u0) of the
+        derivative of each with respect to the actions times the generator
+        of the change of the transformation with it at fixed actions: that
+        of the transformation of pot to the Staeckel potential (flow, from
+        _deform_flow) plus that of the action-angle coordinates of the
+        Staeckel potential (K = dS/d(delta, u0) at a fixed point and
+        actions)"""
+        actions = numpy.array([numpy.ravel(a) * 1.0 for a in actions])
+        out = numpy.full(actions.shape, numpy.nan)
+        ok = numpy.flatnonzero(
+            numpy.all(numpy.isfinite(models), axis=1)
+            & numpy.all(numpy.isfinite(aux), axis=0)
+        )
+        if len(ok) == 0:
+            return out
+        gen = _family_generators(
+            numpy, _staeckel_pot(numpy, self._pot), aux[:, ok], models[ok], flow[ok]
+        )
+        derivs = _family_model_derivs(
+            numpy, actions[:, ok], models[ok], self._models_of_tori
+        )
+        out[:, ok] = numpy.array([numpy.sum(gen.T * d, axis=1) for d in derivs])
+        return out
 
     def _offset_torus(self, actions, end):
         """The offset (jr,lz,jz order; modulo pi) of the angles of the tori
@@ -824,18 +1082,15 @@ class actionAngleAdiabaticApprox(actionAngle):
         -----
         - 2025-09-23 - Written - Bovy (UofT).
         """
-        R, vR, vT, z, vz, phi = self._parse_args(*args)
+        R, vR, vT, z, vz, phi = self._parse_args(*args, flow=True)
         Rshape = R.shape
-        jr, lz, jz, Or, Op, Oz, ar, ap, az = self._aux(
-            R.flatten(),
-            vR.flatten(),
-            vT.flatten(),
-            z.flatten(),
-            vz.flatten(),
-            phi.flatten(),
-            self._end_models,
-        )
-
+        end = numpy.array([x.flatten() for x in (R, vR, vT, z, vz, phi)])
+        jr, lz, jz, Or, Op, Oz, ar, ap, az = self._aux(*end, self._end_models)
+        if self._end_flow is not None:
+            # (a Staeckel potential for each torus: see _family_shift)
+            ar, ap, az = numpy.array([ar, ap, az]) + self._family_shift(
+                (jr, lz, jz), end, self._end_models, self._end_flow
+            )
         jr, lz, jz = (
             numpy.mean(jr.reshape(Rshape), axis=1),
             numpy.mean(lz.reshape(Rshape), axis=1),
@@ -887,14 +1142,30 @@ class actionAngleAdiabaticApprox(actionAngle):
         differentiably and the arithmetic in xp"""
         if len(args) == 4:
             args = (*args[:3], 0.0 * args[0], 0.0 * args[0], args[3])
-        ic = xp.stack(
-            [xp.atleast_1d(x) for x in coerce_coords(xp, *self._coords(*args))], axis=-1
-        )
+        cols = [xp.atleast_1d(x) for x in coerce_coords(xp, *self._coords(*args))]
+        n = cols[0].shape[0]
+        if (
+            cols[0].ndim != 1
+            or n == bucket_size(n)
+            or "jax" not in name_of_namespace(xp)
+            or under_jax_trace(*cols, param_grad_array(self))
+        ):
+            return self._backend_points(name, xp, xp.stack(cols, axis=-1))
+        # (eager jax compiles every operation anew for each number of points:
+        # padded to a bucket_size with copies of the last point, dropped below)
+        ic = xp.stack(pad_edge(xp, bucket_size(n), *cols), axis=-1)
+        return tuple(o[:n] for o in self._backend_points(name, xp, ic, n))
+
+    def _backend_points(self, name, xp, ic, npts=None):
+        """_backend for the points ic [M,6] (npts: the number of points
+        that count in warnings, the others padding)"""
         if self._npoints == 0 and name != "_evaluate":
-            actions, freqs, angles, end, models = self._rates_backend(xp, ic)
+            actions, freqs, angles, end, models = self._rates_backend(xp, ic, npts)
             if name == "_actionsFreqs":
                 return (*actions, *freqs)
-            return self._calibrated_backend(xp, actions, freqs, angles, end, ic, models)
+            return self._calibrated_backend(
+                xp, actions, freqs, angles, end, ic, models, npts
+            )
         flip = like(ic, numpy.array([1.0, -1.0, -1.0, 1.0, -1.0, 1.0]))
         pts = ic[:, None, :]
         if self._npoints > 0:
@@ -910,7 +1181,9 @@ class actionAngleAdiabaticApprox(actionAngle):
         # numpy; the models are held, a gauge)
         models, rows = None, None
         if self._target_pot is None:
-            models = self._bk_held_models(xp, ic, flat, shape[1], self._npoints // 2)
+            models = self._bk_held_models(
+                xp, ic, flat, shape[1], self._npoints // 2, npts
+            )
             rows = xp.repeat(models, shape[1], axis=0)
             end = self._bk_family_end(xp, flat, rows)
         else:
@@ -919,6 +1192,18 @@ class actionAngleAdiabaticApprox(actionAngle):
         actions = tuple(xp.mean(o, axis=1) for o in out[:3])
         if name == "_evaluate":
             return actions
+        if rows is not None and name == "_actionsFreqsAngles":
+            # (a Staeckel potential for each torus: see _family_shift)
+            shift = self._bk_family_shift(
+                xp,
+                [xp.reshape(o, (-1,)) for o in out[:3]],
+                end,
+                rows,
+                self._bk_deform_flow(
+                    xp, flat, rows, [o[:, self._npoints // 2] for o in out[3:6]]
+                ),
+            )
+            out[6:] = [o + xp.reshape(d, shape) for o, d in zip(out[6:], shift)]
         ts, pinv = like(ic, self._vanderA[:, 1], linalg.pinv(self._vanderA).T)
         freqs, angles = (), []
         for angle, freq in zip(out[6:], out[3:6]):
@@ -929,7 +1214,9 @@ class actionAngleAdiabaticApprox(actionAngle):
         if name == "_actionsFreqs":
             return (*actions, *freqs)
         end = xp.reshape(end, (*shape, 6))[:, self._npoints // 2]
-        return self._calibrated_backend(xp, actions, freqs, angles, end, ic, models)
+        return self._calibrated_backend(
+            xp, actions, freqs, angles, end, ic, models, npts
+        )
 
     # ---------- a Staeckel family as the auxiliary, on jax/torch: each point
     # in the Staeckel potential of its own torus (held: a gauge)
@@ -942,23 +1229,26 @@ class actionAngleAdiabaticApprox(actionAngle):
             _grad_param(p) is None for p in (self._pot, getattr(self._aA, "_pot", None))
         )
 
-    def _bk_models(self, xp, xv):
+    def _bk_models(self, xp, xv, npts=None):
         """The Staeckel potential (rows (delta, u0), held) of each point's
         torus of the family of aA= (_models; on the host for concrete
-        points)"""
+        points; npts: as _staeckel_models)"""
         xs = stop_gradient(xv)
         if self._bk_host() and has_concrete_truth_value(xp.all(xs == xs)):
             h = numpy.asarray(as_numpy(xs), dtype="float")
             with use("numpy", force=True):
                 return like(xv, _staeckel_models(self._aA, *h.T[:5]))
-        return stop_gradient(_staeckel_models(self._aA, *(xs[:, k] for k in range(5))))
+        return stop_gradient(
+            _staeckel_models(self._aA, *(xs[:, k] for k in range(5)), npts=npts)
+        )
 
-    def _bk_held_models(self, xp, ic, flat=None, reps=1, mid=0):
+    def _bk_held_models(self, xp, ic, flat=None, reps=1, mid=0, npts=None):
         """The Staeckel potential (rows (delta, u0), held) of each point of
         ic [N,6] for a family as the auxiliary: that of the family's torus
         through the point (_bk_models), updated niter times to that of the
         torus that the point ends on (flat: the points [N*reps,6] that are
-        integrated, each point's own the mid-th of its reps)"""
+        integrated, each point's own the mid-th of its reps; npts: as
+        _staeckel_models)"""
         flat = ic if flat is None else flat
 
         def update(models):
@@ -970,7 +1260,7 @@ class actionAngleAdiabaticApprox(actionAngle):
 
         xs = stop_gradient(ic)
         if not under_jax_trace(xs) or has_concrete_truth_value(xp.all(xs == xs)):
-            models = self._bk_models(xp, ic)
+            models = self._bk_models(xp, ic, npts)
             for _ in range(self._niter):
                 models = self._bk_models_of_tori(xp, update(models), models)
             return models
@@ -1075,15 +1365,17 @@ class actionAngleAdiabaticApprox(actionAngle):
                 for r in rows
             ]
 
-    def _bk_family_end(self, xp, xv, models, back=False):
+    def _bk_family_end(self, xp, xv, models, back=False, ts=None):
         """The points xv [M,6] at the end of the transformation, each in the
         Staeckel potential of its row of models (back: from it to pot):
         concrete points without a derivative as on numpy (_deform: in C all
         at once), with one in C through the state-transition matrix (one
         potential for each point), else in the backend's integrator; nan for
-        the points on no torus of the family"""
+        the points on no torus of the family. With ts, at all of these times
+        [M,len(ts),6] instead"""
         from ..backend._reference.inbackend_stm import integrate_stm
 
+        path, ts = ts is not None, self._tsJ if ts is None else ts
         xv_s, models_s, ok = self._bk_stand_ins(xp, xv, models)
         if self._bk_family_c(xp, xv_s, models_s):
             if self._bk_host() and not (under_trace(xv) or requires_backend_grad(xv)):
@@ -1093,30 +1385,102 @@ class actionAngleAdiabaticApprox(actionAngle):
                         None,
                         numpy.asarray(as_numpy(xv), dtype="float"),
                         numpy.asarray(as_numpy(stop_gradient(models)), dtype="float"),
-                        self._tsJ,
+                        ts,
                         self._integrate_method,
                         self._integrate_dt,
                         back=back,
                         wrapper=self._wrapper,
+                        path=path,
                     )
                 return like(xv, end)
             end = integrate_stm(
                 self._bk_family_pots(models_s, back=back),
                 xv_s,
-                self._tsJ,
+                ts,
                 method=self._integrate_method,
                 rtol=1e-12,
                 atol=1e-12,
-            )[:, -1]
+            )
         else:
             end = _integrate_backend(
                 self,
                 xv_s,
-                self._tsJ,
+                ts,
                 self._bk_switch(models_s, back=back),
                 method=inbackend_ode_method(xp),
-            )[:, -1]
-        return xp.where(ok[:, None], end, numpy.nan)
+            )
+        end = end if path else end[:, -1]
+        return xp.where(xp.reshape(ok, (-1,) + (1,) * (end.ndim - 1)), end, numpy.nan)
+
+    def _bk_flow_fmax(self, xp, xv, freqs):
+        """The highest frequency for _deform_flow's quadrature of the points
+        xv: that of freqs() (three rows) for concrete points, under a trace
+        that of the family's innermost circular orbit (the family is set up
+        on the host)"""
+        if has_concrete_truth_value(xp.any(xv == xv)):
+            f = xp.stack([xp.reshape(stop_gradient(o), (-1,)) for o in freqs()])
+            return numpy.nanmax(numpy.fabs(as_numpy(f)), initial=0.0)
+        fam = self._aAI
+        with use("numpy", force=True):
+            circ = fam._circular(numpy.amin(numpy.fabs(as_numpy(fam._Lzgrid))))
+        return max(circ["kappa"], numpy.fabs(circ["Omc"]), circ["nu"])
+
+    def _bk_deform_flow(self, xp, xv, models, freqs, back=False):
+        """_deform_flow's integrals [M,2] on jax/torch, held (a gauge, as
+        the models are: the end points come from _bk_family_end, with their
+        derivative); freqs: a function returning the frequencies
+        (_bk_flow_fmax), or those"""
+        xv, models = stop_gradient(xv), stop_gradient(models)
+        ts, weights = _flow_weights(
+            self._tintJ,
+            self._nflow,
+            self._bk_flow_fmax(xp, xv, freqs if callable(freqs) else lambda: freqs),
+            back,
+        )
+        weights, pot = like(xv, weights), _staeckel_pot(xp, self._pot)
+
+        def flow(xv, models):
+            path = self._bk_family_end(xp, xv, models, back=back, ts=ts)
+            return (_path_flow(pot, models, path, weights, xp=xp),)
+
+        return stop_gradient(
+            map_row_chunks(xp, flow, (xv, models), max(1, 500000 // len(ts)))[0]
+        )
+
+    def _bk_family_shift(self, xp, actions, aux, models, flow, derivs=None):
+        """_family_shift [3,M] on jax/torch of the points aux [M,6], held (a
+        gauge, as the models are); derivs: those of the models with respect
+        to the actions, if known (_family_model_derivs)"""
+        sg = stop_gradient
+        pts, mods, ok = self._bk_stand_ins(xp, sg(aux), sg(models))
+        gen = _family_generators(
+            xp,
+            _staeckel_pot(xp, self._pot),
+            [pts[:, k] for k in range(6)],
+            mods,
+            xp.where(ok[:, None], sg(flow), 0.0),
+            # (in one call under a trace, which stages it once; eager jax
+            # compiles each operation anew for the doubled length)
+            batch=under_trace(aux),
+        )
+        if derivs is None:
+            derivs = self._bk_model_derivs(
+                xp, [xp.where(ok, sg(xp.reshape(a, (-1,))), 0.0) for a in actions], mods
+            )
+        shift = xp.stack([xp.sum(gen.T * d, axis=1) for d in derivs])
+        return sg(xp.where(ok[None, :], shift, numpy.nan))
+
+    def _bk_model_derivs(self, xp, actions, models=None):
+        """_family_model_derivs on jax/torch, held, in one evaluation of the
+        family (with models None, also the tori's own models, returned
+        first)"""
+        return _family_model_derivs(
+            xp,
+            [stop_gradient(a) for a in actions],
+            models,
+            lambda jr, lz, jz, fb: self._bk_models_of_tori(xp, (jr, lz, jz), fb),
+            batch=True,
+        )
 
     def _bk_switch(self, models, back=False):
         """The potential that changes from pot to the potential that is
@@ -1154,35 +1518,75 @@ class actionAngleAdiabaticApprox(actionAngle):
         to with these actions and angles, and for a family the rows (delta,
         u0) of their Staeckel potentials (else None): aAI='s, or each
         torus explicitly in its own Staeckel potential (_aux_points)"""
+        points, models, _ = self._bk_aux_tori(xp, actions, angles)
+        return points(angles), models
+
+    def _bk_aux_tori(self, xp, actions, angles, derivs=False):
+        """The tori of _bk_aux_points with these actions (set up for these
+        angles, once): a function of the angles returning their points,
+        the rows of their Staeckel potentials (or None) and, for a family
+        with derivs, those rows' derivatives with respect to the actions
+        (_family_model_derivs, held)"""
         shape = actions[0].shape
         if self._target_pot is not None:
-            return (
-                xp.stack(
+
+            def points(angles):
+                return xp.stack(
                     [
                         xp.broadcast_to(xp.reshape(x, (-1,)), shape)
                         for x in self._aAI(*actions, *angles, use_physical=False)
                     ],
                     axis=-1,
-                ),
-                None,
-            )
+                )
+
+            return points, None, None
         from .actionAngleStaeckelInverse import actionAngleStaeckelInverse
+
+        def numpyed(*x):
+            return [numpy.asarray(as_numpy(t), dtype="float") for t in x]
 
         if self._bk_host() and not (
             under_trace(*actions, *angles) or requires_backend_grad(*actions, *angles)
         ):
             # (concrete tori without a derivative: as numpy)
-            h = [numpy.asarray(as_numpy(t), dtype="float") for t in (*actions, *angles)]
+            h = numpyed(*actions, *angles)
             with use("numpy", force=True):
-                out, models = self._aux_points(h[:3], h[3:])
-            return like(actions[0], out.T), like(actions[0], models)
+                # (as _aux_points's)
+                models = numpy.array(
+                    [self._torus(*k)[0] for k in zip(*(numpy.ravel(a) for a in h[:3]))]
+                )
+                if derivs:
+                    derivs = [
+                        like(actions[0], d)
+                        for d in _family_model_derivs(
+                            numpy,
+                            numpy.array([numpy.ravel(a) for a in h[:3]]),
+                            models,
+                            self._models_of_tori,
+                        )
+                    ]
+
+            def points(angles):
+                with use("numpy", force=True):
+                    return like(
+                        actions[0],
+                        self._aux_points(h[:3], numpyed(*angles))[0].T,
+                    )
+
+            return points, like(actions[0], models), derivs or None
         nan = numpy.nan + 0.0 * actions[0]
-        models = self._bk_models_of_tori(xp, actions, xp.stack([nan, nan], axis=-1))
+        if derivs:
+            models, derivs = self._bk_model_derivs(xp, actions)
+        else:
+            models, derivs = (
+                self._bk_models_of_tori(xp, actions, xp.stack([nan, nan], axis=-1)),
+                None,
+            )
         ok = xp.all(xp.isfinite(models), axis=1)
         # (the tori that the family does not have on stand-ins, and nan)
         okc = ok if has_concrete_truth_value(xp.any(ok)) else None
         if okc is not None and not bool(xp.any(okc)):
-            return xp.stack([nan] * 6, axis=-1), models
+            return (lambda angles: xp.stack([nan] * 6, axis=-1)), models, derivs
         k = int(numpy.argmax(numpy.asarray(as_numpy(ok)))) if okc is not None else 0
         acts = [xp.where(ok, t, t[k]) for t in actions]
         mods = xp.where(ok[:, None], models, models[k])
@@ -1196,30 +1600,40 @@ class actionAngleAdiabaticApprox(actionAngle):
                 progressbar=False,
                 _models=(mods[:, 0], mods[:, 1]),
             )
-            angles = xp.broadcast_arrays(*(a + 0.0 * acts[0] for a in angles))
-            xv = xp.stack(
-                [
-                    xp.reshape(x, (-1,))
-                    for x in tori(*acts, *angles, use_physical=False)
-                ],
-                axis=-1,
-            )
-        return xp.where(ok[:, None], xv, numpy.nan), models
 
-    def _calibrated_backend(self, xp, actions, freqs, angles, end, ic, models=None):
+        def points(angles):
+            with use(name_of_namespace(xp), force=True):
+                angles = xp.broadcast_arrays(*(a + 0.0 * acts[0] for a in angles))
+                xv = xp.stack(
+                    [
+                        xp.reshape(x, (-1,))
+                        for x in tori(*acts, *angles, use_physical=False)
+                    ],
+                    axis=-1,
+                )
+            return xp.where(ok[:, None], xv, numpy.nan)
+
+        return points, models, derivs
+
+    def _calibrated_backend(
+        self, xp, actions, freqs, angles, end, ic, models=None, npts=None
+    ):
         """The actions, frequencies, and angles, the latter calibrated when
         calibrate_angles is set (end [M,6]: the images of the points ic;
-        models: their Staeckel potentials for a family as the auxiliary)"""
+        models: their Staeckel potentials for a family as the auxiliary;
+        npts: the number of points that count in warnings)"""
         if self._calibrate:
             angles = xp.stack(angles) - self._offset_backend(xp, actions, end, models)
             angles = (
-                angles + numpy.pi * self._halfturns_backend(xp, angles, actions, ic)
+                angles
+                + numpy.pi * self._halfturns_backend(xp, angles, actions, ic, npts)
             ) % (2.0 * numpy.pi)
         return (*actions, *freqs, *angles)
 
-    def _rates_backend(self, xp, ic):
+    def _rates_backend(self, xp, ic, npts=None):
         """For npoints=0: the actions, frequencies, angles, and images [M,6]
-        of the points ic [M,6]. The transformation of a single point is
+        of the points ic [M,6] (npts: the number of points that count in
+        warnings). The transformation of a single point is
         canonical, so the frequencies dH/dJ at fixed angles are the rates of
         change of the angles along the orbits: the derivative of the
         transformation in the direction of each point's orbit"""
@@ -1235,7 +1649,7 @@ class actionAngleAdiabaticApprox(actionAngle):
         # integrated in the backend)
         models, ok = None, None
         if self._target_pot is None:
-            models = self._bk_held_models(xp, ic)
+            models = self._bk_held_models(xp, ic, npts=npts)
             ic, models, ok = self._bk_stand_ins(xp, ic, models)
             velocity = xp.where(ok[:, None], velocity, 0.0)
         if models is not None:
@@ -1311,6 +1725,13 @@ class actionAngleAdiabaticApprox(actionAngle):
         angles, freqs, actions = columnwise_jvp(
             auxiliary, end, rate, has_aux=True, create_graph=derivative, reverse=None
         )
+        if models is not None:
+            # (a Staeckel potential for each torus: see _family_shift; the
+            # stand-ins' frequencies do not size its quadrature)
+            fs = xp.where(ok[None, :], freqs, numpy.nan)
+            angles = angles + self._bk_family_shift(
+                xp, actions, end.T, models, self._bk_deform_flow(xp, ic, models, fs)
+            )
         if ok is not None:
             # (the points on no torus of a family: nan)
             angles, freqs, actions = (
@@ -1326,11 +1747,12 @@ class actionAngleAdiabaticApprox(actionAngle):
             models,
         )
 
-    def _halfturns_backend(self, xp, angles, actions, xv):
+    def _halfturns_backend(self, xp, angles, actions, xv, npts=None):
         """_halfturns in the backend xp: whether each of the angles [3,M],
         known modulo pi, of the points xv [M,6] with the given actions is
         half a turn off, as 0 or 1 (without a derivative: the rule only
-        decides between two candidates)"""
+        decides between two candidates; npts: the number of points that
+        count in its warning)"""
         sg = stop_gradient
         angles = sg(angles) % (2.0 * numpy.pi)
         actions = tuple(sg(a) for a in actions)
@@ -1362,12 +1784,13 @@ class actionAngleAdiabaticApprox(actionAngle):
                 return xp.stack([R * c, R * s, z, vR * c - vT * s, vR * s + vT * c, vz])
 
             x = cart(R, vR, vT, z, vz, phi)
+            tori = self._bk_aux_tori(xp, actions, angles)[0]
             scores = []
             for kk in range(4):
                 cand = angles + numpy.pi * xp.stack(
                     [off0, 0.0 * off0 + kk // 2, 0.0 * off0 + kk % 2]
                 )
-                pts = sg(self._bk_aux_points(xp, actions, tuple(cand))[0])
+                pts = sg(tori(tuple(cand)))
                 xa = cart(*(pts[:, ii] for ii in range(6)))
                 scores.append(
                     sum(
@@ -1402,9 +1825,10 @@ class actionAngleAdiabaticApprox(actionAngle):
                 guess = xp.full_like(angles, numpy.nan)
             nguess = todo & ~xp.all(xp.isfinite(guess), axis=0)
             if has_concrete_truth_value(xp.any(nguess)) and bool(xp.any(nguess)):
+                nn = R.shape[0] if npts is None else npts
                 warnings.warn(
-                    f"{int(xp.sum(xp.astype(nguess, xp.int64)))} of the "
-                    f"{R.shape[0]} points have no angles in the potential of aA= "
+                    f"{int(xp.sum(xp.astype(nguess[:nn], xp.int64)))} of the "
+                    f"{nn} points have no angles in the potential of aA= "
                     "(they are unbound there): their calibrated azimuthal and "
                     "vertical angles may be half a turn off",
                     galpyWarning,
@@ -1442,11 +1866,21 @@ class actionAngleAdiabaticApprox(actionAngle):
                 self._adiabatic_pot,
             )[:, -1]
         else:
-            trip = self._bk_family_end(
-                xp, self._bk_family_end(xp, end, models, back=True), models
+            back = self._bk_family_end(xp, end, models, back=True)
+            trip = self._bk_family_end(xp, back, models)
+        start, fin = (self._bk_aux(xp, xv, models) for xv in (end, trip))
+        off = xp.stack(fin[6:]) - xp.stack(start[6:])
+        off = 0.5 * ((off + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+        if models is not None:
+            # (the returned angles of a family also hold _family_shift)
+            off = off + self._bk_family_shift(
+                xp,
+                fin[:3],
+                trip,
+                models,
+                self._bk_deform_flow(xp, back, models, start[3:6]),
             )
-        angles = [xp.stack(self._bk_aux(xp, xv, models)[6:]) for xv in (end, trip)]
-        return 0.5 * ((angles[1] - angles[0] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+        return off
 
     def _calibrated(self, angles, actions, end):
         """The angles with the offset of each point's torus removed when
@@ -1485,7 +1919,7 @@ class actionAngleAdiabaticApprox(actionAngle):
                 raise ValueError("Must specify phi for actionAngleAdiabaticApprox")
         return R, vR, vT, z, vz, phi
 
-    def _parse_args(self, *args):
+    def _parse_args(self, *args, flow=False):
         """Helper function to parse the arguments to the __call__ and actionsFreqsAngles functions"""
         from ..orbit import Orbit
 
@@ -1531,17 +1965,28 @@ class actionAngleAdiabaticApprox(actionAngle):
         # (without a single potential to transform to: each point and the
         # points along its orbit to the Staeckel potential of the point's
         # torus, updated to that of the torus that the point ends on)
+        # (flow: for the angles, also _deform_flow's integrals over the
+        # last of these transformations)
         models = self._models(R, vR, vT, z, vz)
         mid = self._npoints // 2
-        for ii in range(1 + self._niter * (models is not None)):
+        self._end_flow = freqs = None
+        niter = self._niter * (models is not None)
+        for ii in range(1 + niter):
+            if flow and models is not None and ii == niter:
+                if freqs is None:
+                    freqs = self._aux(*self._deform(xv[:, mid], models).T, models)[3:6]
+                end, self._end_flow = self._deform_flow(
+                    xv.reshape((-1, 6)), numpy.repeat(models, shape[1], axis=0), freqs
+                )
+                end = end.reshape(shape)
+                break
             end = self._deform(
                 xv.reshape((-1, 6)),
                 None if models is None else numpy.repeat(models, shape[1], axis=0),
             ).reshape(shape)
-            if models is not None and ii < self._niter:
-                models = self._models_of_tori(
-                    *self._aux(*end[:, mid].T, models)[:3], models
-                )
+            if ii < niter:
+                aux = self._aux(*end[:, mid].T, models)
+                freqs, models = aux[3:6], self._models_of_tori(*aux[:3], models)
         self._end_models = (
             None if models is None else numpy.repeat(models, shape[1], axis=0)
         )

@@ -20,6 +20,7 @@ def brentq_backend(
     guess=None,
     newton_steps=10,
     sections=None,
+    stacked=False,
 ):
     """jax bracketed root of ``f`` on ``[a, b]``, differentiable in f's params.
 
@@ -47,7 +48,9 @@ def brentq_backend(
         if not isinstance(flo, jax.core.Tracer):
             return x0  # nothing to differentiate; the secant value is polished
     elif guess is None:
-        x0 = _bisect_root(f, a, b, xp, xtol=xtol, maxiter=maxiter, width=width)
+        x0 = _bisect_root(
+            f, a, b, xp, xtol=xtol, maxiter=maxiter, width=width, stacked=stacked
+        )
     else:
         x0 = _newton_root(f, a, b, guess, xp, newton_steps)
     x0 = jax.lax.stop_gradient(x0)
@@ -84,7 +87,7 @@ def _newton_root(f, a, b, guess, xp, steps):
     return x
 
 
-def _bisect_root(f, a, b, xp, *, xtol, maxiter, width=None):
+def _bisect_root(f, a, b, xp, *, xtol, maxiter, width=None, stacked=False):
     """Bisection root, rolling the halving loop into ``lax.fori_loop`` only when
     tracing (user jit/grad/vmap).
 
@@ -101,7 +104,9 @@ def _bisect_root(f, a, b, xp, *, xtol, maxiter, width=None):
     from ..optimize import bisect_root, bisect_step, n_bisect_steps
 
     if not under_jax_trace(a, b):  # entered directly with a concrete bracket
-        return bisect_root(f, a, b, xp, xtol=xtol, maxiter=maxiter, width=width)
+        return bisect_root(
+            f, a, b, xp, xtol=xtol, maxiter=maxiter, width=width, stacked=stacked
+        )
     lo = xp.asarray(a) * 1.0
     hi = xp.asarray(b) * 1.0
     slo = xp.sign(f(lo))

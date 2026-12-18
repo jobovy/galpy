@@ -12,6 +12,8 @@
 import numpy
 
 from ..backend import coerce_coords, like
+from ..backend._namespaces import stop_gradient
+from ..backend.optimize import iterate_to_fixed_point
 from ..potential.Potential import flatten as flatten_potential
 from ..util import conversion
 from .actionAngleAdiabaticApprox import (
@@ -24,6 +26,9 @@ from .actionAngleAdiabaticApprox import (
     actionAngleAdiabaticApprox,
 )
 from .actionAngleInverse import actionAngleInverse
+
+# The fixed point of the angles of a family of Staeckel potentials (_morph)
+_SHIFT_MAXITER, _SHIFT_TOL = 20, 1e-10
 
 
 class actionAngleAdiabaticApproxInverse(actionAngleInverse):
@@ -43,6 +48,8 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
             Action-angle instance of the same auxiliary potential, for the frequencies and for calibrate_angles=True; set up automatically for the three classes above.
         tintJ : float or Quantity, optional
             Duration of the adiabatic transformation. Default: 100.
+        nflow : int, optional
+            For an aAI= that has a Staeckel potential for each torus: nflow= of actionAngleAdiabaticApprox (the angles are those of its transformation, canonically conjugate to the actions; the points are then found by iteration, at the cost of a few more orbit integrations). Default: 128.
         calibrate_angles : bool, optional
             If True, the angles are those of the usual convention (those of actionAngleAdiabaticApprox with calibrate_angles=True) rather than angles with an offset that is constant on each torus; this makes the transformation three to four times as expensive. Default: False.
         integrate_method : str, optional
@@ -96,6 +103,7 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
                 aA=aA,
                 tintJ=self._tintJ,
                 ntintJ=2,
+                nflow=kwargs.get("nflow", 128),
                 integrate_method=self._integrate_method,
                 integrate_kwargs=self._integrate_kwargs,
                 dt=self._integrate_dt,
@@ -154,6 +162,7 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
                 "instance does not have the inverse of its aA="
             )
         kwargs.setdefault("calibrate_angles", aAA._calibrate)
+        kwargs.setdefault("nflow", aAA._nflow)
         return cls(
             pot=aAA._pot,
             aAI=aAI,
@@ -251,12 +260,15 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
         flip = like(acts[0], numpy.array([1.0, -1.0, -1.0, 1.0, -1.0, 1.0]))
 
         family = self._auxiliary_pot is None
+        if family:
+            # (the tori are functions of the actions alone: set up once)
+            tori, models, derivs = self._aAA._bk_aux_tori(xp, acts, angles, derivs=True)
 
         def auxiliary(angles):
             # the points of the tori of aAI= and, for a family, their
             # Staeckel potentials (each torus in its own: _aux_points)
             if family:
-                return self._aAA._bk_aux_points(xp, acts, angles)
+                return tori(angles), models
             return (
                 xp.stack(
                     [
@@ -269,13 +281,17 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
             )
 
         def morph(angles):
-            pts, models = auxiliary(angles)
-            if models is not None:
-                # (each torus from its own Staeckel potential; nan for those
-                # that the family does not have)
+            if family:
+                # (each torus from its own Staeckel potential, at the angles
+                # less the forward transformation's _family_shift; nan for
+                # those that the family does not have)
+                pts, _ = auxiliary(
+                    angles - self._bk_shift(xp, angles, tori, models, derivs)
+                )
                 return flip * self._aAA._bk_family_end(
                     xp, flip * pts, models, back=True
                 )
+            pts, _ = auxiliary(angles)
             return (
                 flip
                 * (
@@ -301,6 +317,37 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
             out += tuple(self._aAA.actionsFreqs(*out, use_physical=False)[3:])
         return tuple(xp.reshape(o, shape) for o in out)
 
+    def _bk_shift(self, xp, angles, tori, models, derivs):
+        """_morph's fixed point of the angles of a family of Staeckel
+        potentials on jax/torch: the forward transformation's _family_shift
+        [3,M] of the points of the tori (_bk_aux_tori: tori, models, derivs)
+        at the angles less it, held (a gauge, as the Staeckel potentials
+        are)"""
+        aAA, flip = self._aAA, like(angles, numpy.array([1, -1, -1, 1, -1, 1.0]))
+        angles, freqs = stop_gradient(angles), []
+
+        def tori_freqs(pts):
+            # (for concrete points: those of the tori, which do not change
+            # with the angles, found once)
+            if not freqs:
+                freqs.append(aAA._bk_aux(xp, pts, models)[3:6])
+            return freqs[0]
+
+        def step(st):
+            pts = tori(tuple(angles - st[:3]))
+            flow = aAA._bk_deform_flow(
+                xp, flip * pts, models, lambda: tori_freqs(pts), back=True
+            )
+            new = aAA._bk_family_shift(xp, None, pts, models, flow, derivs)
+            left = xp.abs(new - st[:3])
+            left = xp.max(xp.where(xp.isfinite(left), left, 0.0))
+            return stop_gradient(xp.concat([new, left + 0.0 * new[:1]], axis=0))
+
+        st = xp.concat([0.0 * angles, numpy.inf + 0.0 * angles[:1]], axis=0)
+        return iterate_to_fixed_point(
+            step, st, _SHIFT_MAXITER, done=lambda st: xp.all(st[3] < _SHIFT_TOL)
+        )[:3]
+
     def _auxiliary(self, acts, angles):
         """The points of the tori of aAI= with these actions and angles
         and, for an aAI= with a Staeckel potential for each torus (for
@@ -321,8 +368,25 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
     def _morph(self, acts, angles):
         """The points of the tori of aAI= with these actions and angles,
         transformed to pot"""
-        xv, models = self._auxiliary(acts, angles)
         flip = numpy.array([1.0, -1.0, -1.0, 1.0, -1.0, 1.0])
+        xv, models = self._auxiliary(acts, angles)
+        if models is not None:
+            # A Staeckel potential for each torus: the angles hold the
+            # forward transformation's _family_shift, which depends on the
+            # point (weakly: it is the same over a torus in the adiabatic
+            # limit): the fixed point of the angles in the Staeckel
+            # potential, by iteration
+            aAA, shift = self._aAA, numpy.zeros_like(angles)
+            for _ in range(_SHIFT_MAXITER):
+                freqs = aAA._aux(*xv, models)[3:6]
+                out, flow = aAA._deform_flow(flip * xv.T, models, freqs, back=True)
+                new = aAA._family_shift(acts, xv, models, flow)
+                left = numpy.nanmax(numpy.fabs(new - shift), initial=0.0)
+                shift = new
+                if left < _SHIFT_TOL:
+                    break
+                xv, models = self._auxiliary(acts, angles - shift)
+            return tuple((flip * out).T)
         out = flip * _deform(
             self._pot,
             self._auxiliary_pot,

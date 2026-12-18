@@ -659,11 +659,16 @@ def _golden(fn, lo, hi, n=40, axis=None):
     each, by n golden-section steps of all of them at once (numpy or a
     backend's arrays; a lax.fori_loop under a jax trace: iterate_bracket);
     on a backend, fn takes the first two points stacked along axis (0 or
-    -1) in one evaluation when axis is given"""
+    -1) in one evaluation when axis is given (but on eager jax, which
+    would compile every operation anew for the stacked shape)"""
     xp = get_namespace(lo, hi)
     g = 0.5 * (numpy.sqrt(5.0) - 1.0)
     a, b = hi - g * (hi - lo), lo + g * (hi - lo)
-    if axis is None or xp is numpy:
+    if (
+        axis is None
+        or xp is numpy
+        or ("jax" in name_of_namespace(xp) and not under_trace(lo, hi))
+    ):
         fa, fb = fn(a), fn(b)
     else:
         fab = fn(xp.stack([a, b], axis=axis))
@@ -827,7 +832,13 @@ def _focal_fit(pot, E, Lz, f, Rm, Rp, rule="torus", nscan=12):
     if xp is not numpy:
         steps, pick = (asarray_on_device(xp, t, device_of(E)) for t in (steps, pick))
     grid = lo + (hi - lo) * steps[:, None]
-    k = xp.clip(xp.argmin(spread(grid), axis=0), 1, nscan - 2)
+    if xp is numpy or under_trace(grid) or "jax" not in name_of_namespace(xp):
+        scan = spread(grid)
+    else:
+        # (eager jax compiles every operation anew for each shape: row by
+        # row, at the shape of the golden-section steps)
+        scan = xp.stack([spread(grid[k]) for k in range(nscan)])
+    k = xp.clip(xp.argmin(scan, axis=0), 1, nscan - 2)
     return xp.exp(_golden(spread, grid[k - 1, pick], grid[k + 1, pick], n=20, axis=0))
 
 
@@ -8202,23 +8213,32 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             return xp.concat([t, t], axis=0)
 
         D = self._bk_Dt
-        with self._bk_in_models(two(D)):
-            cols2 = {k: two(v) for k, v in cols.items() if k != "V"}
-            tab = getattr(cols["V"], "vtab", None)
-            cols2["V"] = self._bk_Vfun(
-                cols2["u0"],
-                tab=None
-                if tab is None
-                else tuple(xp.concat([t, t], axis=1) for t in tab),
-            )
-            lam, dlam = self._bk_axis_reach(
-                xp,
-                f64,
-                cols2,
-                two(E),
-                two(Lz),
-                xp.concat([cols["Ipl"], cols["Ish"]], axis=0),
-            )
+        if not under_trace(E, Lz, D) and "jax" in name_of_namespace(xp):
+            # (eager jax compiles every operation anew for the doubled shape:
+            # a face at a time)
+            both = [
+                self._bk_axis_reach(xp, f64, cols, E, Lz, cols[k])
+                for k in ("Ipl", "Ish")
+            ]
+            lam, dlam = (xp.concat([t[i] for t in both], axis=0) for i in (0, 1))
+        else:
+            with self._bk_in_models(two(D)):
+                cols2 = {k: two(v) for k, v in cols.items() if k != "V"}
+                tab = getattr(cols["V"], "vtab", None)
+                cols2["V"] = self._bk_Vfun(
+                    cols2["u0"],
+                    tab=None
+                    if tab is None
+                    else tuple(xp.concat([t, t], axis=1) for t in tab),
+                )
+                lam, dlam = self._bk_axis_reach(
+                    xp,
+                    f64,
+                    cols2,
+                    two(E),
+                    two(Lz),
+                    xp.concat([cols["Ipl"], cols["Ish"]], axis=0),
+                )
         out = {}
         for i, k in enumerate(("pl", "sh")):
             lk, dk = lam[i * n : (i + 1) * n], dlam[i * n : (i + 1) * n]

@@ -337,6 +337,28 @@ def test_bracket_width_sets_the_traced_halving_count():
     numpy.testing.assert_allclose(r_eager, numpy.pi, rtol=1e-14)
 
 
+@pytest.mark.parametrize("stacked", [True, False])
+@pytest.mark.parametrize("backend", AD_BACKENDS)
+def test_bisect_root_rows_each_as_alone(backend, stacked):
+    # With rows, each row of the brackets is a bisection of its own, with its
+    # own number of halvings (here three different ones): each row's root
+    # bit for bit that of bisect_root on that row alone
+    from galpy.backend.optimize import bisect_root, n_bisect_steps
+
+    xp = _xp(backend)
+    c = numpy.linspace(0.5, 3.0, 7)
+    f = lambda x: x**3.0 - xp.asarray(c)  # (also at points stacked in front)
+    a = numpy.array([0.5, 0.0, 0.7])[:, None] + 0.0 * c
+    b = numpy.array([2.0, 4.0, 1.5])[:, None] + 0.0 * c
+    assert len({n_bisect_steps(a[i], b[i], 1e-12, 100) for i in range(3)}) == 3
+    kw = dict(xtol=1e-12, maxiter=100, stacked=stacked)
+    both = bisect_root(f, xp.asarray(a), xp.asarray(b), xp, rows=True, **kw)
+    for i in range(3):
+        alone = bisect_root(f, xp.asarray(a[i]), xp.asarray(b[i]), xp, **kw)
+        assert numpy.array_equal(_to_np(both[i]), _to_np(alone))
+    numpy.testing.assert_allclose(_to_np(both), numpy.cbrt(c) + 0.0 * a, rtol=1e-12)
+
+
 @pytest.mark.parametrize("backend", AD_BACKENDS)
 def test_vectorized_grad_jacobian(backend):
     # Per-element gradient of the vector root w.r.t. the vector theta: a diagonal

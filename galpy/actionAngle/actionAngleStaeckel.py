@@ -34,6 +34,7 @@ from ..backend._namespaces import (
     as_numpy,
     has_concrete_truth_value,
     pad_edge,
+    param_grad_array,
     stop_gradient,
     under_jax_trace,
 )
@@ -473,9 +474,20 @@ def _staeckel_setup(xp, R, vR, vT, z, vz, pot, delta, u0=None):
     }  # fmt: skip
 
 
+def _held(xp, pot, *xs):
+    """Whether no derivative can flow through turning points found from xs
+    and pot (numpy, or eager jax without a tracer): _refine_tp is skipped
+    then (numpy keeps the bisection root EXACTLY)"""
+    return xp is numpy or (
+        "jax" in name_of_namespace(xp)
+        and not under_jax_trace(*xs)
+        and param_grad_array(pot) is None
+    )
+
+
 def _refine_tp(xp, f, df, u, skip):
     """Differentiable turning point: one Newton step off the frozen bisection
-    root, grafted so the VALUE is byte-identical (numpy: no refinement) but AD carries the TRUE implicit derivative du/dtheta =
+    root, grafted so the VALUE is byte-identical (numpy: never called, _held) but AD carries the TRUE implicit derivative du/dtheta =
     -f_theta(u)/f_u(u). The bisection roots (backend.optimize.bisect_root) build
     u from piecewise-constant xp.where comparisons, so their AD gradient is a
     meaningless bracket artifact; without this the Staeckel FREQUENCY gradients
@@ -483,10 +495,6 @@ def _refine_tp(xp, f, df, u, skip):
     turning-point boundary term that cancels the S^-3/2 integral divergence is
     missing). ``skip`` masks entries that are NOT simple roots (axis-reaching
     umin=0, circular umin=umax) where f_u~0."""
-    if xp is numpy:
-        return u  # numpy path has no autodiff: keep the root EXACTLY. (Grafting
-        # here is only ~machine-eps identity, which the 1/sqrt(S) frequency panels
-        # amplify to ~1e-13 -- a byte-identity break we must not introduce.)
     u0 = stop_gradient(u)
     fu0 = f(u0)
     # analytic slope: a finite difference's ~1e-9 relative error carries into
@@ -605,8 +613,12 @@ def _staeckel_uminumax(xp, s, pot, delta):
     args = _staeckel_jr_args(s, pot, delta)
     f = _stackable(xp, _JRStaeckelIntegrandSquared, args, s["ux"])
     ux, eps = s["ux"], 1e-8
-    at_turn = (xp.abs(s["pux"]) < 1e-7) | (xp.abs(f(ux)) < 1e-10)
-    peps, meps = f(ux + eps), f(ux - eps)
+    if xp is numpy:
+        p0, peps, meps = f(ux), f(ux + eps), f(ux - eps)
+    else:
+        # (the three probes in one call)
+        p0, peps, meps = (q for q in f(xp.stack([ux, ux + eps, ux - eps])))
+    at_turn = (xp.abs(s["pux"]) < 1e-7) | (xp.abs(p0) < 1e-10)
     at_umin = at_turn & (peps > 0.0) & (meps < 0.0)
     at_umax = at_turn & (peps < 0.0) & (meps > 0.0)
     circular = at_turn & ~at_umin & ~at_umax
@@ -637,8 +649,21 @@ def _staeckel_uminumax(xp, s, pot, delta):
     # (the last step of each bracket, where it took more than one)
     u_lo_umax = xp.where(hi > 1.15 * ux, hi / 1.1, u_lo_umax)
     u_hi_umin = xp.where(lo < 0.85 * ux, lo / 0.9, u_hi_umin)
-    umin = bisect_root(f, lo, u_hi_umin, xp, xtol=1e-13, maxiter=200, stacked=True)
-    umax = bisect_root(f, u_lo_umax, hi, xp, xtol=1e-13, maxiter=200, stacked=True)
+    if xp is numpy:
+        umin = bisect_root(f, lo, u_hi_umin, xp, xtol=1e-13, maxiter=200, stacked=True)
+        umax = bisect_root(f, u_lo_umax, hi, xp, xtol=1e-13, maxiter=200, stacked=True)
+    else:
+        # (the two bisections in one call of f a step)
+        umin, umax = bisect_root(
+            f,
+            xp.stack([lo, u_lo_umax]),
+            xp.stack([u_hi_umin, hi]),
+            xp,
+            xtol=1e-13,
+            maxiter=200,
+            stacked=True,
+            rows=True,
+        )
     umin = xp.where(at_umin | circular, ux, umin)
     umax = xp.where(at_umax | circular, ux, umax)
     # A circular orbit is a DOUBLE root of f at ux, so f(ux +- eps) ~ -k eps^2 is
@@ -653,6 +678,8 @@ def _staeckel_uminumax(xp, s, pot, delta):
     umax = xp.where(unresolved, ux, umax)
     circular = circular | unresolved
     umin = xp.where(reaches_axis, xp.zeros_like(umin), umin)  # axis-reaching -> 0
+    if _held(xp, pot, ux, *args[:-1]):
+        return umin, umax, unbound
     # differentiable turning points (value byte-identical; injects du/dtheta)
     df = lambda u: _dJRStaeckelIntegrandSquareddu(u, *args)
     umin = _refine_tp(xp, f, df, umin, skip=reaches_axis | circular)
@@ -687,6 +714,8 @@ def _staeckel_vmin(xp, s, pot, delta):
     # f still >= 0 at the floor: the orbit reaches the symmetry axis
     axis = f(vlo) >= 0.0
     vmin = xp.where(at_vmin, vx, xp.where(axis, vlo, vmin))
+    if _held(xp, pot, vx, *args[:-1]):
+        return vmin
     df = lambda v: _dJzStaeckelIntegrandSquareddv(v, *args)
     return _refine_tp(xp, f, df, vmin, skip=axis & ~at_vmin)
 
@@ -1240,7 +1269,11 @@ def _u0shell(xp, s, umin, umax, pot, delta):
             maxiter=200,
         )
     return _backend_brentq(
-        lambda u: _dJRStaeckelIntegrandSquareddu(u, *args), umin, umax, xtol=1e-14
+        _stackable(xp, _dJRStaeckelIntegrandSquareddu, args, umin),
+        umin,
+        umax,
+        xtol=1e-14,
+        stacked=True,
     )
 
 

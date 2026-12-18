@@ -580,13 +580,29 @@ def test_staeckel_family_auxiliary_jit():
     # A Staeckel family as the auxiliary under jax.jit: the models of the
     # points and of the tori they end on in one loop, with the turning
     # points, the minimum of v and the bracketing of the models' fixed points
-    # as staged: numpy's actions
+    # as staged: numpy's actions and angles, whose family shift comes from a
+    # quadrature at the family's highest frequency under the trace; and the
+    # inverse, whose fixed point of the shift is a loop
+    from galpy.actionAngle import actionAngleAdiabaticApproxInverse
+
     pot, aAS = _family_auxiliary()
     aAA = actionAngleAdiabaticApprox(pot=pot, aA=aAS, tintJ=2.0, npoints=0)
-    ref = numpy.array(aAA(*_XF))
     jnp = jax.numpy
-    got = jax.jit(lambda x: jnp.stack(aAA(*(x[k] for k in range(6)))))(jnp.asarray(_XF))
-    assert numpy.allclose(numpy.asarray(got), ref, rtol=0.0, atol=1e-9)
+    ref = numpy.array(aAA.actionsFreqsAngles(*_XF))
+    got = numpy.asarray(
+        jax.jit(lambda x: jnp.stack(aAA.actionsFreqsAngles(*(x[k] for k in range(6)))))(
+            jnp.asarray(_XF)
+        )
+    )
+    assert numpy.allclose(got[:3], ref[:3], rtol=0.0, atol=1e-9)
+    assert numpy.all(
+        numpy.fabs((got[6:] - ref[6:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) < 1e-8
+    )
+    aAAI = actionAngleAdiabaticApproxInverse.from_forward(aAA)
+    aa = numpy.concatenate([ref[:3], ref[6:]])
+    xn = numpy.array(aAAI(*aa))
+    xb = jax.jit(lambda a: jnp.stack(aAAI(*(a[k] for k in range(6)))))(jnp.asarray(aa))
+    assert numpy.allclose(numpy.asarray(xb), xn, rtol=0.0, atol=1e-8)
 
 
 @pytest.mark.skipif(torch is None, reason="torch not installed")

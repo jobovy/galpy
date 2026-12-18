@@ -89,6 +89,7 @@ def brentq(
     guess=None,
     newton_steps=10,
     elementwise=False,
+    stacked=False,
 ):
     """Find a root of ``func`` in the bracket ``[a, b]`` (backend-agnostic).
 
@@ -141,6 +142,10 @@ def brentq(
         ``func`` acts elementwise on ``x`` (an array of ``x`` gives the array of
         residuals). A concrete single-root bracket then takes 512-sections, each
         one ``func`` call, instead of ~43 halvings (see ``section_root``).
+    stacked : bool, optional
+        ``func`` also accepts points stacked along a new leading axis: the
+        eager backend bisection then takes several halvings per call (see
+        ``bisect_root``).
 
     Returns
     -------
@@ -185,6 +190,7 @@ def brentq(
         guess=guess,
         newton_steps=newton_steps,
         sections=_SECTIONS if elementwise else None,
+        stacked=stacked,
     )
 
 
@@ -523,30 +529,51 @@ def bisect_levels(lo, hi, slo, f, xp, levels, walk=None):
     ends, stacked along a new leading axis (which ``f`` must accept
     elementwise; a fixed ``levels`` keeps that shape fixed, which eager jax
     compiles once); the same steps are then taken on their signs, so the
-    bracket is bit-for-bit bisect_step's."""
+    bracket is bit-for-bit bisect_step's. ``walk`` may also hold one number
+    of steps for each row along the leading axis of ``lo``."""
     nodes = [lo, hi]
     for _ in range(levels):
         finer = [nodes[0]]
         for left, right in zip(nodes[:-1], nodes[1:]):
             finer += [0.5 * (left + right), right]
         nodes = finer
-    same = sign(xp, f(xp.stack(nodes[1:-1]))) == slo
     stacked = xp.stack(nodes)
+    same = sign(xp, f(stacked[1:-1])) == slo
     k = 2**levels
-    idx = like(lo, numpy.arange(k + 1.0).reshape((-1,) + (1,) * lo.ndim))
+    # (what the steps share, once: each index or slice is a dispatch)
+    idx, sidx = like(
+        lo,
+        *(numpy.arange(m).reshape((-1,) + (1,) * lo.ndim) for m in (k + 1.0, k - 1.0)),
+    )
+    zero = xp.zeros_like(lo)
 
-    def at(t, i):  # t[i] for each point's own index i
-        return xp.sum(xp.where(idx[: t.shape[0]] == i, t, xp.zeros_like(t[:1])), axis=0)
+    def at(t, ix, i):  # t[i] for each point's own index i
+        return xp.sum(xp.where(ix == i, t, zero), axis=0)
 
+    same = xp.where(same, 1.0 + 0.0 * lo, 0.0 * lo)
     ilo, ihi = 0.0 * lo, 0.0 * lo + k
-    for _ in range(levels if walk is None else walk):
+    walks = walk if isinstance(walk, list) else None
+    steps = levels if walk is None else (walk if walks is None else max(walks))
+    for step in range(steps):
         mid = 0.5 * (ilo + ihi)
-        up = at(xp.where(same, 1.0 + 0.0 * lo, 0.0 * lo), mid - 1.0) > 0.5
-        ilo, ihi = xp.where(up, mid, ilo), xp.where(up, ihi, mid)
-    return at(stacked, ilo), at(stacked, ihi)
+        up = at(same, sidx, mid - 1.0) > 0.5
+        new = xp.where(up, mid, ilo), xp.where(up, ihi, mid)
+        ilo, ihi = _rows_step(xp, (ilo, ihi), new, walks, step)
+    return at(stacked, idx, ilo), at(stacked, idx, ihi)
 
 
-def bisect_root(f, a, b, xp, *, xtol, maxiter, width=None, stacked=False):
+def _rows_step(xp, old, new, ns, step):
+    """new, except in the rows along the leading axis whose number of steps
+    in ns (None: none ends) is reached before this step: old there"""
+    if ns is None or min(ns) > step:
+        return new
+    on = like(
+        old[0], numpy.reshape([m > step for m in ns], (-1,) + (1,) * (old[0].ndim - 1))
+    )
+    return tuple(xp.where(on, n, o) for n, o in zip(new, old))
+
+
+def bisect_root(f, a, b, xp, *, xtol, maxiter, width=None, stacked=False, rows=False):
     """Vectorised, sign-preserving bisection root of ``f`` on ``[a, b]`` in ``xp``.
 
     Runs a FIXED schedule of ``n_bisect_steps`` halvings (no data-dependent
@@ -569,6 +596,10 @@ def bisect_root(f, a, b, xp, *, xtol, maxiter, width=None, stacked=False):
     and eager jax/torch take several halvings per call of ``f``
     (:func:`bisect_levels`: the same bracket, bit for bit) while the points
     stacked stay below ``_STACK_SIZE`` elements; eager cost is per call.
+
+    With ``rows``, each row along the leading axis of ``a`` and ``b`` is a
+    bisection of its own, with its own number of halvings: each row's root as
+    bisect_root's on that row alone, for one call of ``f`` per step.
     """
     # Under a jax trace (jit/grad/vmap), roll the fixed halving schedule into a
     # lax.fori_loop so the n copies of f do not unroll into the jaxpr. This makes
@@ -585,17 +616,27 @@ def bisect_root(f, a, b, xp, *, xtol, maxiter, width=None, stacked=False):
     lo = (a if is_backend_array(a) else xp.asarray(a)) * 1.0
     hi = (b if is_backend_array(b) else xp.asarray(b)) * 1.0
     slo = sign(xp, f(lo))  # sign of f at the low endpoint
-    n = n_bisect_steps(a, b, xtol, maxiter, width=width)
+    ns = (
+        [n_bisect_steps(a[i], b[i], xtol, maxiter, width=width) for i in range(len(a))]
+        if rows
+        else None
+    )
+    n = n_bisect_steps(a, b, xtol, maxiter, width=width) if ns is None else max(ns)
     levels = 1
     if stacked and is_backend_array(lo) and not under_trace(lo):
         levels = int(math.log2(_STACK_SIZE / max(1, math.prod(lo.shape)) + 1))
         levels = max(1, min(levels, 5))
     if levels == 1:
-        for _ in range(n):
-            lo, hi = bisect_step(lo, hi, slo, f, xp)
+        for step in range(n):
+            lo, hi = _rows_step(xp, (lo, hi), bisect_step(lo, hi, slo, f, xp), ns, step)
         return 0.5 * (lo + hi)
     for done in range(0, n, levels):
-        lo, hi = bisect_levels(lo, hi, slo, f, xp, levels, min(levels, n - done))
+        walk = (
+            min(levels, n - done)
+            if ns is None
+            else [min(levels, max(0, m - done)) for m in ns]
+        )
+        lo, hi = bisect_levels(lo, hi, slo, f, xp, levels, walk)
     return 0.5 * (lo + hi)
 
 

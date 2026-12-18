@@ -20,6 +20,7 @@ def brentq_backend(
     guess=None,
     newton_steps=10,
     sections=None,
+    stacked=False,
 ):
     """torch bracketed root of ``f`` on ``[a, b]``, differentiable in f's params.
 
@@ -50,7 +51,9 @@ def brentq_backend(
             )
     elif guess is None:
         with torch.no_grad():
-            x0 = bisect_root(f, a, b, xp, xtol=xtol, maxiter=maxiter, width=width)
+            x0 = bisect_root(
+                f, a, b, xp, xtol=xtol, maxiter=maxiter, width=width, stacked=stacked
+            )
     else:
         x0 = _newton_root(f, a, b, guess, xp, newton_steps)
     x0 = x0.detach()
