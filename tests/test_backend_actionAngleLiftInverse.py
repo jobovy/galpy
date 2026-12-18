@@ -1,6 +1,7 @@
 ###############################################################################
 # test_backend_actionAngleLiftInverse.py: the lifted tori of
-# actionAngleLiftInverse set up and evaluated natively under jax/torch --
+# actionAngleLiftInverse set up and evaluated natively under jax/torch, and
+# the forward transformation through a family of them (actionAngleLift) --
 # values against the numpy path, derivatives in the potential's parameters
 # and in the actions against finite differences of the numpy set-up, and
 # jit of the evaluation and of the set-up.
@@ -548,20 +549,324 @@ def test_jit():
     assert numpy.amax(numpy.fabs(numpy.asarray(g(_J[0])) - ref[6:])) < 1e-14
 
 
+_FAM = dict(jrs=[0.01, 0.012], Lzs=[0.95, 1.0], jzs=[0.002, 0.0025], nnodes=(2, 2, 2))
+_JF = (0.011, 0.97, 0.0022)
+
+
+def _family(**kw):
+    from galpy.actionAngle import actionAngleLiftInverse
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return actionAngleLiftInverse(
+            pot=_pot(), setup_interp=True, delta=0.45, nmodes=(16, 16), **{**_FAM, **kw}
+        )
+
+
+def _numpy_family():
+    if "fam" not in _NUMPY:
+        _NUMPY["fam"] = _family()
+    return _NUMPY["fam"]
+
+
+def _numpy_family_res():
+    # (without the terms of the 1:1 resonance)
+    if "famres" not in _NUMPY:
+        _NUMPY["famres"] = _family(resonant_terms=[(2, -2)])
+    return _NUMPY["famres"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_family_values_match_numpy(backend):
+    # A family of tori evaluates on a backend as on numpy, for backend
+    # actions anywhere in its box; its derivatives in the actions are those
+    # of its interpolation, and actions outside of the box raise (evaluate
+    # under jax.jit)
+    fam = _numpy_family()
+    th = numpy.linspace(0.0, 6.0, 7)
+    ref = fam.xvFreqs(*_JF, th, 0.2, th[::-1])
+    out = fam.xvFreqs(*(_arr(backend, [j] * 7) for j in _JF), th, 0.2, th[::-1])
+    for o, r in zip(out, ref):
+        assert numpy.amax(numpy.fabs(as_numpy(o) - r)) < 1e-13
+    acts = [_arr(backend, j) for j in _JF]
+    for o, r in zip(fam.Freqs(*acts), fam.Freqs(*_JF)):
+        assert numpy.fabs(as_numpy(o) - r) < 1e-14
+    for o, r in zip(fam.hessianFreqs(*acts), fam.hessianFreqs(*_JF)):
+        assert numpy.amax(numpy.fabs(as_numpy(o) - r)) < 1e-13
+    with pytest.raises(ValueError, match="outside of the box"):
+        fam.Freqs(_arr(backend, 0.02), *_JF[1:])
+
+    def f(jr):
+        return fam.xvFreqs(jr, *_JF[1:], *_TH)
+
+    fd = _fd(lambda jr: numpy.array(f(jr)), _JF[0], 1e-5)
+    if backend == "jax":
+        g = numpy.asarray(jax.jacfwd(lambda jr: jnp.stack(f(jr)))(jnp.asarray(_JF[0])))
+        jf = jax.jit(lambda jr: jnp.stack(f(jr)))
+        assert (
+            numpy.amax(numpy.fabs(numpy.asarray(jf(_JF[0])) - numpy.array(f(_JF[0]))))
+            < 1e-13
+        )
+        assert numpy.all(numpy.isfinite(numpy.asarray(jf(0.02))))
+    else:
+        jt = torch.tensor(_JF[0], requires_grad=True)
+        y = f(jt)
+        g = numpy.array(
+            [
+                float(torch.autograd.grad(y[k], jt, retain_graph=True)[0])
+                for k in range(9)
+            ]
+        )
+    assert numpy.amax(numpy.fabs(g - fd)) < 1e-7 * numpy.amax(numpy.fabs(fd))
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_family_setup_on_backend():
+    # A family set up on a backend is the numpy family (torch only: the
+    # forced-jax suite sets families up in jax)
+    fam, famb = _numpy_family(), _family(jrs=_arr("torch", _FAM["jrs"]))
+    for o, r in zip(famb.xvFreqs(*_JF, *_TH), fam.xvFreqs(*_JF, *_TH)):
+        assert numpy.fabs(as_numpy(o) - r) < 1e-11
+    for o, r in zip(famb.hessianFreqs(*_JF), fam.hessianFreqs(*_JF)):
+        assert numpy.amax(numpy.fabs(as_numpy(o) - r)) < 1e-9
+    # (the forward transformation through it, from numpy points)
+    from galpy.actionAngle import actionAngleLift
+
+    xv = fam(*_JF, *_TH)[:6]
+    for o, r in zip(
+        actionAngleLift(famb).actionsFreqsAngles(*xv),
+        actionAngleLift(fam).actionsFreqsAngles(*xv),
+    ):
+        assert numpy.fabs(as_numpy(o) - r) < 1e-9
+
+
+def _forward_points(fam):
+    # two points of the family, one in its box of L_z on no torus of the
+    # family, and one outside of its box of L_z
+    J = numpy.array([[0.0105, 0.011], [0.96, 0.99], [0.0021, 0.0024]])
+    th = numpy.array([[0.5, 4.0], [0.3, 1.0], [1.0, 5.5]])
+    return [
+        numpy.append(x, extra)
+        for x, extra in zip(
+            fam(*J, *th)[:6],
+            ([1.0, 1.0], [0.0, 0.4], [0.97, 0.9], [0.0, 0.3], [0.01, 0.3], [0.2, 0.1]),
+        )
+    ]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_forward(backend):
+    # The forward transformation through a family on a backend is numpy's,
+    # also for the points that are on no torus of the family (nan, with the
+    # warning); the derivatives of the actions and angles of the family's
+    # own points with respect to their actions and angles are the identity
+    # (also under jax.jit)
+    from galpy.actionAngle import actionAngleLift
+    from galpy.util import galpyWarning
+
+    fam = _numpy_family()
+    aAL = actionAngleLift(fam)
+    xv = _forward_points(fam)
+    with pytest.warns(galpyWarning, match="2 points are not on a torus"):
+        ref = aAL.actionsFreqsAngles(*xv)
+    with pytest.warns(galpyWarning, match="2 points are not on a torus"):
+        out = aAL.actionsFreqsAngles(*(_arr(backend, x) for x in xv))
+    for o, r in zip(out, ref):
+        assert _is_backend(backend, o)
+        numpy.testing.assert_allclose(as_numpy(o), r, rtol=0.0, atol=1e-8)
+
+    def roundtrip(q):
+        # (J_R, L_z, J_z, theta_R, theta_phi, theta_z) through the family
+        # and back
+        out = aAL.actionsFreqsAngles(*fam(*(q[k] for k in range(6)))[:6])
+        return [out[k][0] for k in (0, 1, 2, 6, 7, 8)]
+
+    q0 = [0.011, 0.97, 0.0022, 0.5, 0.3, 1.0]
+    if backend == "jax":
+        jac = numpy.asarray(
+            jax.jacfwd(lambda q: jnp.stack(roundtrip(q)))(jnp.asarray(q0))
+        )
+        jf = jax.jit(lambda *x: jnp.stack(aAL.actionsFreqsAngles(*x)))
+        numpy.testing.assert_allclose(
+            numpy.asarray(jf(*xv)), numpy.array(ref), rtol=0.0, atol=1e-8
+        )
+    else:
+        jac = torch.autograd.functional.jacobian(
+            lambda q: torch.stack(roundtrip(q)), torch.tensor(q0)
+        ).numpy()
+    assert numpy.amax(numpy.fabs(jac - numpy.eye(6))) < 1e-6
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_resonance_distance(backend):
+    # The distance from the resonances whose terms were left out, of a
+    # family evaluated with backend actions, is numpy's
+    fam = _numpy_family_res()
+    ref = fam.resonance_distance(*_JF)
+    out = fam.resonance_distance(*(_arr(backend, j) for j in _JF))
+    assert _is_backend(backend, out) and out.shape == ref.shape == (1,)
+    assert numpy.amax(numpy.fabs(as_numpy(out) / ref - 1.0)) < 1e-10
+
+
 @pytest.mark.skipif(torch is None, reason="torch not installed")
 def test_resonant_terms_setup_on_backend():
-    # A torus without a resonance's terms set up on a backend is numpy's, and
-    # so is its distance from the resonance (torch only: the forced-jax suite
-    # sets them up in jax)
+    # Tori and families without a resonance's terms set up on a backend are
+    # numpy's, and so is their distance from the resonance (torch only: the
+    # forced-jax suite sets them up in jax)
     terms = [(2, -2)]
-    aAn = _lift(resonant_terms=terms)
-    aAb = _lift(jr=_arr("torch", [_J[0]]), resonant_terms=terms)
-    assert aAb.resonances(*_J) == aAn.resonances(*_J) == terms
+    for aAn, aAb, J in (
+        (
+            _lift(resonant_terms=terms),
+            _lift(jr=_arr("torch", [_J[0]]), resonant_terms=terms),
+            _J,
+        ),
+        (
+            _numpy_family_res(),
+            _family(jrs=_arr("torch", _FAM["jrs"]), resonant_terms=terms),
+            _JF,
+        ),
+    ):
+        assert aAb.resonances(*J) == aAn.resonances(*J) == terms
+        for o, r in zip(aAb.xvFreqs(*J, *_TH), aAn.xvFreqs(*J, *_TH)):
+            assert numpy.fabs(as_numpy(o) - r) < 1e-9
+        d = aAb.resonance_distance(*J)
+        assert _is_backend("torch", d)
+        assert (
+            numpy.amax(numpy.fabs(as_numpy(d) / aAn.resonance_distance(*J) - 1.0))
+            < 1e-6
+        )
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_start_family():
+    # A torus started from a family's torus, set up on a backend, is the
+    # numpy torus (torch only: the forced-jax suite sets it up in jax)
+    fam = _numpy_family()
+    aAn, aAb = _lift(start=fam), _lift(jr=_arr("torch", [_J[0]]), start=fam)
     for o, r in zip(aAb.xvFreqs(*_J, *_TH), aAn.xvFreqs(*_J, *_TH)):
+        assert numpy.fabs(as_numpy(o) - r) < 1e-11
+    assert (
+        numpy.amax(
+            numpy.fabs(
+                as_numpy(aAb.invariance_error(*_J)) / aAn.invariance_error(*_J) - 1.0
+            )
+        )
+        < 1e-6
+    )
+
+
+@pytest.mark.skipif(jax is None or torch is None, reason="jax and torch needed")
+def test_jit_family_started_from_family():
+    # A family set up under jax.jit from a potential with traced parameters,
+    # started from a family set up beforehand (its tori one lax.scan, with
+    # the anomaly and the focal length of the start family): at the start
+    # family's parameters numpy's family, and its derivatives in them those
+    # of the eager set-up
+    from galpy.actionAngle import actionAngleLiftInverse
+
+    kw = dict(setup_interp=True, delta=0.45, nmodes=(8, 8), **_FAM)
+    p0 = float(_pot()[1]._amp)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        start = actionAngleLiftInverse(pot=_pot(), **kw)
+
+        def f(p):
+            aA = actionAngleLiftInverse(pot=_pot(p), start=start, **kw)
+            return aA.xvFreqs(*_JF, *_TH)
+
+        ref = numpy.array(f(p0))
+        out = numpy.asarray(jax.jit(lambda p: jnp.stack(f(p)))(p0))
+        g = numpy.asarray(jax.jit(jax.jacfwd(lambda p: jnp.stack(f(p))))(p0))
+        pt = torch.tensor(p0, requires_grad=True)
+        y = f(pt)
+    gt = numpy.array(
+        [float(torch.autograd.grad(y[k], pt, retain_graph=True)[0]) for k in range(9)]
+    )
+    assert numpy.amax(numpy.fabs(out - ref)) < 1e-13
+    assert numpy.amax(numpy.fabs(g - gt)) < 1e-11
+
+
+def _scale_errors(monkeypatch):
+    # a family's tori with their errors multiplied by scale[0] (in the order
+    # in which they are set up): one raised a hundred millionfold did not
+    # converge
+    from galpy.actionAngle import actionAngleLiftInverse
+
+    setup, scale = actionAngleLiftInverse._setup_family, [None]
+
+    def scaled(self, order, tori, *args):
+        tori = [dict(t, errors=t["errors"] * s) for t, s in zip(tori, scale[0])]
+        return setup(self, order, tori, *args)
+
+    monkeypatch.setattr(actionAngleLiftInverse, "_setup_family", scaled)
+    return scale
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_family_fit(monkeypatch):
+    # A family one of whose tori did not converge, set up on a backend, is
+    # numpy's family fit to the other tori, as is the forward transformation
+    # through it; with too few left there is no family (torch only: the
+    # forced-jax suite sets families up in jax)
+    from galpy.actionAngle import actionAngleLift
+
+    scale = _scale_errors(monkeypatch)
+    scale[0] = [1e8] + [1.0] * 11
+    kw = dict(nnodes=(2, 2, 3))
+    fam, famb = _family(**kw), _family(jrs=_arr("torch", _FAM["jrs"]), **kw)
+    assert "fit" in fam._family and "fit" in famb._family
+    for o, r in zip(famb.xvFreqs(*_JF, *_TH), fam.xvFreqs(*_JF, *_TH)):
+        assert numpy.fabs(as_numpy(o) - r) < 1e-11
+    for o, r in zip(famb.hessianFreqs(*_JF), fam.hessianFreqs(*_JF)):
+        assert numpy.amax(numpy.fabs(as_numpy(o) - r)) < 1e-9
+    xv = fam(*_JF, *_TH)[:6]
+    for o, r in zip(
+        actionAngleLift(famb).actionsFreqsAngles(*xv),
+        actionAngleLift(fam).actionsFreqsAngles(*xv),
+    ):
         assert numpy.fabs(as_numpy(o) - r) < 1e-9
-    d, ref = aAb.resonance_distance(*_J), aAn.resonance_distance(*_J)
-    assert _is_backend("torch", d) and d.shape == ref.shape == (1,)
-    assert numpy.amax(numpy.fabs(as_numpy(d) / ref - 1.0)) < 1e-6
+    # (the fit's basis on a backend, at higher degrees too)
+    from galpy.backend import get_namespace
+
+    fam._family["degree"] = [3, 1, 2]
+    x = numpy.random.default_rng(1).uniform(-1.0, 1.0, (3, 5))
+    xt = _arr("torch", x)
+    for o, r in zip(fam._family_basis(xt, get_namespace(xt)), fam._family_basis(x)):
+        assert numpy.amax(numpy.fabs(as_numpy(o) - r)) < 1e-14
+    scale[0] = [1e8] * 5 + [1.0] * 7
+    for jrs in (_FAM["jrs"], _arr("torch", _FAM["jrs"])):
+        with pytest.raises(RuntimeError, match="too few for a family"):
+            _family(jrs=jrs, **kw)
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_jit_family_fit(monkeypatch):
+    # Under jax.jit, where which tori converged is not known, a family is
+    # the fit to those that did unless all did: with one that did not,
+    # numpy's fitted family; with too few left, NaN
+    from galpy.actionAngle import actionAngleLiftInverse
+
+    kw = dict(setup_interp=True, delta=0.45, nmodes=(8, 8), **_FAM)
+    p0 = float(_pot()[1]._amp)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        start = actionAngleLiftInverse(pot=_pot(), **kw)
+        scale = _scale_errors(monkeypatch)
+
+        def f(p, s):
+            scale[0] = s
+            aA = actionAngleLiftInverse(
+                pot=_pot(p), start=start, **{**kw, "nnodes": (2, 2, 3)}
+            )
+            return aA.xvFreqs(*_JF, *_TH)
+
+        one = [1e8] + [1.0] * 11
+        ref = numpy.array(f(p0, one))
+        jf = jax.jit(lambda p, s: jnp.stack(f(p, s)))
+        out = numpy.asarray(jf(p0, jnp.asarray(one)))
+        bad = numpy.asarray(jf(p0, jnp.asarray([1e8] * 5 + [1.0] * 7)))
+    assert numpy.amax(numpy.fabs(out - ref)) < 1e-13
+    assert numpy.all(numpy.isnan(bad))
 
 
 @pytest.mark.skipif(jax is None, reason="jax not installed")
@@ -594,7 +899,7 @@ def test_jit_setup_traces(start):
 @pytest.mark.skipif(jax is None, reason="jax not installed")
 def test_jit_setup_errors():
     # Under jax.jit, tori need their modes, the focal length of their start
-    # and a potential without traced parameters
+    # and, in a potential with traced parameters, a family to start from
     def build(kw):
         return lambda x: _lift(**kw(x))._bk["coeffs"][0]
 
@@ -605,5 +910,5 @@ def test_jit_setup_errors():
             jax.make_jaxpr(build(lambda x: dict(jr=x, nmodes=None)))(jr)
         with pytest.raises(ValueError, match="focal length of their start"):
             jax.make_jaxpr(build(lambda x: dict(jr=x, delta=None)))(jr)
-        with pytest.raises(ValueError, match="traced parameters"):
+        with pytest.raises(ValueError, match="start=<family>"):
             jax.make_jaxpr(build(lambda x: dict(pot=_pot(x))))(float(_pot()[1]._amp))

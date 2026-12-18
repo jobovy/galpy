@@ -486,7 +486,9 @@ at release.]
   backends, with derivatives with respect to the actions, the angles, and the
   potential's parameters. Actions within a resonance's island, where the
   potential has no such torus, give the torus of the potential without the
-  resonant terms.
+  resonant terms. With setup_interp=True, a family of tori is
+  interpolated over a box of actions; also added actionAngleLift, the forward
+  transformation through such a family.
 
 - [slot 59]
 
