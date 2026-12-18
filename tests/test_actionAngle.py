@@ -7277,19 +7277,24 @@ def test_actionAngleAdiabaticApprox_staeckel_family_canonical():
         actionAngleStaeckel,
         actionAngleStaeckelInverse,
     )
+    from galpy.backend import use
     from galpy.potential import MWPotential2014
 
-    fam = actionAngleStaeckelInverse(
-        pot=MWPotential2014,
-        delta="fit",
-        u0="torus",
-        setup_interp=True,
-        nE=5,
-        nLz=5,
-        nI3=5,
-        mm_npt=32,
-        progressbar=False,
-    )
+    # (the family set up with numpy, as such families are: on a backend, the
+    # Staeckel potentials of its tori are then found on the host, where eager
+    # jax takes minutes for them)
+    with use("numpy", force=True):
+        fam = actionAngleStaeckelInverse(
+            pot=MWPotential2014,
+            delta="fit",
+            u0="torus",
+            setup_interp=True,
+            nE=5,
+            nLz=5,
+            nI3=5,
+            mm_npt=32,
+            progressbar=False,
+        )
     aAS = actionAngleStaeckel.from_inverse(fam)
     aAA = actionAngleAdiabaticApprox(
         pot=MWPotential2014, aA=aAS, tintJ=10.0, npoints=0, niter=8
