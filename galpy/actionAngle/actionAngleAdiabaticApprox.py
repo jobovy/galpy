@@ -27,11 +27,13 @@ from ..backend import (
 from ..backend._coerce import lazy_cond
 from ..backend._input import _grad_param, numpy_or_backend
 from ..backend._namespaces import (
+    bucket_size,
     has_concrete_truth_value,
     inbackend_ode_method,
     jax_transformations,
     name_of_namespace,
     namespace_from_arrays,
+    pad_edge,
     param_grad_array,
     requires_backend_grad,
     stop_gradient,
@@ -200,10 +202,11 @@ def _switch(start, end, tintJ):
     ) + DehnenSmoothWrapperPotential(pot=end, tform=0.0, tsteady=tintJ, decay=False)
 
 
-def _staeckel_models(aA, R, vR, vT, z, vz):
+def _staeckel_models(aA, R, vR, vT, z, vz, npts=None):
     """The Staeckel potential, as rows (delta, u0), of the torus through
     each point of the family that the actionAngleStaeckel instance aA was
-    set up from (nan for a point that is on none of its tori)"""
+    set up from (nan for a point that is on none of its tori; npts: the
+    number of points that count in its warning, the others padding)"""
     # (for a fixed focal length the C code keeps the reference curve to
     # itself)
     delta, u0 = aA._inverse_model(
@@ -215,6 +218,7 @@ def _staeckel_models(aA, R, vR, vT, z, vz):
         c=aA._inverse._delta_rule is not None,
         deriv=False,
         held=True,
+        npts=npts,
     )[:2]
     xp = namespace_from_arrays((R, delta, u0)) or numpy
     if xp is numpy:
@@ -1138,14 +1142,30 @@ class actionAngleAdiabaticApprox(actionAngle):
         differentiably and the arithmetic in xp"""
         if len(args) == 4:
             args = (*args[:3], 0.0 * args[0], 0.0 * args[0], args[3])
-        ic = xp.stack(
-            [xp.atleast_1d(x) for x in coerce_coords(xp, *self._coords(*args))], axis=-1
-        )
+        cols = [xp.atleast_1d(x) for x in coerce_coords(xp, *self._coords(*args))]
+        n = cols[0].shape[0]
+        if (
+            cols[0].ndim != 1
+            or n == bucket_size(n)
+            or "jax" not in name_of_namespace(xp)
+            or under_jax_trace(*cols, param_grad_array(self))
+        ):
+            return self._backend_points(name, xp, xp.stack(cols, axis=-1))
+        # (eager jax compiles every operation anew for each number of points:
+        # padded to a bucket_size with copies of the last point, dropped below)
+        ic = xp.stack(pad_edge(xp, bucket_size(n), *cols), axis=-1)
+        return tuple(o[:n] for o in self._backend_points(name, xp, ic, n))
+
+    def _backend_points(self, name, xp, ic, npts=None):
+        """_backend for the points ic [M,6] (npts: the number of points
+        that count in warnings, the others padding)"""
         if self._npoints == 0 and name != "_evaluate":
-            actions, freqs, angles, end, models = self._rates_backend(xp, ic)
+            actions, freqs, angles, end, models = self._rates_backend(xp, ic, npts)
             if name == "_actionsFreqs":
                 return (*actions, *freqs)
-            return self._calibrated_backend(xp, actions, freqs, angles, end, ic, models)
+            return self._calibrated_backend(
+                xp, actions, freqs, angles, end, ic, models, npts
+            )
         flip = like(ic, numpy.array([1.0, -1.0, -1.0, 1.0, -1.0, 1.0]))
         pts = ic[:, None, :]
         if self._npoints > 0:
@@ -1161,7 +1181,9 @@ class actionAngleAdiabaticApprox(actionAngle):
         # numpy; the models are held, a gauge)
         models, rows = None, None
         if self._target_pot is None:
-            models = self._bk_held_models(xp, ic, flat, shape[1], self._npoints // 2)
+            models = self._bk_held_models(
+                xp, ic, flat, shape[1], self._npoints // 2, npts
+            )
             rows = xp.repeat(models, shape[1], axis=0)
             end = self._bk_family_end(xp, flat, rows)
         else:
@@ -1192,7 +1214,9 @@ class actionAngleAdiabaticApprox(actionAngle):
         if name == "_actionsFreqs":
             return (*actions, *freqs)
         end = xp.reshape(end, (*shape, 6))[:, self._npoints // 2]
-        return self._calibrated_backend(xp, actions, freqs, angles, end, ic, models)
+        return self._calibrated_backend(
+            xp, actions, freqs, angles, end, ic, models, npts
+        )
 
     # ---------- a Staeckel family as the auxiliary, on jax/torch: each point
     # in the Staeckel potential of its own torus (held: a gauge)
@@ -1205,23 +1229,26 @@ class actionAngleAdiabaticApprox(actionAngle):
             _grad_param(p) is None for p in (self._pot, getattr(self._aA, "_pot", None))
         )
 
-    def _bk_models(self, xp, xv):
+    def _bk_models(self, xp, xv, npts=None):
         """The Staeckel potential (rows (delta, u0), held) of each point's
         torus of the family of aA= (_models; on the host for concrete
-        points)"""
+        points; npts: as _staeckel_models)"""
         xs = stop_gradient(xv)
         if self._bk_host() and has_concrete_truth_value(xp.all(xs == xs)):
             h = numpy.asarray(as_numpy(xs), dtype="float")
             with use("numpy", force=True):
                 return like(xv, _staeckel_models(self._aA, *h.T[:5]))
-        return stop_gradient(_staeckel_models(self._aA, *(xs[:, k] for k in range(5))))
+        return stop_gradient(
+            _staeckel_models(self._aA, *(xs[:, k] for k in range(5)), npts=npts)
+        )
 
-    def _bk_held_models(self, xp, ic, flat=None, reps=1, mid=0):
+    def _bk_held_models(self, xp, ic, flat=None, reps=1, mid=0, npts=None):
         """The Staeckel potential (rows (delta, u0), held) of each point of
         ic [N,6] for a family as the auxiliary: that of the family's torus
         through the point (_bk_models), updated niter times to that of the
         torus that the point ends on (flat: the points [N*reps,6] that are
-        integrated, each point's own the mid-th of its reps)"""
+        integrated, each point's own the mid-th of its reps; npts: as
+        _staeckel_models)"""
         flat = ic if flat is None else flat
 
         def update(models):
@@ -1233,7 +1260,7 @@ class actionAngleAdiabaticApprox(actionAngle):
 
         xs = stop_gradient(ic)
         if not under_jax_trace(xs) or has_concrete_truth_value(xp.all(xs == xs)):
-            models = self._bk_models(xp, ic)
+            models = self._bk_models(xp, ic, npts)
             for _ in range(self._niter):
                 models = self._bk_models_of_tori(xp, update(models), models)
             return models
@@ -1588,20 +1615,25 @@ class actionAngleAdiabaticApprox(actionAngle):
 
         return points, models, derivs
 
-    def _calibrated_backend(self, xp, actions, freqs, angles, end, ic, models=None):
+    def _calibrated_backend(
+        self, xp, actions, freqs, angles, end, ic, models=None, npts=None
+    ):
         """The actions, frequencies, and angles, the latter calibrated when
         calibrate_angles is set (end [M,6]: the images of the points ic;
-        models: their Staeckel potentials for a family as the auxiliary)"""
+        models: their Staeckel potentials for a family as the auxiliary;
+        npts: the number of points that count in warnings)"""
         if self._calibrate:
             angles = xp.stack(angles) - self._offset_backend(xp, actions, end, models)
             angles = (
-                angles + numpy.pi * self._halfturns_backend(xp, angles, actions, ic)
+                angles
+                + numpy.pi * self._halfturns_backend(xp, angles, actions, ic, npts)
             ) % (2.0 * numpy.pi)
         return (*actions, *freqs, *angles)
 
-    def _rates_backend(self, xp, ic):
+    def _rates_backend(self, xp, ic, npts=None):
         """For npoints=0: the actions, frequencies, angles, and images [M,6]
-        of the points ic [M,6]. The transformation of a single point is
+        of the points ic [M,6] (npts: the number of points that count in
+        warnings). The transformation of a single point is
         canonical, so the frequencies dH/dJ at fixed angles are the rates of
         change of the angles along the orbits: the derivative of the
         transformation in the direction of each point's orbit"""
@@ -1617,7 +1649,7 @@ class actionAngleAdiabaticApprox(actionAngle):
         # integrated in the backend)
         models, ok = None, None
         if self._target_pot is None:
-            models = self._bk_held_models(xp, ic)
+            models = self._bk_held_models(xp, ic, npts=npts)
             ic, models, ok = self._bk_stand_ins(xp, ic, models)
             velocity = xp.where(ok[:, None], velocity, 0.0)
         if models is not None:
@@ -1715,11 +1747,12 @@ class actionAngleAdiabaticApprox(actionAngle):
             models,
         )
 
-    def _halfturns_backend(self, xp, angles, actions, xv):
+    def _halfturns_backend(self, xp, angles, actions, xv, npts=None):
         """_halfturns in the backend xp: whether each of the angles [3,M],
         known modulo pi, of the points xv [M,6] with the given actions is
         half a turn off, as 0 or 1 (without a derivative: the rule only
-        decides between two candidates)"""
+        decides between two candidates; npts: the number of points that
+        count in its warning)"""
         sg = stop_gradient
         angles = sg(angles) % (2.0 * numpy.pi)
         actions = tuple(sg(a) for a in actions)
@@ -1792,9 +1825,10 @@ class actionAngleAdiabaticApprox(actionAngle):
                 guess = xp.full_like(angles, numpy.nan)
             nguess = todo & ~xp.all(xp.isfinite(guess), axis=0)
             if has_concrete_truth_value(xp.any(nguess)) and bool(xp.any(nguess)):
+                nn = R.shape[0] if npts is None else npts
                 warnings.warn(
-                    f"{int(xp.sum(xp.astype(nguess, xp.int64)))} of the "
-                    f"{R.shape[0]} points have no angles in the potential of aA= "
+                    f"{int(xp.sum(xp.astype(nguess[:nn], xp.int64)))} of the "
+                    f"{nn} points have no angles in the potential of aA= "
                     "(they are unbound there): their calibrated azimuthal and "
                     "vertical angles may be half a turn off",
                     galpyWarning,
