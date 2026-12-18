@@ -17,6 +17,7 @@ from ._resolver import get_namespace
 __all__ = [
     "cholesky_invert",
     "degenerate_safe_gap_inverse",
+    "generalized_eig",
     "psd_project",
     "real_eig",
     "solve_tridiagonal",
@@ -78,6 +79,47 @@ def real_eig(a):
     else:
         from ._torch.linalg import safe_eigh
     return safe_eigh(a)
+
+
+def generalized_eig(a, b):
+    """Eigenvalues ``lam`` and eigenvectors ``X`` of ``a X = b X diag(lam)``
+    for symmetric ``a`` and ``b``, with ``X^-1 b^-1``, as ``(lam, X, Y)``.
+
+    numpy -> scipy's ``eigh(a, b)`` (``X^T b X = 1``: ``Y = X^T``) when ``b``
+    is positive definite, else scipy's ``eig(a, b)`` with ``Y = (b X)^-1``.
+    A backend ``a``/``b`` -> the same natively and differentiably: ``eigh``
+    of ``L^-1 a L^-T`` with ``b = L L^T``, else the general ``eig`` of
+    ``b^-1 a``; complex either way, so that a trace can branch between them.
+    """
+    if not (is_backend_array(a) or is_backend_array(b)):
+        from scipy import linalg
+
+        try:
+            lam, X = linalg.eigh(a, b)
+            return lam, X, X.T
+        except linalg.LinAlgError:
+            lam, X = linalg.eig(a, b)
+            return lam, X, numpy.linalg.inv(b @ X)
+    from ._coerce import lazy_cond
+
+    xp = get_namespace(a, b)
+    if name_of_namespace(xp) == "jax":
+        from ._jax.linalg import cholesky_flag, general_eig
+    else:
+        from ._torch.linalg import cholesky_flag, general_eig
+    L, definite = cholesky_flag(b)
+
+    def symmetric():
+        lam, Y = xp.linalg.eigh(xp.linalg.solve(L, xp.linalg.solve(L, a).T))
+        X = xp.linalg.solve(L.T, Y)
+        return tuple(xp.astype(t, xp.complex128) for t in (lam, X, X.T))
+
+    def general():
+        lam, X = general_eig(xp.linalg.solve(b, a))
+        # (torch multiplies a complex matrix by one of its own dtype only)
+        return lam, X, xp.linalg.inv(xp.astype(b, X.dtype) @ X)
+
+    return lazy_cond(xp, definite, symmetric, general)
 
 
 def degenerate_safe_gap_inverse(lam):
