@@ -809,8 +809,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             An axisymmetric potential with second derivatives.
         jrs, Lzs, jzs : float, numpy.ndarray or Quantity
             Radial action, angular momentum, and vertical action of the tori to set up (they broadcast against each other). With setup_interp, the two edges of the family's box in each (J_R and J_z positive, L_z of one sign).
-        delta : float, Quantity, or numpy.ndarray, optional
-            Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own.
+        delta : float, Quantity, numpy.ndarray, 'fit' or callable, optional
+            Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own. A callable delta(E, Lz, f) is a rule for the focal length of each torus, as for actionAngleStaeckelInverse (e.g., the delta method of one of its families with delta='fit'). 'fit' (with setup_interp=True) fits such a rule once, on a family of actionAngleStaeckelInverse that spans the box, and starts all tori of the family from it. The focal length only sets the start: the tori do not depend on it.
         start : str or actionAngleLiftInverse, optional
             Where the iteration of each torus starts: "staeckel" (default), the torus of the Staeckel approximation with the same actions; a family of tori (an actionAngleLiftInverse instance set up with setup_interp=True), the family's torus with the same actions, on the family's grid (e.g., the potential's own tori from a family without the terms of a resonance; a torus for which this fails starts from the Staeckel approximation); or "previous", the previous torus of (jrs, Lzs, jzs), moved to the new actions with its derivatives with respect to the actions and kept on its grid (the first torus, and any torus for which this fails, starts from the Staeckel approximation). A sequence of tori in small steps of the actions is then set up faster, and reaches tori that the Staeckel approximation is too far from.
         setup_interp : bool, optional
@@ -873,6 +873,12 @@ class actionAngleLiftInverse(actionAngleInverse):
             raise ValueError(
                 'start= must be "staeckel", "previous", or a family of tori'
             )
+        if isinstance(delta, str) and (delta != "fit" or not setup_interp):
+            raise ValueError(
+                "the only string value delta= accepts is 'fit', for a family of "
+                "tori (setup_interp=True); tori from their actions take a rule, "
+                "e.g., the delta method of an actionAngleStaeckelInverse family"
+            )
         # A forced backend, jax/torch actions, or a potential with jax/torch
         # parameters set the tori up natively
         xp = _pot_data_namespace([self._pot], jrs, Lzs, jzs)
@@ -896,20 +902,23 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._jrs, self._Lzs, self._jzs = (
             numpy.array(t, dtype="float").ravel() for t in (jrs, Lzs, jzs)
         )
-        if delta is None:
-            delta = [None] * len(self._jrs)
-        else:
-            delta = numpy.broadcast_to(
-                conversion.parse_length(
-                    delta
-                    if hasattr(delta, "unit")
-                    else numpy.asarray(delta, dtype="float"),
-                    ro=self._ro,
-                ),
-                self._jrs.shape,
-            )
         self._tori = self._setup_tori(
             self._jrs, self._Lzs, self._jzs, delta, start, order
+        )
+
+    def _parse_delta(self, delta, n):
+        """The focal length that each of n tori starts from (None, a rule, and
+        'fit' are the same for all), on the host: it carries no derivative"""
+        if delta is None or callable(delta) or isinstance(delta, str):
+            return [delta] * n
+        return numpy.broadcast_to(
+            conversion.parse_length(
+                delta
+                if hasattr(delta, "unit")
+                else numpy.asarray(as_numpy(stop_gradient(delta)), dtype="float"),
+                ro=self._ro,
+            ),
+            (n,),
         )
 
     def _setup_tori(self, jrs, Lzs, jzs, delta, start, order, xp=numpy, dev=None):
@@ -918,6 +927,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         the anomaly and the modes and whose tables are then set up"""
         tori, prev, e, modes = [], None, None, None
         family = start if getattr(start, "_interp", False) else None
+        delta = self._parse_delta(delta, len(jrs))
         if self._interp:
             # one anomaly and one shear for the family: those of the torus
             # in its middle
@@ -925,14 +935,23 @@ class actionAngleLiftInverse(actionAngleInverse):
             mid[1] = self._family["box"][1].mean()
             if xp is not numpy:
                 mid = [asarray_on_device(xp, t, dev) for t in mid]
-            if xp is numpy:
-                fdelta, *e = self._start_parameters(*mid, delta[0])
-            elif family is not None and self._traced_pot():
+            aAI = None
+            given = family is not None and xp is not numpy and self._traced_pot()
+            if isinstance(delta[0], str):
+                fit = None if given else self._fit_delta(jrs, Lzs, jzs, xp, dev)
+                delta = [fit] * len(delta)
+            if given:
                 # (under jax.jit with traced parameters: the start family's)
                 fdelta = family._family["delta"]
                 e = (family._family["e"], family._family["shear"])
+            elif xp is numpy:
+                fdelta, *e = self._start_parameters(*mid, delta[0])
             else:
-                fdelta, e = self._bk_start(*mid, delta[0], xp, dev)[:2]
+                fdelta, e, *_, aAI = self._bk_start(*mid, delta[0], xp, dev)
+            if callable(fdelta):
+                # the forward transformation's start takes one focal length:
+                # that of the potential along the middle torus
+                fdelta = self._torus_delta(*mid, fdelta, xp, dev, aAI)
             self._family["delta"] = fdelta if xp is numpy else _no_grad(fdelta)
         # (under jax.jit: the tori after the first of a chain as a lax.scan,
         # whose body the program holds once)
@@ -942,7 +961,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         traced = (
             xp is not numpy
             and under_jax_trace(jrs, Lzs, jzs)
-            and (delta[0] is None or bool(numpy.all(delta == delta[0])))
+            and (isinstance(delta, list) or bool(numpy.all(delta == delta[0])))
         )
         n = (1 if chain and family is None else 0) if traced else len(delta)
         for i in range(n):
@@ -1427,8 +1446,7 @@ class actionAngleLiftInverse(actionAngleInverse):
                 self._pot, Rc * numpy.array([0.9, 1.1]), Rc * numpy.array([0.1, 0.2])
             )
             for _ in range(2):
-                K0 = self._staeckel_torus(jr, Lz, jz, delta, coarse)
-                delta = estimateDeltaStaeckel(self._pot, K0[0].ravel(), K0[1].ravel())
+                delta = self._torus_delta(jr, Lz, jz, delta)
         # the eccentricity of the radial anomaly, from the range of the
         # torus in spherical radius
         r = numpy.hypot(*self._staeckel_torus(jr, Lz, jz, delta, coarse)[:2])
@@ -1477,13 +1495,10 @@ class actionAngleLiftInverse(actionAngleInverse):
                 # (the Staeckel approximation tabulates on the host)
                 raise ValueError(
                     "Tori set up under jax.jit need the focal length of their "
-                    "start: set delta="
+                    "start: set delta= to a number or a rule"
                 )
             for _ in range(2):
-                K = self._staeckel_torus(jr, Lz, jz, delta, coarse)
-                delta = estimateDeltaStaeckel(
-                    pot, xp.reshape(K[0], (-1,)), xp.reshape(K[1], (-1,))
-                )
+                delta = self._torus_delta(jr, Lz, jz, delta, xp, dev)
         aAI = self._staeckel_inverse(jr, Lz, jz, delta, xp)
         if e is None:
             r = xp.hypot(*self._staeckel_torus(jr, Lz, jz, delta, coarse, aAI)[:2])
@@ -1521,6 +1536,44 @@ class actionAngleLiftInverse(actionAngleInverse):
         tau = asarray_on_device(xp, 2.0 * numpy.pi * numpy.arange(G.Nr) / G.Nr, dev)
         return tuple(_no_grad(2.0 * xp.mean(th * xp.sin(k * tau))) for k in (1, 2))
 
+    def _torus_delta(self, jr, Lz, jz, delta, xp=numpy, dev=None, aAI=None):
+        """The focal length that the potential has along the torus of the
+        Staeckel approximation of focal length delta with these actions (or
+        of aAI)"""
+        coarse = _TorusGrid((8, 4), (4, 4), xp=xp, dev=dev)
+        K = self._staeckel_torus(jr, Lz, jz, delta, coarse, aAI)
+        return estimateDeltaStaeckel(
+            self._start_pot(), xp.reshape(K[0], (-1,)), xp.reshape(K[1], (-1,))
+        )
+
+    def _fit_delta(self, jrs, Lzs, jzs, xp, dev):
+        """The rule delta(E, Lz, f) of the focal lengths fitted to the tori
+        of the Staeckel approximation (actionAngleStaeckelInverse with
+        delta='fit'), on a family that spans the box of this one: the
+        circular orbits of its angular momenta, and energies up to that of
+        the planar orbit that reaches well beyond its largest torus (the
+        first node)"""
+        args, aAI = (jrs[0], Lzs[0], jzs[0]), None
+        if xp is numpy:
+            delta = self._start_parameters(*args, None)[0]
+        else:
+            delta, *_, aAI = self._bk_start(*args, None, xp, dev)
+        coarse = _TorusGrid((8, 4), (4, 4), xp=xp, dev=dev)
+        K0 = self._staeckel_torus(*args, delta, coarse, aAI)
+        pot, aLz = self._start_pot(), xp.abs(stop_gradient(Lzs))
+        Rc = [_no_grad(rl(pot, f(aLz), use_physical=False)) for f in (xp.min, xp.max)]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", galpyWarning)
+            return actionAngleStaeckelInverse(
+                pot=pot,
+                delta="fit",
+                setup_interp=True,
+                Rmin=0.8 * Rc[0],
+                Rmax=1.2 * Rc[1],
+                Rinf=2.0 * _no_grad(xp.max(xp.hypot(K0[0], K0[1]))),
+                progressbar=False,
+            ).delta
+
     def _staeckel_inverse(self, jr, Lz, jz, delta, xp=numpy):
         """The Staeckel approximation of focal length delta with these
         actions (an actionAngleStaeckelInverse)"""
@@ -1533,7 +1586,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             pot = self._start_pot()
             # (an estimated focal length as a float, like a given one: eager
             # jax then compiles the approximation's operations only once)
-            delta = None if delta is None else _no_grad(delta)
+            if delta is not None and not callable(delta):
+                delta = _no_grad(delta)
         with warnings.catch_warnings():
             # the start need not be a converged torus of the approximation
             warnings.simplefilter("ignore", galpyWarning)
@@ -1788,19 +1842,6 @@ class actionAngleLiftInverse(actionAngleInverse):
         jrs, Lzs, jzs = (
             xp.reshape(t, (-1,)) for t in xp.broadcast_arrays(jrs, Lzs, jzs)
         )
-        # (the start's focal length carries no derivative: on the host)
-        if delta is None:
-            delta = [None] * jrs.shape[0]
-        else:
-            delta = numpy.broadcast_to(
-                conversion.parse_length(
-                    delta
-                    if hasattr(delta, "unit")
-                    else numpy.asarray(as_numpy(stop_gradient(delta)), dtype="float"),
-                    ro=self._ro,
-                ),
-                jrs.shape,
-            )
         tori = self._setup_tori(jrs, Lzs, jzs, delta, start, order, xp, device_of(jrs))
         self._bk = {
             "xp": xp,

@@ -109,6 +109,8 @@
  "tests/test_actionAngle.py::test_actionAngleLiftInverse_automodes_start": 14.19,
  "tests/test_actionAngle.py::test_actionAngleLiftInverse_broadcast": 3.021,
  "tests/test_actionAngle.py::test_actionAngleLiftInverse_convergence": 6.755,
+ "tests/test_actionAngle.py::test_actionAngleLiftInverse_delta_fit": 149.2,
+ "tests/test_actionAngle.py::test_actionAngleLiftInverse_delta_rule": 46.6,
  "tests/test_actionAngle.py::test_actionAngleLiftInverse_eccentric": 16.536,
  "tests/test_actionAngle.py::test_actionAngleLiftInverse_family": 16.957,
  "tests/test_actionAngle.py::test_actionAngleLiftInverse_family_fit": 55.726,
