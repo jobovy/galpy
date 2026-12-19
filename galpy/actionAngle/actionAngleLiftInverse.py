@@ -498,12 +498,12 @@ class actionAngleLiftInverse(actionAngleInverse):
 
         Parameters
         ----------
-        pot : Potential or list of Potential instances
+        pot : Potential or a combined potential formed using addition (pot1+pot2+…)
             An axisymmetric potential with second derivatives.
         jrs, Lzs, jzs : float, numpy.ndarray or Quantity
             Radial action, angular momentum, and vertical action of the tori to set up (they broadcast against each other). With setup_interp, the two edges of the family's box in each (J_R and J_z positive, L_z of one sign).
-        delta : float, Quantity, or numpy.ndarray, optional
-            Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own.
+        delta : float, Quantity, numpy.ndarray, 'fit' or callable, optional
+            Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own. A callable delta(E, Lz, f) is a rule for the focal length of each torus, as for actionAngleStaeckelInverse (e.g., the delta method of one of its families with delta='fit'). 'fit' (with setup_interp=True) fits such a rule once, on a family of actionAngleStaeckelInverse that spans the box, and starts all tori of the family from it. The focal length only sets the start: the tori do not depend on it.
         start : str or actionAngleLiftInverse, optional
             Where the iteration of each torus starts: "staeckel" (default), the torus of the Staeckel approximation with the same actions; a family of tori (an actionAngleLiftInverse instance set up with setup_interp=True), the family's torus with the same actions, on the family's grid (e.g., the potential's own tori from a family without the terms of a resonance; a torus for which this fails starts from the Staeckel approximation); or "previous", the previous torus of (jrs, Lzs, jzs), moved to the new actions with its derivatives with respect to the actions and kept on its grid (the first torus, and any torus for which this fails, starts from the Staeckel approximation). A sequence of tori in small steps of the actions is then set up faster, and reaches tori that the Staeckel approximation is too far from.
         setup_interp : bool, optional
@@ -562,8 +562,15 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._jrs, self._Lzs, self._jzs = (
             numpy.array(t, dtype="float").ravel() for t in (jrs, Lzs, jzs)
         )
-        if delta is None:
-            delta = [None] * len(self._jrs)
+        if isinstance(delta, str) and (delta != "fit" or not setup_interp):
+            raise ValueError(
+                "the only string value delta= accepts is 'fit', for a family of "
+                "tori (setup_interp=True); tori from their actions take a rule, "
+                "e.g., the delta method of an actionAngleStaeckelInverse family"
+            )
+        fit = isinstance(delta, str)
+        if delta is None or fit or callable(delta):
+            delta = [None if fit else delta] * len(self._jrs)
         else:
             delta = numpy.broadcast_to(
                 conversion.parse_length(
@@ -597,12 +604,21 @@ class actionAngleLiftInverse(actionAngleInverse):
                 'start= must be "staeckel", "previous", or a family of tori'
             )
         self._tori, prev, e, modes = [], None, None, None
+        if fit:
+            delta = [self._fit_delta()] * len(self._jrs)
         if setup_interp:
             # one anomaly and one shear for the family: those of the torus
             # in its middle
             mid = self._family["box"].mean(axis=1) ** 2.0
             mid[1] = self._family["box"][1].mean()
             self._family["delta"], *e = self._start_parameters(*mid, delta[0])
+            if callable(delta[0]):
+                # the forward transformation's start takes one focal length:
+                # that of the potential along the middle torus
+                K0 = self._staeckel_torus(*mid, delta[0], _TorusGrid((8, 4), (4, 4)))
+                self._family["delta"] = estimateDeltaStaeckel(
+                    self._pot, K0[0].ravel(), K0[1].ravel()
+                )
         for args in zip(self._jrs, self._Lzs, self._jzs, delta):
             if family is not None:
                 prev = family._family_state(*args[:3], self._oversample)
@@ -901,6 +917,32 @@ class actionAngleLiftInverse(actionAngleInverse):
             e,
             tuple(2.0 * (th * numpy.sin(k * tau)).mean() for k in (1, 2)),
         )
+
+    def _fit_delta(self):
+        """The rule delta(E, Lz, f) of the focal lengths fitted to the tori
+        of the Staeckel approximation (actionAngleStaeckelInverse with
+        delta='fit'), on a family that spans the box of this one: the
+        circular orbits of its angular momenta, and energies up to that of
+        the planar orbit that reaches well beyond its largest torus"""
+        k = numpy.argmax(self._jrs + self._jzs - numpy.fabs(self._Lzs))
+        args = self._jrs[k], self._Lzs[k], self._jzs[k]
+        coarse = _TorusGrid((8, 4), (4, 4))
+        K0 = self._staeckel_torus(*args, self._start_parameters(*args, None)[0], coarse)
+        Rc = [
+            rl(self._pot, f(numpy.fabs(self._Lzs)), use_physical=False)
+            for f in (numpy.amin, numpy.amax)
+        ]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", galpyWarning)
+            return actionAngleStaeckelInverse(
+                pot=self._pot,
+                delta="fit",
+                setup_interp=True,
+                Rmin=0.8 * Rc[0],
+                Rmax=1.2 * Rc[1],
+                Rinf=2.0 * numpy.hypot(K0[0], K0[1]).max(),
+                progressbar=False,
+            ).delta
 
     def _staeckel_torus(self, jr, Lz, jz, delta, grid):
         """The torus of the Staeckel approximation of focal length delta
