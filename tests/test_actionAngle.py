@@ -15705,6 +15705,39 @@ def test_actionAngleStaeckelInverse_target():
     return None
 
 
+def test_actionAngleStaeckelInverse_shared_cells():
+    # The interpolant of a family reads many points at once: those that share
+    # cells of the grid together (here more than 1000 in one cell), others on
+    # their own; both as one point at a time does
+    from galpy.util._hermite import HermiteFamily3D
+
+    rng = numpy.random.default_rng(4)
+    grids = [numpy.sort(rng.uniform(0.0, 1.0, n)) for n in (5, 6, 7)]
+    X, Y, Z = numpy.meshgrid(*grids, indexing="ij")
+    c = numpy.linspace(0.5, 3.0, 20)
+    arg = (X + 2.0 * Y - Z)[..., None] * c
+    d = c * numpy.cos(arg)
+    ip = HermiteFamily3D(*grids, numpy.sin(arg), d, 2.0 * d, -d)
+    lo, hi = ([g[k] for g in grids] for k in (0, -1))
+    few = rng.uniform(lo, hi, (40, 3))
+    one = rng.uniform([g[1] for g in grids], [g[2] for g in grids], (1500, 3))
+    many = numpy.concatenate([one, rng.uniform(lo, hi, (2000, 3)), few])
+    for pts, at in ((few, numpy.arange(40)), (many, numpy.arange(1400, 3540, 20))):
+        for ntab in (None, 12, 3):
+            out = ip.batch_all(*pts.T, ntab=ntab)
+            for k in at:
+                ref = [
+                    ip(*pts[k], dx=dx, dy=dy, dz=dz)[0, 0][:ntab]
+                    for dx, dy, dz in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))
+                ]
+                assert numpy.allclose(
+                    [o[k] for o in out], ref, rtol=1e-11, atol=1e-11
+                ), (
+                    "HermiteFamily3D at many points at once differs from one point at a time"
+                )
+    return None
+
+
 def test_actionAngleStaeckelInverse_array_actions(staeckel_inverse_interp):
     # Arrays of actions broadcast against the angles: many distinct tori are
     # evaluated in one vectorized pass that reproduces the one-torus path

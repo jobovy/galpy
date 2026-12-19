@@ -385,7 +385,9 @@ class HermiteFamily3D:
         point's eight nodes are gathered as blocks and contracted with the
         Hermite weights one variable after the other, each contraction
         serving every output that shares it, in chunks that keep the
-        gathered blocks to a few megabytes"""
+        gathered blocks to a few megabytes; or, where the points share few
+        enough of the grid's cells, gathered once for each cell and
+        contracted with the products of the weights of all of its points"""
         x, y, z = (numpy.asarray(q, dtype="float").ravel() for q in (x, y, z))
         blocks = self._nodes[..., :ntab]
 
@@ -407,21 +409,42 @@ class HermiteFamily3D:
         )
         k, o = blocks.shape[-1], numpy.arange(2)
         out = numpy.empty((4, len(x), k))
+        if k > 8:  # (finding the cells costs more than reading a few tables)
+            cell = numpy.ravel_multi_index((i, j, l), blocks.shape[:3])
+            order = numpy.argsort(cell, kind="stable")
+            first = numpy.flatnonzero(numpy.diff(cell[order], prepend=-1))
+            if len(x) * k > 150 * len(first):
+                for pts in numpy.split(order, first[1:]):
+                    c = pts[0]
+                    # (z, y, x), each as (node, order)
+                    G = blocks[i[c] : i[c] + 2, j[c] : j[c] + 2, l[c] : l[c] + 2]
+                    G = G.reshape(2, 2, 2, 3, 3, 3, k).transpose(2, 3, 1, 4, 0, 5, 6)
+                    G = G.reshape(216, k)
+                    for lo in range(0, len(pts), 1000):
+                        q = pts[lo : lo + 1000]
+                        # the weights of the value and the x, y, z derivatives
+                        W = B[q][:, [0, 0, 1, 0], :, None] * A[q][:, [0, 1, 0, 0], None]
+                        W = C[q][:, [0, 0, 0, 1], :, None, None] * W[:, :, None]
+                        W = W.reshape(4 * len(q), 216) @ G
+                        out[:, q] = W.reshape(len(q), 4, k).transpose(1, 0, 2)
+                return tuple(out)
+        blocks = blocks.reshape(*blocks.shape[:3], 3, 9, k)
         step = max(1, 500_000 // (216 * k))
         for lo in range(0, len(x), step):
             sl = slice(lo, lo + step)
             n = len(i[sl])
-            # the blocks of the eight nodes, with z's nodes outermost, and
-            # the quantities split as (d/dz order, d/dy order, d/dx order)
+            # the blocks of the eight nodes, with z's node and order
+            # outermost: (n, z node, z order, y node, x node, 9, k)
             G = blocks[
-                i[sl, None, None, None] + o,
-                j[sl, None, None, None] + o[:, None],
-                l[sl, None, None, None] + o[:, None, None],
-            ].reshape(n, 2, 2, 2, 3, 3, 3, k)
-            G = numpy.ascontiguousarray(G.transpose(0, 1, 4, 2, 5, 3, 6, 7))
+                i[sl, None, None, None, None] + o,
+                j[sl, None, None, None, None] + o[:, None],
+                l[sl, None, None, None, None] + o[:, None, None, None],
+                numpy.arange(3)[:, None, None],
+            ]
             # z, then y, then x: each product carries the interpolant and
             # the derivative in its variable
             G = C[sl] @ G.reshape(n, 6, 36 * k)
+            G = G.reshape(n, 2, 2, 2, 3, 3, k).transpose(0, 1, 2, 4, 3, 5, 6)
             G = B[sl].reshape(n, 1, 2, 6) @ G.reshape(n, 2, 6, 6 * k)
             G = A[sl].reshape(n, 1, 1, 2, 6) @ G.reshape(n, 2, 2, 6, k)
             out[:, sl] = G[:, 0, 0, 0], G[:, 0, 0, 1], G[:, 0, 1, 0], G[:, 1, 0, 0]
