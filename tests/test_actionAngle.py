@@ -19167,3 +19167,445 @@ def test_actionAngleInverse_SOS_arrays():
     assert labels == (pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel())
     pyplot.close("all")
     return None
+
+
+# actionAngleLiftInverse: the tori of a general axisymmetric potential
+_LIFT_TORI = ((0.01, 1.0, 0.002), (0.03, -0.9, 0.01))
+
+
+@pytest.fixture(scope="module")
+def lift_inverse():
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    return actionAngleLiftInverse(
+        pot=MWPotential2014,
+        jrs=[t[0] for t in _LIFT_TORI],
+        Lzs=[t[1] for t in _LIFT_TORI],
+        jzs=[t[2] for t in _LIFT_TORI],
+        delta=0.45,
+        nmodes=(24, 24),
+    )
+
+
+def test_actionAngleLiftInverse_orbit(lift_inverse):
+    # A lifted torus is the potential's own: an orbit integrated from one of
+    # its points stays at theta_0 + Omega t on it, in all six coordinates
+    # and for both senses of rotation
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    for (jr, lz, jz), tol in zip(_LIFT_TORI, (1e-7, 1e-5)):
+        Or, Op, Oz = (float(as_numpy(x)) for x in lift_inverse.Freqs(jr, lz, jz))
+        assert numpy.sign(Op) == numpy.sign(lz), "Omega_phi does not have L_z's sign"
+        ts = numpy.linspace(0.0, 20.0 * 2.0 * numpy.pi / Or, 1001)
+        th0 = (0.7, 0.3, 1.9)
+        o = Orbit([float(x) for x in lift_inverse(jr, lz, jz, *th0)])
+        o.integrate(ts, MWPotential2014, method="dop853_c", rtol=1e-12, atol=1e-12)
+        xv = [
+            as_numpy(x)
+            for x in lift_inverse(
+                jr, lz, jz, th0[0] + Or * ts, th0[1] + Op * ts, th0[2] + Oz * ts
+            )
+        ]
+        for x, xo in zip(xv[:5], (o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts))):
+            assert numpy.amax(numpy.fabs(x - as_numpy(xo))) < tol, (
+                "The lifted torus does not follow its orbit"
+            )
+        dphi = (xv[5] - as_numpy(o.phi(ts)) + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.amax(numpy.fabs(dphi)) < tol, (
+            "The lifted torus's azimuth does not follow its orbit"
+        )
+    return None
+
+
+def test_actionAngleLiftInverse_actions_energy(lift_inverse):
+    # The torus has the requested actions (the loop integrals of p . dq
+    # around each angle, which do not depend on the other angle because the
+    # torus is Lagrangian) and a single energy
+    from galpy.potential import MWPotential2014, evaluatePotentials
+
+    n = 256
+    th = 2.0 * numpy.pi * numpy.arange(n) / n
+    k = 1j * numpy.fft.fftfreq(n, 1.0 / n)
+    for jr, lz, jz in _LIFT_TORI:
+        for other in (0.4, 2.3):
+            for which, jtrue in ((0, jr), (1, jz)):
+                angles = (th, 0.0, other) if which == 0 else (other, 0.0, th)
+                R, vR, vT, z, vz, _ = (
+                    as_numpy(x) for x in lift_inverse(jr, lz, jz, *angles)
+                )
+                dR = numpy.fft.ifft(k * numpy.fft.fft(R)).real
+                dz = numpy.fft.ifft(k * numpy.fft.fft(z)).real
+                assert numpy.fabs(numpy.mean(vR * dR + vz * dz) - jtrue) < 1e-8, (
+                    "The lifted torus does not have the requested actions"
+                )
+        tr, tz = numpy.random.default_rng(3).uniform(0.0, 2.0 * numpy.pi, (2, 200))
+        R, vR, vT, z, vz, _ = (
+            as_numpy(x) for x in lift_inverse(jr, lz, jz, tr, 0.0, tz)
+        )
+        H = 0.5 * (vR**2 + vT**2 + vz**2) + as_numpy(
+            evaluatePotentials(MWPotential2014, R, z)
+        )
+        assert numpy.ptp(H) < 2e-6 * numpy.fabs(numpy.mean(H)), (
+            "The energy varies over the lifted torus"
+        )
+    return None
+
+
+def test_actionAngleLiftInverse_angleconventions(lift_inverse):
+    # theta_R = 0 is the pericentre and theta_z = 0 the upward crossing of
+    # the plane there, as for the other inverses, and theta_phi is phi there
+    for jr, lz, jz in _LIFT_TORI:
+        R, vR, vT, z, vz, phi = (
+            float(as_numpy(x)) for x in lift_inverse(jr, lz, jz, 0.0, 0.6, 0.0)
+        )
+        assert numpy.fabs(vR) < 1e-10 and numpy.fabs(z) < 1e-10 and vz > 0.0
+        assert numpy.fabs(phi - 0.6) < 1e-10
+        assert R < float(as_numpy(lift_inverse(jr, lz, jz, numpy.pi, 0.0, 0.0)[0]))
+        assert numpy.fabs(vT * R - lz) < 1e-12
+    return None
+
+
+def test_actionAngleLiftInverse_broadcast(lift_inverse):
+    # Actions and angles broadcast against each other; a single torus gives
+    # its frequencies as floats
+    (jr, lz, jz), (jr2, lz2, jz2) = _LIFT_TORI
+    out = lift_inverse.xvFreqs(jr, lz, jz, 0.3, 0.2, 0.1)
+    assert all(numpy.ndim(o) == 0 for o in out)
+    out = lift_inverse(jr, lz, jz, numpy.linspace(0.0, 1.0, 4), 0.2, 0.1)
+    assert all(o.shape == (4,) for o in out)
+    js = [numpy.array([[a], [b]]) for a, b in zip(_LIFT_TORI[0], _LIFT_TORI[1])]
+    th = numpy.linspace(0.0, 1.0, 3)
+    out = lift_inverse.xvFreqs(*js, th, 0.2, 0.1)
+    # (a backend's sums over a batch of points round differently)
+    tol = 2e-15 if is_backend_array(out[0]) else 0.0
+    out = [as_numpy(o) for o in out]
+    assert all(o.shape == (2, 3) for o in out)
+    for k, t in enumerate(_LIFT_TORI):
+        one = [as_numpy(o) for o in lift_inverse.xvFreqs(*t, th, 0.2, 0.1)]
+        assert all(numpy.all(numpy.fabs(o[k] - p) <= tol) for o, p in zip(out, one))
+    Om = [as_numpy(o) for o in lift_inverse.Freqs(*(j[:, 0] for j in js))]
+    assert all(o.shape == (2,) for o in Om)
+    assert Om[0][1] == as_numpy(lift_inverse.Freqs(jr2, lz2, jz2)[0])
+    with pytest.raises(ValueError, match="not one of the set-up tori"):
+        lift_inverse(jr, lz, 2.0 * jz, 0.0, 0.0, 0.0)
+    return None
+
+
+def test_actionAngleLiftInverse_setup_errors():
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    with pytest.raises(OSError, match="Must specify pot="):
+        actionAngleLiftInverse(jrs=0.1, Lzs=1.0, jzs=0.1)
+    with pytest.raises(OSError, match="Must specify jrs="):
+        actionAngleLiftInverse(pot=MWPotential2014, jrs=0.1, Lzs=1.0)
+    return None
+
+
+def test_actionAngleLiftInverse_unconverged():
+    # A torus with too few modes to hold it does not converge
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014, evaluatePotentials
+    from galpy.util import galpyWarning
+
+    with pytest.warns(galpyWarning, match="did not converge"):
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014, jrs=0.3, Lzs=0.6, jzs=0.2, nmodes=(6, 6)
+        )
+    # what is returned is then the last iterate, not a torus of the potential
+    R, vR, vT, z, vz, _ = (
+        as_numpy(x) for x in aAL(0.3, 0.6, 0.2, numpy.linspace(0.0, 6.0, 50), 0.0, 1.0)
+    )
+    H = 0.5 * (vR**2 + vT**2 + vz**2) + as_numpy(
+        evaluatePotentials(MWPotential2014, R, z)
+    )
+    assert numpy.ptp(H) > 1e-4 * numpy.fabs(numpy.mean(H))
+    return None
+
+
+def test_actionAngleLiftInverse_shortened_steps():
+    # Just outside the island full Newton steps overshoot: the iteration
+    # gets going with shortened steps and then converges
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    kw = dict(pot=MWPotential2014, jrs=0.097, Lzs=0.983, delta=0.45, nmodes=(32, 32))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(jzs=0.05, **kw)
+    errs = as_numpy(aAL.invariance_error(0.097, 0.983, 0.05))
+    assert errs[-1] < 1e-3 * errs[0] and errs[2] > 0.5 * errs[0]
+    return None
+
+
+def test_actionAngleLiftInverse_hessian():
+    # The Hessian dOmega/dJ from the torus itself is symmetric and agrees
+    # with differences of the frequencies of neighboring tori
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    J = numpy.array([0.05, 0.9, 0.02])
+    d = 0.01 * J
+    acts = numpy.array(
+        [J] + [J + sg * d[i] * numpy.eye(3)[i] for i in range(3) for sg in (1, -1)]
+    )
+    aAL = actionAngleLiftInverse(
+        pot=MWPotential2014,
+        jrs=acts[:, 0],
+        Lzs=acts[:, 1],
+        jzs=acts[:, 2],
+        nmodes=(24, 24),
+    )
+    hess, Or, Op, Oz = (as_numpy(x) for x in aAL.hessianFreqs(*J, nosym=True))
+    assert numpy.all(
+        numpy.array([Or, Op, Oz]) == numpy.array([as_numpy(x) for x in aAL.Freqs(*J)])
+    )
+    assert numpy.fabs(hess - hess.T).max() < 1e-6 * numpy.fabs(hess).max()
+    sym = as_numpy(aAL.hessianFreqs(*J)[0])
+    assert numpy.all(sym == sym.T)
+    assert numpy.fabs(sym - hess).max() < 1e-6 * numpy.fabs(hess).max()
+    Om = numpy.array([[as_numpy(x) for x in aAL.Freqs(*a)] for a in acts])
+    fd = numpy.array([(Om[1 + 2 * i] - Om[2 + 2 * i]) / 2.0 / d[i] for i in range(3)]).T
+    assert numpy.fabs(hess - fd).max() < 5e-4 * numpy.fabs(hess).max()
+    return None
+
+
+def test_actionAngleLiftInverse_start_previous():
+    # A sequence of tori, each started from the previous one moved to its
+    # actions, gives the tori that start from the Staeckel approximation,
+    # from a much closer start
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    jr, lz, jzs = 0.097, 0.983, numpy.array([0.02, 0.0225, 0.025])
+    kw = dict(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jzs, nmodes=(24, 24))
+    ref = actionAngleLiftInverse(**kw)
+    seq = actionAngleLiftInverse(start="previous", **kw)
+    th = numpy.linspace(0.0, 6.0, 40)
+    for ii, jz in enumerate(jzs):
+        x = numpy.array([as_numpy(o) for o in seq(jr, lz, jz, th, 0.3, 2.0 * th)])
+        xref = numpy.array([as_numpy(o) for o in ref(jr, lz, jz, th, 0.3, 2.0 * th)])
+        assert numpy.fabs(x - xref).max() < 1e-6
+        assert (
+            numpy.fabs(
+                numpy.array([as_numpy(o) for o in seq.Freqs(jr, lz, jz)])
+                - numpy.array([as_numpy(o) for o in ref.Freqs(jr, lz, jz)])
+            ).max()
+            < 1e-6
+        )
+        errs, errsref = (as_numpy(t.invariance_error(jr, lz, jz)) for t in (seq, ref))
+        assert errs[-1] < 2.0 * errsref[-1]
+        assert ii == 0 or errs[0] < 0.1 * errsref[0]
+    # a torus too far from the previous one starts from the Staeckel
+    # approximation after all
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24))
+    seq = actionAngleLiftInverse(
+        jrs=[0.05, 0.2], Lzs=[0.9, 0.6], jzs=[0.02, 0.03], start="previous", **kw
+    )
+    ref = actionAngleLiftInverse(jrs=0.2, Lzs=0.6, jzs=0.03, **kw)
+    assert numpy.all(
+        as_numpy(seq.invariance_error(0.2, 0.6, 0.03))
+        == as_numpy(ref.invariance_error(0.2, 0.6, 0.03))
+    )
+    with pytest.raises(ValueError, match="start= must be"):
+        actionAngleLiftInverse(jrs=0.05, Lzs=0.9, jzs=0.02, start="next", **kw)
+    with pytest.raises(ValueError, match="start= must be"):
+        actionAngleLiftInverse(
+            jrs=0.05,
+            Lzs=0.9,
+            jzs=0.02,
+            start=actionAngleLiftInverse(jrs=0.05, Lzs=0.9, jzs=0.02, **kw),
+            **kw,
+        )
+    return None
+
+
+def test_actionAngleLiftInverse_convergence():
+    # The iteration starts from the torus of the Staeckel approximation,
+    # whose invariance error is of the order of a percent, and converges
+    # quadratically; by default each torus starts from the Staeckel
+    # approximation with the focal length estimated along the torus itself
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    lift_inverse = actionAngleLiftInverse(
+        pot=MWPotential2014,
+        jrs=[t[0] for t in _LIFT_TORI],
+        Lzs=[t[1] for t in _LIFT_TORI],
+        jzs=[t[2] for t in _LIFT_TORI],
+        nmodes=(24, 24),
+    )
+    for (jr, lz, jz), tol in zip(_LIFT_TORI, (1e-10, 1e-7)):
+        errs = as_numpy(lift_inverse.invariance_error(jr, lz, jz))
+        assert errs[0] > 1e-3, "The Staeckel start is unexpectedly a torus"
+        assert numpy.all(numpy.diff(errs) < 0.0), "A Newton step raised the error"
+        assert errs[-1] < tol, "The lifted torus is not invariant"
+        assert errs[2] < 30.0 * errs[1] ** 2 / errs[0] ** 2 * errs[0], (
+            "The iteration does not converge quadratically"
+        )
+    return None
+
+
+def test_actionAngleLiftInverse_shear():
+    # In a potential with a thin disk, the grid whose vertical angle is
+    # sheared along the curve on which the torus crosses the disk holds the
+    # torus with a few radial modes: with twelve it converges where the
+    # grid in the angles themselves stops far above the tolerance, to the
+    # same torus and frequencies
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    J = (0.05, 1.0, 0.02)
+    kw = dict(pot=MWPotential2014, jrs=J[0], Lzs=J[1], jzs=J[2], nmodes=(12, 64))
+    sheared = actionAngleLiftInverse(**kw)
+    plain = actionAngleLiftInverse(shear=False, **kw)
+    assert sheared.invariance_error(*J)[-1] < 1e-9
+    assert plain.invariance_error(*J)[-1] > 1e-6
+    th = numpy.linspace(0.0, 6.0, 40)
+    x = numpy.array([as_numpy(t) for t in sheared(*J, th, 0.3, 2.0 * th)])
+    xplain = numpy.array([as_numpy(t) for t in plain(*J, th, 0.3, 2.0 * th)])
+    assert numpy.fabs(x - xplain).max() < 1e-4
+    assert (
+        numpy.fabs(
+            numpy.array([as_numpy(t) for t in sheared.Freqs(*J)])
+            - numpy.array([as_numpy(t) for t in plain.Freqs(*J)])
+        ).max()
+        < 1e-6
+    )
+    return None
+
+
+def test_actionAngleLiftInverse_units():
+    # In a scale-free potential, tori of the same shape and different sizes
+    # are the same torus in different units of length: the iteration
+    # converges in the same way for each
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, q=0.9)
+    errs = []
+    for lz in (1.0, 0.01):
+        acts = (0.01 * lz, lz, 0.1 * lz)
+        aAL = actionAngleLiftInverse(
+            pot=pot, jrs=acts[0], Lzs=acts[1], jzs=acts[2], nmodes=(24, 24)
+        )
+        errs.append(as_numpy(aAL.invariance_error(*acts)))
+    assert errs[1][-1] < 1e-10, "The small torus did not converge"
+    assert len(errs[0]) == len(errs[1]), "The small torus took more steps"
+    assert numpy.all(numpy.fabs(numpy.log(errs[1][:3] / errs[0][:3])) < 1.0), (
+        "The iteration depends on the unit of length"
+    )
+    return None
+
+
+def test_actionAngleLiftInverse_staeckel_potential():
+    # In a potential of Staeckel form the start is already the torus: the
+    # lift returns actionAngleStaeckelInverse's torus and frequencies
+    from galpy.actionAngle import actionAngleLiftInverse, actionAngleStaeckelInverse
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+
+    pot = KuzminKutuzovStaeckelPotential(Delta=0.5, ac=5.0, normalize=1.0)
+    acts = (0.05, 0.9, 0.04)
+    aAL = actionAngleLiftInverse(
+        pot=pot,
+        jrs=acts[0],
+        Lzs=acts[1],
+        jzs=acts[2],
+        nmodes=(24, 16),
+        oversample=(4, 4),
+        tol=1e-9,
+    )
+    aAS = actionAngleStaeckelInverse(
+        pot=pot, jrs=acts[0], Lzs=acts[1], jzs=acts[2], progressbar=False
+    )
+    th = numpy.random.default_rng(1).uniform(0.0, 2.0 * numpy.pi, (3, 30))
+    for x, y in zip(aAL.xvFreqs(*acts, *th), aAS.xvFreqs(*acts, *th)):
+        d = as_numpy(x) - as_numpy(y)
+        assert (
+            numpy.amax(numpy.fabs(d - 2.0 * numpy.pi * numpy.round(d / 2.0 / numpy.pi)))
+            < 1e-7
+        )
+    assert len(aAL.invariance_error(*acts)) == 1, "An exact torus was changed"
+    return None
+
+
+def test_actionAngleLiftInverse_eccentric():
+    # An eccentric torus is stored in a Kepler-like anomaly of the radial
+    # angle, in which its Fourier series is short: it follows its orbit, and
+    # its angles keep their meaning (theta_R = pi is the apocentre)
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    jr, lz, jz = 0.2, 0.6, 0.03
+    aAL = actionAngleLiftInverse(
+        pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, nmodes=(40, 40)
+    )
+    Rperi, Rap = (
+        float(as_numpy(aAL(jr, lz, jz, th, 0.0, 0.0)[0])) for th in (0.0, numpy.pi)
+    )
+    assert (Rap - Rperi) / (Rap + Rperi) > 0.5, "The torus is not eccentric"
+    assert numpy.fabs(float(as_numpy(aAL(jr, lz, jz, numpy.pi, 0.0, 0.0)[1]))) < 1e-8
+    Or, Op, Oz = (float(as_numpy(x)) for x in aAL.Freqs(jr, lz, jz))
+    ts = numpy.linspace(0.0, 20.0 * 2.0 * numpy.pi / Or, 1001)
+    th0 = (0.7, 0.3, 1.9)
+    o = Orbit([float(x) for x in aAL(jr, lz, jz, *th0)])
+    o.integrate(ts, MWPotential2014, method="dop853_c", rtol=1e-12, atol=1e-12)
+    xv = aAL(jr, lz, jz, th0[0] + Or * ts, th0[1] + Op * ts, th0[2] + Oz * ts)
+    for x, xo in zip(xv[:5], (o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts))):
+        assert numpy.amax(numpy.fabs(as_numpy(x) - as_numpy(xo))) < 1e-4, (
+            "The lifted eccentric torus does not follow its orbit"
+        )
+    return None
+
+
+def test_actionAngleLiftInverse_automodes():
+    # Without nmodes= the modes of each angle are doubled until the torus's
+    # series has decayed: a thick-disk torus, whose forces change abruptly
+    # where it crosses the disk, then follows its orbit as well as a
+    # thin-disk one, which 32 modes do not allow
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    jr, lz, jz = 0.05, 0.9, 0.04
+    dev = []
+    for kw in (dict(), dict(maxmodes=(32, 32)), dict(nmodes=(32, 32))):
+        aAL = actionAngleLiftInverse(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, **kw)
+        Or, Op, Oz = (float(as_numpy(x)) for x in aAL.Freqs(jr, lz, jz))
+        ts = numpy.linspace(0.0, 20.0 * 2.0 * numpy.pi / Or, 1001)
+        th0 = (0.7, 0.3, 1.9)
+        o = Orbit([float(x) for x in aAL(jr, lz, jz, *th0)])
+        o.integrate(ts, MWPotential2014, method="dop853_c", rtol=1e-12, atol=1e-12)
+        xv = aAL(jr, lz, jz, th0[0] + Or * ts, th0[1] + Op * ts, th0[2] + Oz * ts)
+        dev.append(
+            max(
+                numpy.amax(numpy.fabs(as_numpy(x) - as_numpy(xo)))
+                for x, xo in zip(
+                    xv[:5], (o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts))
+                )
+            )
+        )
+    assert dev[0] < 1e-7, "The torus with automatic modes does not follow its orbit"
+    assert dev[1] > 1e-5, "32 modes unexpectedly suffice for the thick-disk torus"
+    assert dev[1] == dev[2], "maxmodes equal to the starting modes is not nmodes"
+    return None
+
+
+def test_actionAngleLiftInverse_automodes_start():
+    # Modes are also added when they do not hold the Staeckel start to mode_tol
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    jr, lz, jz = _LIFT_TORI[0]
+    kw = dict(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, delta=0.45)
+    aAL = actionAngleLiftInverse(mode_tol=1e-14, maxmodes=(64, 64), **kw)
+    ref = actionAngleLiftInverse(nmodes=(64, 64), **kw)
+    for x, y in zip(
+        aAL.xvFreqs(jr, lz, jz, 0.3, 0.2, 0.1), ref.xvFreqs(jr, lz, jz, 0.3, 0.2, 0.1)
+    ):
+        assert numpy.fabs(float(as_numpy(x)) - float(as_numpy(y))) < 1e-9
+    return None

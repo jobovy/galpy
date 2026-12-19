@@ -97,6 +97,7 @@ ROTATED = {
     "actionAngleAdiabatic[c=False]",
     "actionAngleAdiabatic[c=True]",
     "actionAngleIsochroneApprox",
+    "actionAngleLiftInverse",
     "actionAngleSpherical",
     "actionAngleSpherical[LogHalo]",
     "actionAngleSphericalInverse",
@@ -479,6 +480,7 @@ def test_no_slow_skips():
 VALUE_MODES = ("data", "floatcoords", "forced")
 VALUE_ROTATED = {
     "OblateStaeckelWrapperPotential[ntab]",
+    "actionAngleLiftInverse",
     "actionAngleSphericalInverse[explicit]",
     "actionAngleStaeckelInverse",
     "actionAngleStaeckelInverse[explicit]",
