@@ -89,7 +89,6 @@ class _TorusGrid:
             2 * numpy.fabs(self.nz) == self.Nz, 0.0, 1j * numpy.fabs(self.nz)
         )[:, :half]
         self._keep = self.keep[:, :half]
-        self._izh = self._iz[self._iz < half]
         self._phases = ((), None)
 
     def _radial_modes(self, Om):
