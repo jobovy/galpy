@@ -18867,3 +18867,74 @@ def test_actionAngleLiftInverse_automodes():
     ):
         assert numpy.fabs(x - y) < 1e-9
     return None
+
+
+def test_actionAngleLiftInverse_delta_rule(lift_inverse):
+    # The focal length only sets the start: tori started from a rule
+    # delta(E, Lz, f) for the focal length of the Staeckel approximation are
+    # those started from a single focal length
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    aAL = actionAngleLiftInverse(
+        pot=MWPotential2014,
+        jrs=[t[0] for t in _LIFT_TORI],
+        Lzs=[t[1] for t in _LIFT_TORI],
+        jzs=[t[2] for t in _LIFT_TORI],
+        delta=lambda E, Lz, f: 0.4 + 0.02 * E,
+        nmodes=(24, 24),
+    )
+    for jr, lz, jz in _LIFT_TORI:
+        assert numpy.allclose(
+            aAL.Freqs(jr, lz, jz), lift_inverse.Freqs(jr, lz, jz), rtol=1e-8
+        ), "A torus started from a rule for the focal length has other frequencies"
+        assert numpy.allclose(
+            aAL(jr, lz, jz, 0.3, 0.2, 1.1),
+            lift_inverse(jr, lz, jz, 0.3, 0.2, 1.1),
+            rtol=0.0,
+            atol=1e-8,
+        ), "A torus started from a rule for the focal length is a different torus"
+    return None
+
+
+def test_actionAngleLiftInverse_delta_fit():
+    # delta='fit': a family whose tori all start from the focal lengths fitted
+    # to a family of the Staeckel approximation that spans its box. It is the
+    # family started from the default focal lengths, and the forward
+    # transformation, which starts from one focal length, inverts it
+    from galpy.actionAngle import actionAngleLift, actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    kwargs = dict(
+        pot=MWPotential2014,
+        setup_interp=True,
+        nnodes=(2, 2, 2),
+        jrs=[0.04, 0.05],
+        Lzs=[0.9, 0.95],
+        jzs=[0.015, 0.02],
+        nmodes=(24, 24),
+    )
+    fit = actionAngleLiftInverse(delta="fit", **kwargs)
+    ref = actionAngleLiftInverse(**kwargs)
+    J, angles = (0.046, 0.93, 0.018), (0.3, 0.2, 1.1)
+    assert numpy.allclose(fit.Freqs(*J), ref.Freqs(*J), rtol=1e-8), (
+        "A family started from fitted focal lengths has other frequencies"
+    )
+    xv = fit(*J, *angles)
+    assert numpy.allclose(xv, ref(*J, *angles), rtol=0.0, atol=1e-8), (
+        "A family started from fitted focal lengths has other tori"
+    )
+    out = actionAngleLift(fit).actionsFreqsAngles(*xv)
+    assert numpy.allclose(
+        [out[0], out[1], out[2], out[6], out[7], out[8]],
+        numpy.array(J + angles)[:, None],
+        rtol=0.0,
+        atol=1e-8,
+    ), (
+        "The forward transformation of a family started from fitted focal lengths does not invert it"
+    )
+    # 'fit' is for families, and the only string that delta= takes
+    for bad in (dict(delta="fit", setup_interp=False), dict(delta="estimate")):
+        with pytest.raises(ValueError, match="the only string value"):
+            actionAngleLiftInverse(**{**kwargs, **bad})
+    return None

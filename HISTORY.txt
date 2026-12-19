@@ -753,7 +753,9 @@ at release.]
   given actions is found by Newton's method on the invariance equation (the
   flow of the potential moves along the torus at constant frequencies),
   started from the torus of the Staeckel approximation
-  (actionAngleStaeckelInverse); explicit tori from their actions and
+  (actionAngleStaeckelInverse, with a focal length that is estimated,
+  given, a rule delta(E, Lz, f), or fitted for a family with delta='fit');
+  explicit tori from their actions and
   families of tori interpolated over a box of actions. Added
   actionAngleLift, the forward transformation through such a family.
 
