@@ -80,6 +80,16 @@ class _TorusGrid:
         ]
         self._iz = numpy.flatnonzero(numpy.fabs(self.nz[0]) <= 2 * self.Mz)
         self._modes = {}
+        # for the transforms of real functions, which hold half of the
+        # vertical modes: the mode numbers of a derivative (that of the
+        # highest mode of an even grid is zero) and the modes kept
+        half = self.Nz // 2 + 1
+        self._dr = numpy.where(2 * numpy.fabs(self.nr) == self.Nr, 0.0, 1j * self.nr)
+        self._dz = numpy.where(
+            2 * numpy.fabs(self.nz) == self.Nz, 0.0, 1j * numpy.fabs(self.nz)
+        )[:, :half]
+        self._keep = self.keep[:, :half]
+        self._phases = ((), None)
 
     def _radial_modes(self, Om):
         """In (tau, zeta) the equation Omega . du/dtheta = v is
@@ -117,9 +127,10 @@ class _TorusGrid:
 
     def d(self, f):
         """(df/dtheta_R, df/dtheta_z)"""
-        F = numpy.fft.fft2(f)
-        dz = numpy.fft.ifft2(1j * self.nz * F).real
-        return (numpy.fft.ifft2(1j * self.nr * F).real - self._dg * dz) / self.c, dz
+        F = numpy.fft.rfft2(f)
+        dz = numpy.fft.irfft2(self._dz * F, s=f.shape[-2:])
+        dr = numpy.fft.irfft2(self._dr * F, s=f.shape[-2:])
+        return (dr - self._dg * dz) / self.c, dz
 
     def mean(self, f):
         """The average of f[..., Nr, Nz] over the torus, uniform in the angles"""
@@ -127,13 +138,21 @@ class _TorusGrid:
 
     def trunc(self, f):
         """f with only the modes that the torus holds"""
-        return numpy.fft.ifft2(numpy.where(self.keep, numpy.fft.fft2(f), 0.0)).real
+        return numpy.fft.irfft2(
+            numpy.where(self._keep, numpy.fft.rfft2(f), 0.0), s=f.shape[-2:]
+        )
 
     def without(self, f, modes):
         """f[..., Nr, Nz] without the Fourier modes (n_R, n_z) of the angles
         in modes and their conjugates"""
-        for n, m in modes:
-            ph = numpy.exp(1j * (n * self.tr + m * self.tz))
+        modes = tuple(modes)
+        if modes and self._phases[0] != modes:
+            # (the same modes are taken out many times in a row)
+            self._phases = (
+                modes,
+                [numpy.exp(1j * (n * self.tr + m * self.tz)) for n, m in modes],
+            )
+        for ph in self._phases[1] if modes else ():
             f = f - 2.0 * (self.mean(f * numpy.conj(ph))[..., None, None] * ph).real
         return f
 
@@ -225,6 +244,14 @@ class _LiftedTorus:
 
     def __init__(self, pot, Lz, grid):
         self.pot, self.Lz, self.G = pot, Lz, grid
+        # the flow and the tangent vectors of the last torus: an iteration
+        # asks for those of each iterate more than once
+        self._last = {}
+
+    def _memo(self, name, K, func):
+        if self._last.get(name, (None,))[0] is not K:
+            self._last[name] = (K, func(K))
+        return self._last[name][1]
 
     def _pot(self, func, K):
         return numpy.asarray(
@@ -233,18 +260,24 @@ class _LiftedTorus:
 
     def flow(self, K):
         """X_H(K) = (p_R, p_z, F_R + L_z^2 / R^3, F_z)"""
-        return numpy.array(
-            [
-                K[2],
-                K[3],
-                self._pot(evaluateRforces, K) + self.Lz**2 / K[0] ** 3,
-                self._pot(evaluatezforces, K),
-            ]
+        return self._memo(
+            "flow",
+            K,
+            lambda K: numpy.array(
+                [
+                    K[2],
+                    K[3],
+                    self._pot(evaluateRforces, K) + self.Lz**2 / K[0] ** 3,
+                    self._pot(evaluatezforces, K),
+                ]
+            ),
         )
 
     def tangent(self, K):
         """dK/dtheta as [4, 2, Nr, Nz]"""
-        return numpy.array([self.G.d(K[c]) for c in range(4)])
+        return self._memo(
+            "tangent", K, lambda K: numpy.array([self.G.d(K[c]) for c in range(4)])
+        )
 
     def actions(self, K):
         """(J_R, J_z) = <p . dq/dtheta>"""
@@ -999,7 +1032,10 @@ class actionAngleLiftInverse(actionAngleInverse):
             # the start, with modes that hold it: a Newton step needs them
             while True:
                 G0 = _TorusGrid(modes, self._oversample, *e)
-                K0 = self._staeckel_torus(jr, Lz, jz, delta, G0)
+                # the start is cut to the modes that the torus holds: three
+                # points per mode keep the modes up to twice those out of them
+                Gs = _TorusGrid(modes, [min(o, 3) for o in self._oversample], *e)
+                K0 = Gs.resample(self._staeckel_torus(jr, Lz, jz, delta, Gs), G0)
                 new = more(G0.tails(K0), 100.0 * self._mode_tol)
                 if new == modes:
                     break
