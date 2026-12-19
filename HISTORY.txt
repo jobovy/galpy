@@ -748,7 +748,14 @@ at release.]
   plotting functions and ``diskdf``'s corrections) now only loads numbers and
   numpy arrays, so a crafted save file can no longer run code (#1979).
 
-- [slot 47]
+- actionAngleAdiabaticApproxInverse with an auxiliary that has a Staeckel
+  potential for each torus: the iteration for the angles in each point's
+  Staeckel potential (one orbit integration per pass) now stops for each
+  point on its own, when its angles have converged or no longer change at
+  the precision of the integration. It ran all twenty passes for every
+  point of a call before, because the change of the angles levels off just
+  above the tolerance; the inverse now costs about as much as the forward
+  transformation instead of several times more, with the same points.
 
 - Added the methods SOS and plotSOS to the inverse action-angle classes
   (actionAngleInverse): the surface of section of a torus, the closed curve
