@@ -3189,6 +3189,39 @@ def test_DFcorrection_innermost_stops_when_its_update_grows(tmp_path):
     return None
 
 
+def test_DFcorrection_outer_radii_stop_when_they_do_not_converge(tmp_path):
+    # Eccentric orbits from the hot center of the default shudf set the moments
+    # of its outer disk, where the corrections diverged (NaN after 5 iterations):
+    # these radii keep the correction of the last radius inside them, also when
+    # continuing from a saved iteration
+    corrs = []
+    for savedir, niter in (("a", 1), ("a", 2), ("b", 2)):
+        (tmp_path / savedir).mkdir(exist_ok=True)
+        corrs.append(
+            shudf(
+                beta=0.0,
+                profileParams=(1.0 / 3.0, 1.0, 0.2),
+                correct=True,
+                niter=niter,
+                npoints=5,
+                rmax=5.0,
+                interp_k=3,
+                savedir=str(tmp_path / savedir),
+            )._corr._corrections
+        )
+    for corr in corrs:
+        assert numpy.all(corr[3:] == corr[2]), (
+            "DFcorrection's outer radii that do not converge do not keep the correction of the last radius inside them"
+        )
+    assert numpy.amax(numpy.fabs(corrs[1][1:3] / corrs[0][1:3] - 1.0)) > 1e-2, (
+        "DFcorrection's inner radii do not keep updating"
+    )
+    assert numpy.amax(numpy.fabs(corrs[1][1:] / corrs[2][1:] - 1.0)) < 1e-10, (
+        "DFcorrection continued from a saved iteration does not agree with that from scratch"
+    )
+    return None
+
+
 def test_dehnendf_sample_flat_returnROrbit_wcorrections():
     beta = 0.0
     dfc = ddf_correct2_flat
