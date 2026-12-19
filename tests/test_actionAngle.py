@@ -18876,9 +18876,7 @@ def test_actionAngleLiftInverse_oversample():
     from galpy.potential import MWPotential2014
 
     jr, lz, jz = _LIFT_TORI[0]
-    kw = dict(
-        pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, nmodes=(16, 16), delta=0.45
-    )
+    kw = dict(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, nmodes=(16, 16), delta=0.45)
     ref = actionAngleLiftInverse(**kw).xvFreqs(jr, lz, jz, 0.3, 0.2, 0.1)
     out = actionAngleLiftInverse(oversample=(3, 8), **kw).xvFreqs(
         jr, lz, jz, 0.3, 0.2, 0.1
