@@ -484,7 +484,9 @@ at release.]
   method on the invariance equation, started from the torus of the Staeckel
   approximation (actionAngleStaeckelInverse). Also on the jax and PyTorch
   backends, with derivatives with respect to the actions, the angles, and the
-  potential's parameters.
+  potential's parameters. Actions within a resonance's island, where the
+  potential has no such torus, give the torus of the potential without the
+  resonant terms.
 
 - [slot 59]
 

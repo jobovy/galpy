@@ -40,6 +40,7 @@ from ..backend._namespaces import (
 from ..backend.linalg import generalized_eig
 from ..backend.optimize import iterate_bracket, iterate_to_fixed_point
 from ..potential import (
+    evaluatePotentials,
     evaluateR2derivs,
     evaluateRforces,
     evaluateRzderivs,
@@ -243,13 +244,23 @@ class _TorusGrid:
         xp = self.xp
         return xp.real(xp.fft.ifft2(xp.where(self.keep, xp.fft.fft2(f), 0.0)))
 
-    def solve(self, v, Om, cut):
+    def without(self, f, modes):
+        """f[..., Nr, Nz] without the Fourier modes (n_R, n_z) of the angles
+        in modes and their conjugates"""
+        xp = self.xp
+        for n, m in modes:
+            ph = xp.exp(1j * (n * self.tr + m * self.tz))
+            f = f - 2.0 * xp.real(self.mean(f * xp.conj(ph))[..., None, None] * ph)
+        return f
+
+    def solve(self, v, Om, cut, drop=()):
         """u with Omega . du/dtheta = v - <v> and <u> = 0; modes of the
-        angles whose divisor is below cut |Omega| are left out"""
+        angles whose divisor is below cut |Omega| and the modes in drop are
+        left out"""
         xp = self.xp
         W = xp.take(
             xp.take(
-                xp.fft.fft2(self.c * (v - self.mean(v))),
+                xp.fft.fft2(self.c * self.without(v - self.mean(v), drop)),
                 self._ir,
                 axis=-2,
             ),
@@ -266,7 +277,7 @@ class _TorusGrid:
             X @ xp.where(ok, (Xinv @ W) / xp.where(ok, 1j * div, 1.0), 0.0),
         )
         u = xp.real(xp.fft.ifft2(U))
-        return u - self.mean(u)
+        return self.without(u - self.mean(u), drop)
 
     def coefficients(self, f):
         """The Fourier coefficients in (tau, zeta) of the kept modes of f[..., Nr, Nz], as
@@ -357,6 +368,19 @@ def _floor(err, floor, xp):
     return min(err, floor)
 
 
+def _island(n, h, Om, T, xp=numpy):
+    """The divisor |n . Omega| of the resonance n = (n_R, n_z) in units of
+    the half-width of its island, 2 sqrt(2 |h| |n^T T n|), with h the
+    Fourier coefficient of the Hamiltonian that drives it and T the
+    derivative of the frequencies (Omega_R, Omega_z) with respect to the
+    actions"""
+    nv = numpy.array(n, dtype="float")
+    if xp is not numpy:
+        nv = asarray_on_device(xp, nv, device_of(Om))
+    with numpy.errstate(divide="ignore"):
+        return xp.abs(nv @ Om) / (2.0 * xp.sqrt(2.0 * xp.abs(h) * xp.abs(nv @ T @ nv)))
+
+
 def _symp(a, b):
     """a^T J b for phase-space vectors a, b = (q, p) on the grid"""
     return a[0] * b[2] + a[1] * b[3] - a[2] * b[0] - a[3] * b[1]
@@ -439,15 +463,73 @@ class _LiftedTorus:
         JD = xp.stack([MD[2], MD[3], -MD[0], -MD[1]])
         return -xp.einsum("ci...,ij...->cj...", JD, ginv), ginv, JD, w
 
-    def error(self, K, Om):
+    def error(self, K, Om, drop=()):
         """rms of the kept modes of X_H(K) - Omega . dK/dtheta, relative to
-        the rms flow"""
+        the rms flow; the terms in drop, which the iteration leaves in
+        place, do not count"""
         xp = self.xp
         D, X = self.tangent(K), self.flow(K)
-        E = self.G.trunc(X - Om[0] * D[:, 0] - Om[1] * D[:, 1])
+        E = X - Om[0] * D[:, 0] - Om[1] * D[:, 1]
+        if drop:
+            # they are modes of the error's components in the torus's frame
+            N = self.frame(D)[0]
+            for F, sign in ((D, -1.0), (N, 1.0)):
+                other = N if F is D else D
+                comp = sign * xp.stack([_symp(other[:, i], E) for i in range(2)])
+                E = E - xp.einsum(
+                    "ci...,i...->c...", F, comp - self.G.without(comp, drop)
+                )
+        E = self.G.trunc(E)
         return xp.sqrt(
             self.G.mean(xp.sum(E**2, axis=0)) / self.G.mean(xp.sum(X**2, axis=0))
         )
+
+    def terms(self, K, modes):
+        """The Fourier coefficients h_n of the Hamiltonian on the torus K
+        for the modes n = (n_R, n_z) of the angles in modes (they vanish on
+        an invariant torus)"""
+        xp = self.xp
+        H = 0.5 * (K[2] ** 2 + K[3] ** 2 + self.Lz**2 / K[0] ** 2) + self._pot(
+            evaluatePotentials, K
+        )
+        H = H - self.G.mean(H)
+        hs = [
+            self.G.mean(H * xp.exp(-1j * (n * self.G.tr + m * self.G.tz)))
+            for n, m in modes
+        ]
+        if xp is numpy:
+            return numpy.array(hs)
+        if not hs:
+            return asarray_on_device(xp, numpy.zeros(0, dtype=complex), device_of(K))
+        return xp.stack(hs)
+
+    def resonances(self, K, Om, Tm, nmax=12):
+        """The resonances n = (n_R, n_z) up to order nmax that are active
+        at the torus K: those with |n . Omega| below the half-width of the
+        resonance's island, 2 sqrt(2 |h_n| |n^T <T> n|), with h_n the
+        Fourier coefficient of the Hamiltonian on K (the term that drives
+        the resonance) and <T> = Tm the derivative of the frequencies with
+        respect to the actions"""
+        xp = self.xp
+
+        def host(x):
+            # (the active resonances are a choice of the terms left out)
+            return x if xp is numpy else as_numpy(stop_gradient(x))
+
+        Om, Tm = host(Om), host(Tm)
+        # tori are symmetric in z: only even n_z occur
+        modes = [
+            (n, m)
+            for n in range(nmax + 1)
+            for m in range(-nmax + nmax % 2, nmax + 1, 2)
+            if (n > 0 or m > 0)
+            and numpy.fabs(n * Om[0] + m * Om[1]) < 0.2 * numpy.hypot(*Om)
+        ]
+        return [
+            n
+            for n, h in zip(modes, host(self.terms(K, modes)))
+            if _island(n, h, Om, Tm) < 1.0
+        ]
 
     def torsion(self, K, Om):
         """The tangent vectors D, the conjugate normal vectors N, and the
@@ -489,60 +571,72 @@ class _LiftedTorus:
         )
         return D, N, T
 
-    def step(self, K, Om, J, cut):
+    def step(self, K, Om, J, cut, drop=(), detect=False):
         """One Newton step at the actions J -> the corrections of K and of
-        the frequencies"""
+        the frequencies, and the terms left out: those in drop and, with
+        detect, the resonances that are active at K"""
         xp, G = self.xp, self.G
         D, N, T = self.torsion(K, Om)
         E = self.flow(K) - Om[0] * D[:, 0] - Om[1] * D[:, 1]
         ED = -xp.stack([_symp(N[:, i], E) for i in range(2)])
         EN = xp.stack([_symp(D[:, i], E) for i in range(2)])
+        if detect:
+            drop = sorted(set(drop) | set(self.resonances(K, Om, G.mean(T))))
         # the normal part moves the torus: its mean is the change of the
         # actions; the tangential part moves the points along it
-        eta = xp.stack([G.solve(EN[i], Om, cut) for i in range(2)])
+        eta = xp.stack([G.solve(EN[i], Om, cut, drop) for i in range(2)])
         eta = eta + (J - self.actions(K))[:, None, None]
         rhs = xp.einsum("ij...,j...->i...", T, eta) + ED
         dOm = G.mean(rhs)
-        xi = xp.stack([G.solve(rhs[i], Om, cut) for i in range(2)])
+        xi = xp.stack([G.solve(rhs[i], Om, cut, drop) for i in range(2)])
         dK = xp.einsum("ci...,i...->c...", D, xi) + xp.einsum(
             "ci...,i...->c...", N, eta
         )
-        return dK, dOm
+        return dK, dOm, drop
 
-    def lift(self, K0, J, tol, maxiter, cut):
+    def lift(self, K0, J, tol, maxiter, cut, drop=(), detect=False):
         """Newton's iteration from the torus K0 at the actions J -> K, the
-        frequencies, and the invariance errors of the iterates. A step that does not lower the error by a tenth is
+        frequencies, the invariance errors of the iterates, and the terms
+        left out. A step that does not lower the error by a tenth is
         halved, down to a quarter. The iteration stops when the error is
-        below tol, when no step lowers it, or after maxiter steps"""
+        below tol, when no step lowers it, or after maxiter steps. The
+        terms in drop and, with detect, those of the resonances that become
+        active are left out of the steps and of the error"""
         if self.xp is not numpy:
-            return self._lift_backend(K0, J, tol, maxiter, cut)
+            return self._lift_backend(K0, J, tol, maxiter, cut, drop, detect)
         K = self.G.trunc(K0)
         Om = self.frequencies(K)
-        errs = [self.error(K, Om)]
+        out = tuple(drop)
+        errs = [self.error(K, Om, out)]
         for _ in range(maxiter):
             if errs[-1] < tol:
                 break
-            dK, dOm = self.step(K, Om, J, cut)
+            dK, dOm, new = self.step(K, Om, J, cut, out, detect)
+            if tuple(new) != out:
+                out = tuple(new)
+                errs[-1] = self.error(K, Om, out)
             for alpha in (1.0, 0.5, 0.25):
                 Kn, Omn = self.G.trunc(K + alpha * dK), Om + alpha * dOm
                 with numpy.errstate(all="ignore"):
                     # (a step that leaves the potential's domain gives nan)
-                    en = self.error(Kn, Omn)
+                    en = self.error(Kn, Omn, out)
                 if en < 0.9 * errs[-1]:
                     break
             else:
                 break
             K, Om = Kn, Omn
             errs.append(en)
-        return K, Om, numpy.array(errs)
+        return K, Om, numpy.array(errs), list(out)
 
-    def _lift_backend(self, K0, J, tol, maxiter, cut):
+    def _lift_backend(self, K0, J, tol, maxiter, cut, drop, detect):
         """lift in jax/torch: the iteration on derivative-free iterates (a
         while_loop under a jax trace), then one Newton step with no value,
         which gives the torus's derivatives in the potential's parameters
         and in the actions (Newton's map is stationary at its solution).
-        Under a trace the errors are padded with NaN to maxiter + 1"""
+        Under a trace the errors are padded with NaN to maxiter + 1; the
+        resonant terms left out (with detect) are chosen on concrete iterates"""
         xp, G = self.xp, self.G
+        out = tuple(drop)
         sJ = stop_gradient(J)
         K = G.trunc(stop_gradient(K0))
         Om = stop_gradient(self.frequencies(K))
@@ -557,15 +651,20 @@ class _LiftedTorus:
             )
 
         def step(s):
+            nonlocal out
             K, Om, e = xp.reshape(s[:n], (4, G.Nr, G.Nz)), s[n : n + 2], s[n + 2]
             it, errs = s[n + 4], s[n + 5 :]
-            dK, dOm = self.step(K, Om, sJ, cut)
+            dK, dOm, new = self.step(K, Om, sJ, cut, out, detect)
+            if tuple(new) != out:
+                out = tuple(new)
+                e = self.error(K, Om, out)
+                errs = xp.where(steps == it, e, errs)
 
             def trial(alphas):
                 # the first of the shortened steps that lowers the error by
                 # a tenth (else the last)
                 Kn, Omn = G.trunc(K + alphas[0] * dK), Om + alphas[0] * dOm
-                en = self.error(Kn, Omn)
+                en = self.error(Kn, Omn, out)
                 if len(alphas) == 1:
                     return Kn, Omn, en
                 return lazy_cond(
@@ -591,7 +690,7 @@ class _LiftedTorus:
                 )
             )
 
-        e0 = stop_gradient(self.error(K, Om))
+        e0 = stop_gradient(self.error(K, Om, out))
         s = iterate_to_fixed_point(
             step,
             pack(
@@ -609,14 +708,15 @@ class _LiftedTorus:
         K, Om, errs = xp.reshape(s[:n], (4, G.Nr, G.Nz)), s[n : n + 2], s[n + 5 :]
         if has_concrete_truth_value(s[n + 4]):
             errs = errs[: int(as_numpy(s[n + 4])) + 1]
-        dK, dOm = self.step(K, Om, J, cut)
+        dK, dOm, _ = self.step(K, Om, J, cut, out)
         return (
             K + G.trunc(dK - stop_gradient(dK)),
             Om + (dOm - stop_gradient(dOm)),
             errs,
+            list(out),
         )
 
-    def derivatives(self, K, Om, cut):
+    def derivatives(self, K, Om, cut, drop=()):
         """The derivatives of the torus K and of its frequencies with
         respect to (J_R, L_z, J_z): dK as [3, 4, Nr, Nz] and the Hessian
         dOmega_i / dJ_j of the Hamiltonian in the actions in the order
@@ -630,7 +730,9 @@ class _LiftedTorus:
             if i is None:
                 zero = 0.0 * K[0]
                 dX = xp.stack([zero, zero, 2.0 * self.Lz / K[0] ** 3, zero])
-                eta = xp.stack([G.solve(_symp(D[:, j], dX), Om, cut) for j in range(2)])
+                eta = xp.stack(
+                    [G.solve(_symp(D[:, j], dX), Om, cut, drop) for j in range(2)]
+                )
                 src = -xp.stack([_symp(N[:, j], dX) for j in range(2)])
             else:
                 eta = xp.stack(
@@ -641,7 +743,7 @@ class _LiftedTorus:
                 )
                 src = 0.0
             rhs = xp.einsum("ij...,j...->i...", T, eta) + src
-            xi = xp.stack([G.solve(rhs[j], Om, cut) for j in range(2)])
+            xi = xp.stack([G.solve(rhs[j], Om, cut, drop) for j in range(2)])
             dK.append(
                 xp.einsum("ci...,i...->c...", D, xi)
                 + xp.einsum("ci...,i...->c...", N, eta)
@@ -683,6 +785,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         jzs=None,
         delta=None,
         start="staeckel",
+        resonant_terms=None,
         nmodes=None,
         shear=True,
         oversample=(4, 8),
@@ -707,6 +810,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             Focal length of the Staeckel approximation that each torus starts from (one, or one per torus). By default it is estimated for each torus from the torus of the Staeckel approximation itself (estimateDeltaStaeckel along it); a potential of Staeckel form supplies its own.
         start : str, optional
             Where the iteration of each torus starts: "staeckel" (default), the torus of the Staeckel approximation with the same actions; or "previous", the previous torus of (jrs, Lzs, jzs), moved to the new actions with its derivatives with respect to the actions and kept on its grid (the first torus, and any torus for which this fails, starts from the Staeckel approximation). A sequence of tori in small steps of the actions is then set up faster, and reaches tori that the Staeckel approximation is too far from.
+        resonant_terms : list of tuple, optional
+            Fourier terms (n_R, n_z) of the Hamiltonian in the angles to leave out of all tori: those of resonances n_R Omega_R + n_z Omega_z = 0 that the tori lie close to (with their harmonics, e.g., [(2, -2), (4, -4)] for the 1:1 resonance of a potential that is symmetric in z). The tori are then those of the potential without these terms, which vary smoothly across the resonance; they differ from the potential's own tori near the resonance (see resonance_distance). Each torus then starts from the Staeckel approximation.
         nmodes : tuple of int, optional
             Number of Fourier modes of the radial and of the vertical angle that a torus holds. By default, each torus starts with 32 in each angle and the number in an angle is doubled until the outer quarter of the torus's modes in that angle falls below mode_tol or maxmodes is reached, each refinement starting from the previous torus.
         shear : bool, optional
@@ -748,6 +853,12 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._nmodes, self._oversample, self._shear = nmodes, oversample, shear
         self._maxmodes, self._mode_tol = maxmodes, mode_tol
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
+        self._terms = tuple(
+            sorted(
+                (int(n), int(m))
+                for n, m in ([] if resonant_terms is None else resonant_terms)
+            )
+        )
         if start not in ("staeckel", "previous"):
             raise ValueError('start= must be "staeckel" or "previous"')
         # A forced backend, jax/torch actions, or a potential with jax/torch
@@ -1057,18 +1168,21 @@ class actionAngleLiftInverse(actionAngleInverse):
             )
         J = xp.stack([jr, jz])
 
-        def lift():
+        def lift(detect):
             # the iteration at each number of modes -> the grid, the torus,
-            # its frequencies, the errors of all iterates
+            # its frequencies, the errors of all iterates, the terms left out
             nonlocal modes
-            G, K, errs = G0, K0, None
+            G, K, errs, drop = G0, K0, None, self._terms
+            modes = (G0.Mr, G0.Mz)
             while True:
                 torus = _LiftedTorus(self._pot, Lz, G)
-                K, Om, err = torus.lift(K, J, self._tol, self._maxiter, self._cut)
+                K, Om, err, drop = torus.lift(
+                    K, J, self._tol, self._maxiter, self._cut, drop, detect
+                )
                 errs = err if errs is None else _concat(xp)([errs, err[1:]])
                 new = more(G.tails(K), self._mode_tol)
                 if new == modes:
-                    return torus, K, Om, errs
+                    return torus, K, Om, errs, drop
                 modes, coarse = new, G
                 G = _TorusGrid(modes, self._oversample, *e, xp=xp, dev=dev)
                 K = coarse.resample(K, G)
@@ -1080,7 +1194,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             )
 
         jrf, Lzf, jzf = (t if xp is numpy else _no_grad(t) for t in (jr, Lz, jz))
-        torus, K, Om, errs = lift()
+        torus, K, Om, errs, resonances = lift(False)
         if (
             prev is not None
             and has_concrete_truth_value(errs[-1])
@@ -1095,20 +1209,36 @@ class actionAngleLiftInverse(actionAngleInverse):
             if not errs[-1] < other[0]["errors"][-1]:
                 return other
         if prev is None and failed(errs):
-            e0, e1 = (float(as_numpy(stop_gradient(x))) for x in (errs[0], errs[-1]))
-            warnings.warn(
-                f"The torus (J_R, L_z, J_z) = ({jrf}, {Lzf}, {jzf}) did not converge: "
-                f"its invariance error is {e1:.1e} (from {e0:.1e} for "
-                "the torus of the Staeckel approximation); it may lie at a "
-                "resonance or need more modes",
-                galpyWarning,
-            )
+            # near a resonance there may be no torus to converge to: again
+            # without the terms of the resonances that are active
+            again = lift(True)
+            if set(again[4]) - set(self._terms) and not failed(again[3]):
+                torus, K, Om, errs, resonances = again
+                warnings.warn(
+                    f"The torus (J_R, L_z, J_z) = ({jrf}, {Lzf}, {jzf}) lies within the "
+                    "resonance(s) (n_R, n_z) = "
+                    + ", ".join(str(n) for n in resonances)
+                    + ": the torus returned is that of the potential without the "
+                    "resonant terms; orbits here are trapped and librate around it",
+                    galpyWarning,
+                )
+            else:
+                e0, e1 = (
+                    float(as_numpy(stop_gradient(x))) for x in (errs[0], errs[-1])
+                )
+                warnings.warn(
+                    f"The torus (J_R, L_z, J_z) = ({jrf}, {Lzf}, {jzf}) did not converge: "
+                    f"its invariance error is {e1:.1e} (from {e0:.1e} for "
+                    "the torus of the Staeckel approximation); it may lie at a "
+                    "resonance or need more modes",
+                    galpyWarning,
+                )
         G = torus.G
         Omphi, dphi = torus.azimuth(K, Om, self._cut)
         # (a ten times larger cut on the divisors: a mode just above the
         # cut would otherwise put the torus's truncation error, amplified,
         # into the derivatives that a next torus starts from)
-        dK, hess = torus.derivatives(K, Om, 10.0 * self._cut)
+        dK, hess = torus.derivatives(K, Om, 10.0 * self._cut, resonances)
         coeffs, nr, nz = G.coefficients(_concat(xp)([K, dphi[None]]))
         return dict(
             coeffs=coeffs,
@@ -1119,6 +1249,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             Om=(Om[0], Omphi, Om[1]),
             errors=errs,
             hessian=hess,
+            resonances=[tuple(int(k) for k in n) for n in resonances],
+            terms=xp.abs(torus.terms(K, resonances)),
         ), dict(
             G=G,
             K=K,
@@ -1129,9 +1261,10 @@ class actionAngleLiftInverse(actionAngleInverse):
                 prev["floor"] if prev is not None else numpy.inf,
                 xp,
             ),
-            # (a torus that did not converge is not one to start the next torus
-            # from)
-            usable=prev is not None or not failed(errs),
+            # (a torus that did not converge, or whose resonant terms were
+            # left out, is not one to start the next torus from)
+            usable=not (set(resonances) - set(self._terms))
+            and not (prev is None and failed(errs)),
         )
 
     def _start_pot(self):
@@ -1214,6 +1347,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             "Om": xp.stack([xp.stack(t["Om"]) for t in tori]),
             "errors": [t["errors"] for t in tori],
             "hessian": xp.stack([t["hessian"] for t in tori]),
+            "resonances": [t["resonances"] for t in tori],
+            "terms": [t["terms"] for t in tori],
         }
         if has_concrete_truth_value(jrs[0]):
             self._jrs, self._Lzs, self._jzs = (
@@ -1376,8 +1511,73 @@ class actionAngleLiftInverse(actionAngleInverse):
             xp = self._bk["xp"]
             (jr, jphi, jz), _, tabs = self._bk_inputs(xp, *acts)
             k = int(as_numpy(self._bk_match(xp, tabs, jr, jphi, jz)[0]))
-            return {key: self._bk[key][k] for key in ("errors", "Om", "hessian")}
+            return {
+                key: self._bk[key][k]
+                for key in ("errors", "resonances", "terms", "Om", "hessian")
+            }
         return self._tori[self._match(*acts)]
+
+    def resonances(self, jr, jphi, jz):
+        """
+        Return the resonances whose terms were left out of a set-up torus.
+
+        Parameters
+        ----------
+        jr : float or Quantity
+            Radial action.
+        jphi : float or Quantity
+            Azimuthal action.
+        jz : float or Quantity
+            Vertical action.
+
+        Returns
+        -------
+        list of tuple
+            The resonances (n_R, n_z), with n_R Omega_R + n_z Omega_z close to zero, whose terms were left out: those of resonant_terms= and those within whose islands the torus was found to lie; empty for a torus of the potential itself. A torus within an island does not exist in the potential; the torus that is set up is that of the potential without the Fourier terms (n_R, n_z) of the Hamiltonian, around which the trapped orbits librate.
+
+        Notes
+        -----
+        - 2026-12-07 - Written - Bovy (UofT)
+        """
+        return self._torus(jr, jphi, jz)["resonances"]
+
+    def resonance_distance(self, jr, jphi, jz):
+        """
+        Return how far a torus is from the resonances whose terms were left out, in units of the half-widths of their islands.
+
+        Parameters
+        ----------
+        jr : float or Quantity
+            Radial action.
+        jphi : float or Quantity
+            Azimuthal action.
+        jz : float or Quantity
+            Vertical action.
+
+        Returns
+        -------
+        numpy.ndarray
+            For each of the terms n = (n_R, n_z) of resonances(): |n_R Omega_R + n_z Omega_z| divided by the half-width of the resonance's island, 2 sqrt(2 |h_n| |n^T dOmega/dJ n|), where h_n is the Fourier coefficient of the Hamiltonian on the torus that was left out. Below about one, orbits with these actions are trapped by the resonance and librate around the torus; within a few half-widths the torus differs noticeably from the potential's own torus; far away the term left out is negligible. The half-width is good to tens of percent.
+
+        Notes
+        -----
+        - 2026-12-07 - Written - Bovy (UofT)
+        """
+        t = self._torus(jr, jphi, jz)
+        Om, hess, terms, modes = t["Om"], t["hessian"], t["terms"], t["resonances"]
+        xp = get_namespace(hess)
+        if xp is numpy:
+            return numpy.array(
+                [
+                    _island(n, h, numpy.array(Om)[::2], hess[::2, ::2])
+                    for n, h in zip(modes, terms)
+                ]
+            )
+        if not modes:
+            return asarray_on_device(xp, numpy.zeros(0), device_of(hess))
+        return xp.stack(
+            [_island(n, h, Om[::2], hess[::2, ::2], xp) for n, h in zip(modes, terms)]
+        )
 
     # --- jax/torch evaluation -------------------------------------------------
     def _namespace(self, xp):

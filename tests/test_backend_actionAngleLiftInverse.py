@@ -289,6 +289,8 @@ def test_values_match_numpy(backend):
 
     aAb = _lift(jr=_arr(backend, [_J[0]]))
     assert diff(aAb.xvFreqs(*_J, th, 0.2, th[::-1])) < 1e-12
+    assert _is_backend(backend, aAb.resonance_distance(*_J))
+    assert aAb.resonance_distance(*_J).shape == (0,)
     assert diff(aAn.xvFreqs(*_J, _arr(backend, th), 0.2, th[::-1])) < 1e-14
     # (again, from the backend copy of the tori)
     assert diff(aAn.Freqs(*(_arr(backend, j) for j in _J))) < 1e-14
@@ -424,6 +426,25 @@ def test_unconverged_torus(backend):
     assert numpy.amax(numpy.fabs(eb / en - 1.0)) < 1e-8
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_resonance(backend):
+    # A torus within the island of the 1:1 resonance: on a backend as on
+    # numpy, that of the potential without the resonant terms
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.util import galpyWarning
+
+    J = (0.097, 0.983, 0.0475)
+    kw = dict(pot=_pot(), Lzs=J[1], jzs=J[2], delta=0.45, nmodes=(16, 16))
+    with pytest.warns(galpyWarning, match="lies within the resonance"):
+        aAn = actionAngleLiftInverse(jrs=J[0], **kw)
+    with pytest.warns(galpyWarning, match="lies within the resonance"):
+        aAb = actionAngleLiftInverse(jrs=_arr(backend, [J[0]]), **kw)
+    assert aAb.resonances(*J) == aAn.resonances(*J) == [(2, -2)]
+    th = numpy.linspace(0.0, 6.0, 7)
+    for o, r in zip(aAb.xvFreqs(*J, th, 0.2, th), aAn.xvFreqs(*J, th, 0.2, th)):
+        assert numpy.amax(numpy.fabs(as_numpy(o) - r)) < 1e-10
+
+
 @pytest.mark.skipif(torch is None, reason="torch not installed")
 def test_start_previous():
     # A sequence of tori, each started from the previous one, set up on a
@@ -525,6 +546,22 @@ def test_jit():
     assert numpy.amax(numpy.fabs(numpy.asarray(f(1.1 * _J[0], _TH[0])) - ref)) < 1e-14
     g = jax.jit(lambda jr: jnp.stack(aAn.Freqs(jr, *_J[1:])))
     assert numpy.amax(numpy.fabs(numpy.asarray(g(_J[0])) - ref[6:])) < 1e-14
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_resonant_terms_setup_on_backend():
+    # A torus without a resonance's terms set up on a backend is numpy's, and
+    # so is its distance from the resonance (torch only: the forced-jax suite
+    # sets them up in jax)
+    terms = [(2, -2)]
+    aAn = _lift(resonant_terms=terms)
+    aAb = _lift(jr=_arr("torch", [_J[0]]), resonant_terms=terms)
+    assert aAb.resonances(*_J) == aAn.resonances(*_J) == terms
+    for o, r in zip(aAb.xvFreqs(*_J, *_TH), aAn.xvFreqs(*_J, *_TH)):
+        assert numpy.fabs(as_numpy(o) - r) < 1e-9
+    d, ref = aAb.resonance_distance(*_J), aAn.resonance_distance(*_J)
+    assert _is_backend("torch", d) and d.shape == ref.shape == (1,)
+    assert numpy.amax(numpy.fabs(as_numpy(d) / ref - 1.0)) < 1e-6
 
 
 @pytest.mark.skipif(jax is None, reason="jax not installed")
