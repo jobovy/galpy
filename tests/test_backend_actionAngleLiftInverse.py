@@ -368,7 +368,7 @@ def test_shear_without_a_crossing(J):
     aA = _lift(nmodes=(16, 16))
     _, e0, shear0 = aA._start_parameters(*J, 0.45)
     _, (e, shear), *_ = aA._bk_start(
-        *(_arr("torch", x) for x in (*J, 0.45)), torch, None, (16, 16)
+        *(_arr("torch", x) for x in (*J, 0.45)), torch, None
     )
     shear = numpy.array([float(as_numpy(g)) for g in shear])
     assert numpy.fabs(float(as_numpy(e)) - e0) < 1e-12
