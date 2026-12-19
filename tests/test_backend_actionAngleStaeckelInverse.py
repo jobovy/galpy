@@ -2130,9 +2130,10 @@ def test_array_actions_derivatives_wrt_potential_parameters():
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_hermite_ev4_rows(backend):
+def test_hermite_ev4_rows(backend, monkeypatch):
     # ev4_rows evaluates many points at once as ev4 does one at a time and as
     # the numpy batch_all does, for a family built on a backend and on numpy
+    from galpy.util import _hermite
     from galpy.util._hermite import HermiteFamily3D
 
     x, y, z = (
@@ -2168,19 +2169,34 @@ def test_hermite_ev4_rows(backend):
                 numpy.testing.assert_allclose(
                     as_numpy(gt)[k], as_numpy(o), rtol=0.0, atol=1e-14
                 )
-    # more points than a chunk of the read holds (2604 for two tables), also
-    # under jax.jit
+    # more points than a chunk of the read holds (1157 for two tables), of all
+    # tables and of the first only, also under jax.jit; and the derivative of
+    # the values in x in reverse mode, which gathers a chunk again
+    monkeypatch.setattr(_hermite, "_BK_ROWS", 500_000)
     many = numpy.random.default_rng(2).uniform(
         [0.0, 0.5, -1.0], [1.0, 2.0, 1.0], (3000, 3)
     )
     ref = ipn.batch_all(*many.T)
-    ev = ipb.ev4_rows
-    if backend == "jax":
-        import jax
+    q = [_arr(backend, c) for c in many.T]
+    for ntab in (None, 1):
 
-        ev = jax.jit(ipb.ev4_rows)
-    for r, gt in zip(ref, ev(*(_arr(backend, c) for c in many.T))):
-        numpy.testing.assert_allclose(as_numpy(gt), r, rtol=0.0, atol=1e-12)
+        def ev(*pt, ntab=ntab):
+            return ipb.ev4_rows(*pt, ntab=ntab)
+
+        if backend == "jax":
+            out = jax.jit(ev)(*q)
+            dx = jax.jit(jax.grad(lambda *pt: jnp.sum(ev(*pt)[0])))(*q)
+        else:
+            xt = q[0].clone().requires_grad_(True)
+            out = ev(*q)
+            (dx,) = torch.autograd.grad(ev(xt, *q[1:])[0].sum(), xt)
+        for r, gt in zip(ref, out):
+            numpy.testing.assert_allclose(
+                as_numpy(gt), r[:, :ntab], rtol=0.0, atol=1e-12
+            )
+        numpy.testing.assert_allclose(
+            as_numpy(dx), numpy.sum(ref[1][:, :ntab], axis=1), rtol=0.0, atol=1e-11
+        )
 
 
 @pytest.mark.skipif(jax is None, reason="jax not installed")

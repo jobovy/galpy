@@ -493,7 +493,11 @@ at release.]
   transformation instead of several times more, with the same points. Also
   on the jax and PyTorch backends, whose iteration now takes a few passes.
 
-- [slot 60]
+- actionAngleStaeckelInverse: points on many tori of an interpolated family
+  evaluate faster in jax under jax.jit, and their reverse-mode gradients need
+  much less memory: the interpolation tables, quintic in all three variables
+  and so more than twice as large as before, are summed as they are read
+  rather than stored for each point first.
 
 - On the jax and PyTorch backends, the construction of an
   ``actionAngleSphericalInverse`` or ``actionAngleStaeckelInverse`` family no

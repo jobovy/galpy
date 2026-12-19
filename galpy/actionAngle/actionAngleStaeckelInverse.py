@@ -12396,7 +12396,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         jtot_sg, frac_sg, ell_sg = (stop_gradient(t) for t in (jtot, frac, ell))
 
         def G_and_J(x, y, jt, fr, LL):
-            v, vx, vy, _ = self._A_ip.ev4_rows(x, y, LL)
+            v, vx, vy, _ = self._A_ip.ev4_rows(x, y, LL, ntab=2)
             tot = v[:, 0] + v[:, 1]
             G = xp.stack([tot / jt - 1.0, v[:, 1] / tot - fr])
             Gx = xp.stack(
@@ -12452,9 +12452,9 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             def scan(c):
                 k = xp.reshape(xp.astype(c[2][0], xp.int64), (1,))
                 v = self._A_ip.ev4_rows(
-                    xp.take(xs, k) + zc + z, xp.take(ys_, k) + zc + z, ell_sg
+                    xp.take(xs, k) + zc + z, xp.take(ys_, k) + zc + z, ell_sg, ntab=2
                 )[0]
-                res = xp.sum(xp.abs(v[:, :2] - jrz), axis=-1)
+                res = xp.sum(xp.abs(v - jrz), axis=-1)
                 better = res < c[0]  # (the first of the smallest)
                 return stop_gradient(
                     xp.stack(

@@ -673,11 +673,13 @@ class HermiteFamily3D:
         )
         return tuple(o[0] for o in self.ev4_rows(x, y, z))
 
-    def ev4_rows(self, x, y, z):
+    def ev4_rows(self, x, y, z, ntab=None):
         """ev4 at many points at once (x, y, z: 1-D arrays of one length), in
-        jax/torch: four (npoints, k) arrays (the eight nodes' blocks
-        gathered, then contracted with the products of the Hermite weights
-        along z, y and x, of the value and of each derivative, at once)"""
+        jax/torch: four (npoints, k) arrays, of the first ntab tables of the
+        stack only when ntab is given (the eight nodes' blocks gathered, then
+        contracted with the products of the Hermite weights along z, y and x,
+        of the value and of each derivative, at once; under a jax trace,
+        along z first)"""
         xp = _ns(x, y, z)
         dev = device_of(x, y, z) if xp is not numpy else device_of(self._nodes)
         xp = xp if xp is not numpy else self._xp
@@ -704,7 +706,9 @@ class HermiteFamily3D:
 
         (i, A), (j, B), (l, C) = (cells(g, t) for g, t in ((xg, x), (yg, y), (zg, z)))
         o = asarray_on_device(xp, numpy.arange(2), dev)
+        nodes = nodes if ntab is None else nodes[..., :ntab]
         k = nodes.shape[-1]
+        traced = under_jax_trace(x, y, z, nodes)
 
         def read(i, j, l, A, B, C):
             n = i.shape[0]
@@ -713,6 +717,22 @@ class HermiteFamily3D:
                 j[:, None, None, None] + o[:, None],
                 l[:, None, None, None] + o[:, None, None],
             ]  # (n, zn, yn, xn, 27 = (zo, yo, xo), k)
+            if traced:
+                # XLA sums along z as it gathers, and never stores the blocks
+                G = xp.reshape(G, (n, 2, 2, 2, 3, 9, k))
+                G, Gz = (
+                    xp.reshape(
+                        xp.sum(C[:, d, :, None, None, :, None, None] * G, axis=(1, 4)),
+                        (n, 36, k),
+                    )
+                    for d in (0, 1)
+                )
+                By = xp.stack([B[:, 0], B[:, 0], B[:, 1]], axis=1)
+                Ax = xp.stack([A[:, 0], A[:, 1], A[:, 0]], axis=1)
+                W = By[:, :, :, None, :, None] * Ax[:, :, None, :, None, :]
+                W = xp.reshape(W, (n, 3, 36))
+                G = W @ G
+                return G[:, 0], G[:, 1], G[:, 2], (W[:, :1] @ Gz)[:, 0]
             # the weights of the 216 quantities, in the gathered order, of
             # the value and the x, y and z derivatives: one product with the
             # gathered blocks as they are (no transposed copy of them)
@@ -727,9 +747,14 @@ class HermiteFamily3D:
             G = xp.reshape(W, (n, 4, 216)) @ xp.reshape(G, (n, 216, k))
             return G[:, 0], G[:, 1], G[:, 2], G[:, 3]
 
-        # in chunks of at most _BK_ROWS gathered values
+        # in chunks of at most _BK_ROWS gathered values, which reverse mode
+        # gathers again
         return map_row_chunks(
-            xp, read, (i, j, l, A, B, C), max(1, _BK_ROWS // (216 * k))
+            xp,
+            read,
+            (i, j, l, A, B, C),
+            max(1, _BK_ROWS // (216 * k)),
+            recompute=True,
         )
 
     @staticmethod
