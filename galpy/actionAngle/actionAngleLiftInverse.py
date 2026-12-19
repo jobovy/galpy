@@ -249,16 +249,14 @@ class _LiftedTorus:
                     out.append((n, m))
         return out
 
-    def step(self, K, Om, J, cut, drop=None):
-        """One Newton step at the actions J -> the corrections of K and of
-        the frequencies, and the terms left out: those in drop and the
-        resonances that are active at K (none when drop is None)"""
+    def torsion(self, K, Om):
+        """The tangent vectors D, the conjugate normal vectors N, and the
+        torsion T = N^T Hess(H) N + N^T J (Omega . dN/dtheta) of the torus
+        K, whose average is the derivative of the frequencies with respect
+        to the actions"""
         G = self.G
         D = self.tangent(K)
         N, ginv, JD = self.frame(D)
-        E = self.flow(K) - Om[0] * D[:, 0] - Om[1] * D[:, 1]
-        ED = -numpy.array([_symp(N[:, i], E) for i in range(2)])
-        EN = numpy.array([_symp(D[:, i], E) for i in range(2)])
         # Omega . dN/dtheta from the derivatives of D, which the grid
         # resolves (N itself is not a trigonometric polynomial)
         dD = numpy.array([[G.d(D[c, i]) for i in range(2)] for c in range(4)])
@@ -271,7 +269,6 @@ class _LiftedTorus:
         dON = -numpy.einsum("ci...,ij...->cj...", JdD, ginv) - numpy.einsum(
             "ci...,ij...->cj...", JD, dginv
         )
-        # the torsion T = N^T Hess(H) N + N^T J (Omega . dN/dtheta)
         HRR = self._pot(evaluateR2derivs, K) + 3.0 * self.Lz**2 / K[0] ** 4
         HRz = self._pot(evaluateRzderivs, K)
         Hzz = self._pot(evaluatez2derivs, K)
@@ -285,6 +282,17 @@ class _LiftedTorus:
                 for i in range(2)
             ]
         )
+        return D, N, T
+
+    def step(self, K, Om, J, cut, drop=None):
+        """One Newton step at the actions J -> the corrections of K and of
+        the frequencies, and the terms left out: those in drop and the
+        resonances that are active at K (none when drop is None)"""
+        G = self.G
+        D, N, T = self.torsion(K, Om)
+        E = self.flow(K) - Om[0] * D[:, 0] - Om[1] * D[:, 1]
+        ED = -numpy.array([_symp(N[:, i], E) for i in range(2)])
+        EN = numpy.array([_symp(D[:, i], E) for i in range(2)])
         if drop is None:
             drop = []
         else:
@@ -332,6 +340,42 @@ class _LiftedTorus:
             K, Om = Kn, Omn
             errs.append(en)
         return K, Om, numpy.array(errs), list(out)
+
+    def derivatives(self, K, Om, cut, drop=()):
+        """The derivatives of the torus K and of its frequencies with
+        respect to (J_R, L_z, J_z): dK as [3, 4, Nr, Nz] and the Hessian
+        dOmega_i / dJ_j of the Hamiltonian in the actions in the order
+        (R, phi, z). A change of an action moves the torus along its
+        normal vectors by a constant; a change of L_z changes the flow.
+        Each is one linearized invariance equation"""
+        G = self.G
+        D, N, T = self.torsion(K, Om)
+        dK, hess = [], numpy.empty((3, 3))
+        for col, i in enumerate((0, None, 1)):
+            if i is None:
+                dX = numpy.array(
+                    [0.0 * K[0], 0.0 * K[0], 2.0 * self.Lz / K[0] ** 3, 0.0 * K[0]]
+                )
+                eta = numpy.array(
+                    [G.solve(_symp(D[:, j], dX), Om, cut, drop) for j in range(2)]
+                )
+                src = -numpy.array([_symp(N[:, j], dX) for j in range(2)])
+            else:
+                eta = numpy.zeros((2,) + K[0].shape)
+                eta[i] = 1.0
+                src = 0.0
+            rhs = numpy.einsum("ij...,j...->i...", T, eta) + src
+            xi = numpy.array([G.solve(rhs[j], Om, cut, drop) for j in range(2)])
+            dK.append(
+                numpy.einsum("ci...,i...->c...", D, xi)
+                + numpy.einsum("ci...,i...->c...", N, eta)
+            )
+            # Omega_phi = <L_z / R^2>
+            hess[::2, col] = G.mean(rhs)
+            hess[1, col] = G.mean(
+                -2.0 * self.Lz / K[0] ** 3 * dK[-1][0] + (i is None) / K[0] ** 2
+            )
+        return numpy.array(dK), hess
 
     def azimuth(self, K, Om, cut):
         """Omega_phi = <L_z / R^2> and the periodic part of phi - theta_phi"""
@@ -558,6 +602,7 @@ class actionAngleLiftInverse(actionAngleInverse):
                 )
         G = torus.G
         Omphi, dphi = torus.azimuth(K, Om, self._cut)
+        hess = torus.derivatives(K, Om, self._cut, resonances or ())[1]
         coeffs, nr, nz = G.coefficients(numpy.concatenate([K, dphi[None]]))
         return dict(
             coeffs=coeffs,
@@ -566,6 +611,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             e=G.e,
             Om=(Om[0], Omphi, Om[1]),
             errors=errs,
+            hessian=hess,
             resonances=[tuple(int(k) for k in n) for n in resonances or ()],
         )
 
@@ -641,6 +687,39 @@ class actionAngleLiftInverse(actionAngleInverse):
         if scalar:
             return tuple(Om[:, 0])
         return tuple(o.reshape(shape) for o in Om)
+
+    def hessianFreqs(self, jr, jphi, jz, nosym=False):
+        """
+        Return the Hessian d Omega / d J and the frequencies of a set-up torus.
+
+        Parameters
+        ----------
+        jr : float or Quantity
+            Radial action.
+        jphi : float or Quantity
+            Azimuthal action.
+        jz : float or Quantity
+            Vertical action.
+        nosym : bool, optional
+            If True, do not explicitly symmetrize the Hessian (its asymmetry measures its error). Default is False.
+
+        Returns
+        -------
+        tuple
+            Tuple containing:
+            - dO/dJ, the matrix of second derivatives of the Hamiltonian with respect to the actions in the order (R, phi, z), in internal units
+            - Omegar
+            - Omegaphi
+            - Omegaz
+
+        Notes
+        -----
+        - The Hessian comes from the torus itself (the linearized invariance equation for a change of each action), not from differences between tori.
+        - 2026-12-07 - Written - Bovy (UofT)
+        """
+        t = self._torus(jr, jphi, jz)
+        hess = t["hessian"]
+        return (hess.copy() if nosym else 0.5 * (hess + hess.T), *t["Om"])
 
     def invariance_error(self, jr, jphi, jz):
         """
