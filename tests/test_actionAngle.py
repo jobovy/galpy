@@ -7326,6 +7326,82 @@ def test_actionAngleAdiabaticApprox_staeckel_family_canonical():
     return None
 
 
+def test_actionAngleAdiabaticApproxInverse_staeckel_family_passes(monkeypatch):
+    # With a family of tori whose Staeckel potential follows its tori as the
+    # auxiliary, the inverse finds the angles in each point's Staeckel
+    # potential by iteration, one orbit integration per pass and point: it
+    # inverts the forward transformation, and each point stops when its
+    # angles have converged or no longer change at the precision of the
+    # integration, after a few passes
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleAdiabaticApproxInverse,
+        actionAngleStaeckel,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import MWPotential2014
+
+    fam = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        u0="torus",
+        setup_interp=True,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=32,
+        progressbar=False,
+    )
+    aAA = actionAngleAdiabaticApprox(
+        pot=MWPotential2014,
+        aA=actionAngleStaeckel.from_inverse(fam),
+        tintJ=100.0,
+        npoints=0,
+    )
+    rng = numpy.random.default_rng(3)
+    n = 6
+    x = numpy.array(
+        [
+            1.0 + 0.1 * rng.standard_normal(n),
+            0.1 * rng.standard_normal(n),
+            1.0 + 0.1 * rng.standard_normal(n),
+            0.05 * rng.standard_normal(n),
+            0.05 * rng.standard_normal(n),
+            rng.uniform(0.0, 6.0, n),
+        ]
+    )
+    jfa = numpy.array(aAA.actionsFreqsAngles(*x))
+    aAAI = actionAngleAdiabaticApproxInverse.from_forward(aAA)
+    # (the points of each pass; jax and torch integrate all of them in each)
+    integrated, bk_integrated = [], []
+    for name, counts in (
+        ("_deform_flow", integrated),
+        ("_bk_deform_flow", bk_integrated),
+    ):
+        flow = getattr(actionAngleAdiabaticApprox, name)
+
+        def counted(self, *args, flow=flow, counts=counts, **kwargs):
+            counts.append(len(args[-3]))
+            return flow(self, *args, **kwargs)
+
+        monkeypatch.setattr(actionAngleAdiabaticApprox, name, counted)
+    xb = numpy.array([as_numpy(o) for o in aAAI(*jfa[:3], *jfa[6:])])
+    assert numpy.all(numpy.fabs(xb[:5] - x[:5]) < 1e-6), (
+        "actionAngleAdiabaticApproxInverse with a Staeckel family as the "
+        "auxiliary does not invert actionAngleAdiabaticApprox"
+    )
+    passes = integrated + bk_integrated
+    assert passes[0] == n and sum(passes) <= 6 * n, (
+        "actionAngleAdiabaticApproxInverse with a Staeckel family as the "
+        "auxiliary integrates more than a few orbits per point"
+    )
+    assert bk_integrated or integrated[-1] < n, (
+        "actionAngleAdiabaticApproxInverse with a Staeckel family as the "
+        "auxiliary keeps iterating points that have converged"
+    )
+    return None
+
+
 def test_actionAngleAdiabaticApprox_ncalibrate():
     # The offset that calibrate_angles=True removes, measured at one point
     # of each torus, is the gradient of a function of the actions up to the

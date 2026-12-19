@@ -28,7 +28,8 @@ from .actionAngleAdiabaticApprox import (
 from .actionAngleInverse import actionAngleInverse
 
 # The fixed point of the angles of a family of Staeckel potentials (_morph)
-_SHIFT_MAXITER, _SHIFT_TOL = 20, 1e-10
+# (above _SHIFT_FLOOR a change that falls slowly is still iterated)
+_SHIFT_MAXITER, _SHIFT_TOL, _SHIFT_FLOOR = 20, 1e-10, 1e-6
 
 
 class actionAngleAdiabaticApproxInverse(actionAngleInverse):
@@ -343,13 +344,20 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
                 xp, flip * pts, models, lambda: tori_freqs(pts), back=True
             )
             new = aAA._bk_family_shift(xp, None, pts, models, flow, derivs)
-            left = xp.abs(new - st[:3])
-            left = xp.max(xp.where(xp.isfinite(left), left, 0.0))
-            return stop_gradient(xp.concat([new, left + 0.0 * new[:1]], axis=0))
+            left = xp.max(xp.abs(new - st[:3]), axis=0)
+            more = (left >= _SHIFT_TOL) & ((left < 0.5 * st[3]) | (left > _SHIFT_FLOOR))
+            # (the points that have stopped, with a change of 0, are held)
+            return stop_gradient(
+                xp.where(
+                    st[3:] > 0.0,
+                    xp.concat([new, xp.where(more, left, 0.0)[None]], axis=0),
+                    st,
+                )
+            )
 
         st = xp.concat([0.0 * angles, numpy.inf + 0.0 * angles[:1]], axis=0)
         return iterate_to_fixed_point(
-            step, st, _SHIFT_MAXITER, done=lambda st: xp.all(st[3] < _SHIFT_TOL)
+            step, st, _SHIFT_MAXITER, done=lambda st: xp.all(st[3] == 0.0)
         )[:3]
 
     def _auxiliary(self, acts, angles):
@@ -379,17 +387,33 @@ class actionAngleAdiabaticApproxInverse(actionAngleInverse):
             # forward transformation's _family_shift, which depends on the
             # point (weakly: it is the same over a torus in the adiabatic
             # limit): the fixed point of the angles in the Staeckel
-            # potential, by iteration
+            # potential, by iteration. Each pass is one integration, so
+            # only the points that have not converged are iterated, and a
+            # point also stops when the change of its angles no longer
+            # falls (at the precision of the integration)
             aAA, shift = self._aAA, numpy.zeros_like(angles)
+            acts = numpy.array(acts)
+            todo = numpy.arange(angles.shape[1])
+            last = numpy.full(angles.shape[1], numpy.inf)
+            out = numpy.empty((angles.shape[1], 6))
             for _ in range(_SHIFT_MAXITER):
                 freqs = aAA._aux(*xv, models)[3:6]
-                out, flow = aAA._deform_flow(flip * xv.T, models, freqs, back=True)
-                new = aAA._family_shift(acts, xv, models, flow)
-                left = numpy.nanmax(numpy.fabs(new - shift), initial=0.0)
-                shift = new
-                if left < _SHIFT_TOL:
+                out[todo], flow = aAA._deform_flow(
+                    flip * xv.T, models, freqs, back=True
+                )
+                new = aAA._family_shift(acts[:, todo], xv, models, flow)
+                left = numpy.amax(numpy.fabs(new - shift[:, todo]), axis=0)
+                shift[:, todo] = new
+                more = (left >= _SHIFT_TOL) & (
+                    (left < 0.5 * last[todo]) | (left > _SHIFT_FLOOR)
+                )
+                last[todo] = left
+                todo = todo[more]
+                if len(todo) == 0:
                     break
-                xv, models = self._auxiliary(acts, angles - shift)
+                xv, models = self._auxiliary(
+                    acts[:, todo], angles[:, todo] - shift[:, todo]
+                )
             return tuple((flip * out).T)
         out = flip * _deform(
             self._pot,
