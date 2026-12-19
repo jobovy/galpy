@@ -580,7 +580,7 @@ def _family_auxiliary():
 
 
 @pytest.mark.parametrize("backend_name", BACKENDS)
-def test_staeckel_family_auxiliary_backend(backend_name):
+def test_staeckel_family_auxiliary_backend(backend_name, monkeypatch):
     # A Staeckel family as the auxiliary on a backend: each point integrated
     # in the Staeckel potential of its own torus (one wrapper with a focal
     # length and reference curve per point, held), with its actions and
@@ -606,11 +606,21 @@ def test_staeckel_family_auxiliary_backend(backend_name):
     acts = numpy.concatenate([ref[:3], [[5.0], [1.0], [0.1]]], axis=1)
     angs = numpy.concatenate([ref[6:], [[1.0], [2.0], [3.0]]], axis=1)
     xn = numpy.array(aAAI(*acts, *angs))
+    passes, flow = [], actionAngleAdiabaticApprox._bk_deform_flow
+
+    def counted(self, *args, **kwargs):
+        passes.append(1)
+        return flow(self, *args, **kwargs)
+
+    monkeypatch.setattr(actionAngleAdiabaticApprox, "_bk_deform_flow", counted)
     xb = numpy.array(
         [as_numpy(g) for g in aAAI(*(xp.asarray(t) for t in (*acts, *angs)))]
     )
     assert numpy.all(numpy.isnan(xn[:, -1])) and numpy.all(numpy.isnan(xb[:, -1]))
     assert numpy.allclose(xb[:, :-1], xn[:, :-1], rtol=0.0, atol=1e-8)
+    # (each pass for the angles integrates the points: until the change of
+    # each is at the precision of the integration, not all 20)
+    assert 1 < len(passes) < 10
 
 
 @pytest.mark.skipif(jax is None, reason="jax not installed")
