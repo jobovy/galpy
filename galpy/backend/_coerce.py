@@ -463,13 +463,19 @@ def cotangent_cut(xp, x):
     return x
 
 
-def map_row_chunks(xp, f, args, step):
+def map_row_chunks(xp, f, args, step, recompute=False):
     """``f(*args)`` for a row-wise ``f`` (row r of each output depends on row
     r of the inputs only, which are arrays of one length along their first
     axis) returning a tuple of arrays, evaluated in equal chunks of at most
     ``step`` rows so that its intermediates stay small: an eager loop, a
-    ``jax.lax.map`` under a jax trace."""
+    ``jax.lax.map`` under a jax trace. With ``recompute``, reverse mode under
+    a jax trace evaluates ``f`` again instead of storing its intermediates
+    for all chunks (``jax.checkpoint``)."""
     n = args[0].shape[0]
+    if recompute and under_jax_trace(*args):
+        from ._jax.chunks import recomputed
+
+        f = recomputed(f)
     if n <= step:
         return f(*args)
     step = -(-n // -(-n // step))

@@ -5,6 +5,11 @@ import jax
 import jax.numpy as jnp
 
 
+def recomputed(f):
+    """``f`` whose intermediates reverse mode computes again"""
+    return jax.checkpoint(f)
+
+
 def map_row_chunks(f, args, step):
     """``f(*args)`` as a ``jax.lax.map`` over chunks of ``step`` rows, the
     rows padded to a whole number of chunks with copies of the first row"""
