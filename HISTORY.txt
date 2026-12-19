@@ -499,6 +499,49 @@ at release.]
   and so more than twice as large as before, are summed as they are read
   rather than stored for each point first.
 
+- actionAngleStaeckelInverse: points on many tori of an interpolated family
+  evaluate faster with numpy (by 20 to 35% for a hundred points or more in a
+  call): the points whose tori lie in the same cell of the family's grid share
+  one copy of the cell's tables. Results are unchanged to round-off.
+
+- [slot 62]
+
+- [slot 63]
+
+- [slot 64]
+
+- [slot 65]
+
+- [slot 66]
+
+- [slot 67]
+
+- [slot 68]
+
+- [slot 69]
+
+- [slot 70]
+
+- [slot 71]
+
+- [slot 72]
+
+- [slot 73]
+
+- [slot 74]
+
+- [slot 75]
+
+- [slot 76]
+
+- [slot 77]
+
+- [slot 78]
+
+- [slot 79]
+
+- [slot 80]
+
 - On the jax and PyTorch backends, the construction of an
   ``actionAngleSphericalInverse`` or ``actionAngleStaeckelInverse`` family no
   longer runs the anomaly matching of all its tori to the 200-step cap when
