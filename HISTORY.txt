@@ -876,7 +876,10 @@ at release.]
   are as accurate or more. An interpolated family holds about twice the
   node data, and one pickled with an earlier version has to be rebuilt.
 
-- [slot 64]
+- actionAngleStaeckelInverse: points on many tori of an interpolated family
+  evaluate faster (by 20 to 35% for a hundred points or more in a call): the
+  points whose tori lie in the same cell of the family's grid share one copy
+  of the cell's tables. Results are unchanged to round-off.
 
 - [slot 65]
 
