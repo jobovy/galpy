@@ -699,7 +699,7 @@ class actionAngleLiftInverse(actionAngleInverse):
 
         Parameters
         ----------
-        pot : Potential or list of Potential instances
+        pot : Potential or a combined potential formed using addition (pot1+pot2+…)
             An axisymmetric potential with second derivatives.
         jrs, Lzs, jzs : float, numpy.ndarray or Quantity
             Radial action, angular momentum, and vertical action of the tori to set up (they broadcast against each other).
