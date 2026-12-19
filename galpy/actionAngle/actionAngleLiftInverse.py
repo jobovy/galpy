@@ -225,14 +225,24 @@ class _LiftedTorus:
         return numpy.linalg.solve(A, numpy.einsum("ciab,cab,ab->i", D, X, self.G.c))
 
     def frame(self, D):
-        """The conjugate normal vectors N = -J D (D^T D)^-1 of the tangent
-        vectors D, with (D^T D)^-1 and J D"""
-        gram = numpy.einsum("ci...,cj...->ij...", D, D)
+        """The conjugate normal vectors N = -J M D (D^T M D)^-1 of the
+        tangent vectors D, with (D^T M D)^-1, J M D, and the diagonal of M.
+        The metric M weighs positions and momenta by the inverse of the
+        mean squares of their tangent vectors, so that the frame does not
+        depend on the units of length and velocity (with M = 1 the frame
+        degenerates for tori much smaller or larger than the unit of
+        length)"""
+        G = self.G
+        wq = 1.0 / G.mean((D[:2] ** 2).sum(axis=(0, 1)))
+        wp = 1.0 / G.mean((D[2:] ** 2).sum(axis=(0, 1)))
+        w = numpy.array([wq, wq, wp, wp])[:, None, None, None]
+        MD = w * D
+        gram = numpy.einsum("ci...,cj...->ij...", D, MD)
         ginv = numpy.array([[gram[1, 1], -gram[0, 1]], [-gram[1, 0], gram[0, 0]]]) / (
             gram[0, 0] * gram[1, 1] - gram[0, 1] * gram[1, 0]
         )
-        JD = numpy.array([D[2], D[3], -D[0], -D[1]])
-        return -numpy.einsum("ci...,ij...->cj...", JD, ginv), ginv, JD
+        JD = numpy.array([MD[2], MD[3], -MD[0], -MD[1]])
+        return -numpy.einsum("ci...,ij...->cj...", JD, ginv), ginv, JD, w
 
     def error(self, K, Om, drop=()):
         """rms of the kept modes of X_H(K) - Omega . dK/dtheta, relative to
@@ -297,16 +307,17 @@ class _LiftedTorus:
         to the actions"""
         G = self.G
         D = self.tangent(K)
-        N, ginv, JD = self.frame(D)
+        N, ginv, JD, w = self.frame(D)
         # Omega . dN/dtheta from the derivatives of D, which the grid
         # resolves (N itself is not a trigonometric polynomial)
         dD = numpy.array([[G.d(D[c, i]) for i in range(2)] for c in range(4)])
         dOD = Om[0] * dD[:, :, 0] + Om[1] * dD[:, :, 1]
-        dgram = numpy.einsum("ci...,cj...->ij...", dOD, D)
+        dgram = numpy.einsum("ci...,cj...->ij...", dOD, w * D)
         dginv = -numpy.einsum(
             "ij...,jk...,kl...->il...", ginv, dgram + numpy.swapaxes(dgram, 0, 1), ginv
         )
-        JdD = numpy.array([dOD[2], dOD[3], -dOD[0], -dOD[1]])
+        MdOD = w * dOD
+        JdD = numpy.array([MdOD[2], MdOD[3], -MdOD[0], -MdOD[1]])
         dON = -numpy.einsum("ci...,ij...->cj...", JdD, ginv) - numpy.einsum(
             "ci...,ij...->cj...", JD, dginv
         )
