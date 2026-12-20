@@ -65,12 +65,10 @@ def _pot(amp=None):
 def _lift(pot=None, jr=_J[0], **kw):
     from galpy.actionAngle import actionAngleLiftInverse
 
-    kw = {"delta": 0.45, "nmodes": (24, 24), **kw}
+    kw = {"Lzs": _J[1], "jzs": _J[2], "delta": 0.45, "nmodes": (24, 24), **kw}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return actionAngleLiftInverse(
-            pot=_pot() if pot is None else pot, jrs=jr, Lzs=_J[1], jzs=_J[2], **kw
-        )
+        return actionAngleLiftInverse(pot=_pot() if pot is None else pot, jrs=jr, **kw)
 
 
 def _fd(f, x0, h):
@@ -152,131 +150,13 @@ def test_grid(backend):
     assert close(numpy.array([float(x) for x in G.tails(outer[None])]), [1e-3, 1e-4])
 
 
-_NUMPY_START = {}
-
-
-def _start(modes=(24, 24), J=_J):
-    # the torus of the Staeckel approximation on a torus's grid (numpy)
-    if (modes, J) not in _NUMPY_START:
-        from galpy.actionAngle import actionAngleStaeckelInverse
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            aAS = actionAngleStaeckelInverse(
-                pot=_pot(),
-                delta=0.45,
-                u0="torus",
-                jrs=J[0],
-                Lzs=J[1],
-                jzs=J[2],
-                progressbar=False,
-            )
-        G = _grid("numpy", modes, (4, 8), 0.1, (-0.02, 0.0))
-        R, vR, _, z, vz, _ = aAS(*J, G.tr.ravel(), 0.0, G.tz.ravel())
-        _NUMPY_START[(modes, J)] = numpy.array(
-            [numpy.reshape(x, G.tr.shape) for x in (R, z, vR, vz)]
-        )
-    return _NUMPY_START[(modes, J)]
-
-
-def _lifted(backend, modes=(24, 24), J=_J, start=_J, pot=None, jrz=None, tol=1e-10):
-    # -> the torus, and K, Omega, and the errors of its Newton iteration
-    G = _grid(backend, modes, (4, 8), 0.1, (-0.02, 0.0))
-    torus = _core()._LiftedTorus(_pot() if pot is None else pot, J[1], G)
-    jrz = _on(backend, numpy.array([J[0], J[2]])) if jrz is None else jrz
-    K0 = _on(backend, _start(modes, start))
-    return (torus, *torus.lift(K0, jrz, tol, 20, 1e-3)[:3])
-
-
-@pytest.mark.parametrize("backend", ["numpy", *BACKENDS])
-def test_torus_iteration(backend):
-    # Newton's iteration from the torus of the Staeckel approximation gives a
-    # torus of the potential: the invariance error goes to the tolerance, the
-    # energy is the same all over it, and it has the actions asked for
-    from galpy.potential import evaluatePotentials
-
-    torus, K, Om, errs = _lifted(backend)
-    errs = as_numpy(errs)
-    assert errs[0] > 1e-3 and errs[-1] < 1e-10 and numpy.all(numpy.diff(errs) < 0.0)
-    assert numpy.amax(numpy.fabs(as_numpy(torus.actions(K)) - [_J[0], _J[2]])) < 1e-12
-    assert numpy.amax(numpy.fabs(as_numpy(torus.frequencies(K)) - as_numpy(Om))) < 1e-10
-    # phi - theta_phi has no mean, and the rate of phi is L_z / R^2
-    Omphi, dphi = torus.azimuth(K, Om, 1e-3)
-    dr, dz = torus.G.d(dphi)
-    R, z, pR, pz = as_numpy(K)
-    rate = float(Omphi) + float(Om[0]) * as_numpy(dr) + float(Om[1]) * as_numpy(dz)
-    assert numpy.fabs(float(torus.G.mean(dphi))) < 1e-14
-    assert numpy.amax(numpy.fabs(rate - _J[1] / R**2)) < 1e-7
-    H = 0.5 * (pR**2 + pz**2 + _J[1] ** 2 / R**2) + as_numpy(
-        evaluatePotentials(_pot(), R.ravel(), z.ravel())
-    ).reshape(R.shape)
-    assert numpy.ptp(H) < 1e-8
-    if backend != "numpy":
-        _, Kn, Omn, errsn = _lifted("numpy")
-        assert len(errs) == len(errsn)
-        assert numpy.amax(numpy.fabs(as_numpy(K) - Kn)) < 1e-12
-        assert numpy.amax(numpy.fabs(as_numpy(Om) - Omn)) < 1e-12
-    # with too few modes the iteration ends when no shortened step lowers the
-    # error
-    errs = as_numpy(_lifted(backend, (6, 6), (0.3, 0.6, 0.2), (0.3, 0.6, 0.2))[-1])
-    assert len(errs) < 21 and errs[-1] > 1e-4
-
-
-@pytest.mark.parametrize("backend", ["numpy", *BACKENDS])
-def test_torus_derivatives(backend):
-    # The derivatives of a torus and of its frequencies with respect to the
-    # actions, from the torus alone, against finite differences of tori; on a
-    # backend, the iteration's own derivatives with respect to J_R and J_z
-    # (the implicit-function theorem) are the same, and those with respect to
-    # a parameter of the potential agree with finite differences
-    def num(J=_J, pot=None):
-        _, K, Om, _ = _lifted("numpy", J=J, pot=pot)
-        return numpy.append(K.ravel(), Om)
-
-    torus, K, Om, _ = _lifted(backend)
-    dK, hess = (as_numpy(x) for x in torus.derivatives(K, Om, 1e-2))
-    assert dK.shape == (3, *K.shape)
-    assert numpy.amax(numpy.fabs(hess - hess.T)) < 1e-6 * numpy.amax(numpy.fabs(hess))
-    fd = []
-    for k in range(3):
-        fd.append(
-            _fd(
-                lambda x: num(tuple(x if i == k else _J[i] for i in range(3))),
-                _J[k],
-                1e-2 * _J[k],
-            )
-        )
-        # (the points of a torus move along it freely: its frequencies)
-        assert numpy.amax(numpy.fabs(hess[::2, k] - fd[k][-2:])) < 1e-6
-    if backend == "numpy":
-        return
-    p0 = float(_pot()[1]._amp)
-    fdp = _fd(lambda p: num(pot=_pot(p)), p0, 3e-3 * p0)[-2:]
-    j0 = numpy.array([_J[0], _J[2]])
-    if backend == "jax":
-        gp = jax.jacfwd(lambda p: _lifted(backend, pot=_pot(p))[2])(jnp.asarray(p0))
-        gj = jax.jacfwd(lambda j: _lifted(backend, jrz=j)[2])(jnp.asarray(j0))
-    else:
-        p, j = (
-            torch.tensor(p0, requires_grad=True),
-            torch.tensor(j0, requires_grad=True),
-        )
-        Omp, Omj = _lifted(backend, pot=_pot(p))[2], _lifted(backend, jrz=j)[2]
-        gp, gj = (
-            torch.stack(
-                [torch.autograd.grad(o[k], x, retain_graph=True)[0] for k in range(2)]
-            )
-            for o, x in ((Omp, p), (Omj, j))
-        )
-    assert numpy.amax(numpy.fabs(as_numpy(gp) - fdp)) < 5e-8
-    assert numpy.amax(numpy.fabs(as_numpy(gj) - hess[::2, ::2])) < 1e-6
-
-
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_values_match_numpy(backend):
     # Tori set up from backend actions are the numpy tori (to the
     # convergence of the iteration), and the numpy tori evaluate on a
     # backend for backend angles
+    from galpy.potential import evaluatePotentials
+
     aAn = _numpy_lift()
     th = numpy.linspace(0.0, 6.0, 7)
     ref = aAn.xvFreqs(*_J, th, 0.2, th[::-1])
@@ -307,6 +187,21 @@ def test_values_match_numpy(backend):
         )
     sym = aAb.hessianFreqs(*_J)[0]
     assert _is_backend(backend, sym) and numpy.all(as_numpy(sym == sym.T))
+    # the torus has the actions asked for, the averages of p . dq/dtheta over
+    # it, and one energy
+    n = 64
+    k = 1j * numpy.fft.fftfreq(n, 1.0 / n)
+    tr, tz = numpy.meshgrid(*(2.0 * numpy.pi * numpy.arange(n) / n,) * 2, indexing="ij")
+    R, vR, vT, z, vz = (
+        as_numpy(x).reshape((n, n)) for x in aAb(*_J, tr.ravel(), 0.0, tz.ravel())[:5]
+    )
+    for j, ks in ((_J[0], k[:, None]), (_J[2], k)):
+        dR, dz = (numpy.fft.ifft2(ks * numpy.fft.fft2(x)).real for x in (R, z))
+        assert numpy.fabs(numpy.mean(vR * dR + vz * dz) - j) < 1e-12
+    H = 0.5 * (vR**2 + vT**2 + vz**2) + as_numpy(
+        evaluatePotentials(_pot(), R.ravel(), z.ravel())
+    ).reshape((n, n))
+    assert numpy.ptp(H) < 1e-8
     # (array actions)
     acts = [_arr(backend, [j] * len(th)) for j in _J]
     assert diff(aAn.xvFreqs(*acts, th, 0.2, th[::-1])) < 1e-14
@@ -518,21 +413,43 @@ def test_derivatives_wrt_potential_parameters(backend):
     assert numpy.amax(numpy.fabs(g - fd)) < 5e-8
 
 
-@pytest.mark.skipif(torch is None, reason="torch not installed")
-def test_derivatives_wrt_actions():
-    # Tori set up from differentiated actions: d(x, v, Omega)/dJ_R at fixed
-    # angles (the torus's own linearized invariance equation) against a
-    # 5-point finite difference of the numpy set-up
-    def num(jr):
-        return numpy.array(_lift(jr=jr).xvFreqs(jr, *_J[1:], *_TH))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_derivatives_wrt_actions(backend):
+    # Tori set up from differentiated actions: d(x, v, Omega)/dJ at fixed
+    # angles (the torus's own linearized invariance equation) against 5-point
+    # finite differences of the numpy set-up; dOmega/dJ is also the Hessian
+    # of the torus itself (at this J_z the differences do not cross the 7:4
+    # resonance; jax starts from a family: eagerly, its Staeckel
+    # approximation takes minutes)
+    J = (0.01, 1.0, 0.0024)
 
-    fd = _fd(num, _J[0], 2e-4)
-    jt = torch.tensor(_J[0], requires_grad=True)
-    y = _lift(jr=jt).xvFreqs(jt, *_J[1:], *_TH)
-    g = numpy.array(
-        [float(torch.autograd.grad(y[k], jt, retain_graph=True)[0]) for k in range(9)]
-    )
+    def xvOm(*J, **kw):
+        aA = _lift(jr=J[0], Lzs=J[1], jzs=J[2], **kw)
+        return aA.xvFreqs(*J, *_TH)
+
+    if "dJ" not in _NUMPY:
+        _NUMPY["dJ"] = numpy.transpose(
+            [
+                _fd(
+                    lambda j: numpy.array(xvOm(*J[:k], j, *J[k + 1 :])),
+                    J[k],
+                    1e-2 * J[k],
+                )
+                for k in range(3)
+            ]
+        )
+    fd = _NUMPY["dJ"]
+    hess = _lift(jzs=J[2]).hessianFreqs(*J, nosym=True)[0]
+    if backend == "jax":
+        fam = _family(nmodes=(24, 24))
+        g = jax.jacfwd(lambda J: jnp.stack(xvOm(*J, start=fam)))(jnp.asarray(J))
+    else:
+        Jt = [torch.tensor(j, requires_grad=True) for j in J]
+        g = [torch.autograd.grad(o, Jt, retain_graph=True) for o in xvOm(*Jt)]
+    g = numpy.array(g, dtype=float)
     assert numpy.amax(numpy.fabs(g - fd)) < 1e-6
+    assert numpy.amax(numpy.fabs(hess - fd[6:])) < 1e-6
+    assert numpy.amax(numpy.fabs(g[6:] - hess)) < 1e-9
 
 
 @pytest.mark.skipif(jax is None, reason="jax not installed")
