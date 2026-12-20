@@ -883,7 +883,10 @@ at release.]
 
 - [slot 65]
 
-- [slot 66]
+- actionAngleSphericalInverse and actionAngleStaeckelInverse: the warning for
+  tori whose momentum-matched anomaly map is not converged gives their number,
+  the median and largest error, and the worst torus instead of listing them
+  all; the new method unconverged_tori returns them with their errors.
 
 - [slot 67]
 
