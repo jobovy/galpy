@@ -3372,27 +3372,47 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         out["dDmv"], out["d2Dmv"] = chain(self._dDmvs[ii], self._d2Dmvs[ii])
         return out
 
-    def _warn_unresolved(self, perr, Es, Lzs, I3s, which):
+    def _warn_unresolved(self, perr_u, perr_v, Es, Lzs, I3s):
         """Warn when a truncated map leaves the auxiliary's action varying
         along a lifted libration by more than round-off allows"""
-        bad = numpy.asarray(perr) > 1e-6
-        if numpy.any(bad):
-            warnings.warn(
-                "The momentum-matched {} anomaly map is not converged for the (E, L_z, I_3) tori: {} (maximum relative variation of the auxiliary action along a lifted libration {:.1e}); increase mm_npt and, with it, mm_nta".format(
-                    which,
-                    ", ".join(
-                        f"({E:g}, {Lz:g}, {I3:g})"
-                        for E, Lz, I3 in zip(
-                            numpy.asarray(Es)[bad],
-                            numpy.asarray(Lzs)[bad],
-                            numpy.asarray(I3s)[bad],
-                        )
+        perr_u, perr_v = numpy.asarray(perr_u), numpy.asarray(perr_v)
+        bad = (perr_u > 1e-6) | (perr_v > 1e-6)
+        self._unconverged = tuple(
+            numpy.asarray(x)[bad] for x in (Es, Lzs, I3s, perr_u, perr_v)
+        )
+        for which, perr in zip("uv", self._unconverged[3:]):
+            if numpy.any(perr > 1e-6):
+                worst = numpy.argmax(perr)
+                warnings.warn(
+                    "The momentum-matched {} anomaly map is not converged for {} of the {} tori (relative variation of the auxiliary action along a lifted libration: median {:.1e}, maximum {:.1e} at (E, L_z, I_3) = ({:g}, {:g}, {:g})); increase mm_npt and, with it, mm_nta; unconverged_tori() returns these tori".format(
+                        which,
+                        numpy.sum(perr > 1e-6),
+                        len(bad),
+                        numpy.median(perr[perr > 1e-6]),
+                        perr[worst],
+                        self._unconverged[0][worst],
+                        self._unconverged[1][worst],
+                        self._unconverged[2][worst],
                     ),
-                    float(numpy.amax(perr)),
-                ),
-                galpyWarning,
-            )
+                    galpyWarning,
+                )
         return None
+
+    def unconverged_tori(self):
+        """
+        Return the tori of the setup for which a momentum-matched anomaly map is not converged.
+
+        Returns
+        -------
+        tuple
+            (E, Lz, I3, err_u, err_v): energies, angular momenta, and third integrals (in internal units) of the explicit tori or the grid nodes for which the relative variation of the auxiliary's action along the lifted u or v libration, err_u or err_v, exceeds 1e-6; empty arrays when both maps are converged everywhere.
+
+        Notes
+        -----
+        - The setup warns once for each of the two maps, with the number of these tori and the largest variation; the variation is a measure of the error of the torus. Increase mm_npt and, with it, mm_nta to converge them.
+        - 2026-12-20 - Written - Bovy (UofT)
+        """
+        return self._unconverged
 
     def _setup_tori(self):
         if self._interp:
@@ -3459,8 +3479,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             if node["dDmv"] is not None:
                 self._dDmvs[ii] = node["dDmv"]
             perr_u[ii], perr_v[ii] = node["perr_u"], node["perr_v"]
-        self._warn_unresolved(perr_u, self._Es, self._Lzs, self._I3s, "u")
-        self._warn_unresolved(perr_v, self._Es, self._Lzs, self._I3s, "v")
+        self._warn_unresolved(perr_u, perr_v, self._Es, self._Lzs, self._I3s)
         return None
 
     # ---------- the (L_z, E, I_3) interpolation grid
@@ -4620,8 +4639,9 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         self._A_tab, self._A_dx, self._A_dy, self._A_dL = A_tab, A_dx, A_dy, A_dL
         self._U_tab, self._U_dwE, self._U_dsu, self._U_dL = U_tab, U_dwE, U_dsu, U_dL
         self._V_tab, self._V_dwE, self._V_dsv, self._V_dL = V_tab, V_dwE, V_dsv, V_dL
-        self._warn_unresolved(perr_u.flatten(), self._Es, self._Lzs, self._I3s, "u")
-        self._warn_unresolved(perr_v.flatten(), self._Es, self._Lzs, self._I3s, "v")
+        self._warn_unresolved(
+            perr_u.flatten(), perr_v.flatten(), self._Es, self._Lzs, self._I3s
+        )
         # a torus whose tables are not finite (its maps so far from
         # converged, or the potential's forces so ill-behaved along it,
         # that its slopes are not) cannot be interpolated: say which

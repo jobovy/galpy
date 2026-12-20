@@ -727,19 +727,39 @@ class actionAngleSphericalInverse(actionAngleInverse):
     def _warn_unresolved(self, perr, Es, Ls):
         """Warn when the truncated map leaves the auxiliary action varying
         along a lifted torus by more than round-off allows"""
-        bad = numpy.asarray(perr) > 1e-6
+        perr = numpy.asarray(perr)
+        bad = perr > 1e-6
+        self._unconverged = (numpy.asarray(Es)[bad], numpy.asarray(Ls)[bad], perr[bad])
         if numpy.any(bad):
+            worst = numpy.argmax(self._unconverged[2])
             warnings.warn(
-                "The momentum-matched anomaly map is not converged for the (E, L) tori: {} (maximum relative variation of the auxiliary action along a lifted torus {:.1e}); increase mm_npt and, with it, mm_nta".format(
-                    ", ".join(
-                        f"({E:g}, {L:g})"
-                        for E, L in zip(numpy.asarray(Es)[bad], numpy.asarray(Ls)[bad])
-                    ),
-                    float(numpy.amax(perr)),
+                "The momentum-matched anomaly map is not converged for {} of the {} tori (relative variation of the auxiliary action along a lifted torus: median {:.1e}, maximum {:.1e} at (E, L) = ({:g}, {:g})); increase mm_npt and, with it, mm_nta; unconverged_tori() returns these tori".format(
+                    numpy.sum(bad),
+                    len(bad),
+                    numpy.median(self._unconverged[2]),
+                    self._unconverged[2][worst],
+                    self._unconverged[0][worst],
+                    self._unconverged[1][worst],
                 ),
                 galpyWarning,
             )
         return None
+
+    def unconverged_tori(self):
+        """
+        Return the tori of the setup for which the momentum-matched anomaly map is not converged.
+
+        Returns
+        -------
+        tuple
+            (E, L, err): energies and angular momenta (in internal units) of the explicit tori or the grid nodes for which the relative variation err of the auxiliary action along the lifted torus exceeds 1e-6; empty arrays when the map is converged everywhere.
+
+        Notes
+        -----
+        - The setup warns once, with the number of these tori and the largest variation; the variation is a measure of the error of the torus. Increase mm_npt and, with it, mm_nta to converge them.
+        - 2026-12-20 - Written - Bovy (UofT)
+        """
+        return self._unconverged
 
     def _setup_tori(self):
         if self._interp:
