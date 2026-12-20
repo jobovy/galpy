@@ -18869,6 +18869,25 @@ def test_actionAngleLiftInverse_automodes():
     return None
 
 
+def test_actionAngleLiftInverse_oversample():
+    # Fewer than four grid points for each radial mode give the same torus:
+    # the Newton steps then still correct all of the modes that the grid holds
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    jr, lz, jz = _LIFT_TORI[0]
+    kw = dict(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, nmodes=(16, 16), delta=0.45)
+    ref = actionAngleLiftInverse(**kw).xvFreqs(jr, lz, jz, 0.3, 0.2, 0.1)
+    out = actionAngleLiftInverse(oversample=(3, 8), **kw).xvFreqs(
+        jr, lz, jz, 0.3, 0.2, 0.1
+    )
+    for x, y in zip(out, ref):
+        assert numpy.fabs(x - y) < 1e-10, (
+            "The torus on a grid of three points for each radial mode differs"
+        )
+    return None
+
+
 def test_actionAngleLiftInverse_delta_rule(lift_inverse):
     # The focal length only sets the start: tori started from a rule
     # delta(E, Lz, f) for the focal length of the Staeckel approximation are
