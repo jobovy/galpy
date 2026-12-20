@@ -4686,27 +4686,52 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         out["dDmv"], out["d2Dmv"] = chain(self._dDmvs[ii], self._d2Dmvs[ii])
         return out
 
-    def _warn_unresolved(self, perr, Es, Lzs, I3s, which):
+    def _warn_unresolved(self, perr_u, perr_v, Es, Lzs, I3s):
         """Warn when a truncated map leaves the auxiliary's action varying
         along a lifted libration by more than round-off allows"""
-        bad = numpy.asarray(perr) > 1e-6
-        if numpy.any(bad):
-            warnings.warn(
-                "The momentum-matched {} anomaly map is not converged for the (E, L_z, I_3) tori: {} (maximum relative variation of the auxiliary action along a lifted libration {:.1e}); increase mm_npt and, with it, mm_nta".format(
-                    which,
-                    ", ".join(
-                        f"({E:g}, {Lz:g}, {I3:g})"
-                        for E, Lz, I3 in zip(
-                            numpy.asarray(Es)[bad],
-                            numpy.asarray(Lzs)[bad],
-                            numpy.asarray(I3s)[bad],
-                        )
+        perr_u, perr_v = numpy.asarray(perr_u), numpy.asarray(perr_v)
+        bad = (perr_u > 1e-6) | (perr_v > 1e-6)
+        self._unconverged = tuple(
+            numpy.asarray(x)[bad] for x in (Es, Lzs, I3s, perr_u, perr_v)
+        )
+        for which, perr in zip("uv", self._unconverged[3:]):
+            if numpy.any(perr > 1e-6):
+                worst = numpy.argmax(perr)
+                warnings.warn(
+                    "The momentum-matched {} anomaly map is not converged for {} of the {} tori (relative variation of the auxiliary action along a lifted libration: median {:.1e}, maximum {:.1e} at (E, L_z, I_3) = ({:g}, {:g}, {:g})); increase mm_npt and, with it, mm_nta; unconverged_tori() returns these tori".format(
+                        which,
+                        numpy.sum(perr > 1e-6),
+                        len(bad),
+                        numpy.median(perr[perr > 1e-6]),
+                        perr[worst],
+                        self._unconverged[0][worst],
+                        self._unconverged[1][worst],
+                        self._unconverged[2][worst],
                     ),
-                    float(numpy.amax(perr)),
-                ),
-                galpyWarning,
-            )
+                    galpyWarning,
+                )
         return None
+
+    def unconverged_tori(self):
+        """
+        Return the tori of the setup for which a momentum-matched anomaly map is not converged.
+
+        Returns
+        -------
+        tuple
+            (E, Lz, I3, err_u, err_v): energies, angular momenta, and third integrals (in internal units) of the explicit tori or the grid nodes for which the relative variation of the auxiliary's action along the lifted u or v libration, err_u or err_v, exceeds 1e-6; empty arrays when both maps are converged everywhere.
+
+        Notes
+        -----
+        - The setup warns once for each of the two maps, with the number of these tori and the largest variation; the variation is a measure of the error of the torus. Increase mm_npt and, with it, mm_nta to converge them.
+        - The arrays are numpy arrays, also for a setup in jax or PyTorch. The check needs the values of the tori, so a setup under jax.jit does not do it and this method raises a RuntimeError.
+        - 2026-12-20 - Written - Bovy (UofT)
+        """
+        if self._unconverged is None:
+            raise RuntimeError(
+                "The convergence of the momentum-matched anomaly map is not checked for a setup under jax.jit or another jax or torch.func transformation, in which the values are not known; call unconverged_tori() for the same setup outside of the transformation"
+            )
+        return self._unconverged
 
     def _setup_tori(self):
         if self._interp:
@@ -4773,8 +4798,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             if node["dDmv"] is not None:
                 self._dDmvs[ii] = node["dDmv"]
             perr_u[ii], perr_v[ii] = node["perr_u"], node["perr_v"]
-        self._warn_unresolved(perr_u, self._Es, self._Lzs, self._I3s, "u")
-        self._warn_unresolved(perr_v, self._Es, self._Lzs, self._I3s, "v")
+        self._warn_unresolved(perr_u, perr_v, self._Es, self._Lzs, self._I3s)
         return None
 
     # ---------- the (L_z, E, I_3) interpolation grid
@@ -5958,8 +5982,9 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         self._A_tab, self._A_dx, self._A_dy, self._A_dL = A_tab, A_dx, A_dy, A_dL
         self._U_tab, self._U_dwE, self._U_dsu, self._U_dL = U_tab, U_dwE, U_dsu, U_dL
         self._V_tab, self._V_dwE, self._V_dsv, self._V_dL = V_tab, V_dwE, V_dsv, V_dL
-        self._warn_unresolved(perr_u.flatten(), self._Es, self._Lzs, self._I3s, "u")
-        self._warn_unresolved(perr_v.flatten(), self._Es, self._Lzs, self._I3s, "v")
+        self._warn_unresolved(
+            perr_u.flatten(), perr_v.flatten(), self._Es, self._Lzs, self._I3s
+        )
         self._check_finite_tables(
             (A_tab, A_dx, A_dy, A_dL, U_tab, U_dwE, U_dsu, U_dL)
             + (V_tab, V_dwE, V_dsv, V_dL),
@@ -8692,14 +8717,19 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     def _init_backend(self, xp, *args, **kwargs):
         """_init_backend_tori, leaving the backend construction's per-torus
         models however it ends; explicit tori in chunks of at most
-        _bk_construction_chunk() (_init_backend_chunks)"""
+        _bk_construction_chunk() (_init_backend_chunks), whose maps'
+        convergence is checked here, for all of the tori at once"""
+        self._unconverged = None  # (stays None under a trace: not checked)
         try:
             step = self._bk_construction_chunk()
             if self._interp or self._Es.shape[0] <= step:
-                return self._init_backend_tori(xp, *args, **kwargs)
-            return self._init_backend_chunks(xp, step, *args, **kwargs)
+                perr = self._init_backend_tori(xp, *args, **kwargs)
+            else:
+                perr = self._init_backend_chunks(xp, step, *args, **kwargs)
         finally:
             self._bk_Dt = None
+        if perr is not None:
+            self._warn_unresolved(*perr, self._Es, self._Lzs, self._I3s)
 
     def _bk_construction_chunk(self):
         """The number of explicit tori that a backend construction sets up
@@ -8730,7 +8760,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         (map_row_chunks: a loop, or a jax.lax.map under a trace), so that
         the memory of the construction is that of one chunk: each chunk
         sets up its tori (their focal lengths and models, held or under a
-        rule, theirs) on the auxiliary fitted to all of them"""
+        rule, theirs) on the auxiliary fitted to all of them; returns the
+        chunks' (perr_u, perr_v) together"""
         # the per-torus state, set to each chunk's rows in turn (taken before
         # the auxiliary's fit, which leaves the integrals on numpy)
         full = {k: getattr(self, k) for k in ("_Es", "_Lzs", "_I3s")}
@@ -8762,7 +8793,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             for k, v in full.items():
                 setattr(self, k, v)
             auxiliary = IsochronePotential(amp=GM, b=b)
-        keys, dev = [], []
+        keys, dev, perrs = [], [], []
 
         def chunk(*r):
             st = dict(zip(names, r))
@@ -8770,17 +8801,19 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 setattr(self, k, st[k])
             if models is not None:
                 self._fixed_models = (st["_m0"], st["_m1"])
-            self._init_backend_tori(
-                xp,
-                Rmin,
-                Rmax,
-                Rinf,
-                nE,
-                nLz,
-                nI3,
-                auxiliary,
-                host_u=st.get("host_u"),
-                **kw,
+            perrs.append(
+                self._init_backend_tori(
+                    xp,
+                    Rmin,
+                    Rmax,
+                    Rinf,
+                    nE,
+                    nLz,
+                    nI3,
+                    auxiliary,
+                    host_u=st.get("host_u"),
+                    **kw,
+                )
             )
             self._bk_Dt = None
             if not keys:
@@ -8811,6 +8844,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 for k in ("Es", "Lzs", "I3s")
             )
             self._bk_host_tables()
+        return None if perrs[0] is None else map(numpy.concatenate, zip(*perrs))
 
     def _init_backend_tori(
         self,
@@ -8831,7 +8865,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         at once; host_u, for explicit tori set up from their actions, holds
         the (u_min, u_max, u of the maximum) of their u librations as the
         solve for their integrals found them; with fit_only, only the
-        auxiliary's (GM, b) fitted to the tori"""
+        auxiliary's (GM, b) fitted to the tori. Returns (perr_u, perr_v) of
+        explicit tori when their values are concrete (_warn_unresolved)"""
         probe = self._bk_probe(xp)
         dev = device_of(probe)
         # (explicit tori set up from traced actions: their integrals are
@@ -9478,10 +9513,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                 **rule,
             }
             if concrete:
-                self._warn_unresolved(perr_u, self._Es, self._Lzs, self._I3s, "u")
-                self._warn_unresolved(perr_v, self._Es, self._Lzs, self._I3s, "v")
                 self._bk_host_tables()
-            return None
+            return (perr_u, perr_v) if concrete else None
         # ----- the interpolation tables (as _setup_tori_interp)
         self._bk_build_interp(
             xp,
@@ -9517,8 +9550,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         self._bk.update({"xp": xp, "dev": dev})
         if concrete:
             Esn, Lzn, I3n = tonp(Es), tonp(Lzs), tonp(I3s)
-            self._warn_unresolved(perr_u, Esn, Lzn, I3n, "u")
-            self._warn_unresolved(perr_v, Esn, Lzn, I3n, "v")
+            self._warn_unresolved(perr_u, perr_v, Esn, Lzn, I3n)
             if self._interp:
                 self._check_finite_tables(
                     (self._A_tab, self._A_dx, self._A_dy, self._A_dL)

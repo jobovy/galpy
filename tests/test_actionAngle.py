@@ -13118,9 +13118,24 @@ def test_actionAngleSphericalInverse_convergence_warnings():
 
     pot = _spherical_inverse_potential()
     with pytest.warns(
-        galpyWarning, match="not converged for the \\(E, L\\) tori: \\(1.53, 0.9\\)"
+        galpyWarning,
+        match="not converged for 1 of the 1 tori .*maximum .* at "
+        "\\(E, L\\) = \\(1.53, 0.9\\)",
     ):
-        actionAngleSphericalInverse(pot=pot, Es=[1.53], Ls=[0.9], mm_npt=2, mm_nta=16)
+        aAI = actionAngleSphericalInverse(
+            pot=pot, Es=[1.53], Ls=[0.9], mm_npt=2, mm_nta=16
+        )
+    # unconverged_tori returns the tori that the warning counts, with the
+    # variation of the auxiliary action along each
+    E, L, err = aAI.unconverged_tori()
+    assert numpy.all(E == [1.53]) and numpy.all(L == [0.9]) and err[0] > 1e-6, (
+        "unconverged_tori does not return the torus that the warning names"
+    )
+    # and nothing for a converged setup
+    aAI = actionAngleSphericalInverse(pot=pot, Es=[1.53], Ls=[0.9])
+    assert all(len(x) == 0 for x in aAI.unconverged_tori()), (
+        "unconverged_tori returns tori for a converged setup"
+    )
     # the message states how many harmonics the torus needs: about six times
     # the square root of its ratio of apocentre to pericentre
     with pytest.raises(
@@ -14417,12 +14432,26 @@ def test_actionAngleStaeckelInverse_convergence_warnings():
     E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["eccentric"])
     with pytest.warns(
         galpyWarning,
-        match="u anomaly map is not converged for the \\(E, L_z, I_3\\) tori: \\(%.6g, %.6g, %.6g\\)"
-        % (E, Lz, I3),
+        match="u anomaly map is not converged for 1 of the 1 tori .*maximum .* at "
+        "\\(E, L_z, I_3\\) = \\(%.6g, %.6g, %.6g\\)" % (E, Lz, I3),
     ):
-        actionAngleStaeckelInverse(
+        aAI = actionAngleStaeckelInverse(
             pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=2, mm_nta=16
         )
+    # unconverged_tori returns the tori that the warnings count, with the
+    # variation of the auxiliary's action along each libration
+    out = aAI.unconverged_tori()
+    assert (
+        numpy.all(out[0] == [E])
+        and numpy.all(out[1] == [Lz])
+        and numpy.all(out[2] == [I3])
+        and out[3][0] > 1e-6
+    ), "unconverged_tori does not return the torus that the warning names"
+    # and nothing for a converged setup
+    aAI = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3])
+    assert all(len(x) == 0 for x in aAI.unconverged_tori()), (
+        "unconverged_tori returns tori for a converged setup"
+    )
     # a deep radial orbit (its u libration spans a factor of two hundred in
     # radius), whose lift with two harmonics is unbound by a wide margin on
     # every platform (the lifted energy is -0.46 of the auxiliary torus's,

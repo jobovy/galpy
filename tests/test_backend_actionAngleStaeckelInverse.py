@@ -189,6 +189,9 @@ def test_values_match_numpy(backend, mode, explicit, interp):
     with gb.use(backend, force=True):
         aB = _explicit() if mode == "explicit" else _interp()
     assert aB._bk is not None and aN._bk is None
+    # the same tori, if any, have an unconverged map
+    for tB, tN in zip(aB.unconverged_tori(), aN.unconverged_tori()):
+        numpy.testing.assert_allclose(tB, tN, rtol=1e-6, atol=1e-11)
     if mode == "explicit":
         tori = [(aN._jrs[k], aN._Lzs[k], aN._jzs[k]) for k in range(2)]
         labels = _LABELS
@@ -1856,10 +1859,9 @@ def test_construction_contract(backend):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_backend_construction_checks(backend):
-    # the construction's checks and warnings on a backend, as on numpy
+    # the construction's checks on a backend, as on numpy
     from galpy import backend as gb
     from galpy.potential import MiyamotoNagaiPotential
-    from galpy.util import galpyWarning
 
     E, Lz, I3 = _LABELS[0]
     with gb.use(backend, force=True):
@@ -1891,8 +1893,6 @@ def test_backend_construction_checks(backend):
             )
         with pytest.raises(TypeError, match="IsochronePotential"):
             _explicit(auxiliary=_pot())
-        with pytest.warns(galpyWarning, match="not converged for the"):
-            _explicit(mm_npt=4, mm_nta=40)
         # test_actionAngle.py's deep radial orbit, whose lift with two
         # harmonics is unbound
         deep = (-0.25500291609372505, 0.15, 0.2685635457298501)
@@ -1902,6 +1902,48 @@ def test_backend_construction_checks(backend):
             "square root",
         ):
             _explicit(labels=[deep], mm_npt=2, mm_nta=16)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_unconverged_tori(backend):
+    # too few harmonics: one warning for each of the two maps, for the tori of
+    # all chunks of the setup together, and unconverged_tori, as on numpy
+    from galpy import backend as gb
+    from galpy.util import galpyWarning
+
+    families = [
+        (_explicit, {"mm_npt": 4, "mm_nta": 40, "chunk": 1}, ("2 of the 2",) * 2)
+    ]
+    if backend == "torch":  # (jax's grid: test_values_match_numpy)
+        families.append(
+            (_interp, {"mm_npt": 8, "mm_nta": 64}, ("11 of the 125", "50 of the 125"))
+        )
+    for build, kw, counts in families:
+        out = []
+        for ctx in (contextlib.nullcontext(), gb.use(backend, force=True)):
+            with ctx, pytest.warns(galpyWarning) as record:
+                out.append(build(**kw).unconverged_tori())
+            msgs = [str(w.message) for w in record if "converged" in str(w.message)]
+            assert len(msgs) == 2 and all(
+                f"{which} anomaly map is not converged for {count} tori" in m
+                for which, count, m in zip("uv", counts, msgs)
+            )
+        ref, got = out
+        assert len(got) == 5 and all(isinstance(t, numpy.ndarray) for t in got)
+        for tB, tN in zip(got, ref):
+            numpy.testing.assert_allclose(tB, tN, rtol=1e-6, atol=1e-11)
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_unconverged_tori_traced():
+    # a setup under a trace does not have the values that the check needs
+    def f(amp):
+        aA = _explicit(pot=_pot(amp=amp))
+        with pytest.raises(RuntimeError, match="not checked for a setup under jax.jit"):
+            aA.unconverged_tori()
+        return aA._bk["jrs"]
+
+    assert jax.eval_shape(f, jnp.asarray(4.0)).shape == (2,)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
