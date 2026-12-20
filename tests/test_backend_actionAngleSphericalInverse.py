@@ -151,6 +151,9 @@ def test_values_match_numpy(backend, mode, explicit, interp):
     aN = explicit if mode == "explicit" else interp
     aB = _forced(backend, mode)
     assert aB._bk is not None and aN._bk is None
+    # the same tori, if any, have an unconverged map
+    for tB, tN in zip(aB.unconverged_tori(), aN.unconverged_tori()):
+        numpy.testing.assert_allclose(tB, tN, rtol=1e-6, atol=1e-11)
     if mode == "explicit":
         tori = [(aN._jrs[0], 0.5, 0.4), (aN._jrs[1], -0.4, 0.3)]
         labels = [(0.7, 0.9), (1.1, 0.7)]
@@ -857,10 +860,9 @@ def test_construction_contract(backend):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_backend_construction_checks(backend):
-    # the construction's checks and warnings on a backend, as on numpy
+    # the construction's checks on a backend, as on numpy
     from galpy import backend as gb
     from galpy.actionAngle import actionAngleSphericalInverse
-    from galpy.util import galpyWarning
 
     pot = _pot()
     with gb.use(backend, force=True):
@@ -872,10 +874,6 @@ def test_backend_construction_checks(backend):
             _interp(Rinf=1.0)
         with pytest.raises(TypeError, match="IsochronePotential"):
             _explicit(auxiliary=pot)
-        with pytest.warns(galpyWarning, match="not converged for the"):
-            actionAngleSphericalInverse(
-                pot=pot, Es=[1.53], Ls=[0.9], mm_npt=2, mm_nta=16, progressbar=False
-            )
         with pytest.raises(
             RuntimeError,
             match="not bound in the fitted auxiliary.*about six times the square "
@@ -892,6 +890,38 @@ def test_backend_construction_checks(backend):
                 Ls=[0.5],
                 progressbar=False,
             )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_unconverged_tori(backend):
+    # too few harmonics: the warning and unconverged_tori, as on numpy
+    from galpy import backend as gb
+    from galpy.util import galpyWarning
+
+    families = [(_explicit, {"mm_npt": 4, "mm_nta": 40}, "2 of the 2")]
+    if backend == "torch":  # (jax's grid: test_values_match_numpy)
+        families.append((_interp, {"mm_npt": 8, "mm_nta": 64}, "32 of the 64"))
+    for build, kw, count in families:
+        with pytest.warns(galpyWarning, match=f"not converged for {count} tori"):
+            ref = build(**kw).unconverged_tori()
+        with gb.use(backend, force=True):
+            with pytest.warns(galpyWarning, match=f"not converged for {count} tori"):
+                got = build(**kw).unconverged_tori()
+        assert len(got) == 3 and all(isinstance(t, numpy.ndarray) for t in got)
+        for tB, tN in zip(got, ref):
+            numpy.testing.assert_allclose(tB, tN, rtol=1e-6)
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_unconverged_tori_traced():
+    # a setup under a trace does not have the values that the check needs
+    def f(amp):
+        aA = _explicit(pot=_pot(amp=amp))
+        with pytest.raises(RuntimeError, match="not checked for a setup under jax.jit"):
+            aA.unconverged_tori()
+        return aA._bk["jrs"]
+
+    assert jax.eval_shape(f, jnp.asarray(1.0)).shape == (2,)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
