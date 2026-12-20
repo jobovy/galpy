@@ -881,7 +881,11 @@ at release.]
   points whose tori lie in the same cell of the family's grid share one copy
   of the cell's tables. Results are unchanged to round-off.
 
-- [slot 65]
+- actionAngleSphericalInverse: points on many tori of an interpolated family
+  evaluate about 10% faster: the Newton iteration that finds each torus's
+  place in the family's grid stops at a step below its tolerance, instead
+  of continuing by bisection when such a step leaves the iterate on the
+  edge of its bracket. Results are unchanged to round-off.
 
 - [slot 66]
 

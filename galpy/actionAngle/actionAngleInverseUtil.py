@@ -237,10 +237,14 @@ def _safeguarded_newton(f, lo, hi, rtol, maxiter=100, x0=None, args=()):
         loa = numpy.where(below, xa, lo[active])
         hia = numpy.where(below, hi[active], xa)
         new = xa - step
+        tol = rtol * (1.0 + numpy.fabs(xa))
+        # (a Newton step below the tolerance ends the iteration before the
+        # bracket is looked at: such a step can leave the iterate where it
+        # is, on the bracket's edge)
+        conv = (val == 0.0) | (numpy.fabs(step) <= tol) | (hia - loa <= tol)
         bad = ~numpy.isfinite(new) | (new <= loa) | (new >= hia)
         new = numpy.where(bad, 0.5 * (loa + hia), new)
-        tol = rtol * (1.0 + numpy.fabs(xa))
-        conv = (val == 0.0) | (numpy.fabs(new - xa) <= tol) | (hia - loa <= tol)
+        conv |= numpy.fabs(new - xa) <= tol
         x[active], lo[active], hi[active] = numpy.where(conv, xa, new), loa, hia
         active = active[~conv]
         if active.size == 0:
