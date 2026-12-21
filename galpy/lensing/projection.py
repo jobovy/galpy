@@ -55,7 +55,17 @@
 #   and (<1e-15, <1e-15, 2e-4) for n=800; increase n for such systems.
 #   The nodes and weights are fixed, so the integrand is evaluated in a
 #   single vectorized call for all positions and all nodes.
+#
+#   Error estimate. Every other node is itself an exp-sinh rule with twice
+#   the step, so the difference between the two sums comes for free. Because
+#   the rule converges exponentially, the error of the full rule is roughly
+#   the square of that difference (measured: a difference of 1e-6 of the
+#   integral of |f| goes with an error ~1e-12, 1e-4 with ~1e-8, 3e-3 with
+#   ~1e-5). A galpyWarning is issued when the difference exceeds 1e-4 at
+#   any position, that is, when the result may be worse than ~1e-8.
 ###############################################################################
+import warnings
+
 import numpy
 
 from ..potential import (
@@ -66,10 +76,13 @@ from ..potential import (
     evaluateRforces,
     evaluateRphiderivs,
 )
+from ..util import galpyWarning
 
 _DEFAULT_N = 100
 _DEFAULT_TMAX = 3.7
 _DEFAULT_RMIN = 1e-8
+# Warn when the rule with twice the step differs by more than this
+_HALF_RULE_TOL = 1e-4
 
 
 def _exp_sinh_rule(n, tmax):
@@ -104,7 +117,9 @@ def _evaluate_on_nodes(func, Pot, R, z, phi, t):
     # RotateAndTiltWrapperPotential) are evaluated one point at a time
     try:
         out = func(Pot, R, z, phi=phi, t=t, use_physical=False)
-    except TypeError:
+    except TypeError as e:
+        if "do not accept array inputs" not in str(e):
+            raise
         out = numpy.array(
             [
                 func(Pot, tR, tz, phi=tphi, t=t, use_physical=False)
@@ -155,17 +170,26 @@ def _los_integrate(funcs, Pot, x, y, t, n, tmax, rmin):
     phin = phi[..., None] + 0.0 * nodes
     zn = R[..., None] * nodes
     wn = R[..., None] * weights
-    out = [
-        numpy.sum(
-            wn
-            * numpy.reshape(
-                _evaluate_on_nodes(func, Pot, Rn.ravel(), zn.ravel(), phin.ravel(), t),
-                zn.shape,
-            ),
-            axis=-1,
+    # Every other node on each half line: the same rule with twice the step
+    half = numpy.arange(0, 2 * n + 1, 2)
+    half = numpy.concatenate((half, 2 * n + 1 + half))
+    out, unconverged = [], False
+    for func in funcs:
+        integrand = wn * numpy.reshape(
+            _evaluate_on_nodes(func, Pot, Rn.ravel(), zn.ravel(), phin.ravel(), t),
+            zn.shape,
         )
-        for func in funcs
-    ]
+        full = numpy.sum(integrand, axis=-1)
+        diff = numpy.fabs(full - 2.0 * numpy.sum(integrand[..., half], axis=-1))
+        unconverged = unconverged or numpy.any(
+            diff > _HALF_RULE_TOL * numpy.sum(numpy.fabs(integrand), axis=-1)
+        )
+        out.append(full)
+    if unconverged:
+        warnings.warn(
+            "galpy.lensing: the line-of-sight quadrature is not converged at some positions (results there may be less accurate than about 1e-8); increase n",
+            galpyWarning,
+        )
     return out, R, phi
 
 

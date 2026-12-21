@@ -1,8 +1,12 @@
 # Tests of galpy.lensing
+import warnings
+
 import numpy
+import pytest
 from scipy import integrate
 
 from galpy import lensing, potential
+from galpy.util import galpyWarning
 
 
 # Positions used throughout: a range of radii and all four quadrants
@@ -309,13 +313,15 @@ def test_center():
     assert numpy.fabs(hxx / (4.0 * M / a**2.0) - 1.0) < 1e-7
     assert numpy.fabs(hyy / (4.0 * M / a**2.0) - 1.0) < 1e-7
     assert numpy.fabs(hxy) < 1e-10
-    # Default rmin: finite results at the center
-    assert all(
-        numpy.isfinite(q)
-        for q in (lensing.surface_density(pp, 0.0, 0.0),)
-        + lensing.deflection(pp, 0.0, 0.0)
-        + lensing.hessian(pp, 0.0, 0.0)
-    )
+    # Default rmin: finite results at the center, with a warning because a
+    # core 6e7 times larger than rmin is not resolved to 1e-8 by default
+    with pytest.warns(galpyWarning, match="not converged"):
+        assert all(
+            numpy.isfinite(q)
+            for q in (lensing.surface_density(pp, 0.0, 0.0),)
+            + lensing.deflection(pp, 0.0, 0.0)
+            + lensing.hessian(pp, 0.0, 0.0)
+        )
     return None
 
 
@@ -335,7 +341,8 @@ def test_quadrature_convergence():
 
 def test_thin_inclined_disk_needs_more_nodes():
     # Documented limitation: a thin disk at an angle is under-resolved far
-    # from the center with the default n, and converges when n is increased
+    # from the center with the default n, which raises a warning, and
+    # converges when n is increased
     pot = potential.RotateAndTiltWrapperPotential(
         pot=potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1),
         inclination=1.1,
@@ -343,7 +350,38 @@ def test_thin_inclined_disk_needs_more_nodes():
         sky_pa=0.3,
     )
     x, y = 2.5 * numpy.cos(5.5), 2.5 * numpy.sin(5.5)
-    fine = lensing.surface_density(pot, x, y, n=800)
-    assert numpy.fabs(lensing.surface_density(pot, x, y) / fine - 1.0) > 1e-5
-    assert numpy.fabs(lensing.surface_density(pot, x, y, n=400) / fine - 1.0) < 1e-10
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        fine = lensing.surface_density(pot, x, y, n=800)
+        assert (
+            numpy.fabs(lensing.surface_density(pot, x, y, n=400) / fine - 1.0) < 1e-10
+        )
+    with pytest.warns(galpyWarning, match="not converged"):
+        coarse = lensing.surface_density(pot, x, y)
+    assert numpy.fabs(coarse / fine - 1.0) > 1e-5
+    return None
+
+
+def test_no_convergence_warning_when_converged():
+    # No warning for the standard set of potentials and positions
+    x, y = _positions()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        for pot in _test_potentials(rotated=False):
+            lensing.surface_density(pot, x, y)
+            lensing.hessian(pot, x, y)
+    return None
+
+
+def test_only_scalar_only_potentials_fall_back_to_loop():
+    # Other TypeErrors are not hidden by the fallback for scalar-only potentials
+    from galpy.lensing import projection
+
+    def broken(*args, **kwargs):
+        raise TypeError("something else")
+
+    with pytest.raises(TypeError, match="something else"):
+        projection._evaluate_on_nodes(
+            broken, None, numpy.ones(2), numpy.ones(2), numpy.ones(2), 0.0
+        )
     return None
