@@ -1,6 +1,5 @@
 # Tests of galpy.lensing
 import numpy
-import pytest
 from scipy import integrate
 
 from galpy import lensing, potential
