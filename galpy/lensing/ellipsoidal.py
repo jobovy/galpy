@@ -84,13 +84,21 @@
 #   (Hernquist), 2e-5 (perfect ellipsoid), and 3e-6 (two-power) over the
 #   same radii.
 #
-#   The defaults are NOT sufficient in the following cases, which issue
+#   Power laws. For PowerTriaxialPotential the surface density is a power
+#   law of the elliptical radius, and the deflection and the Hessian are
+#   those of the elliptical power law in closed form (Tessore & Metcalf
+#   2015, A&A 580, A79, eqs. 13 and 17: a hypergeometric function of the
+#   elliptical angle), evaluated in the principal frame of the projected
+#   ellipse. No quadrature and no warning; agreement with the
+#   one-dimensional integrals (nu=256) for alpha = 1.2 to 2.3, axis ratios
+#   down to 0.1, and rotated models: < 2e-14. Before, the integral over u
+#   converged slowly for steep power laws (alpha=2.6: 2e-7; 2.9: 2e-2).
+#   Only 1 < alpha < 3 has a finite projected and central mass; other
+#   values raise a ValueError.
+#
+#   The defaults are NOT sufficient in the following case, which issues
 #   the warning described below:
 #
-#     * densities steeper than about r^-2.5 at the center, where the u -> 0
-#       end of the deflection integral converges slowly:
-#       PowerTriaxialPotential with alpha=2.4: 4e-10; 2.6: 2e-7; 2.9: 2e-2
-#       (the surface density is exact);
 #     * positions far outside a truncated profile:
 #       TriaxialGaussianPotential with sigma=1 at R = 300: 1e-7.
 #
@@ -105,7 +113,7 @@
 #   The difference is the error of the coarser rule; the error of the
 #   result is smaller when the rule is converging (e.g., perfect ellipsoid
 #   at R = 100: difference 3e-6, error 2e-13) but of the same order when
-#   it is not (alpha=2.9 above: difference 1.4e-2 for an error of 2e-2).
+#   it is not.
 #
 #   Cost: nu x 2n evaluations of the density per position for the
 #   deflection (twice that for the Hessian), against 2 x 600 evaluations
@@ -141,11 +149,14 @@ def _check_ellipsoidal(pot):
         raise TypeError(
             "galpy.lensing.ellipsoidal functions require a single EllipsoidalPotential instance (e.g., TriaxialNFWPotential)"
         )
-    if isinstance(pot, PowerTriaxialPotential) and pot.alpha <= 1.0:
-        # The closed form used for the projection continues analytically to
-        # alpha <= 1, where the line-of-sight integral does not exist
+    if isinstance(pot, PowerTriaxialPotential) and (
+        pot.alpha <= 1.0 or pot.alpha >= 3.0
+    ):
+        # The closed forms continue analytically to alpha <= 1, where the
+        # line-of-sight integral does not exist, and to alpha >= 3, where
+        # the mass within any radius does not
         raise ValueError(
-            f"galpy.lensing.ellipsoidal: the projected mass of PowerTriaxialPotential diverges for alpha <= 1 (alpha = {pot.alpha}): the surface density, deflection, and Hessian do not exist"
+            f"galpy.lensing.ellipsoidal: the projected mass of PowerTriaxialPotential diverges for alpha <= 1 and its central mass for alpha >= 3 (alpha = {pot.alpha}): the surface density, deflection, and Hessian do not exist"
         )
 
 
@@ -320,6 +331,92 @@ def _u_integrand_geometry(P, x, y, nu):
     return us, wu, Brx, Bry, xiu, Binv
 
 
+def _power_law(pot, x, y, hess):
+    """
+    Deflection or Hessian of a PowerTriaxialPotential in closed form.
+
+    Parameters
+    ----------
+    pot : PowerTriaxialPotential
+        Potential with density amp m^-alpha, 1 < alpha < 3.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    list of numpy.ndarray
+        [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy].
+
+    Notes
+    -----
+    The surface density is a power law of the elliptical radius, for which Tessore & Metcalf (2015; A&A 580, A79) give the deflection as a hypergeometric function (their eq. 13) and the shear in terms of the deflection (their eq. 17). In their notation, in the principal frame of the projected ellipse with the major axis along x: kappa = (2-t)/2 (b/R)^t with R^2 = q^2 x^2 + y^2, R e^{i phi} = q x + i y, and
+
+    alpha_x + i alpha_y = 2b/(1+q) (b/R)^(t-1) e^{i phi} 2F1(1, t/2; 2-t/2; -[1-q]/[1+q] e^{2 i phi}) ,
+
+    gamma_1 + i gamma_2 = -kappa e^{2 i theta} + (1-t) e^{i theta} (alpha_x + i alpha_y) / r ,
+
+    with (r, theta) the polar coordinates of the position. Here t = alpha - 1 and kappa is 4 pi times the surface density.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    P, prefac = _projected_shape(pot)
+    t = pot.alpha - 1.0
+    # Principal frame of the projected ellipse: xi^2 = x'^2/p1 + y'^2/p2 with
+    # p1 >= p2, so that R^2 = p2 xi^2 and q^2 = p2/p1
+    evals, evecs = numpy.linalg.eigh(P)
+    p2, p1 = evals
+    q = numpy.sqrt(p2 / p1)
+    xp = evecs[0, 1] * x + evecs[1, 1] * y
+    yp = evecs[0, 0] * x + evecs[1, 0] * y
+    # kappa = knorm R^-t
+    knorm = (
+        4.0
+        * numpy.pi
+        * pot._amp
+        * prefac
+        * numpy.sqrt(numpy.pi)
+        * special.gamma(0.5 * t)
+        / special.gamma(0.5 * (t + 1.0))
+        * p2 ** (0.5 * t)
+    )
+    b = (2.0 * knorm / (2.0 - t)) ** (1.0 / t)
+    R = numpy.sqrt(q**2.0 * xp**2.0 + yp**2.0)
+    eiphi = (q * xp + 1j * yp) / R
+    alpha = (
+        2.0
+        * b
+        / (1.0 + q)
+        * (b / R) ** (t - 1.0)
+        * eiphi
+        * special.hyp2f1(
+            1.0, 0.5 * t, 2.0 - 0.5 * t, -(1.0 - q) / (1.0 + q) * eiphi**2.0
+        )
+    )
+    if not hess:
+        # Back to the frame of the sky
+        return [
+            evecs[0, 1] * alpha.real + evecs[0, 0] * alpha.imag,
+            evecs[1, 1] * alpha.real + evecs[1, 0] * alpha.imag,
+        ]
+    kappa = knorm * R**-t
+    r = numpy.sqrt(xp**2.0 + yp**2.0)
+    eitheta = (xp + 1j * yp) / r
+    gamma = -kappa * eitheta**2.0 + (1.0 - t) * eitheta * alpha / r
+    hxx, hxy, hyy = kappa + gamma.real, gamma.imag, kappa - gamma.real
+    # H = V H' V^T with V = [e_major, e_minor]
+    v = evecs[:, ::-1]
+    return [
+        v[0, 0] ** 2.0 * hxx + 2.0 * v[0, 0] * v[0, 1] * hxy + v[0, 1] ** 2.0 * hyy,
+        v[0, 0] * v[1, 0] * hxx
+        + (v[0, 0] * v[1, 1] + v[0, 1] * v[1, 0]) * hxy
+        + v[0, 1] * v[1, 1] * hyy,
+        v[1, 0] ** 2.0 * hxx + 2.0 * v[1, 0] * v[1, 1] * hxy + v[1, 1] ** 2.0 * hyy,
+    ]
+
+
 def _warn_if_not_converged(full, norm, halves):
     """
     Warn when results computed with half the nodes of one of the quadratures differ from the full results.
@@ -387,6 +484,9 @@ def _deflection_and_hessian(pot, x, y, nu, n, hess):
 
 
 def _checked(pot, x, y, nu, n, hess):
+    if isinstance(pot, PowerTriaxialPotential):
+        # Closed form: nothing to check
+        return _power_law(pot, x, y, hess)
     out, norm = _deflection_and_hessian(pot, x, y, nu, n, hess)
     _warn_if_not_converged(
         out,
