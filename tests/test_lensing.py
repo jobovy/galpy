@@ -314,7 +314,7 @@ def test_center():
     assert numpy.fabs(hyy / (4.0 * M / a**2.0) - 1.0) < 1e-7
     assert numpy.fabs(hxy) < 1e-10
     # Default rmin: finite results at the center, with a warning because a
-    # core 6e7 times larger than rmin is not resolved to 1e-8 by default
+    # core 6e7 times larger than rmin is not resolved by default
     with pytest.warns(galpyWarning, match="not converged"):
         assert all(
             numpy.isfinite(q)
@@ -331,7 +331,7 @@ def test_quadrature_convergence():
     for pot in _test_potentials(rotated=False):
         for func in [lensing.surface_density, lensing.deflection, lensing.hessian]:
             default = numpy.array(func(pot, x, y))
-            fine = numpy.array(func(pot, x, y, n=200))
+            fine = numpy.array(func(pot, x, y, n=800))
             norm = numpy.sqrt(numpy.sum(fine**2.0, axis=0)) if fine.ndim > 1 else fine
             assert numpy.all(numpy.fabs(default - fine) < 1e-9 * numpy.fabs(norm)), (
                 f"{func.__name__} not converged for {pot.__class__.__name__}"
@@ -349,18 +349,18 @@ def test_thin_inclined_disk_needs_more_nodes():
         galaxy_pa=0.4,
         sky_pa=0.3,
     )
-    x, y = 2.5 * numpy.cos(5.5), 2.5 * numpy.sin(5.5)
+    x, y = 2.5, 2.0
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
-        fine = lensing.surface_density(pot, x, y, n=800)
+        fine = lensing.surface_density(pot, x, y, n=3200)
         assert (
-            numpy.fabs(lensing.surface_density(pot, x, y, n=400) / fine - 1.0) < 1e-10
+            numpy.fabs(lensing.surface_density(pot, x, y, n=1600) / fine - 1.0) < 1e-10
         )
     with pytest.warns(
         galpyWarning, match=r"not converged at 1 of 1 positions.*by up to \d\.\de-0\d"
     ):
         coarse = lensing.surface_density(pot, x, y)
-    assert numpy.fabs(coarse / fine - 1.0) > 1e-5
+    assert numpy.fabs(coarse / fine - 1.0) > 1e-8
     # The warning counts the positions affected: only the outer ones here
     xs, ys = numpy.array([0.01, 0.1, 2.5, 30.0]), numpy.array([0.02, 0.1, 2.0, 10.0])
     with pytest.warns(galpyWarning, match="not converged at 2 of 4 positions"):

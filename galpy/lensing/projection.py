@@ -24,58 +24,60 @@
 #   Quadrature. All integrals are of the form int_{-inf}^{inf} dz f(x,y,z)
 #   at fixed lens-plane position, with R = sqrt(x^2+y^2). Along z, f is
 #   smooth through z=0, varies on the scale R (where r=sqrt(R^2+z^2) starts
-#   to grow) and on the intrinsic scales of the potential, which can be much
-#   smaller than R (a thin disk seen face-on) or much larger (the core of a
-#   halo seen close to its center), and decays as a power law at large |z|:
-#   as the density itself for the surface density, and as z^-3 (finite mass)
-#   or z^-2 (isothermal) for the transverse forces and second derivatives.
-#   Each half line is therefore mapped with the double-exponential
-#   ('exp-sinh') transformation of Takahasi & Mori (1974, Publ. RIMS Kyoto
-#   Univ. 9, 721),
+#   to grow) and on the intrinsic scales of the potential, and decays as a
+#   power law at large |z|: as the density itself for the surface density,
+#   and as z^-3 (finite mass) or z^-2 (isothermal) for the transverse forces
+#   and second derivatives. Each half line is integrated with fixed-order
+#   Gauss-Legendre quadrature after the substitution that galpy already
+#   uses for its semi-infinite integrals (the t = 1/s^2-1 map of
+#   EllipsoidalPotential), with R as the scale:
 #
-#       z = +/- R exp( pi/2 sinh(u) ) ,
+#       z = +/- R (1/u^2 - 1) ,   0 < u <= 1 ,
 #
-#   and integrated with the trapezoidal rule with 2n+1 equally-spaced nodes
-#   on -tmax <= u <= tmax (so 4n+2 nodes in total). The nodes are
-#   logarithmically spaced in |z|, densest around |z| = R and reaching
-#   R exp(+/- pi/2 sinh(tmax)) (R x 1e+/-13.7 for tmax=3.7), so structure on
-#   a wide range of scales is resolved without knowing those scales, and the
-#   trapezoidal rule converges exponentially with n for integrands that are
-#   analytic along z. Measured against adaptive quadrature and closed forms
-#   for cuspy, cored, flattened, and thin-disk potentials, the default n=100
-#   gives relative errors < 1e-9 when the intrinsic scales of the potential
-#   are within a factor of 1e4 of R, degrading to ~1e-5 at a factor of 1e8;
-#   increase n for more extreme ratios (n=150: < 1e-8 at a factor of 1e8).
-#   What the fixed nodes do not resolve by default is structure that is
-#   narrow compared to R but located at |z| ~ R or beyond, because the node
-#   spacing there is ~0.08 |z| (100/n): a disk of thickness h seen at an
-#   inclination, at R >> h, where the line of sight crosses the disk plane
-#   far from z=0. The default n is then NOT sufficient, and the surface
-#   density is affected most (the forces are smoother along the line of
-#   sight; the deflection in the example below is good to 4e-4 or better).
-#   For a Miyamoto-Nagai disk with scale length a and b = 0.1 a at an
-#   inclination of 63 degrees, 0.2 rad from the line of nodes, the relative
-#   error of the surface density is
+#   with n nodes in u for each half line (2n in total). The nodes and
+#   weights are fixed, so the integrand is evaluated in a single vectorized
+#   call for all positions and all nodes.
 #
-#       R = 1 a:    9e-5 (n=100), 1e-9 (200), < 1e-15 (400)
-#       R = 2.5 a:  6e-2 (n=100), 7e-4 (200), 8e-8 (400), < 1e-15 (800)
-#       R = 30 a:   3 (n=100), 1 (200), 9e-2 (400), 2e-1 (800), 4e-4 (1600)
+#   Accuracy with the default n=400, measured against n=3200 and relative
+#   to the integral of |f|, for the surface density (the forces are
+#   smoother along the line of sight and do as well or better, except
+#   where noted):
 #
-#   so convergence far out is slow and not monotonic. Use a large n for
-#   inclined disks and check the convergence.
-#   The nodes and weights are fixed, so the integrand is evaluated in a
-#   single vectorized call for all positions and all nodes.
+#     * NFW, Plummer, and Miyamoto-Nagai (seen face-on) with scales within
+#       a factor of 1000 of R: < 1e-9, mostly < 1e-12;
+#     * R much smaller than the scale radius a: for a cored (Plummer)
+#       model < 1e-12 at R = 1e-3 a, 3e-7 at R = 1e-6 a, and 7e-3 at
+#       R = 1e-8 a; for NFW < 1e-12 at R = 1e-6 a and 7e-5 (1e-4 for the
+#       force) at R = 1e-8 a;
+#     * a thin disk of thickness b seen face-on: 2e-10 at R = 1000 b,
+#       4e-3 at R = 1e4 b;
+#     * a thin disk at an inclination, where the line of sight crosses the
+#       disk plane far from z=0 (Miyamoto-Nagai with scale length a and
+#       b = 0.1 a, at 63 degrees, 0.2 rad from the line of nodes):
 #
-#   Error estimate. Every other node is itself an exp-sinh rule with twice
-#   the step, so the difference between the two sums comes for free. Because
-#   the rule converges exponentially, once it is converging the error of
-#   the full rule is roughly the square of that difference (measured: a
-#   difference of 1e-6 of the integral of |f| goes with an error ~1e-12,
-#   1e-4 with ~1e-8, 3e-3 with ~1e-5). When the difference is not small,
-#   the rule is not converging and the error is of the order of the
-#   difference itself, or larger. A galpyWarning that gives the largest
-#   difference and the number of positions affected is issued when the
-#   difference exceeds 1e-4 at any position.
+#           R = 1 a:    7e-9 (n=200), 2e-13 (400)
+#           R = 2.5 a:  4e-3 (n=200), 2e-6 (400), 3e-12 (800)
+#           R = 10 a:   0.9 (n=200),  2e-3 (400), 5e-3 (800)
+#           R = 30 a:   9 (n=200),    0.5 (400),  0.3 (800)
+#
+#       and 2e-9, 8e-6, and 2e-5 for the radial force at R = 2.5, 10, and
+#       30 a with n=400. Far out the convergence is slow and not monotonic.
+#
+#   So the default n is NOT sufficient for thin disks at an inclination
+#   beyond a few scale lengths, for thin disks at R > 1000 times their
+#   thickness, or within 1e-6 of a core radius; increase n and check the
+#   convergence. All of these cases issue the warning described next.
+#
+#   Error estimate. Gauss-Legendre rules of different order share no nodes,
+#   so the integrals are also computed with n/2 nodes (half as many
+#   evaluations again). A galpyWarning that gives the largest relative
+#   difference between the two and the number of positions affected is
+#   issued when the difference exceeds 1e-6 at any position. The
+#   difference is the error of the rule with n/2 nodes; the error of the
+#   returned result is smaller by orders of magnitude once the rule is
+#   converging (measured: a difference of 1e-6 goes with an error < 1e-8,
+#   mostly < 1e-11), but of the same order when it is not (measured for
+#   the inclined disk above: between 0.25 and 2 times the difference).
 ###############################################################################
 import warnings
 
@@ -91,38 +93,36 @@ from ..potential import (
 )
 from ..util import galpyWarning
 
-_DEFAULT_N = 100
-_DEFAULT_TMAX = 3.7
+_DEFAULT_N = 400
 _DEFAULT_RMIN = 1e-8
-# Warn when the rule with twice the step differs by more than this
-_HALF_RULE_TOL = 1e-4
+# Warn when the rule with half the nodes differs by more than this
+_HALF_RULE_TOL = 1e-6
 
 
-def _exp_sinh_rule(n, tmax):
+def _whole_line_rule(n):
     """
-    Nodes and weights of the two-sided double-exponential (exp-sinh) rule for the real line.
+    Nodes and weights of a Gauss-Legendre rule for the real line, with the substitution s = +/- (1/u^2 - 1) on each half line.
 
     Parameters
     ----------
     n : int
-        The rule has 2n+1 nodes on each half line.
-    tmax : float
-        Range of the transformed variable u: -tmax <= u <= tmax.
+        Number of Gauss-Legendre nodes on each half line.
 
     Returns
     -------
     tuple of numpy.ndarray
-        (nodes, weights), each of length 4n+2, such that int_{-inf}^{inf} dz f(z) ~ sum(weights * f(nodes)).
+        (nodes, weights), each of length 2n, such that int_{-inf}^{inf} ds f(s) ~ sum(weights * f(nodes)) for a function f that varies on a scale of order unity around zero.
 
     Notes
     -----
-    - 2026-12-21 - Written, from Takahasi & Mori (1974) - Bovy (UofT)
+    - 2026-12-21 - Written, with the substitution of EllipsoidalPotential - Bovy (UofT)
 
     """
-    us = numpy.linspace(-tmax, tmax, 2 * n + 1)
-    zs = numpy.exp(0.5 * numpy.pi * numpy.sinh(us))
-    ws = 0.5 * numpy.pi * numpy.cosh(us) * zs * (tmax / n)
-    return (numpy.concatenate((-zs[::-1], zs)), numpy.concatenate((ws[::-1], ws)))
+    us, ws = numpy.polynomial.legendre.leggauss(n)
+    us, ws = 0.5 * (us + 1.0), 0.5 * ws
+    ss = 1.0 / us**2.0 - 1.0
+    ws = 2.0 * ws / us**3.0
+    return (numpy.concatenate((-ss, ss)), numpy.concatenate((ws, ws)))
 
 
 def _evaluate_on_nodes(func, Pot, R, z, phi, t):
@@ -143,7 +143,7 @@ def _evaluate_on_nodes(func, Pot, R, z, phi, t):
     return numpy.broadcast_to(out, R.shape)
 
 
-def _los_integrate(funcs, Pot, x, y, t, n, tmax, rmin):
+def _los_integrate(funcs, Pot, x, y, t, n, rmin):
     """
     Integrate functions of (R,z,phi,t) of a potential along the line of sight (the z axis) at lens-plane positions (x,y).
 
@@ -158,9 +158,7 @@ def _los_integrate(funcs, Pot, x, y, t, n, tmax, rmin):
     t : float
         Time.
     n : int
-        Sets the number of quadrature nodes, 4n+2.
-    tmax : float
-        Range of the transformed integration variable.
+        Number of quadrature nodes on each side of z=0.
     rmin : float
         Positions with R < rmin are evaluated at R=rmin.
 
@@ -177,32 +175,38 @@ def _los_integrate(funcs, Pot, x, y, t, n, tmax, rmin):
     R = numpy.sqrt(x**2.0 + y**2.0)
     phi = numpy.arctan2(y, x)
     R = numpy.where(R < rmin, rmin, R)
-    nodes, weights = _exp_sinh_rule(n, tmax)
-    # Positions along the leading axes, nodes along the last axis
-    Rn = R[..., None] + 0.0 * nodes
-    phin = phi[..., None] + 0.0 * nodes
-    zn = R[..., None] * nodes
-    wn = R[..., None] * weights
-    # Every other node on each half line: the same rule with twice the step
-    half = numpy.arange(0, 2 * n + 1, 2)
-    half = numpy.concatenate((half, 2 * n + 1 + half))
-    out, nbad, maxdiff = [], 0, 0.0
-    for func in funcs:
-        integrand = wn * numpy.reshape(
-            _evaluate_on_nodes(func, Pot, Rn.ravel(), zn.ravel(), phin.ravel(), t),
-            zn.shape,
+
+    def integrate(nodes, weights):
+        # Positions along the leading axes, nodes along the last axis
+        Rn = R[..., None] + 0.0 * nodes
+        phin = phi[..., None] + 0.0 * nodes
+        zn = R[..., None] * nodes
+        wn = R[..., None] * weights
+        integrands = [
+            wn
+            * numpy.reshape(
+                _evaluate_on_nodes(func, Pot, Rn.ravel(), zn.ravel(), phin.ravel(), t),
+                zn.shape,
+            )
+            for func in funcs
+        ]
+        return (
+            [numpy.sum(integrand, axis=-1) for integrand in integrands],
+            [numpy.sum(numpy.fabs(integrand), axis=-1) for integrand in integrands],
         )
-        full = numpy.sum(integrand, axis=-1)
-        absint = numpy.sum(numpy.fabs(integrand), axis=-1)
-        diff = numpy.fabs(full - 2.0 * numpy.sum(integrand[..., half], axis=-1))
+
+    out, absint = integrate(*_whole_line_rule(n))
+    # Error estimate: the same with half the nodes
+    half, _ = integrate(*_whole_line_rule(n // 2))
+    nbad, maxdiff = 0, 0.0
+    for full, coarse, norm in zip(out, half, absint):
         # Relative to the integral of |f|; zero when the integrand is zero
-        diff = diff / numpy.where(absint > 0.0, absint, 1.0)
+        diff = numpy.fabs(full - coarse) / numpy.where(norm > 0.0, norm, 1.0)
         nbad = max(nbad, numpy.sum(diff > _HALF_RULE_TOL))
         maxdiff = max(maxdiff, numpy.amax(diff, initial=0.0))
-        out.append(full)
     if nbad > 0:
         warnings.warn(
-            f"galpy.lensing: the line-of-sight quadrature is not converged at {nbad} of {R.size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error is about the square of this when it is small and as large as this, or larger, when it is not; increase n",
+            f"galpy.lensing: the line-of-sight quadrature is not converged at {nbad} of {R.size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase n",
             galpyWarning,
         )
     return out, R, phi
@@ -215,9 +219,7 @@ def _parse_xy(x, y):
     return x, y, x.ndim == 0
 
 
-def surface_density(
-    Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT_RMIN
-):
+def surface_density(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
     r"""
     Surface density of a potential projected along the line of sight (the z axis).
 
@@ -230,9 +232,7 @@ def surface_density(
     t : float, optional
         Time (default: 0.0).
     n : int, optional
-        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100); a much larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    tmax : float, optional
-        Range of the transformed line-of-sight integration variable (default: 3.7).
+        Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
     rmin : float, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
@@ -249,17 +249,17 @@ def surface_density(
 
         \Sigma(x,y) = \int_{-\infty}^{\infty} \mathrm{d}z\,\rho(x,y,z)\,,
 
-    the surface density that sets the convergence :math:`\kappa = \Sigma/\Sigma_\mathrm{crit}` (galaxiesbook.org, Sec. 15.2.3, "The critical surface density"). The line-of-sight integral is computed with a double-exponential quadrature rule; see the header of ``galpy/lensing/projection.py``.
+    the surface density that sets the convergence :math:`\kappa = \Sigma/\Sigma_\mathrm{crit}` (galaxiesbook.org, Sec. 15.2.3, "The critical surface density"). The line-of-sight integral is computed with fixed-order Gauss-Legendre quadrature; see the header of ``galpy/lensing/projection.py``.
 
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
     x, y, scalar = _parse_xy(x, y)
-    (sigma,), _, _ = _los_integrate([evaluateDensities], Pot, x, y, t, n, tmax, rmin)
+    (sigma,), _, _ = _los_integrate([evaluateDensities], Pot, x, y, t, n, rmin)
     return sigma[()] if scalar else sigma
 
 
-def deflection(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT_RMIN):
+def deflection(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
     r"""
     Deflection of a light ray by a potential, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the transverse gradient of the potential.
 
@@ -272,9 +272,7 @@ def deflection(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT
     t : float, optional
         Time (default: 0.0).
     n : int, optional
-        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100); a much larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    tmax : float, optional
-        Range of the transformed line-of-sight integration variable (default: 3.7).
+        Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
     rmin : float, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
@@ -298,7 +296,7 @@ def deflection(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT
     """
     x, y, scalar = _parse_xy(x, y)
     (int_Rforce, int_phitorque), R, phi = _los_integrate(
-        [evaluateRforces, evaluatephitorques], Pot, x, y, t, n, tmax, rmin
+        [evaluateRforces, evaluatephitorques], Pot, x, y, t, n, rmin
     )
     cp, sp = numpy.cos(phi), numpy.sin(phi)
     ax = -2.0 * (int_Rforce * cp - int_phitorque * sp / R)
@@ -306,7 +304,7 @@ def deflection(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT
     return (ax[()], ay[()]) if scalar else (ax, ay)
 
 
-def hessian(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT_RMIN):
+def hessian(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
     r"""
     Lens-plane Hessian of the projected potential, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the transverse second derivatives of the potential.
 
@@ -319,9 +317,7 @@ def hessian(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT_RM
     t : float, optional
         Time (default: 0.0).
     n : int, optional
-        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100); a much larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    tmax : float, optional
-        Range of the transformed line-of-sight integration variable (default: 3.7).
+        Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
     rmin : float, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
@@ -361,7 +357,6 @@ def hessian(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT_RM
         y,
         t,
         n,
-        tmax,
         rmin,
     )
     cp, sp = numpy.cos(phi), numpy.sin(phi)
