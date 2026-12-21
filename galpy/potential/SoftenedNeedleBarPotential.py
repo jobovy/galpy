@@ -2,11 +2,9 @@
 #   SoftenedNeedleBarPotential.py: class that implements the softened needle
 #                                  bar potential from Long & Murali (1992)
 ###############################################################################
-import hashlib
-
 import numpy
 
-from ..util import conversion, coords
+from ..util import _array_cache_key, conversion, coords
 from .Potential import Potential
 
 
@@ -149,7 +147,7 @@ class SoftenedNeedleBarPotential(Potential):
 
     def _compute_xyzforces(self, R, z, phi, t):
         # Compute all rectangular forces
-        new_hash = hashlib.md5(numpy.array([R, phi, z, t])).hexdigest()
+        new_hash = _array_cache_key(numpy.array([R, phi, z, t]))
         if new_hash != self._force_hash:
             x, y, z = self._compute_xyz(R, phi, z, t)
             Tp, Tm = self._compute_TpTm(x, y, z)
@@ -170,7 +168,7 @@ class SoftenedNeedleBarPotential(Potential):
         # closed-form; the cylindrical Hessian then follows from the standard
         # polar transformation evaluated at phid (the rigid rotation only
         # shifts the azimuth, so d/dphi = d/dphid).
-        new_hash = hashlib.md5(numpy.array([R, phi, z, t])).hexdigest()
+        new_hash = _array_cache_key(numpy.array([R, phi, z, t]))
         if new_hash == self._hess_hash:
             return
         a, b, c2 = self._a, self._b, self._c2

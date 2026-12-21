@@ -3,12 +3,11 @@
 #                                        Chandrasekhar dynamical friction
 ###############################################################################
 import copy
-import hashlib
 
 import numpy
 from scipy import interpolate, special
 
-from ..util import conversion
+from ..util import _array_cache_key, conversion
 from .DissipativeForce import DissipativeForce
 from .Potential import _check_c, _check_potential_list_and_deprecate, evaluateDensities
 
@@ -262,9 +261,7 @@ class ChandrasekharDynamicalFrictionForce(DissipativeForce):
         The hash was previously computed and compared but never STORED, so
         ``self._force_hash`` stayed ``None`` and the cache never hit.
         """
-        new_hash = hashlib.md5(
-            numpy.array([R, phi, z, v[0], v[1], v[2], t])
-        ).hexdigest()
+        new_hash = _array_cache_key(numpy.array([R, phi, z, v[0], v[1], v[2], t]))
         if new_hash != self._force_hash:
             self._calc_force(R, phi, z, v, t)
             self._force_hash = new_hash
