@@ -111,9 +111,8 @@ class _TorusGrid:
         # the modes that the torus holds, and those of a correction: twice
         # as many, because a correction multiplies the frame
         keep = (numpy.fabs(nr) <= self.Mr) & (numpy.fabs(nz) <= self.Mz)
-        ir = numpy.argsort(nr[:, 0])[
-            self.Nr // 2 - 2 * self.Mr : self.Nr // 2 + 2 * self.Mr + 1
-        ]
+        ir = numpy.argsort(nr[:, 0])
+        ir = ir[numpy.fabs(nr[ir, 0]) <= 2 * self.Mr]
         iz = numpy.flatnonzero(numpy.fabs(nz[0]) <= 2 * self.Mz)
         self._modes, self._nsolve = {} if xp is numpy else None, nr[ir, 0]
         # for the transforms of real functions, which hold half of the

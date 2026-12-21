@@ -212,6 +212,14 @@ def set_at(xp, arr, mask, values):
     this.
     """
     if name_of_namespace(xp) == "jax":
+        if xp.iscomplexobj(arr):
+            # (outside of jax.jit on a GPU, jax writes complex numbers at
+            # indices one at a time: 100 times slower than real ones)
+            from jax.lax import complex
+
+            return complex(
+                arr.real.at[mask].set(values.real), arr.imag.at[mask].set(values.imag)
+            )
         return arr.at[mask].set(values)
     out = arr.clone() if hasattr(arr, "clone") else arr.copy()
     if is_backend_array(values) and values.dtype != out.dtype:
