@@ -667,7 +667,7 @@ def test_ellipsoidal_power_law_closed_form():
     from scipy import special
 
     R = numpy.array([1e-3, 0.1, 1.0, 20.0])
-    for alpha in [1.1, 1.2, 1.8, 2.3]:
+    for alpha in [1.1, 1.2, 1.8, 2.3, 2.9]:
         pot = potential.PowerTriaxialPotential(amp=1.0, alpha=alpha)
         exact = (
             pot._amp
@@ -687,22 +687,73 @@ def test_ellipsoidal_power_law_closed_form():
                 / (8.0 * numpy.pi * exact * R / (3.0 - alpha))
                 - 1.0
             )
-            < 1e-9
+            < 1e-12
         ), f"Deflection of a power law with alpha={alpha} is not the closed form"
+    return None
+
+
+def test_ellipsoidal_power_law_triaxial_closed_form():
+    # The closed-form deflection and Hessian of a triaxial, rotated power
+    # law agree with the one-dimensional integrals that are used for all
+    # other profiles, and the Hessian with the derivative of the deflection
+    from galpy.lensing.ellipsoidal import _deflection_and_hessian
+
+    Rs = numpy.array([0.03, 0.4, 1.5, 12.0])
+    phis = numpy.array([0.3, 1.9, 3.3, 5.5])
+    x, y = Rs * numpy.cos(phis), Rs * numpy.sin(phis)
+    h = 1e-3 * Rs
+    for alpha, kw in [
+        (1.3, {"b": 0.8, "c": 0.5}),
+        (2.0, {"b": 0.6, "c": 0.3, "zvec": [0.3, -0.5, 0.8], "pa": 0.7}),
+        (2.3, {"b": 0.3, "c": 0.1, "zvec": [0.9, 0.1, 0.3], "pa": -1.0}),
+    ]:
+        pot = potential.PowerTriaxialPotential(amp=1.3, alpha=alpha, **kw)
+        ax, ay = lensing.ellipsoidal.deflection(pot, x, y)
+        (qx, qy), _ = _deflection_and_hessian(pot, x, y, 256, 64, False)
+        assert numpy.all(
+            numpy.sqrt((ax - qx) ** 2.0 + (ay - qy) ** 2.0)
+            / numpy.sqrt(qx**2.0 + qy**2.0)
+            < 1e-12
+        ), (
+            f"Closed-form deflection of a power law with alpha={alpha} does not agree with the integral"
+        )
+        hess = numpy.array(lensing.ellipsoidal.hessian(pot, x, y))
+        quad = numpy.array(_deflection_and_hessian(pot, x, y, 256, 64, True)[0])
+        norm = numpy.sqrt(numpy.sum(quad**2.0, axis=0))
+        assert numpy.all(
+            numpy.sqrt(numpy.sum((hess - quad) ** 2.0, axis=0)) / norm < 1e-12
+        ), (
+            f"Closed-form Hessian of a power law with alpha={alpha} does not agree with the integral"
+        )
+
+        def defl(dx, dy, pot=pot):
+            return numpy.array(lensing.ellipsoidal.deflection(pot, x + dx, y + dy))
+
+        ddx = (
+            8.0 * (defl(h, 0) - defl(-h, 0)) - (defl(2 * h, 0) - defl(-2 * h, 0))
+        ) / (12.0 * h)
+        assert numpy.all(numpy.fabs(hess[0] - ddx[0]) / norm < 1e-8) and numpy.all(
+            numpy.fabs(hess[1] - ddx[1]) / norm < 1e-8
+        ), (
+            f"Closed-form Hessian of a power law with alpha={alpha} is not the derivative of the deflection"
+        )
     return None
 
 
 def test_ellipsoidal_power_law_divergent_projection_raises():
     # The projected mass of rho = r^-alpha diverges for alpha <= 1; the
     # closed form must not be continued there
-    for alpha in [0.5, 0.8, 1.0]:
+    for alpha in [0.5, 0.8, 1.0, 3.0, 3.5]:
         pot = potential.PowerTriaxialPotential(amp=1.0, alpha=alpha)
         for func in [
             lensing.ellipsoidal.surface_density,
             lensing.ellipsoidal.deflection,
             lensing.ellipsoidal.hessian,
         ]:
-            with pytest.raises(ValueError, match="diverges for alpha <= 1"):
+            with pytest.raises(
+                ValueError,
+                match="diverges for alpha <= 1 and its central mass for alpha >= 3",
+            ):
                 func(pot, 1.0, 0.5)
     return None
 
@@ -746,17 +797,13 @@ def test_ellipsoidal_convergence_warning():
         lensing.ellipsoidal.surface_density(
             pot, numpy.array([1e-6, 1e-5, 0.1, 1.0]), 0.0, n=8
         )
-    # A steep central density: the integral over the surface density
-    pot = potential.PowerTriaxialPotential(amp=1.0, alpha=2.9)
+    # Too few nodes for the integral over the surface density
+    pot = potential.PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
     with pytest.warns(
         galpyWarning,
         match=r"one-dimensional integral over the surface density \(nu\) is not converged at 1 of 1",
     ):
-        ax, _ = lensing.ellipsoidal.deflection(pot, 1.0, 0.0)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", galpyWarning)
-        fine, _ = lensing.ellipsoidal.deflection(pot, 1.0, 0.0, nu=2000)
-    assert numpy.fabs(ax / fine - 1.0) > 1e-3
+        lensing.ellipsoidal.deflection(pot, 10.0, 3.0, nu=8)
     # Far outside a Gaussian, at some of the positions only
     pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=0.8, c=0.6)
     with pytest.warns(galpyWarning, match="not converged at 2 of 4 positions"):
