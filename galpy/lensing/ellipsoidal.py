@@ -49,6 +49,20 @@
 #   functions raise a ValueError). All nodes are fixed, so everything is evaluated in
 #   vectorized expressions (in blocks, to bound the memory use).
 #
+#   Closed forms. For the classes whose projection is elementary, S and
+#   dS/dxi are evaluated in closed form instead (chosen by the exact class
+#   of the potential, so that a subclass that changes the density does not
+#   inherit it): PowerTriaxialPotential (above), TriaxialNFWPotential
+#   (Bartelmann 1996, A&A 313, 697), TriaxialHernquistPotential (Hernquist
+#   1990, ApJ 356, 359), PerfectEllipsoidPotential, and
+#   TriaxialGaussianPotential. The NFW and Hernquist forms are 0/0 at
+#   xi = a; within |xi^2/a^2 - 1| < 0.25 a 30-term series in that variable
+#   is used. Agreement with the quadrature (n=200) at xi = 1e-8 to 1e4 and
+#   around xi = a, including the edges of the series: S < 3e-14, dS/dxi
+#   < 3e-13. These need no line-of-sight nodes, and n and its convergence
+#   check do not apply to them. The quadrature remains for all other
+#   classes (e.g., TriaxialJaffePotential, TwoPowerTriaxialPotential).
+#
 #   Accuracy of S and dS/dxi with the default n=64 nodes per piece,
 #   measured against n=2000 (itself checked against adaptive quadrature)
 #   at xi = 1e-8 to 1e4 (Gaussian: to 30) for NFW, Hernquist, Jaffe,
@@ -132,7 +146,13 @@ import numpy
 from scipy import special
 
 from ..potential.EllipsoidalPotential import EllipsoidalPotential
+from ..potential.PerfectEllipsoidPotential import PerfectEllipsoidPotential
 from ..potential.PowerTriaxialPotential import PowerTriaxialPotential
+from ..potential.TriaxialGaussianPotential import TriaxialGaussianPotential
+from ..potential.TwoPowerTriaxialPotential import (
+    TriaxialHernquistPotential,
+    TriaxialNFWPotential,
+)
 from ..util import galpyWarning
 from .projection import _DEFAULT_RMIN, _parse_xy
 
@@ -187,7 +207,143 @@ def _projected_shape(pot):
     return P, numpy.sqrt(numpy.linalg.det(C) / numpy.linalg.det(P))
 
 
-def _abel(pot, xi, n, deriv=False):
+# Number of terms of the series in e = x^2-1 and where it is used
+_SERIES_TERMS = 30
+_SERIES_EMAX = 0.25
+
+
+def _arcfunc(x):
+    # F(x) = arccos(1/x) / sqrt(x^2-1) for x > 1 and its continuation
+    # arccosh(1/x) / sqrt(1-x^2) for x < 1, written as arctan(s)/s and as
+    # log([1+s]/x)/s with s = sqrt(|x-1| [x+1]) so that they are accurate for
+    # x -> 0 and x -> infinity, with inputs that are safe in both branches;
+    # not to be used near x = 1
+    s = numpy.sqrt(numpy.fabs(x - 1.0) * (x + 1.0))
+    s = numpy.where(s > 0.0, s, 1.0)
+    return numpy.where(
+        x > 1.0,
+        numpy.arctan(s) / s,
+        numpy.log((1.0 + s) / x) / s,
+    )
+
+
+def _series(coeffs, e, deriv):
+    # sum_k coeffs[k] e^k or its derivative with respect to e (Horner)
+    if deriv:
+        coeffs = coeffs[1:] * numpy.arange(1, len(coeffs))
+    out = numpy.zeros_like(e) + coeffs[-1]
+    for coeff in coeffs[-2::-1]:
+        out = out * e + coeff
+    return out
+
+
+_KS = numpy.arange(_SERIES_TERMS)
+# (1-F)/e = sum_k (-1)^k e^k / (2k+3)
+_NFW_COEFFS = (-1.0) ** _KS / (2.0 * _KS + 3.0)
+# ([3+e] F - 3)/e^2 = sum_k (-1)^k (4k+4) / ([2k+5] [2k+3]) e^k
+_HERNQUIST_COEFFS = (
+    (-1.0) ** _KS * (4.0 * _KS + 4.0) / (2.0 * _KS + 5.0) / (2.0 * _KS + 3.0)
+)
+
+
+def _abel_nfw_hernquist(pot, xi, deriv, hernquist):
+    # In terms of x = xi/a, e = x^2-1, and F(x) (see _arcfunc):
+    #   NFW,       rho = 1 / (x [1+x]^2):  S = 2 a (1-F) / e
+    #   Hernquist, rho = 1 / (x [1+x]^3):  S = a ([3+e] F - 3) / e^2
+    # (Bartelmann 1996, A&A 313, 697; Hernquist 1990, ApJ 356, 359, eq. 32).
+    # Both are 0/0 at e = 0, where the series in e is used instead;
+    # dS/dxi = dS/de 2 xi / a^2 with dF/de = (1/x^2 - F) / (2e)
+    x = xi / pot.a
+    e = (x - 1.0) * (x + 1.0)
+    near = numpy.fabs(e) < _SERIES_EMAX
+    # Safe inputs for the closed form where the series is used
+    xs = numpy.where(near, 2.0, x)
+    es = numpy.where(near, 3.0, e)
+    F = _arcfunc(xs)
+    if not deriv:
+        if hernquist:
+            closed = ((3.0 + es) * F - 3.0) / es**2.0
+        else:
+            closed = 2.0 * (1.0 - F) / es
+    else:
+        dF = (1.0 / xs**2.0 - F) / (2.0 * es)
+        if hernquist:
+            closed = (F + (3.0 + es) * dF) / es**2.0 - 2.0 * (
+                (3.0 + es) * F - 3.0
+            ) / es**3.0
+        else:
+            closed = 2.0 * (-dF / es - (1.0 - F) / es**2.0)
+    coeffs = _HERNQUIST_COEFFS if hernquist else 2.0 * _NFW_COEFFS
+    out = pot.a * numpy.where(
+        near, _series(coeffs, numpy.where(near, e, 0.0), deriv), closed
+    )
+    return out * 2.0 * xi / pot.a**2.0 if deriv else out
+
+
+def _abel_closed_form(pot, xi, deriv):
+    """
+    Closed form of the line-of-sight integral of the density of an EllipsoidalPotential, if its class has one.
+
+    Parameters
+    ----------
+    pot : EllipsoidalPotential
+        Potential.
+    xi : numpy.ndarray
+        Elliptical radius, > 0.
+    deriv : bool
+        If True, return dS/dxi instead of S.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        S(xi) or its derivative, or None when there is no closed form for the class of the potential.
+
+    Notes
+    -----
+    The class is compared exactly: a subclass may change the density and does not inherit the closed form of its parent.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    if type(pot) is PowerTriaxialPotential:
+        # rho = m^-alpha
+        norm = (
+            numpy.sqrt(numpy.pi)
+            * special.gamma(0.5 * (pot.alpha - 1.0))
+            / special.gamma(0.5 * pot.alpha)
+        )
+        if deriv:
+            return norm * (1.0 - pot.alpha) * xi ** (-pot.alpha)
+        return norm * xi ** (1.0 - pot.alpha)
+    if type(pot) is TriaxialNFWPotential:
+        return _abel_nfw_hernquist(pot, xi, deriv, False)
+    if type(pot) is TriaxialHernquistPotential:
+        return _abel_nfw_hernquist(pot, xi, deriv, True)
+    if type(pot) is PerfectEllipsoidPotential:
+        # rho = (a^2 + m^2)^-2
+        if deriv:
+            return -1.5 * numpy.pi * xi * (pot.a2 + xi**2.0) ** -2.5
+        return 0.5 * numpy.pi * (pot.a2 + xi**2.0) ** -1.5
+    if type(pot) is TriaxialGaussianPotential:
+        # rho = exp(-m^2 / [2 sigma^2])
+        out = numpy.sqrt(numpy.pi * pot._twosigma2) * numpy.exp(
+            -(xi**2.0) / pot._twosigma2
+        )
+        return -2.0 * xi / pot._twosigma2 * out if deriv else out
+    return None
+
+
+# Classes for which _abel_closed_form does not return None
+_CLOSED_FORM_PROFILES = (
+    PowerTriaxialPotential,
+    TriaxialNFWPotential,
+    TriaxialHernquistPotential,
+    PerfectEllipsoidPotential,
+    TriaxialGaussianPotential,
+)
+
+
+def _abel(pot, xi, n, deriv=False, quadrature=False):
     """
     Line-of-sight integral of the density of an EllipsoidalPotential, or its derivative with respect to xi, as a function of the elliptical radius xi.
 
@@ -201,6 +357,8 @@ def _abel(pot, xi, n, deriv=False):
         Number of quadrature nodes for each of the two pieces of the integral.
     deriv : bool, optional
         If True, return dS/dxi instead of S.
+    quadrature : bool, optional
+        If True, use the quadrature also when the class of the potential has a closed form.
 
     Returns
     -------
@@ -212,17 +370,10 @@ def _abel(pot, xi, n, deriv=False):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    if isinstance(pot, PowerTriaxialPotential):
-        # rho = m^-alpha: closed form (the tail of the integral converges
-        # slowly for alpha close to one)
-        norm = (
-            numpy.sqrt(numpy.pi)
-            * special.gamma(0.5 * (pot.alpha - 1.0))
-            / special.gamma(0.5 * pot.alpha)
-        )
-        if deriv:
-            return norm * (1.0 - pot.alpha) * xi ** (-pot.alpha)
-        return norm * xi ** (1.0 - pot.alpha)
+    if not quadrature:
+        closed = _abel_closed_form(pot, xi, deriv)
+        if closed is not None:
+            return closed
     func = pot._mdens_deriv if deriv else pot._mdens
     vs, ws = _unit_rule(n)
     # Scale of the density profile, if it has one
@@ -307,8 +458,9 @@ def surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
         Pinv[0, 0] * x**2.0 + 2.0 * Pinv[0, 1] * x * y + Pinv[1, 1] * y**2.0
     )
     out = pot._amp * prefac * _abel(pot, xi, n)
-    half = pot._amp * prefac * _abel(pot, xi, n // 2)
-    _warn_if_not_converged([out], [numpy.fabs(out)], {"n": [half]})
+    if type(pot) not in _CLOSED_FORM_PROFILES:
+        half = pot._amp * prefac * _abel(pot, xi, n // 2)
+        _warn_if_not_converged([out], [numpy.fabs(out)], {"n": [half]})
     return out[()] if scalar else out
 
 
@@ -482,14 +634,11 @@ def _checked(pot, x, y, nu, n, hess):
         # Closed form: nothing to check
         return _power_law(pot, x, y, hess)
     out, norm = _deflection_and_hessian(pot, x, y, nu, n, hess)
-    _warn_if_not_converged(
-        out,
-        norm,
-        {
-            "n": _deflection_and_hessian(pot, x, y, nu, n // 2, hess)[0],
-            "nu": _deflection_and_hessian(pot, x, y, nu // 2, n, hess)[0],
-        },
-    )
+    halves = {"nu": _deflection_and_hessian(pot, x, y, nu // 2, n, hess)[0]}
+    if type(pot) not in _CLOSED_FORM_PROFILES:
+        # Otherwise there is no line-of-sight quadrature to check
+        halves["n"] = _deflection_and_hessian(pot, x, y, nu, n // 2, hess)[0]
+    _warn_if_not_converged(out, norm, halves)
     return out
 
 
