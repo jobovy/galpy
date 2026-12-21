@@ -7270,6 +7270,37 @@ def test_actionAngleAdiabaticApprox_calibrate_angles_apocenter():
     )
 
 
+def test_actionAngleAdiabaticApprox_calibrate_angles_batch():
+    # The calibrated radial angle of a point at apocenter does not depend
+    # on the other points of the call: a point with a much shorter
+    # dynamical time sets a first step along the orbits over which the
+    # radius of the outer point changes by less than the precision of the
+    # integration, which must not decide its half turn
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.potential import IsochronePotential
+
+    pot = IsochronePotential(b=0.5, normalize=True)
+    aAI = actionAngleIsochrone(ip=pot)
+    outer = (150.0, 0.0, 0.02, 10.0, 0.0, 0.3)
+    inner = (0.02, 0.01, 0.2, 0.01, 0.02, 1.0)
+    jfa = numpy.array(aAI.actionsFreqsAngles(*outer)).flatten()
+    aAA = actionAngleAdiabaticApprox(
+        pot=pot,
+        aA=aAI,
+        tintJ=4.0 * numpy.pi / jfa[3],
+        npoints=0,
+        calibrate_angles=True,
+    )
+    alone = aAA.actionsFreqsAngles(*outer)[6]
+    both = aAA.actionsFreqsAngles(*(numpy.array([o, i]) for o, i in zip(outer, inner)))[
+        6
+    ]
+    assert numpy.fabs(alone - jfa[6]) < 1e-6 and numpy.fabs(both[0] - jfa[6]) < 1e-6, (
+        "The calibrated radial angle of actionAngleAdiabaticApprox at an "
+        "apocenter depends on the other points of the call"
+    )
+
+
 def test_actionAngleAdiabaticApprox_calibrate_angles():
     from galpy.actionAngle import (
         actionAngleAdiabaticApprox,

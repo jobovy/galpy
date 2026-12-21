@@ -781,8 +781,10 @@ class actionAngleAdiabaticApprox(actionAngle):
                     progressbar=False,
                 )
                 later.append(numpy.ravel(orb.r(dt, use_physical=False)))
-            peri = numpy.amin(later, axis=0) >= (1.0 - 1e-10) * r[turn]
-            done = peri | (numpy.amax(later, axis=0) <= r[turn])
+            # (a change of the radius below the precision of the integration
+            # decides nothing: the time is doubled further)
+            peri = numpy.amin(later, axis=0) > (1.0 + 1e-10) * r[turn]
+            done = peri | (numpy.amax(later, axis=0) < (1.0 - 1e-10) * r[turn])
             off[0, turn[done]] = peri[done] == (numpy.cos(angles[0, turn[done]]) < 0.0)
             turn = turn[~done]
         todo = numpy.ones(len(R), dtype="bool")
