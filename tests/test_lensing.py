@@ -788,6 +788,72 @@ def test_ellipsoidal_power_law_near_alpha_one_and_large_amp():
     return None
 
 
+def test_ellipsoidal_closed_form_profiles():
+    # The closed forms of the line-of-sight integral of the density and of
+    # its derivative agree with the quadrature, from far inside to far
+    # outside the scale radius and around the scale radius, where the NFW
+    # and Hernquist forms are 0/0 and a series is used
+    from galpy.lensing.ellipsoidal import _abel
+
+    es = numpy.array(
+        [
+            -0.26,
+            -0.25,
+            -0.2499,
+            -0.1,
+            -1e-3,
+            -1e-8,
+            0.0,
+            1e-8,
+            1e-3,
+            0.1,
+            0.2499,
+            0.25,
+            0.26,
+        ]
+    )
+    for pot, scale, ximax in [
+        (potential.TriaxialNFWPotential(amp=1.0, a=1.5), 1.5, 1e4),
+        (potential.TriaxialHernquistPotential(amp=1.0, a=1.2), 1.2, 1e4),
+        (potential.PerfectEllipsoidPotential(amp=1.0, a=0.7), 0.7, 1e4),
+        (potential.TriaxialGaussianPotential(amp=1.0, sigma=1.3), 1.3, 30.0),
+    ]:
+        xi = numpy.concatenate(
+            (
+                10.0 ** numpy.linspace(-8.0, numpy.log10(ximax), 97),
+                scale * numpy.sqrt(1.0 + es),
+            )
+        )
+        for deriv in [False, True]:
+            closed = _abel(pot, xi, 64, deriv=deriv)
+            quad = _abel(pot, xi, 200, deriv=deriv, quadrature=True)
+            assert numpy.all(numpy.isfinite(closed))
+            assert numpy.all(numpy.fabs(closed / quad - 1.0) < 1e-11), (
+                f"Closed-form projected profile of {type(pot).__name__} (deriv={deriv}) does not agree with the quadrature"
+            )
+    return None
+
+
+def test_ellipsoidal_closed_form_not_inherited():
+    # A subclass that changes the density must not get its parent's closed form
+    from galpy.lensing.ellipsoidal import _abel, _abel_closed_form
+
+    class SteeperNFW(potential.TriaxialNFWPotential):
+        def _mdens(self, m):
+            return self.a / m / (1.0 + m / self.a) ** 2.5
+
+    pot = SteeperNFW(amp=1.0, a=1.5)
+    xi = numpy.array([0.1, 1.0, 10.0])
+    assert _abel_closed_form(pot, xi, False) is None
+    assert numpy.all(
+        numpy.fabs(_abel(pot, xi, 64) / _abel(pot, xi, 64, quadrature=True) - 1.0)
+        < 1e-14
+    )
+    nfw = potential.TriaxialNFWPotential(amp=1.0, a=1.5)
+    assert numpy.all(numpy.fabs(_abel(pot, xi, 64) / _abel(nfw, xi, 64) - 1.0) > 1e-3)
+    return None
+
+
 def test_ellipsoidal_power_law_divergent_projection_raises():
     # The projected mass of rho = r^-alpha diverges for alpha <= 1; the
     # closed form must not be continued there
@@ -836,14 +902,15 @@ def test_ellipsoidal_far_inside_scale_radius():
 def test_ellipsoidal_convergence_warning():
     # Cases for which the nodes are not sufficient warn, naming the
     # integral, the size of the change, and the number of positions
-    # Too few line-of-sight nodes far inside a core
-    pot = potential.PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    # Too few line-of-sight nodes, for a profile without a closed-form
+    # projection
+    pot = potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.8, c=0.6)
     with pytest.warns(
         galpyWarning,
-        match=r"line-of-sight integral of the density \(n\) is not converged at 4 of 4 positions.*by up to \d\.\de-0\d",
+        match=r"line-of-sight integral of the density \(n\) is not converged at \d of 4 positions.*by up to \d\.\de-0\d",
     ):
         lensing.ellipsoidal.surface_density(
-            pot, numpy.array([1e-6, 1e-5, 0.1, 1.0]), 0.0, n=8
+            pot, numpy.array([1e-6, 1e-5, 0.1, 1.0]), 0.0, n=6
         )
     # Too few nodes for the integral over the surface density
     pot = potential.PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
