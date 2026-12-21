@@ -418,7 +418,7 @@ def lensing_potential(
     rmin : float, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
     npath : int, optional
-        Order of the two Gauss-Legendre quadratures along the lens-plane path from the reference position (default: 32).
+        Order of the two Gauss-Legendre quadratures along the lens-plane path from the reference position (default: 32); there is no convergence check on this quadrature, see the Notes for its measured accuracy.
 
     Returns
     -------
@@ -436,6 +436,8 @@ def lensing_potential(
     which gives the lensing potential :math:`\psi` of galaxiesbook.org, Sec. 15.2.1 ("The lensing potential") after multiplying by :math:`D_\mathrm{LS}/(D_\mathrm{S}\,D_\mathrm{L}\,c^2)`. The line-of-sight integral of the potential itself diverges logarithmically for any mass distribution with non-zero total mass, so only differences are defined; these are all that is observable, because only differences of the Fermat potential between images enter time delays (Sec. 15.2.2), and the reference position drops out of them.
 
     The difference is computed as the line integral of the deflection returned by :func:`deflection`, of which :math:`\Psi` is the potential, along a path in the lens plane from the reference position that does not cross the center: first along the circle through the reference position to the azimuth of (x,y), then radially. The radial leg is integrated in :math:`\ln R`, in which the integrand is smooth for cusps and power-law tails. This also holds for potentials that do not go to zero at infinity (e.g., LogarithmicHaloPotential), for which subtracting the potential at the two positions along the line of sight loses all precision at large distances.
+
+    The path quadrature has a fixed order and, unlike the line-of-sight quadrature, no error estimate. Measured error relative to the largest value, against ``npath=96``, with ``ref=(1,0)`` and positions at radii 0.03 to 2.5: for a Miyamoto-Nagai disk (a=0.5, b=0.3) at an inclination of 63 degrees and for a perfect ellipsoid with axis ratios 1:0.3:0.2, 2e-5 (``npath=8``), 7e-10 (16), and < 1e-14 (32); for a thin Miyamoto-Nagai disk (a=0.5, b=0.05) seen edge-on, 2e-3 (8), 4e-5 (16), 3e-8 (32), and 1e-11 (48). Increase ``npath`` for strongly flattened lenses seen close to edge-on; the line-of-sight quadrature of each deflection along the path still issues its own warning.
 
     - 2026-12-21 - Written - Bovy (UofT)
 
