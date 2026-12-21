@@ -19460,6 +19460,390 @@ def test_actionAngleLiftInverse_start_previous():
     return None
 
 
+@pytest.fixture(scope="module")
+def lift_family():
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    return actionAngleLiftInverse(
+        pot=MWPotential2014,
+        setup_interp=True,
+        nnodes=(3, 3, 3),
+        jrs=[0.04, 0.06],
+        Lzs=[0.85, 0.95],
+        jzs=[0.015, 0.025],
+        nmodes=(24, 24),
+    )
+
+
+def test_actionAngleLiftInverse_family(lift_family):
+    # A family of tori in a box of actions, interpolated between its nodes,
+    # against tori set up directly
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014, evaluatePotentials
+
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24))
+    fam = lift_family
+    acts = numpy.array([[0.05, 0.945, 0.0165], [0.057, 0.89, 0.0205]])
+    ref = actionAngleLiftInverse(jrs=acts[:, 0], Lzs=acts[:, 1], jzs=acts[:, 2], **kw)
+    th = numpy.linspace(0.0, 6.0, 40)
+    for J in acts:
+        x = numpy.array([as_numpy(o) for o in fam(*J, th, 0.3, 2.0 * th)])
+        xref = numpy.array([as_numpy(o) for o in ref(*J, th, 0.3, 2.0 * th)])
+        assert numpy.fabs(x - xref).max() < 3e-4
+        assert (
+            numpy.fabs(
+                x[:, 0] - numpy.array([as_numpy(o) for o in fam(*J, th[0], 0.3, 0.0)])
+            ).max()
+            < 1e-12
+        )
+        Om, Omref = (
+            numpy.array([as_numpy(o) for o in fam.Freqs(*J)]),
+            numpy.array([as_numpy(o) for o in ref.Freqs(*J)]),
+        )
+        assert numpy.fabs(Om - Omref).max() < 3e-4
+        assert numpy.all(
+            numpy.array([as_numpy(o) for o in fam.xvFreqs(*J, 0.1, 0.2, 0.3)[6:]]) == Om
+        )
+        hess, Or, Op, Oz = (as_numpy(o) for o in fam.hessianFreqs(*J))
+        href = as_numpy(ref.hessianFreqs(*J)[0])
+        assert numpy.fabs(hess - href).max() < 0.03 * numpy.fabs(href).max()
+        assert numpy.fabs(numpy.array([Or, Op, Oz]) - Om).max() < 1e-12
+    # arrays of actions, a different torus for each point
+    Om = numpy.array(
+        [as_numpy(o) for o in fam.Freqs(acts[:, 0], acts[:, 1], acts[:, 2])]
+    )
+    assert (
+        numpy.fabs(
+            Om[:, 1] - numpy.array([as_numpy(o) for o in fam.Freqs(*acts[1])])
+        ).max()
+        < 1e-12
+    )
+    x = numpy.array(
+        [as_numpy(o) for o in fam(acts[:, 0], acts[:, 1], acts[:, 2], 0.5, 0.3, 1.0)]
+    )
+    assert (
+        numpy.fabs(
+            x[:, 1] - numpy.array([as_numpy(o) for o in fam(*acts[1], 0.5, 0.3, 1.0)])
+        ).max()
+        < 1e-12
+    )
+    # many points on one torus and one point on each of many tori go
+    # through different sums: the same values
+    n = 20
+    J = acts[1][:, None] * (1.0 + 1e-13 * numpy.arange(n))
+    x = numpy.array([as_numpy(o) for o in fam(*acts[1], th[:n], 0.3, 1.0)])
+    assert (
+        numpy.fabs(
+            x - numpy.array([as_numpy(o) for o in fam(*J, th[:n], 0.3, 1.0)])
+        ).max()
+        < 1e-10
+    )
+    # at a node the family is the node's torus, which converged
+    node = (0.06, 0.85, 0.025)
+    errs = fam.invariance_error(*node)
+    assert errs[-1] < 1e-3 * errs[0]
+    R, vR, vT, z, vz, _ = fam(*node, th, 0.0, 2.0 * th)
+    H = as_numpy(
+        0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(MWPotential2014, R, z)
+    )
+    assert numpy.ptp(H) < 1e-4 * numpy.fabs(numpy.mean(H))
+    with pytest.raises(ValueError, match="outside of the box"):
+        fam(0.07, 0.9, 0.02, 0.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="outside of the box"):
+        fam.Freqs(0.05, -0.9, 0.02)
+    with pytest.raises(ValueError, match="A family needs two edges"):
+        actionAngleLiftInverse(
+            setup_interp=True, jrs=0.05, Lzs=[0.85, 0.95], jzs=[0.015, 0.025], **kw
+        )
+    return None
+
+
+def test_actionAngleLiftInverse_family_retrograde():
+    # A family at negative L_z mirrors that at positive L_z, with the modes
+    # of the family chosen automatically
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    kw = dict(
+        pot=MWPotential2014,
+        setup_interp=True,
+        nnodes=(2, 2, 2),
+        jrs=[0.01, 0.012],
+        jzs=[0.002, 0.0025],
+        maxmodes=(16, 16),
+        mode_tol=1e-4,
+    )
+    pro = actionAngleLiftInverse(Lzs=[0.95, 1.0], **kw)
+    retro = actionAngleLiftInverse(Lzs=[-0.95, -1.0], **kw)
+    x = numpy.array([as_numpy(o) for o in pro(0.011, 0.97, 0.0022, 0.5, 0.3, 1.0)])
+    xr = numpy.array([as_numpy(o) for o in retro(0.011, -0.97, 0.0022, 0.5, -0.3, 1.0)])
+    assert numpy.fabs(x - xr * numpy.array([1, 1, -1, 1, 1, -1])).max() < 1e-8
+    Om, Omr = pro.Freqs(0.011, 0.97, 0.0022), retro.Freqs(0.011, -0.97, 0.0022)
+    assert (
+        numpy.fabs(
+            numpy.array([as_numpy(o) for o in Om])
+            - numpy.array([as_numpy(o) for o in Omr]) * [1, -1, 1]
+        ).max()
+        < 1e-8
+    )
+    return None
+
+
+def test_actionAngleLift_roundtrip(lift_family):
+    # The forward transformation inverts the family's map
+    from galpy.actionAngle import actionAngleLift
+
+    aAL = actionAngleLift(lift_family)
+    rng = numpy.random.default_rng(2)
+    n = 20
+    J = numpy.array(
+        [
+            rng.uniform(0.042, 0.058, n),
+            rng.uniform(0.86, 0.94, n),
+            rng.uniform(0.016, 0.024, n),
+        ]
+    )
+    th = rng.uniform(0.0, 2.0 * numpy.pi, (3, n))
+    xv = lift_family(*J, *th)
+    out = numpy.array([as_numpy(o) for o in aAL.actionsFreqsAngles(*xv)])
+    assert numpy.fabs(out[:3] - J).max() < 1e-8
+    assert (
+        numpy.fabs((out[6:] - th + numpy.pi) % (2.0 * numpy.pi) - numpy.pi).max() < 1e-7
+    )
+    assert (
+        numpy.fabs(
+            out[3:6] - numpy.array([as_numpy(o) for o in lift_family.Freqs(*J)])
+        ).max()
+        < 1e-8
+    )
+    # actions and frequencies without the azimuth, and a single point
+    assert numpy.fabs(numpy.array([as_numpy(o) for o in aAL(*xv[:5])]) - J).max() < 1e-8
+    assert (
+        numpy.fabs(
+            numpy.array([as_numpy(o) for o in aAL.actionsFreqs(*xv[:5])]) - out[:6]
+        ).max()
+        < 1e-8
+    )
+    one = numpy.array(
+        [as_numpy(o) for o in aAL.actionsFreqsAngles(*(float(x[3]) for x in xv))]
+    )
+    assert numpy.fabs(one[:, 0] - out[:, 3]).max() < 1e-8
+    return None
+
+
+def test_actionAngleLift_orbit(lift_family):
+    # Along an orbit the actions are constant and the angles advance at the
+    # frequencies, far more closely than with the Staeckel approximation
+    from galpy.actionAngle import actionAngleLift, actionAngleStaeckel
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    aAL = actionAngleLift(lift_family)
+    o = Orbit([float(x) for x in lift_family(0.05, 0.9, 0.02, 0.5, 0.3, 1.0)])
+    ts = numpy.linspace(0.0, 50.0, 101)
+    o.integrate(ts, MWPotential2014, method="dop853_c")
+    # an Orbit as input
+    jr, lz, jz, Or, Op, Oz, ar, ap, az = (
+        as_numpy(t) for t in aAL.actionsFreqsAngles(o, ts)
+    )
+    aAS = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=True)
+    jrs, _, jzs = (
+        as_numpy(t) for t in aAS(o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts))
+    )
+    assert numpy.std(jr) < 0.03 * numpy.std(jrs)
+    assert numpy.std(jz) < 0.1 * numpy.std(jzs)
+    assert numpy.fabs(jr - 0.05).max() < 3e-5
+    assert numpy.fabs(jz - 0.02).max() < 3e-5
+    for O, a in ((Or, ar), (Op, ap), (Oz, az)):
+        dev = (a - a[0] - O[0] * ts + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.fabs(dev).max() < 5e-3
+    return None
+
+
+def test_actionAngleLift_outside_and_setup(lift_family):
+    # Points that no torus of the family passes through give nan
+    from galpy.actionAngle import actionAngleLift, actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    aAL = actionAngleLift(lift_family)
+    inside = [float(x) for x in lift_family(0.05, 0.9, 0.02, 0.5, 0.3, 1.0)]
+    R = numpy.array([inside[0], 1.0, 1.0])
+    vR = numpy.array([inside[1], 0.0, 0.4])
+    vT = numpy.array([inside[2], 1.2, 0.9])
+    z = numpy.array([inside[3], 0.0, 0.3])
+    vz = numpy.array([inside[4], 0.01, 0.3])
+    with pytest.warns(galpyWarning, match="2 points are not on a torus"):
+        out = numpy.array(
+            [
+                as_numpy(o)
+                for o in aAL.actionsFreqsAngles(R, vR, vT, z, vz, 0.0 * R + 0.3)
+            ]
+        )
+    assert numpy.all(numpy.isnan(out[:, 1:]))
+    assert numpy.fabs(out[:3, 0] - [0.05, 0.9, 0.02]).max() < 1e-8
+    with pytest.raises(OSError, match="Must specify aAI="):
+        actionAngleLift()
+    with pytest.raises(OSError, match="Must specify aAI="):
+        actionAngleLift(
+            actionAngleLiftInverse(
+                pot=MWPotential2014, jrs=0.01, Lzs=1.0, jzs=0.002, nmodes=(16, 16)
+            )
+        )
+    return None
+
+
+@pytest.fixture(scope="module")
+def lift_family_resonant():
+    # a family that contains the 1:1 resonance of the radial and vertical
+    # frequencies, without that resonance's terms: all nodes converge
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        return actionAngleLiftInverse(
+            pot=MWPotential2014,
+            nmodes=(24, 24),
+            resonant_terms=[(2, -2), (4, -4)],
+            setup_interp=True,
+            nnodes=(2, 2, 3),
+            jrs=[0.09, 0.105],
+            Lzs=[0.95, 1.0],
+            jzs=[0.04, 0.055],
+        )
+
+
+def test_actionAngleLiftInverse_resonant_terms(lift_family_resonant):
+    # Tori without the terms of the 1:1 resonance of the radial and vertical
+    # frequencies converge on both sides of the resonance and inside its
+    # island, and a family of them contains the resonance
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    jr, lz = 0.097, 0.983
+    terms = [(2, -2), (4, -4)]
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24), resonant_terms=terms)
+    jzs = numpy.array([0.03, 0.0475, 0.06])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(jrs=jr, Lzs=lz, jzs=jzs, **kw)
+    fam = lift_family_resonant
+    for jz in jzs:
+        assert aAL.resonances(jr, lz, jz) == terms
+        errs = aAL.invariance_error(jr, lz, jz)
+        assert errs[-1] < 1e-3 * errs[0]
+    # inside the island of the first term at J_z = 0.0475, well outside of
+    # it at the others, and far from the island of its harmonic everywhere
+    dist = numpy.array([as_numpy(aAL.resonance_distance(jr, lz, jz)) for jz in jzs])
+    assert dist[1, 0] < 1.0 and numpy.all(dist[::2, 0] > 2.0)
+    assert numpy.all(dist[:, 1] > 5.0)
+    Or, _, Oz = aAL.Freqs(jr, lz, jzs)
+    assert Or[0] / Oz[0] < 1.0 < Or[2] / Oz[2]
+    # the family against a torus set up directly inside the island
+    J = (jr, lz, 0.0475)
+    assert fam.resonances(*J) == terms
+    th = numpy.linspace(0.0, 6.0, 40)
+    x = numpy.array([as_numpy(o) for o in fam(*J, th, 0.3, 2.0 * th)])
+    xref = numpy.array([as_numpy(o) for o in aAL(*J, th, 0.3, 2.0 * th)])
+    assert numpy.fabs(x - xref).max() < 5e-3
+    assert numpy.fabs(as_numpy(fam.resonance_distance(*J)) / dist[1] - 1.0).max() < 0.3
+    return None
+
+
+def test_actionAngleLiftInverse_start_family(lift_family_resonant):
+    # The potential's own tori from the tori of a family without the terms
+    # of the 1:1 resonance
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24))
+    fam = lift_family_resonant
+    # outside of the island: the same torus as from the Staeckel
+    # approximation, from a closer start
+    J = (0.097, 0.983, 0.054)
+    aAL = actionAngleLiftInverse(jrs=J[0], Lzs=J[1], jzs=J[2], start=fam, **kw)
+    ref = actionAngleLiftInverse(jrs=J[0], Lzs=J[1], jzs=J[2], **kw)
+    assert aAL.resonances(*J) == []
+    th = numpy.linspace(0.0, 6.0, 40)
+    x = numpy.array([as_numpy(o) for o in aAL(*J, th, 0.3, 2.0 * th)])
+    xref = numpy.array([as_numpy(o) for o in ref(*J, th, 0.3, 2.0 * th)])
+    assert numpy.fabs(x - xref).max() < 1e-5
+    assert aAL.invariance_error(*J)[0] < 0.3 * ref.invariance_error(*J)[0]
+    # the family's torus itself is much further from it
+    assert (
+        numpy.fabs(
+            numpy.array([as_numpy(o) for o in fam(*J, th, 0.3, 2.0 * th)]) - xref
+        ).max()
+        > 1e-3
+    )
+    # inside the island the potential has no such torus: the fallback
+    J = (0.097, 0.983, 0.0475)
+    with pytest.warns(galpyWarning, match="lies within the resonance"):
+        aAL = actionAngleLiftInverse(jrs=J[0], Lzs=J[1], jzs=J[2], start=fam, **kw)
+    assert (2, -2) in aAL.resonances(*J)
+    with pytest.raises(ValueError, match="outside of the box"):
+        actionAngleLiftInverse(jrs=0.2, Lzs=0.983, jzs=0.05, start=fam, **kw)
+    return None
+
+
+def test_actionAngleLiftInverse_family_fit():
+    # A family whose box contains the 1:1 resonance of the radial and vertical
+    # frequencies, with every term: the nodes within the island are left out
+    # with a warning and the family is fit to the others
+    from galpy.actionAngle import actionAngleLift, actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    kw = dict(pot=MWPotential2014, nmodes=(24, 24))
+    box = dict(jrs=[0.09, 0.105], Lzs=[0.95, 1.0])
+    with pytest.warns(galpyWarning, match="4 of the 12 tori of the family"):
+        fam = actionAngleLiftInverse(
+            setup_interp=True, nnodes=(2, 2, 3), jzs=[0.04, 0.055], **box, **kw
+        )
+    # against tori set up directly on the two sides of the resonance (the
+    # fit is linear in each action here)
+    th = numpy.linspace(0.0, 6.0, 40)
+    for J in [(0.095, 0.97, 0.0415), (0.1, 0.99, 0.054)]:
+        ref = actionAngleLiftInverse(jrs=J[0], Lzs=J[1], jzs=J[2], **kw)
+        x = numpy.array(fam(*J, th, 0.3, 2.0 * th))
+        xref = numpy.array(ref(*J, th, 0.3, 2.0 * th))
+        assert numpy.fabs(x - xref)[:5].max() < 0.02
+        Om, Omref = numpy.array(fam.Freqs(*J)), numpy.array(ref.Freqs(*J))
+        assert numpy.fabs(Om / Omref - 1.0).max() < 5e-3
+        # the forward transformation on the fitted family
+        aAL = actionAngleLift(fam)
+        out = numpy.array(aAL.actionsFreqsAngles(*x))
+        assert numpy.fabs(out[:3] - numpy.array(J)[:, None]).max() < 1e-7
+        assert numpy.fabs(out[3:6] - Om[:, None]).max() < 1e-7
+    return None
+
+
+def test_actionAngleLiftInverse_family_fit_toofewnodes():
+    # With too few nodes outside of the island there is no family
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    with pytest.raises(RuntimeError, match="too few for a family"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", galpyWarning)
+            actionAngleLiftInverse(
+                pot=MWPotential2014,
+                setup_interp=True,
+                nnodes=(2, 2, 2),
+                jrs=[0.09, 0.105],
+                Lzs=[0.95, 1.0],
+                jzs=[0.04, 0.0475],
+                nmodes=(24, 24),
+            )
+    return None
+
+
 def test_actionAngleLiftInverse_convergence():
     # The iteration starts from the torus of the Staeckel approximation,
     # whose invariance error is of the order of a percent, and converges

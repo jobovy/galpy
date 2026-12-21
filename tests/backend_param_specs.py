@@ -18,6 +18,7 @@ A spec is a dict:
   the first "[" or "(").
 """
 
+import functools
 import warnings
 
 import numpy as np
@@ -1820,6 +1821,36 @@ add_aa(
     iinv,
     coords={"jr": 0.04, "lz": 1.0, "jz": 0.03, "ar": 0.4, "ap": 0.5, "az": 0.6},
     diff_coords=["ar"],
+)
+_LIFT = dict(
+    jrs=(0.03, 0.05),
+    Lzs=(0.9, 1.1),
+    jzs=(0.02, 0.04),
+    setup_interp=True,
+    nnodes=(2, 2, 2),
+    delta=0.4,
+    nmodes=(16, 16),
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _lift_start():
+    # the numpy family that each family starts from, which is faster than
+    # the Staeckel approximation (and works for traced parameters)
+    with _forced("numpy"):
+        return aa.actionAngleLiftInverse(pot=MNa(MNp), **_LIFT)
+
+
+add_aa(
+    "actionAngleLift",
+    lambda P: aa.actionAngleLift(
+        aa.actionAngleLiftInverse(pot=MNa(P), start=_lift_start(), **_LIFT)
+    ),
+    dict(MNp),
+    afa(),
+    # close to the torus in the middle of the family
+    coords={"R": 0.86, "vR": 0.17, "vT": 1.16, "z": 0.12, "vz": 0.26, "phi": 0.3},
+    diff_coords=["R", "vz"],
 )
 add_aa(
     "estimateDeltaStaeckel",
