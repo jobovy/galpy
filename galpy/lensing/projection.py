@@ -52,13 +52,17 @@
 #   inclination, at R >> h, where the line of sight crosses the disk plane
 #   far from z=0. The default n is then NOT sufficient, and the surface
 #   density is affected most (the forces are smoother along the line of
-#   sight). For a Miyamoto-Nagai disk with scale length a and b = 0.1 a at
-#   an inclination of 63 degrees, the error of the surface density with
-#   n=100 is 2e-5 to 6e-2 at R = 1 to 2.5 a, and a factor of a few at
-#   R = 10 to 30 a on the line of nodes' perpendicular (where the crossing
-#   is farthest from z=0); that of the deflection is at most 4e-4. With
-#   n=200 the surface density at R <= 2.5 a is good to 2e-9, with n=800 to
-#   1e-15 there and 2e-4 at R = 30 a. Use a large n for inclined disks.
+#   sight; the deflection in the example below is good to 4e-4 or better).
+#   For a Miyamoto-Nagai disk with scale length a and b = 0.1 a at an
+#   inclination of 63 degrees, 0.2 rad from the line of nodes, the relative
+#   error of the surface density is
+#
+#       R = 1 a:    9e-5 (n=100), 1e-9 (200), < 1e-15 (400)
+#       R = 2.5 a:  6e-2 (n=100), 7e-4 (200), 8e-8 (400), < 1e-15 (800)
+#       R = 30 a:   3 (n=100), 1 (200), 9e-2 (400), 2e-1 (800), 4e-4 (1600)
+#
+#   so convergence far out is slow and not monotonic. Use a large n for
+#   inclined disks and check the convergence.
 #   The nodes and weights are fixed, so the integrand is evaluated in a
 #   single vectorized call for all positions and all nodes.
 #
