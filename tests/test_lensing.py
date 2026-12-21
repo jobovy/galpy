@@ -615,8 +615,8 @@ def test_ellipsoidal_node_doubling():
     for pot in _ellipsoidal_test_potentials(glorder=50)[1:]:
         for func, kw in [
             (lensing.ellipsoidal.surface_density, {"n": 200}),
-            (lensing.ellipsoidal.deflection, {"n": 200, "nu": 96}),
-            (lensing.ellipsoidal.hessian, {"n": 200, "nu": 96}),
+            (lensing.ellipsoidal.deflection, {"n": 200, "nu": 128}),
+            (lensing.ellipsoidal.hessian, {"n": 200, "nu": 128}),
         ]:
             coarse = numpy.atleast_2d(func(pot, x, y))
             fine = numpy.atleast_2d(func(pot, x, y, **kw))
@@ -650,10 +650,48 @@ def test_ellipsoidal_shapes_and_input_checks():
         )
         < 1e-13
     )
-    # the center is evaluated at rmin and is finite
-    assert numpy.all(numpy.isfinite(lensing.ellipsoidal.deflection(pot, 0.0, 0.0)))
+    # the center is evaluated at rmin and is finite; rmin is far inside the
+    # scale radius, which is not resolved by default
+    with pytest.warns(galpyWarning, match="not converged at 1 of 1 positions"):
+        assert numpy.all(numpy.isfinite(lensing.ellipsoidal.deflection(pot, 0.0, 0.0)))
     # only single ellipsoidal potentials
     for notell in [potential.NFWPotential(amp=1.0, a=2.0), pot + pot]:
         with pytest.raises(TypeError, match="single EllipsoidalPotential"):
             lensing.ellipsoidal.deflection(notell, 1.0, 0.5)
+    return None
+
+
+def test_ellipsoidal_convergence_warning():
+    # Cases for which the default nodes are not sufficient warn, naming the
+    # integral, the size of the change, and the number of positions
+    # A slowly falling density: the line-of-sight integral
+    pot = potential.PowerTriaxialPotential(amp=1.0, alpha=1.1)
+    with pytest.warns(
+        galpyWarning,
+        match=r"line-of-sight integral of the density \(n\) is not converged at 1 of 1 positions.*by up to \d\.\de-0\d",
+    ):
+        coarse = lensing.ellipsoidal.surface_density(pot, 1.0, 0.0)
+    # closed form for rho = r^-alpha: sqrt(pi) Gamma([alpha-1]/2) / Gamma(alpha/2) R^(1-alpha)
+    from scipy import special
+
+    exact = numpy.sqrt(numpy.pi) * special.gamma(0.05) / special.gamma(0.55)
+    assert numpy.fabs(coarse / exact - 1.0) > 1e-3
+    # A steep central density: the integral over the surface density
+    pot = potential.PowerTriaxialPotential(amp=1.0, alpha=2.9)
+    with pytest.warns(
+        galpyWarning,
+        match=r"one-dimensional integral over the surface density \(nu\) is not converged",
+    ):
+        lensing.ellipsoidal.deflection(pot, 1.0, 0.0)
+    # Far inside a core, at some of the positions only
+    pot = potential.PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    with pytest.warns(galpyWarning, match="not converged at 2 of 4 positions"):
+        lensing.ellipsoidal.surface_density(
+            pot, numpy.array([1e-6, 1e-5, 0.1, 1.0]), 0.0
+        )
+    # and none when converged
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        pot = potential.TriaxialNFWPotential(amp=1.0, a=1.5, b=0.8, c=0.6)
+        lensing.ellipsoidal.hessian(pot, numpy.array([0.01, 1.0, 30.0]), 0.3)
     return None

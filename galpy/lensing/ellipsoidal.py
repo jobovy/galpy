@@ -38,28 +38,59 @@
 #   everything is evaluated in vectorized expressions (in blocks, to bound
 #   the memory use).
 #
-#   Accuracy with the defaults (nu=48 nodes in v, n=100 line-of-sight nodes
-#   per side), measured against nu=400, n=400 at projected radii R = 1e-3
+#   Accuracy with the defaults (nu=64 nodes in v, n=100 line-of-sight nodes
+#   per side). Measured against nu=400, n=400 at projected radii R = 1e-3
 #   to 100 for rotated triaxial models with projected axis ratios of about
 #   0.4 to 0.6, relative error of the deflection (the Hessian is within a
 #   factor of ten of these):
 #
-#     * cuspy models (NFW, Hernquist with scale 1.2, two-power with inner
-#       slope 1.8): < 1e-12 already with nu=32 for R <= 12, 2e-11 at
-#       R = 100 (nu=32), < 1e-13 everywhere with nu=40;
-#     * cored model (perfect ellipsoid, scale 0.7, also with axis ratios
-#       0.4 and 0.1), which converges more slowly:
+#     * NFW (inner slope 1, outer 3; scale 1.5), Hernquist (1, 4; scale
+#       1.2), Jaffe (2, 4), and a two-power model with slopes 1.8 and 3.5:
+#       < 1e-12 already with nu=32 for R <= 12, 2e-11 at R = 100 (nu=32),
+#       < 1e-13 everywhere with nu=40;
+#     * perfect ellipsoid (cored; scale 0.7, also with axis ratios 0.4 and
+#       0.1), which converges more slowly in nu:
 #
 #           nu=32: < 9e-9 for R <= 12, 7e-6 at R = 100
-#           nu=40: < 1e-10,            2e-7
 #           nu=48: < 2e-11,            3e-9  (Hessian: 5e-8)
 #           nu=64: < 1e-12,            5e-12
 #
 #   With u = v^4 instead of v^8 the errors at nu=32 are up to 1e-7
 #   (Hernquist), 2e-5 (perfect ellipsoid), and 3e-6 (two-power) over the
-#   same radii. The surface density itself is good to < 1e-12 with n=100
-#   (1e-9 with n=50). There is no convergence warning yet: check by
-#   doubling nu and n.
+#   same radii.
+#
+#   The defaults are NOT sufficient in the following cases (errors of the
+#   surface density / deflection at the defaults, found in review by the
+#   galpy-backends session against closed forms and adaptive quadrature);
+#   all of them issue the warning described below:
+#
+#     * densities that fall off slowly, where the tail of the line-of-sight
+#       integral is slow in the 1/u^2 map: PowerTriaxialPotential with
+#       alpha=1.1: 1e-1 / 1e-1; alpha=1.2: 1e-2 / 1e-2 (alpha=1.8: 4e-8);
+#       more nodes n help little (alpha=1.1: 7e-2 with n=400);
+#     * densities steeper than about r^-2.5 at the center, where the u -> 0
+#       end of the deflection integral is slow: PowerTriaxialPotential
+#       with alpha=2.9: surface density exact, deflection 2e-2;
+#     * positions far inside a core, because the line-of-sight nodes are
+#       scaled by xi and not by the core: perfect ellipsoid with a=1 at
+#       R = 1e-6: 7e-2 / 9e-3; TriaxialGaussianPotential with sigma=1 at
+#       R = 1e-4: 4e-3 / 5e-4, at R = 1e-6: 5e-2 / 2e-1;
+#     * positions very far inside the scale radius of a cuspy profile
+#       too: NFW with a=1.5 at R = 1e-8: deflection 4e-2 (2e-10 at
+#       R = 1e-3);
+#     * positions far outside a truncated profile:
+#       TriaxialGaussianPotential with sigma=1 at R = 300: deflection 1e-5.
+#
+#   Error estimate. Every result is also computed with n/2 line-of-sight
+#   nodes and, for the deflection and the Hessian, with nu/2 nodes (twice
+#   the work in total). A galpyWarning that names the integral, gives the
+#   largest relative difference (relative to the integral of the absolute
+#   value of the integrand), and the number of positions affected is
+#   issued when a difference exceeds 1e-6. The difference is the error of
+#   the coarser rule; the error of the result is smaller when the rule is
+#   converging (e.g., perfect ellipsoid at R = 100 with nu=48: difference
+#   5e-5, error 1e-9) but of the same order when it is not (the cases
+#   above: difference 4e-2 for an error of 1e-1, 1.8e-2 for 2e-2).
 #
 #   Cost: nu x 2n evaluations of the density per position for the
 #   deflection (twice that for the Hessian), against 2 x 600 evaluations
@@ -72,14 +103,18 @@
 #   code from another package is used.
 ###############################################################################
 import functools
+import warnings
 
 import numpy
 
 from ..potential.EllipsoidalPotential import EllipsoidalPotential
+from ..util import galpyWarning
 from .projection import _DEFAULT_RMIN, _parse_xy, _whole_line_rule
 
-_DEFAULT_NU = 48
+_DEFAULT_NU = 64
 _DEFAULT_NLOS = 100
+# Warn when the rules with half the nodes differ by more than this
+_HALF_RULE_TOL = 1e-6
 # Number of elliptical radii for which the density is evaluated at once
 _ABEL_BLOCK = 2**14
 
@@ -188,7 +223,7 @@ def surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     x, y : float or numpy.ndarray
         Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
     n : int, optional
-        Number of quadrature nodes on each side of the plane of the sky for the line-of-sight integral of the density (default: 100).
+        Number of quadrature nodes on each side of the plane of the sky for the line-of-sight integral of the density (default: 100); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, see the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
@@ -213,6 +248,8 @@ def surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
         Pinv[0, 0] * x**2.0 + 2.0 * Pinv[0, 1] * x * y + Pinv[1, 1] * y**2.0
     )
     out = pot._amp * prefac * _abel(pot, xi, n)
+    half = pot._amp * prefac * _abel(pot, xi, n // 2)
+    _warn_if_not_converged([out], [numpy.fabs(out)], {"n": [half]})
     return out[()] if scalar else out
 
 
@@ -235,6 +272,82 @@ def _u_integrand_geometry(P, x, y, nu):
     return us, wu, Brx, Bry, xiu, Binv
 
 
+def _warn_if_not_converged(full, norm, halves):
+    """
+    Warn when results computed with half the nodes of one of the quadratures differ from the full results.
+
+    Parameters
+    ----------
+    full : list of numpy.ndarray
+        Results with all nodes.
+    norm : list of numpy.ndarray
+        Integrals of the absolute value of the integrands, to which the differences are compared.
+    halves : dict
+        For the name of each node-count argument ("n", "nu"), the results with half as many of those nodes.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    for name, half in halves.items():
+        nbad, maxdiff = 0, 0.0
+        for f, h, nrm in zip(full, half, norm):
+            diff = numpy.fabs(f - h) / numpy.where(nrm > 0.0, nrm, 1.0)
+            nbad = max(nbad, numpy.sum(diff > _HALF_RULE_TOL))
+            maxdiff = max(maxdiff, numpy.amax(diff, initial=0.0))
+        if nbad > 0:
+            which = (
+                "line-of-sight integral of the density (n)"
+                if name == "n"
+                else "one-dimensional integral over the surface density (nu)"
+            )
+            warnings.warn(
+                f"galpy.lensing.ellipsoidal: the {which} is not converged at {nbad} of {full[0].size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase {name}",
+                galpyWarning,
+            )
+
+
+def _deflection_and_hessian(pot, x, y, nu, n, hess):
+    # The deflection, or the Hessian when hess is True, and the integrals of
+    # the absolute value of the integrands over u
+    P, prefac = _projected_shape(pot)
+    us, wu, Brx, Bry, xiu, Binv = _u_integrand_geometry(P, x, y, nu)
+    norm = 4.0 * numpy.pi * pot._amp * prefac
+    kappa = norm * _abel(pot, xiu, n)
+    if not hess:
+        integrands = [wu * kappa * Brx, wu * kappa * Bry]
+    else:
+        # d kappa(xi[u]) / d r_j = kappa'(xi) u (B^-1 r)_j / xi
+        dkappa = norm * _abel(pot, xiu, n, deriv=True) * us / xiu
+        integrands = [
+            wu * (dkappa * Brx * Brx + kappa * Binv[0]),
+            wu * (dkappa * Brx * Bry + kappa * Binv[1]),
+            wu * (dkappa * Bry * Bry + kappa * Binv[2]),
+        ]
+    return (
+        [numpy.sum(integrand, axis=-1) for integrand in integrands],
+        [numpy.sum(numpy.fabs(integrand), axis=-1) for integrand in integrands],
+    )
+
+
+def _checked(pot, x, y, nu, n, hess):
+    out, norm = _deflection_and_hessian(pot, x, y, nu, n, hess)
+    _warn_if_not_converged(
+        out,
+        norm,
+        {
+            "n": _deflection_and_hessian(pot, x, y, nu, n // 2, hess)[0],
+            "nu": _deflection_and_hessian(pot, x, y, nu // 2, n, hess)[0],
+        },
+    )
+    return out
+
+
 def deflection(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     r"""
     Deflection by an ellipsoidal potential in internal units, from a one-dimensional integral over its projected surface density.
@@ -246,9 +359,9 @@ def deflection(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     x, y : float or numpy.ndarray
         Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
     nu : int, optional
-        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 48).
+        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
     n : int, optional
-        Number of quadrature nodes on each side of the plane of the sky for the line-of-sight integral of the density (default: 100).
+        Number of quadrature nodes on each side of the plane of the sky for the line-of-sight integral of the density (default: 100); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, see the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
@@ -267,11 +380,7 @@ def deflection(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     _check_ellipsoidal(pot)
     x, y, scalar = _parse_xy(x, y)
     x, y = _clamp(x, y, rmin)
-    P, prefac = _projected_shape(pot)
-    _, wu, Brx, Bry, xiu, _ = _u_integrand_geometry(P, x, y, nu)
-    kappa = 4.0 * numpy.pi * pot._amp * prefac * _abel(pot, xiu, n)
-    ax = numpy.sum(wu * kappa * Brx, axis=-1)
-    ay = numpy.sum(wu * kappa * Bry, axis=-1)
+    ax, ay = _checked(pot, x, y, nu, n, False)
     return (ax[()], ay[()]) if scalar else (ax, ay)
 
 
@@ -286,9 +395,9 @@ def hessian(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     x, y : float or numpy.ndarray
         Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
     nu : int, optional
-        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 48).
+        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
     n : int, optional
-        Number of quadrature nodes on each side of the plane of the sky for the line-of-sight integral of the density (default: 100).
+        Number of quadrature nodes on each side of the plane of the sky for the line-of-sight integral of the density (default: 100); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, see the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
@@ -307,13 +416,5 @@ def hessian(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     _check_ellipsoidal(pot)
     x, y, scalar = _parse_xy(x, y)
     x, y = _clamp(x, y, rmin)
-    P, prefac = _projected_shape(pot)
-    us, wu, Brx, Bry, xiu, Binv = _u_integrand_geometry(P, x, y, nu)
-    norm = 4.0 * numpy.pi * pot._amp * prefac
-    kappa = norm * _abel(pot, xiu, n)
-    # d kappa(xi[u]) / d r_j = kappa'(xi) u (B^-1 r)_j / xi
-    dkappa = norm * _abel(pot, xiu, n, deriv=True) * us / xiu
-    pxx = numpy.sum(wu * (dkappa * Brx * Brx + kappa * Binv[0]), axis=-1)
-    pxy = numpy.sum(wu * (dkappa * Brx * Bry + kappa * Binv[1]), axis=-1)
-    pyy = numpy.sum(wu * (dkappa * Bry * Bry + kappa * Binv[2]), axis=-1)
+    pxx, pxy, pyy = _checked(pot, x, y, nu, n, True)
     return (pxx[()], pxy[()], pyy[()]) if scalar else (pxx, pxy, pyy)
