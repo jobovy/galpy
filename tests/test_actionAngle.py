@@ -7244,6 +7244,32 @@ def test_actionAngleAdiabaticApprox_calibrate_angles_eccentric():
     )
 
 
+def test_actionAngleAdiabaticApprox_calibrate_angles_apocenter():
+    # The calibrated radial angle at the apocenter of an orbit when the
+    # potential of aA= has a different scale than pot: the apocenter of
+    # the orbit lies inside the pericenter of the torus of aA= with the
+    # same actions, so their radii cannot decide the half turn
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.potential import IsochronePotential
+
+    pot = IsochronePotential(b=0.5, normalize=True)
+    aAI = actionAngleIsochrone(ip=pot)
+    xv = (1.0, 0.0, 0.7, 0.25, 0.0, 0.3)
+    jfa = numpy.array(aAI.actionsFreqsAngles(*xv)).flatten()
+    aAA = actionAngleAdiabaticApprox(
+        pot=pot,
+        aA=actionAngleIsochrone(ip=IsochronePotential(b=1.0, amp=pot._amp / 2.0)),
+        tintJ=128.0 * numpy.pi / jfa[3],
+        npoints=0,
+        calibrate_angles=True,
+    )
+    assert numpy.fabs(aAA.actionsFreqsAngles(*xv)[6] - jfa[6]) < 1e-3, (
+        "The calibrated radial angle of actionAngleAdiabaticApprox is not that "
+        "of actionAngleIsochrone at the apocenter of an orbit when the potential "
+        "of aA= has a different scale"
+    )
+
+
 def test_actionAngleAdiabaticApprox_calibrate_angles():
     from galpy.actionAngle import (
         actionAngleAdiabaticApprox,

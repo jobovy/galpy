@@ -739,64 +739,54 @@ class actionAngleAdiabaticApprox(actionAngle):
         """Whether each of the angles (jr,lz,jz order), known modulo pi,
         of the points (R,vR,vT,z,vz,phi) of pot with the given actions is
         half a turn off. The radial angle is in (0,pi) when the point moves
-        outward and, close to a turning point (where its sine is small and
-        its error could decide), that of the two candidates for which the
-        point of the torus of aA= with the same actions lies at the radius
-        nearer to that of the point; where these two radii are close to
-        each other (nearly circular orbits) or without an inverse of aA=,
-        zero when the radial acceleration is outward (which holds near
-        the pericenter of an orbit that is not very eccentric only). The
-        azimuthal and vertical angles are those for which
+        outward. Close to a turning point (where its sine is small and its
+        error could decide), it is near zero when the turning point is the
+        pericenter: the point is followed along its orbit in pot forward
+        and backward over a time that is doubled until its radius at both
+        times is on the same side of its radius now, larger for a
+        pericenter and smaller for an apocenter (the outward acceleration
+        cannot decide: on an eccentric orbit it is outward very close to
+        pericenter only). The azimuthal and
+        vertical angles are those for which
         the point of the torus of aA= with the same actions and angles lies
         in the direction of the point and moves in its direction; without
         an inverse of aA= (or where it has no such torus), those nearest
         the angles that aA= assigns to the point itself"""
+        from ..orbit import Orbit
+
         angles = numpy.array(angles)
         r = numpy.sqrt(R**2.0 + z**2.0)
         vr = (R * vR + z * vz) / r
-        v2 = vR**2.0 + vT**2.0 + vz**2.0
-        racc = (v2 - vr**2.0) / r + (
+        off = numpy.zeros((3, len(R)), dtype="int")
+        off[0] = vr * numpy.sin(angles[0]) < 0.0
+        xv = numpy.array([R, vR, vT, z, vz, phi]).T
+        turn = numpy.flatnonzero(numpy.fabs(numpy.sin(angles[0])) <= 0.3)
+        rforce = (
             R * evaluateRforces(self._pot, R, z, phi=phi, use_physical=False)
             + z * evaluatezforces(self._pot, R, z, phi=phi, use_physical=False)
         ) / r
-        off = numpy.zeros((3, len(R)), dtype="int")
-        off[0] = (
-            numpy.where(
-                numpy.fabs(numpy.sin(angles[0])) > 0.3,
-                vr * numpy.sin(angles[0]),
-                racc * numpy.cos(angles[0]),
-            )
-            < 0.0
-        )
+        # (the time starts well below the free-fall time of every point and
+        # stops well above it, where only a circular orbit is undecided)
+        tff = numpy.sqrt(r / numpy.fabs(rforce))
+        dt = 0.005 * numpy.amin(tff, initial=numpy.inf)
+        while len(turn) and dt < 100.0 * numpy.amax(tff[turn]):
+            dt *= 2.0
+            later = []
+            for sign in (1.0, numpy.array([1.0, -1.0, -1.0, 1.0, -1.0, 1.0])):
+                orb = Orbit(sign * xv[turn])
+                orb.integrate(
+                    numpy.array([0.0, dt]),
+                    self._pot,
+                    method=self._integrate_method,
+                    progressbar=False,
+                )
+                later.append(numpy.ravel(orb.r(dt, use_physical=False)))
+            peri = numpy.amin(later, axis=0) >= (1.0 - 1e-10) * r[turn]
+            done = peri | (numpy.amax(later, axis=0) <= r[turn])
+            off[0, turn[done]] = peri[done] == (numpy.cos(angles[0, turn[done]]) < 0.0)
+            turn = turn[~done]
         todo = numpy.ones(len(R), dtype="bool")
         if self._aAI is not None:
-            # (close to a turning point of an eccentric orbit the radial
-            # acceleration is outward very near pericenter only: there the
-            # pericenter and the apocenter of the torus of aA= tell the
-            # two candidates apart)
-            ra = numpy.array(
-                [
-                    numpy.sqrt(numpy.sum(xa[[0, 3]] ** 2.0, axis=0))
-                    for xa in (
-                        self._aux_points(
-                            actions,
-                            angles
-                            + numpy.pi
-                            * numpy.array([kk + 0 * off[0], 0 * off[0], 0 * off[0]]),
-                        )[0]
-                        for kk in range(2)
-                    )
-                ]
-            )
-            with numpy.errstate(invalid="ignore", divide="ignore"):
-                far = numpy.fabs(numpy.log(r / ra))
-                clear = (
-                    (numpy.fabs(numpy.sin(angles[0])) <= 0.3)
-                    & numpy.all(numpy.isfinite(far), axis=0)
-                    & (numpy.fabs(numpy.log(ra[0] / ra[1])) > 0.5)
-                )
-            off[0] = numpy.where(clear, far[1] < far[0], off[0])
-
             # (score of the four candidates: the cosines between the
             # positions and between the velocities)
             def cart(R, vR, vT, z, vz, phi):
