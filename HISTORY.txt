@@ -478,7 +478,13 @@ at release.]
   the error of the adiabatic transformation (also on the jax and PyTorch
   backends).
 
-- [slot 58]
+- Added actionAngleLiftInverse, the inverse action-angle transformation for
+  the tori of a general axisymmetric potential themselves rather than for an
+  approximation to them: the torus with given actions is found by Newton's
+  method on the invariance equation, started from the torus of the Staeckel
+  approximation (actionAngleStaeckelInverse). Also on the jax and PyTorch
+  backends, with derivatives with respect to the actions, the angles, and the
+  potential's parameters.
 
 - [slot 59]
 

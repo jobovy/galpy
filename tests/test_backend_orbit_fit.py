@@ -317,3 +317,7 @@ def test_host_copy_of_a_backend_potential(backend):
         assert not is_backend_array(got)
         numpy.testing.assert_allclose(got, r, rtol=1e-14)
     assert not any(is_backend_array(v) for v in vars(hpots[1]._pot).values())
+    # a parameter is a float, which also adds to a tensor (a 0-d array does not)
+    assert type(hpots[0]._b) is float
+    z = _arr(backend, 0.1)
+    assert numpy.fabs(float(as_numpy(hpots[0](1.0, z))) - ref[0]) < 1e-14

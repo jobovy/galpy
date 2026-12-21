@@ -1810,6 +1810,17 @@ add_aa(
     coords=dict(zip(("E", "L"), _HQ_LABEL), lz=0.2, ar=0.4, ap=0.5, az=0.6),
     diff_coords=["ar"],
 )
+# (delta= only sets where the iteration starts: no derivative)
+add_aa(
+    "actionAngleLiftInverse",
+    lambda P: aa.actionAngleLiftInverse(
+        pot=MNa(P), jrs=0.04, Lzs=1.0, jzs=0.03, delta=0.4, nmodes=(16, 16)
+    ),
+    dict(MNp),
+    iinv,
+    coords={"jr": 0.04, "lz": 1.0, "jz": 0.03, "ar": 0.4, "ap": 0.5, "az": 0.6},
+    diff_coords=["ar"],
+)
 add_aa(
     "estimateDeltaStaeckel",
     lambda P: MNa(P),

@@ -542,7 +542,9 @@ def host_copy(obj, _depth=0):
     out = copy.copy(obj)
     for name, attr in list(vars(obj).items()):
         if is_backend_array(attr):
-            setattr(out, name, as_numpy(stop_gradient(attr)))
+            val = as_numpy(stop_gradient(attr))
+            # (a float, not a 0-d array, which torch does not add to a tensor)
+            setattr(out, name, val if numpy.ndim(val) else numpy.asarray(val).item())
         elif _depth < 8 and (
             isinstance(attr, (list, tuple))
             or (
