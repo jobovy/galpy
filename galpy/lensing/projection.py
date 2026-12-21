@@ -79,6 +79,7 @@
 #   mostly < 1e-11), but of the same order when it is not (measured for
 #   the inclined disk above: between 0.25 and 2 times the difference).
 ###############################################################################
+import functools
 import warnings
 
 import numpy
@@ -99,6 +100,7 @@ _DEFAULT_RMIN = 1e-8
 _HALF_RULE_TOL = 1e-6
 
 
+@functools.lru_cache(maxsize=32)  # fixed per n: once, not per call
 def _whole_line_rule(n):
     """
     Nodes and weights of a Gauss-Legendre rule for the real line, with the substitution s = +/- (1/u^2 - 1) on each half line.
@@ -122,12 +124,18 @@ def _whole_line_rule(n):
     us, ws = 0.5 * (us + 1.0), 0.5 * ws
     ss = 1.0 / us**2.0 - 1.0
     ws = 2.0 * ws / us**3.0
-    return (numpy.concatenate((-ss, ss)), numpy.concatenate((ws, ws)))
+    nodes = numpy.concatenate((-ss, ss))
+    weights = numpy.concatenate((ws, ws))
+    # Cached and shared between calls: read-only
+    nodes.setflags(write=False)
+    weights.setflags(write=False)
+    return (nodes, weights)
 
 
 def _evaluate_on_nodes(func, Pot, R, z, phi, t):
-    # Evaluate func for arrays; potentials that only accept scalars (e.g.,
-    # RotateAndTiltWrapperPotential) are evaluated one point at a time
+    # Evaluate func for arrays; potentials that only accept scalars (those
+    # that raise galpy's "do not accept array inputs" error) are evaluated
+    # one point at a time
     try:
         out = func(Pot, R, z, phi=phi, t=t, use_physical=False)
     except TypeError as e:
@@ -172,6 +180,10 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
+    if n < 2:
+        raise ValueError(
+            "galpy.lensing: n must be at least 2 (the convergence check uses n//2 nodes)"
+        )
     R = numpy.sqrt(x**2.0 + y**2.0)
     phi = numpy.arctan2(y, x)
     R = numpy.where(R < rmin, rmin, R)

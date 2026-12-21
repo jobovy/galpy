@@ -391,3 +391,22 @@ def test_only_scalar_only_potentials_fall_back_to_loop():
             broken, None, numpy.ones(2), numpy.ones(2), numpy.ones(2), 0.0
         )
     return None
+
+
+def test_n_too_small_raises():
+    # The convergence check needs n//2 >= 1 nodes
+    pot = potential.NFWPotential(amp=1.0, a=2.0)
+    with pytest.raises(ValueError, match="n must be at least 2"):
+        lensing.surface_density(pot, 1.0, 0.5, n=1)
+    return None
+
+
+def test_quadrature_nodes_cached_and_read_only():
+    from galpy.lensing.projection import _whole_line_rule
+
+    nodes, weights = _whole_line_rule(50)
+    assert _whole_line_rule(50)[0] is nodes
+    assert not nodes.flags.writeable and not weights.flags.writeable
+    # Integrates a Lorentzian of unit width over the whole line: pi
+    assert numpy.fabs(numpy.sum(weights / (1.0 + nodes**2.0)) - numpy.pi) < 1e-12
+    return None
