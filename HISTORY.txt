@@ -896,7 +896,11 @@ at release.]
 
 - [slot 68]
 
-- [slot 69]
+- Fixed the caches of the forces and second derivatives of the ellipsoidal
+  potentials (e.g., ``TriaxialNFWPotential``), ``SoftenedNeedleBarPotential``,
+  and ``ChandrasekharDynamicalFrictionForce``, which returned values in the
+  wrong shape (or raised an error) when evaluated at the same points in a
+  different shape.
 
 - [slot 70]
 
