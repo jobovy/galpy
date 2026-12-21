@@ -385,3 +385,107 @@ def test_only_scalar_only_potentials_fall_back_to_loop():
             broken, None, numpy.ones(2), numpy.ones(2), numpy.ones(2), 0.0
         )
     return None
+
+
+def test_lensing_potential_analytic():
+    x, y = _positions()
+    b2 = x**2.0 + y**2.0
+    # Point mass: Psi = 4GM ln(R/Rref)
+    M = 1.3
+    psi = lensing.lensing_potential(potential.KeplerPotential(amp=M), x, y)
+    assert numpy.all(numpy.fabs(psi - 2.0 * M * numpy.log(b2)) < 1e-10 * M)
+    # Singular isothermal sphere: Psi = 2 pi vc^2 (R-Rref)
+    vc = 0.9
+    lp = potential.LogarithmicHaloPotential(amp=vc**2.0, q=1.0, core=0.0)
+    psi = lensing.lensing_potential(lp, x, y)
+    assert numpy.all(
+        numpy.fabs(psi - 2.0 * numpy.pi * vc**2.0 * (numpy.sqrt(b2) - 1.0)) < 1e-10
+    )
+    # Plummer: Psi = 2GM ln[(a^2+R^2)/(a^2+Rref^2)], also with another ref
+    M, a = 2.0, 0.6
+    pp = potential.PlummerPotential(amp=M, b=a)
+    psi = lensing.lensing_potential(pp, x, y)
+    assert numpy.all(
+        numpy.fabs(psi - 2.0 * M * numpy.log((a**2.0 + b2) / (a**2.0 + 1.0))) < 1e-10
+    )
+    psi = lensing.lensing_potential(pp, x, y, ref=(-0.3, 0.4))
+    assert numpy.all(
+        numpy.fabs(psi - 2.0 * M * numpy.log((a**2.0 + b2) / (a**2.0 + 0.25))) < 1e-10
+    )
+    return None
+
+
+def test_lensing_potential_vs_potential_difference():
+    # For potentials that vanish at infinity: against adaptive quadrature of
+    # the difference of the potential along the line of sight
+    x, y = _positions()
+    ref = (0.8, -0.5)
+    for pot in _test_potentials(rotated=False):
+        psi = lensing.lensing_potential(pot, x, y, ref=ref)
+        Rref, phiref = (
+            numpy.sqrt(ref[0] ** 2.0 + ref[1] ** 2.0),
+            numpy.arctan2(*ref[::-1]),
+        )
+        for ii, (xx, yy) in enumerate(zip(x, y)):
+            R, phi = numpy.sqrt(xx**2.0 + yy**2.0), numpy.arctan2(yy, xx)
+            expect = 2.0 * sum(
+                integrate.quad(
+                    lambda z: (
+                        potential.evaluatePotentials(pot, R, z, phi=phi)
+                        - potential.evaluatePotentials(pot, Rref, z, phi=phiref)
+                    ),
+                    a,
+                    b,
+                    epsabs=1e-13,
+                    epsrel=1e-13,
+                    limit=200,
+                )[0]
+                for a, b in [(-numpy.inf, 0.0), (0.0, numpy.inf)]
+            )
+            assert numpy.fabs(psi[ii] - expect) < 1e-8 * numpy.amax(numpy.fabs(psi)), (
+                f"lensing_potential does not agree with the potential difference for {pot.__class__.__name__}"
+            )
+    return None
+
+
+def test_deflection_is_gradient_of_lensing_potential():
+    # Fourth-order finite differences of the lensing potential. Not at the
+    # smallest radius, where the finite difference over 1e-6 of a potential
+    # known to ~1e-14 is itself only good to ~1e-8
+    x, y = _positions()
+    x, y = x[1:], y[1:]
+    for pot in _test_potentials(rotated=False):
+        ax, ay = lensing.deflection(pot, x, y)
+        d = 1e-3 * numpy.sqrt(x**2.0 + y**2.0)
+
+        def deriv(dx, dy):
+            p2 = lensing.lensing_potential(pot, x + 2 * dx, y + 2 * dy)
+            p1 = lensing.lensing_potential(pot, x + dx, y + dy)
+            m1 = lensing.lensing_potential(pot, x - dx, y - dy)
+            m2 = lensing.lensing_potential(pot, x - 2 * dx, y - 2 * dy)
+            return (-p2 + 8.0 * p1 - 8.0 * m1 + m2) / 12.0 / d
+
+        norm = numpy.sqrt(ax**2.0 + ay**2.0)
+        name = pot.__class__.__name__
+        assert numpy.all(numpy.fabs(deriv(d, 0.0 * d) - ax) < 1e-8 * norm), (
+            f"x deflection is not the derivative of lensing_potential for {name}"
+        )
+        assert numpy.all(numpy.fabs(deriv(0.0 * d, d) - ay) < 1e-8 * norm), (
+            f"y deflection is not the derivative of lensing_potential for {name}"
+        )
+    return None
+
+
+def test_lensing_potential_shapes_and_reference():
+    hp = potential.HernquistPotential(amp=0.8, a=0.5)
+    assert numpy.ndim(lensing.lensing_potential(hp, 0.3, 0.4)) == 0
+    assert numpy.fabs(lensing.lensing_potential(hp, 1.0, 0.0)) < 1e-14
+    assert numpy.fabs(lensing.lensing_potential(hp, 0.3, 0.4, ref=(0.3, 0.4))) < 1e-14
+    xs = numpy.linspace(-1.0, 1.0, 4)
+    X, Y = numpy.meshgrid(xs, xs + 0.1)
+    assert lensing.lensing_potential(hp, X, Y).shape == (4, 4)
+    # Differences do not depend on the reference position
+    one = lensing.lensing_potential(hp, X, Y)
+    two = lensing.lensing_potential(hp, X, Y, ref=(-2.0, 1.5))
+    assert numpy.all(numpy.fabs((one - one[0, 0]) - (two - two[0, 0])) < 1e-10)
+    return None
