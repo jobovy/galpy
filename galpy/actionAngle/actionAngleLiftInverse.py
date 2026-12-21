@@ -116,6 +116,13 @@ class _TorusGrid:
         ]
         iz = numpy.flatnonzero(numpy.fabs(nz[0]) <= 2 * self.Mz)
         self._modes, self._nsolve = {} if xp is numpy else None, nr[ir, 0]
+        # for the transforms of real functions, which hold half of the
+        # vertical modes: the mode numbers of a derivative (that of the
+        # highest mode of an even grid is zero) and the modes kept
+        half = self.Nz // 2 + 1
+        dr = numpy.where(2 * numpy.fabs(nr) == self.Nr, 0.0, 1j * nr)
+        dz = numpy.where(2 * numpy.fabs(nz) == self.Nz, 0.0, 1j * nz)[:, :half]
+        self._phases = ((), None)
         # the kept modes' rows and columns, in the order of fftfreq
         kr = numpy.flatnonzero(numpy.fabs(nr[:, 0]) <= self.Mr)
         kz = numpy.flatnonzero(numpy.fabs(nz[0]) <= self.Mz)
@@ -138,6 +145,8 @@ class _TorusGrid:
             self._U0,
             self._tail_r,
             self._tail_z,
+            self._dr,
+            self._dz,
         ) = (
             on(a)
             for a in (
@@ -147,7 +156,7 @@ class _TorusGrid:
                 dg,
                 nr,
                 nz,
-                keep,
+                keep[:, :half],
                 ir,
                 iz,
                 kr,
@@ -155,6 +164,8 @@ class _TorusGrid:
                 numpy.zeros((self.Nr, self.Nz), dtype="complex"),
                 tr_,
                 tz_,
+                dr,
+                dz,
             )
         )
 
@@ -232,9 +243,10 @@ class _TorusGrid:
     def d(self, f):
         """(df/dtheta_R, df/dtheta_z)"""
         xp = self.xp
-        F = xp.fft.fft2(f)
-        dz = xp.real(xp.fft.ifft2(1j * self.nz * F))
-        return (xp.real(xp.fft.ifft2(1j * self.nr * F)) - self._dg * dz) / self.c, dz
+        F = xp.fft.rfft2(f)
+        dz = xp.fft.irfft2(self._dz * F, s=f.shape[-2:])
+        dr = xp.fft.irfft2(self._dr * F, s=f.shape[-2:])
+        return (dr - self._dg * dz) / self.c, dz
 
     def mean(self, f):
         """The average of f[..., Nr, Nz] over the torus, uniform in the angles"""
@@ -243,14 +255,18 @@ class _TorusGrid:
     def trunc(self, f):
         """f with only the modes that the torus holds"""
         xp = self.xp
-        return xp.real(xp.fft.ifft2(xp.where(self.keep, xp.fft.fft2(f), 0.0)))
+        return xp.fft.irfft2(xp.where(self.keep, xp.fft.rfft2(f), 0.0), s=f.shape[-2:])
 
     def without(self, f, modes):
         """f[..., Nr, Nz] without the Fourier modes (n_R, n_z) of the angles
         in modes and their conjugates"""
-        xp = self.xp
-        for n, m in modes:
-            ph = xp.exp(1j * (n * self.tr + m * self.tz))
+        xp, modes = self.xp, tuple(modes)
+        if modes and self._phases[0] != modes:
+            # (the same modes are taken out many times in a row)
+            phases = [xp.exp(1j * (n * self.tr + m * self.tz)) for n, m in modes]
+            # (those computed in a trace are not valid after it)
+            self._phases = (() if under_trace(phases[0]) else modes, phases)
+        for ph in self._phases[1] if modes else ():
             f = f - 2.0 * xp.real(self.mean(f * xp.conj(ph))[..., None, None] * ph)
         return f
 
@@ -395,6 +411,14 @@ class _LiftedTorus:
     def __init__(self, pot, Lz, grid):
         self.pot, self.Lz, self.G = pot, Lz, grid
         self.xp = grid.xp
+        # the flow and the tangent vectors of the last torus: an iteration
+        # asks for those of each iterate more than once
+        self._last = {}
+
+    def _memo(self, name, K, func):
+        if self._last.get(name, (None,))[0] is not K:
+            self._last[name] = (K, func(K))
+        return self._last[name][1]
 
     def _pot(self, func, K):
         xp = self.xp
@@ -412,19 +436,27 @@ class _LiftedTorus:
 
     def flow(self, K):
         """X_H(K) = (p_R, p_z, F_R + L_z^2 / R^3, F_z)"""
-        return self.xp.stack(
-            [
-                K[2],
-                K[3],
-                self._pot(evaluateRforces, K) + self.Lz**2 / K[0] ** 3,
-                self._pot(evaluatezforces, K),
-            ]
+        return self._memo(
+            "flow",
+            K,
+            lambda K: self.xp.stack(
+                [
+                    K[2],
+                    K[3],
+                    self._pot(evaluateRforces, K) + self.Lz**2 / K[0] ** 3,
+                    self._pot(evaluatezforces, K),
+                ]
+            ),
         )
 
     def tangent(self, K):
         """dK/dtheta as [4, 2, Nr, Nz]"""
         xp = self.xp
-        return xp.stack([xp.stack(self.G.d(K[c])) for c in range(4)])
+        return self._memo(
+            "tangent",
+            K,
+            lambda K: xp.stack([xp.stack(self.G.d(K[c])) for c in range(4)]),
+        )
 
     def actions(self, K):
         """(J_R, J_z) = <p . dq/dtheta>"""
@@ -641,19 +673,28 @@ class _LiftedTorus:
         sJ = stop_gradient(J)
         K = G.trunc(stop_gradient(K0))
         Om = stop_gradient(self.frequencies(K))
-        n = K.shape[0] * K.shape[1] * K.shape[2]
+        n = 16 * G.Nr * G.Nz
         steps = asarray_on_device(xp, numpy.arange(maxiter + 1.0), device_of(K))
 
-        # the state: K, Omega, the error, whether done, the number of steps,
-        # and the errors of the iterates
-        def pack(K, Om, e, done, it, errs):
+        # the state: K with its flow and tangent vectors, Omega, the error,
+        # whether done, the number of steps, and the errors of the iterates
+        def pack(Ks, Om, e, done, it, errs):
+            return _concat(xp)([Ks, Om, xp.stack([e, done, it]), errs])
+
+        def with_vectors(K):
             return _concat(xp)(
-                [xp.reshape(K, (-1,)), Om, xp.stack([e, done, it]), errs]
+                [xp.reshape(t, (-1,)) for t in (K, self.flow(K), self.tangent(K))]
             )
+
+        def unpack(s):
+            g = xp.reshape(s[:n], (16, G.Nr, G.Nz))
+            K, X, D = g[:4], g[4:8], xp.reshape(g[8:], (4, 2, G.Nr, G.Nz))
+            self._last = {"flow": (K, X), "tangent": (K, D)}
+            return K
 
         def step(s):
             nonlocal out
-            K, Om, e = xp.reshape(s[:n], (4, G.Nr, G.Nz)), s[n : n + 2], s[n + 2]
+            K, Om, e = unpack(s), s[n : n + 2], s[n + 2]
             it, errs = s[n + 4], s[n + 5 :]
             dK, dOm, new = self.step(K, Om, sJ, cut, out, detect)
             if tuple(new) != out:
@@ -666,13 +707,14 @@ class _LiftedTorus:
                 # a tenth (else the last)
                 Kn, Omn = G.trunc(K + alphas[0] * dK), Om + alphas[0] * dOm
                 en = self.error(Kn, Omn, out)
+                Ks = with_vectors(Kn)
                 if len(alphas) == 1:
-                    return Kn, Omn, en
+                    return Ks, Omn, en
                 return lazy_cond(
-                    xp, en < 0.9 * e, lambda: (Kn, Omn, en), lambda: trial(alphas[1:])
+                    xp, en < 0.9 * e, lambda: (Ks, Omn, en), lambda: trial(alphas[1:])
                 )
 
-            Kn, Omn, en = trial((1.0, 0.5, 0.25))
+            Ks, Omn, en = trial((1.0, 0.5, 0.25))
             # no step that lowers the error (or that stays in the potential's
             # domain) ends the iteration at the last iterate
             ok = en < 0.9 * e
@@ -680,14 +722,14 @@ class _LiftedTorus:
                 xp.where(
                     ok,
                     pack(
-                        Kn,
+                        Ks,
                         Omn,
                         en,
                         xp.astype(en < tol, en.dtype),
                         it + 1.0,
                         xp.where(steps == it + 1.0, en, errs),
                     ),
-                    pack(K, Om, e, xp.ones_like(e), it, errs),
+                    pack(s[:n], Om, e, xp.ones_like(e), it, errs),
                 )
             )
 
@@ -695,7 +737,7 @@ class _LiftedTorus:
         s = iterate_to_fixed_point(
             step,
             pack(
-                K,
+                stop_gradient(with_vectors(K)),
                 Om,
                 e0,
                 xp.astype(e0 < tol, e0.dtype),
@@ -706,7 +748,9 @@ class _LiftedTorus:
             done=lambda s: s[n + 3] > 0.5,
             done_first=True,
         )
-        K, Om, errs = xp.reshape(s[:n], (4, G.Nr, G.Nz)), s[n : n + 2], s[n + 5 :]
+        K, Om, errs = unpack(s), s[n : n + 2], s[n + 5 :]
+        # (the flow again, with its derivative in the potential's parameters)
+        self._last.pop("flow")
         if has_concrete_truth_value(s[n + 4]):
             errs = errs[: int(as_numpy(s[n + 4])) + 1]
         dK, dOm, _ = self.step(K, Om, J, cut, out)
@@ -1511,8 +1555,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             )
         if not modes:
             return delta, e, None, None, aAI
-        G = _TorusGrid(modes, self._oversample, *e, xp=xp, dev=dev)
-        return delta, e, G, self._staeckel_torus(jr, Lz, jz, delta, G, aAI), aAI
+        G, K = self._start_torus(jr, Lz, jz, delta, modes, e, xp, dev, aAI)
+        return delta, e, G, K, aAI
 
     def _bk_shear(self, jr, Lz, jz, delta, e, aAI, xp, dev):
         """The shear of _start_parameters in jax/torch, from the Staeckel
@@ -1622,6 +1666,17 @@ class actionAngleLiftInverse(actionAngleInverse):
         )
         return xp.stack([R, z, vR, vz])
 
+    def _start_torus(self, jr, Lz, jz, delta, modes, e, xp, dev, aAI=None):
+        """The grid with these modes and the torus of the Staeckel
+        approximation on it, cut to the modes that the grid's tori hold:
+        evaluated with three points per mode, which keep the modes up to
+        twice those out of them"""
+        G = _TorusGrid(modes, self._oversample, *e, xp=xp, dev=dev)
+        Gs = _TorusGrid(
+            modes, [min(o, 3) for o in self._oversample], *e, xp=xp, dev=dev
+        )
+        return G, Gs.resample(self._staeckel_torus(jr, Lz, jz, delta, Gs, aAI), G)
+
     def _setup_torus(
         self, jr, Lz, jz, delta, xp=numpy, dev=None, prev=None, e=None, nmodes=None
     ):
@@ -1661,8 +1716,9 @@ class actionAngleLiftInverse(actionAngleInverse):
             # the start, with modes that hold it: a Newton step needs them
             while True:
                 if K0 is None:
-                    G0 = _TorusGrid(modes, self._oversample, *e, xp=xp, dev=dev)
-                    K0 = self._staeckel_torus(jr, Lz, jz, delta, G0, aAI)
+                    G0, K0 = self._start_torus(
+                        jr, Lz, jz, delta, modes, e, xp, dev, aAI
+                    )
                 new = more(G0.tails(K0), 100.0 * self._mode_tol)
                 if new == modes:
                     break
