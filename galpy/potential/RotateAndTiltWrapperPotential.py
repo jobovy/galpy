@@ -13,7 +13,6 @@ from .Potential import (
     _evaluatePotentials,
     _evaluateRforces,
     _evaluatezforces,
-    check_potential_inputs_not_arrays,
     evaluateDensities,
     evaluatephi2derivs,
     evaluatephizderivs,
@@ -388,22 +387,40 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
             return _zvec_pa_rotation(zvec, galaxy_pa)
         return None if self._norot else self._rot
 
-    def _to_body(self, x, y, z, t):
-        """The evaluation point (x,y,z) at time t in the wrapped potential's
-        frame, and the rotation matrix used (None when there is none)"""
-        xyz = numpy.array([x, y, z])
+    def _to_body(self, R, z, phi, t, inf_along_x=False):
+        """The cylindrical coordinates (R,phi,z) in the wrapped potential's
+        frame of the evaluation points (R,z,phi) (scalars or arrays) at the
+        (scalar) time t, and the rotation matrix used (None when there is none).
+        With inf_along_x, points at infinite R are at infinity along x"""
+        if numpy.ndim(t) > 0 and numpy.size(t) > 1:
+            raise TypeError(
+                "Methods in RotateAndTiltWrapperPotential do not accept array times t. Please input a scalar t"
+            )
+        if inf_along_x:
+            Rinf = numpy.isinf(R)
+            if phi is None and numpy.all(Rinf):
+                phi = 0.0  # phi is not needed at infinity
+            x, y, z = coords.cyl_to_rect(numpy.where(Rinf, 1.0, R), phi, z)
+            x, y = numpy.where(Rinf, R, x), numpy.where(Rinf, 0.0, y)
+        else:
+            x, y, z = coords.cyl_to_rect(R, phi, z)
+        # vectors have their components along the trailing axis: (...,3)
+        xyzp = _stack(x, y, z)
         if self._center_type is not None:
-            xyz = xyz - self._center_at(t)
+            xyzp = xyzp - self._center_at(t)
         rot = self._rot_at(t)
-        xyzp = xyz if rot is None else numpy.dot(rot, xyz)
+        if rot is not None:
+            xyzp = _rotate(rot, xyzp)
         if self._offset is not None:
-            xyzp += self._offset
-        if numpy.isinf(x):
-            # at infinity along x (see _evaluate and _dens), a component
-            # without x in it is inf * 0 = nan after the rotation; it is
-            # finite
-            xyzp[numpy.isnan(xyzp)] = 0.0
-        return xyzp, rot
+            xyzp = xyzp + self._offset
+        # at infinity along x (see _evaluate and _dens), a component without x
+        # in it is inf * 0 = nan after the rotation; it is finite
+        xyzp = numpy.where(numpy.isinf(x)[..., None] & numpy.isnan(xyzp), 0.0, xyzp)
+        # [()]: numpy scalars rather than 0-d arrays for a scalar point
+        return (
+            coords.rect_to_cyl(*(xyzp[..., ii][()] for ii in range(3))),
+            rot,
+        )
 
     def _inv_rot_at(self, rot):
         """The inverse of the rotation rot returned by _to_body"""
@@ -412,91 +429,74 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
     def __getattr__(self, attribute):
         return super().__getattr__(attribute)
 
-    @check_potential_inputs_not_arrays
     def _evaluate(self, R, z, phi=0.0, t=0.0):
-        x, y, z = coords.cyl_to_rect(R, phi, z) if not numpy.isinf(R) else (R, 0.0, z)
-        xyzp, _ = self._to_body(x, y, z, t)
-        Rp, phip, zp = coords.rect_to_cyl(xyzp[0], xyzp[1], xyzp[2])
+        (Rp, phip, zp), _ = self._to_body(R, z, phi, t, inf_along_x=True)
         return _evaluatePotentials(self._pot, Rp, zp, phi=phip, t=t)
 
-    @check_potential_inputs_not_arrays
     def _Rforce(self, R, z, phi=0.0, t=0.0):
         Fxyz = self._force_xyz(R, z, phi=phi, t=t)
-        return numpy.cos(phi) * Fxyz[0] + numpy.sin(phi) * Fxyz[1]
+        return numpy.cos(phi) * Fxyz[..., 0] + numpy.sin(phi) * Fxyz[..., 1]
 
-    @check_potential_inputs_not_arrays
     def _phitorque(self, R, z, phi=0.0, t=0.0):
         Fxyz = self._force_xyz(R, z, phi=phi, t=t)
-        return R * (-numpy.sin(phi) * Fxyz[0] + numpy.cos(phi) * Fxyz[1])
+        return R * (-numpy.sin(phi) * Fxyz[..., 0] + numpy.cos(phi) * Fxyz[..., 1])
 
-    @check_potential_inputs_not_arrays
     def _zforce(self, R, z, phi=0.0, t=0.0):
-        return self._force_xyz(R, z, phi=phi, t=t)[2]
+        return self._force_xyz(R, z, phi=phi, t=t)[..., 2][()]
 
     def _force_xyz(self, R, z, phi=0.0, t=0.0):
-        """Get the rectangular forces in the transformed frame"""
-        x, y, z = coords.cyl_to_rect(R, phi, z)
-        xyzp, rot = self._to_body(x, y, z, t)
-        Rp, phip, zp = coords.rect_to_cyl(xyzp[0], xyzp[1], xyzp[2])
+        """Get the rectangular forces, shape (...,3), in the transformed frame"""
+        (Rp, phip, zp), rot = self._to_body(R, z, phi, t)
         Rforcep = _evaluateRforces(self._pot, Rp, zp, phi=phip, t=t)
         phitorquep = _evaluatephitorques(self._pot, Rp, zp, phi=phip, t=t)
         zforcep = _evaluatezforces(self._pot, Rp, zp, phi=phip, t=t)
         xforcep = numpy.cos(phip) * Rforcep - numpy.sin(phip) * phitorquep / Rp
         yforcep = numpy.sin(phip) * Rforcep + numpy.cos(phip) * phitorquep / Rp
-        return numpy.dot(
-            self._inv_rot_at(rot), numpy.array([xforcep, yforcep, zforcep])
-        )
+        return _rotate(self._inv_rot_at(rot), _stack(xforcep, yforcep, zforcep))
 
-    @check_potential_inputs_not_arrays
     def _R2deriv(self, R, z, phi=0.0, t=0.0):
         phi2 = self._2ndderiv_xyz(R, z, phi=phi, t=t)
         return (
-            numpy.cos(phi) ** 2.0 * phi2[0, 0]
-            + numpy.sin(phi) ** 2.0 * phi2[1, 1]
-            + 2.0 * numpy.cos(phi) * numpy.sin(phi) * phi2[0, 1]
+            numpy.cos(phi) ** 2.0 * phi2[..., 0, 0]
+            + numpy.sin(phi) ** 2.0 * phi2[..., 1, 1]
+            + 2.0 * numpy.cos(phi) * numpy.sin(phi) * phi2[..., 0, 1]
         )
 
-    @check_potential_inputs_not_arrays
     def _Rzderiv(self, R, z, phi=0.0, t=0.0):
         phi2 = self._2ndderiv_xyz(R, z, phi=phi, t=t)
-        return numpy.cos(phi) * phi2[0, 2] + numpy.sin(phi) * phi2[1, 2]
+        return numpy.cos(phi) * phi2[..., 0, 2] + numpy.sin(phi) * phi2[..., 1, 2]
 
-    @check_potential_inputs_not_arrays
     def _z2deriv(self, R, z, phi=0.0, t=0.0):
-        return self._2ndderiv_xyz(R, z, phi=phi, t=t)[2, 2]
+        return self._2ndderiv_xyz(R, z, phi=phi, t=t)[..., 2, 2][()]
 
-    @check_potential_inputs_not_arrays
     def _phi2deriv(self, R, z, phi=0.0, t=0.0):
         Fxyz = self._force_xyz(R, z, phi=phi, t=t)
         phi2 = self._2ndderiv_xyz(R, z, phi=phi, t=t)
         return R**2.0 * (
-            numpy.sin(phi) ** 2.0 * phi2[0, 0]
-            + numpy.cos(phi) ** 2.0 * phi2[1, 1]
-            - 2.0 * numpy.cos(phi) * numpy.sin(phi) * phi2[0, 1]
-        ) + R * (numpy.cos(phi) * Fxyz[0] + numpy.sin(phi) * Fxyz[1])
+            numpy.sin(phi) ** 2.0 * phi2[..., 0, 0]
+            + numpy.cos(phi) ** 2.0 * phi2[..., 1, 1]
+            - 2.0 * numpy.cos(phi) * numpy.sin(phi) * phi2[..., 0, 1]
+        ) + R * (numpy.cos(phi) * Fxyz[..., 0] + numpy.sin(phi) * Fxyz[..., 1])
 
-    @check_potential_inputs_not_arrays
     def _Rphideriv(self, R, z, phi=0.0, t=0.0):
         Fxyz = self._force_xyz(R, z, phi=phi, t=t)
         phi2 = self._2ndderiv_xyz(R, z, phi=phi, t=t)
         return (
-            R * numpy.cos(phi) * numpy.sin(phi) * (phi2[1, 1] - phi2[0, 0])
-            + R * numpy.cos(2.0 * phi) * phi2[0, 1]
-            + numpy.sin(phi) * Fxyz[0]
-            - numpy.cos(phi) * Fxyz[1]
+            R * numpy.cos(phi) * numpy.sin(phi) * (phi2[..., 1, 1] - phi2[..., 0, 0])
+            + R * numpy.cos(2.0 * phi) * phi2[..., 0, 1]
+            + numpy.sin(phi) * Fxyz[..., 0]
+            - numpy.cos(phi) * Fxyz[..., 1]
         )
 
-    @check_potential_inputs_not_arrays
     def _phizderiv(self, R, z, phi=0.0, t=0.0):
         phi2 = self._2ndderiv_xyz(R, z, phi=phi, t=t)
-        return R * (numpy.cos(phi) * phi2[1, 2] - numpy.sin(phi) * phi2[0, 2])
+        return R * (numpy.cos(phi) * phi2[..., 1, 2] - numpy.sin(phi) * phi2[..., 0, 2])
 
     def _2ndderiv_xyz(self, R, z, phi=0.0, t=0.0):
-        """Get the rectangular forces in the transformed frame"""
-        x, y, z = coords.cyl_to_rect(R, phi, z)
-        xyzp, rot = self._to_body(x, y, z, t)
+        """Get the rectangular second derivatives, shape (...,3,3), in the
+        transformed frame"""
+        (Rp, phip, zp), rot = self._to_body(R, z, phi, t)
         inv_rot = self._inv_rot_at(rot)
-        Rp, phip, zp = coords.rect_to_cyl(xyzp[0], xyzp[1], xyzp[2])
         Rforcep = _evaluateRforces(self._pot, Rp, zp, phi=phip, t=t)
         phitorquep = _evaluatephitorques(self._pot, Rp, zp, phi=phip, t=t)
         R2derivp = evaluateR2derivs(
@@ -543,26 +543,30 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
         )
         xzderivp = Rzderivp * cp - phizderivp * sp / Rp
         yzderivp = Rzderivp * sp + phizderivp * cp / Rp
-        return numpy.dot(
-            inv_rot,
-            numpy.dot(
-                numpy.array(
-                    [
-                        [x2derivp, xyderivp, xzderivp],
-                        [xyderivp, y2derivp, yzderivp],
-                        [xzderivp, yzderivp, z2derivp],
-                    ]
-                ),
-                inv_rot.T,
-            ),
+        deriv2p = _stack(
+            *(x2derivp, xyderivp, xzderivp),
+            *(xyderivp, y2derivp, yzderivp),
+            *(xzderivp, yzderivp, z2derivp),
         )
+        deriv2p = numpy.reshape(deriv2p, deriv2p.shape[:-1] + (3, 3))
+        return numpy.matmul(inv_rot, numpy.matmul(deriv2p, inv_rot.T))
 
-    @check_potential_inputs_not_arrays
     def _dens(self, R, z, phi=0.0, t=0.0):
-        x, y, z = coords.cyl_to_rect(R, phi, z) if not numpy.isinf(R) else (R, 0.0, z)
-        xyzp, _ = self._to_body(x, y, z, t)
-        Rp, phip, zp = coords.rect_to_cyl(xyzp[0], xyzp[1], xyzp[2])
+        (Rp, phip, zp), _ = self._to_body(R, z, phi, t, inf_along_x=True)
         return evaluateDensities(self._pot, Rp, zp, phi=phip, t=t, use_physical=False)
+
+
+def _stack(*comps):
+    """The components comps (scalars or arrays, broadcast against each other)
+    stacked along a new trailing axis"""
+    if all(numpy.ndim(comp) == 0 for comp in comps):  # the same, but faster
+        return numpy.array(comps)
+    return numpy.stack(numpy.broadcast_arrays(*comps), axis=-1)
+
+
+def _rotate(rot, vec):
+    """The (3,3) matrix rot applied to the vectors vec, shape (...,3)"""
+    return numpy.matmul(rot, vec[..., None])[..., 0]
 
 
 def _zvec_pa_rotation(zvec, pa):
