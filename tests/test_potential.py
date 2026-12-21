@@ -6122,6 +6122,51 @@ def test_ChandrasekharDynamicalFrictionForce_cache_shape():
     return None
 
 
+@pytest.mark.parametrize("shape", [(3, 3), (3, 4), (4, 3), (2, 5), (4, 1)])
+def test_EllipsoidalPotential_rotated_2d_input(shape):
+    # rotated ellipsoidal potentials (non-trivial zvec and/or pa) evaluated at 2D
+    # arrays agree with those at each point alone; new instances for each
+    # evaluation, because the forces are cached
+    rng = numpy.random.default_rng(1)
+    Rs = rng.uniform(0.5, 2.0, shape)
+    zs = rng.uniform(-1.0, 1.0, shape)
+    phis = rng.uniform(0.0, 2.0 * numpy.pi, shape)
+    for cls in (
+        potential.TriaxialNFWPotential,
+        potential.TriaxialHernquistPotential,
+        potential.PerfectEllipsoidPotential,
+        potential.TwoPowerTriaxialPotential,
+    ):
+        for rot in (
+            {"zvec": [0.2, 0.1, 0.9], "pa": 0.3},
+            {"zvec": [0.2, 0.1, 0.9]},
+            {"pa": 0.3},
+        ):
+            for func in (
+                potential.evaluatePotentials,
+                potential.evaluateDensities,
+                potential.evaluateRforces,
+                potential.evaluatezforces,
+                potential.evaluatephitorques,
+            ):
+                arr = func(cls(b=0.8, c=0.6, **rot), Rs, zs, phi=phis)
+                one = numpy.array(
+                    [
+                        func(cls(b=0.8, c=0.6, **rot), R, z, phi=phi)
+                        for R, z, phi in zip(Rs.flat, zs.flat, phis.flat)
+                    ]
+                ).reshape(shape)
+                assert numpy.shape(arr) == shape, (
+                    f"{func.__name__} of a rotated {cls.__name__} at input of shape "
+                    f"{shape} has shape {numpy.shape(arr)}"
+                )
+                assert numpy.all(numpy.fabs(arr - one) <= 1e-12 * numpy.fabs(one)), (
+                    f"{func.__name__} of a rotated {cls.__name__} at input of shape "
+                    f"{shape} disagrees with its values at each point"
+                )
+    return None
+
+
 def test_TriaxialNFW_virialsetup_wrtmeanmatter():
     H, Om, overdens, wrtcrit = 71.0, 0.32, 201.0, False
     ro, vo = 220.0, 8.0

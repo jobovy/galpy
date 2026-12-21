@@ -145,7 +145,7 @@ class EllipsoidalPotential(Potential):
         if self._aligned:
             return self._evaluate_xyz(x, y, z)
         else:
-            xyzp = numpy.dot(self._rot, numpy.array([x, y, z]))
+            xyzp = numpy.tensordot(self._rot, numpy.array([x, y, z]), axes=1)
             return self._evaluate_xyz(xyzp[0], xyzp[1], xyzp[2])
 
     def _evaluate_xyz(self, x, y, z):
@@ -168,7 +168,7 @@ class EllipsoidalPotential(Potential):
             if self._aligned:
                 xp, yp, zp = x, y, z
             else:
-                xyzp = numpy.dot(self._rot, numpy.array([x, y, z]))
+                xyzp = numpy.tensordot(self._rot, numpy.array([x, y, z]), axes=1)
                 xp, yp, zp = xyzp[0], xyzp[1], xyzp[2]
             prefac = -4.0 * numpy.pi * self._b * self._c
             Fx, Fy, Fz = _forceInt_all(
@@ -194,7 +194,9 @@ class EllipsoidalPotential(Potential):
         Fx = self._cached_Fx
         Fy = self._cached_Fy
         if not self._aligned:
-            Fxyz = numpy.dot(self._rot.T, numpy.array([Fx, Fy, self._cached_Fz]))
+            Fxyz = numpy.tensordot(
+                self._rot.T, numpy.array([Fx, Fy, self._cached_Fz]), axes=1
+            )
             Fx, Fy = Fxyz[0], Fxyz[1]
         return numpy.cos(phi) * Fx + numpy.sin(phi) * Fy
 
@@ -206,7 +208,9 @@ class EllipsoidalPotential(Potential):
         Fx = self._cached_Fx
         Fy = self._cached_Fy
         if not self._aligned:
-            Fxyz = numpy.dot(self._rot.T, numpy.array([Fx, Fy, self._cached_Fz]))
+            Fxyz = numpy.tensordot(
+                self._rot.T, numpy.array([Fx, Fy, self._cached_Fz]), axes=1
+            )
             Fx, Fy = Fxyz[0], Fxyz[1]
         return R * (-numpy.sin(phi) * Fx + numpy.cos(phi) * Fy)
 
@@ -217,9 +221,10 @@ class EllipsoidalPotential(Potential):
         self._compute_forces(x, y, z)
         Fz = self._cached_Fz
         if not self._aligned:
-            Fxyz = numpy.dot(
+            Fxyz = numpy.tensordot(
                 self._rot.T,
                 numpy.array([self._cached_Fx, self._cached_Fy, Fz]),
+                axes=1,
             )
             Fz = Fxyz[2]
         return Fz
@@ -352,7 +357,7 @@ class EllipsoidalPotential(Potential):
         if self._aligned:
             xp, yp, zp = x, y, z
         else:
-            xyzp = numpy.dot(self._rot, numpy.array([x, y, z]))
+            xyzp = numpy.tensordot(self._rot, numpy.array([x, y, z]), axes=1)
             xp, yp, zp = xyzp[0], xyzp[1], xyzp[2]
         m = numpy.sqrt(xp**2.0 + yp**2.0 / self._b2 + zp**2.0 / self._c2)
         return self._mdens(m)
