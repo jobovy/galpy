@@ -482,7 +482,9 @@ at release.]
   the tori of a general axisymmetric potential themselves rather than for an
   approximation to them: the torus with given actions is found by Newton's
   method on the invariance equation, started from the torus of the Staeckel
-  approximation (actionAngleStaeckelInverse). Also on the jax and PyTorch
+  approximation (actionAngleStaeckelInverse, with a focal length that is
+  estimated, given, a rule delta(E, Lz, f), or fitted for a family with
+  delta='fit'). Also on the jax and PyTorch
   backends, with derivatives with respect to the actions, the angles, and the
   potential's parameters. Actions within a resonance's island, where the
   potential has no such torus, give the torus of the potential without the

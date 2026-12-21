@@ -558,9 +558,8 @@ def _family(**kw):
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return actionAngleLiftInverse(
-            pot=_pot(), setup_interp=True, delta=0.45, nmodes=(16, 16), **{**_FAM, **kw}
-        )
+        kw = {"delta": 0.45, "nmodes": (16, 16), **_FAM, **kw}
+        return actionAngleLiftInverse(pot=_pot(), setup_interp=True, **kw)
 
 
 def _numpy_family():
@@ -894,6 +893,38 @@ def test_jit_setup_traces(start):
     )
     lengths = [e.params["length"] for e in one.eqns if e.primitive.name == "scan"]
     assert sorted(n for n in lengths if n <= 3) == ([1] if start == "staeckel" else [])
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_fitted_focal_lengths():
+    # A family set up on a backend from focal lengths fitted there
+    # (delta="fit") has the tori of one started from a single focal length,
+    # and one focal length, a float, for the forward transformation's start
+    # (torch only: the forced-jax suite fits in jax)
+    fam = _family(jrs=_arr("torch", _FAM["jrs"]), delta="fit")
+    for o, r in zip(fam.xvFreqs(*_JF, *_TH), _numpy_family().xvFreqs(*_JF, *_TH)):
+        assert numpy.fabs(as_numpy(o) - r) < 1e-8
+    assert isinstance(fam._family["delta"], float)
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_jit_focal_length_rule():
+    # Under jax.jit, a torus starts from a rule for the focal length, delta(E,
+    # Lz, f); a family in a potential with traced parameters, which starts
+    # from another family, does not fit one
+    from galpy.actionAngle import actionAngleLiftInverse
+
+    def f(jr):
+        return jnp.stack(_lift(jr=jr, delta=lambda E, Lz, f: 0.4 + 0.02 * E)._bk["Om"])
+
+    out = numpy.asarray(jax.jit(f)(jnp.asarray([_J[0]])))[0]
+    assert numpy.amax(numpy.fabs(out - numpy.ravel(_numpy_lift().Freqs(*_J)))) < 1e-10
+    kw = dict(setup_interp=True, delta="fit", nmodes=(16, 16), **_FAM)
+    jax.make_jaxpr(
+        lambda p: actionAngleLiftInverse(pot=_pot(p), start=_numpy_family(), **kw)._bk[
+            "Om"
+        ]
+    )(float(_pot()[1]._amp))
 
 
 @pytest.mark.skipif(jax is None, reason="jax not installed")
