@@ -45,7 +45,8 @@
 #   galpy.lensing.projection. For PowerTriaxialPotential, rho = m^-alpha,
 #   which has no scale and a slowly converging tail for alpha close to one,
 #   the closed form S = sqrt(pi) Gamma([alpha-1]/2) / Gamma(alpha/2)
-#   xi^(1-alpha) is used. All nodes are fixed, so everything is evaluated in
+#   xi^(1-alpha) is used (for alpha <= 1 the projection diverges and the
+#   functions raise a ValueError). All nodes are fixed, so everything is evaluated in
 #   vectorized expressions (in blocks, to bound the memory use).
 #
 #   Accuracy of S and dS/dxi with the default n=64 nodes per piece,
@@ -99,6 +100,8 @@
 #   largest relative difference (relative to the integral of the absolute
 #   value of the integrand, the largest among the components), and the
 #   number of positions affected is issued when a difference exceeds 1e-6.
+#   Because the tolerance is relative to the largest component, a much
+#   smaller component can have a larger relative error without a warning.
 #   The difference is the error of the coarser rule; the error of the
 #   result is smaller when the rule is converging (e.g., perfect ellipsoid
 #   at R = 100: difference 3e-6, error 2e-13) but of the same order when
@@ -137,6 +140,12 @@ def _check_ellipsoidal(pot):
     if not isinstance(pot, EllipsoidalPotential):
         raise TypeError(
             "galpy.lensing.ellipsoidal functions require a single EllipsoidalPotential instance (e.g., TriaxialNFWPotential)"
+        )
+    if isinstance(pot, PowerTriaxialPotential) and pot.alpha <= 1.0:
+        # The closed form used for the projection continues analytically to
+        # alpha <= 1, where the line-of-sight integral does not exist
+        raise ValueError(
+            f"galpy.lensing.ellipsoidal: the projected mass of PowerTriaxialPotential diverges for alpha <= 1 (alpha = {pot.alpha}): the surface density, deflection, and Hessian do not exist"
         )
 
 
@@ -262,7 +271,7 @@ def surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     x, y : float or numpy.ndarray
         Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
     n : int, optional
-        Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, see the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
+        Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
@@ -403,7 +412,7 @@ def deflection(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     nu : int, optional
         Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
     n : int, optional
-        Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, see the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
+        Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
@@ -439,7 +448,7 @@ def hessian(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     nu : int, optional
         Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
     n : int, optional
-        Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, see the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
+        Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 

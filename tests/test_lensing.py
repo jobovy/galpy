@@ -692,6 +692,21 @@ def test_ellipsoidal_power_law_closed_form():
     return None
 
 
+def test_ellipsoidal_power_law_divergent_projection_raises():
+    # The projected mass of rho = r^-alpha diverges for alpha <= 1; the
+    # closed form must not be continued there
+    for alpha in [0.5, 0.8, 1.0]:
+        pot = potential.PowerTriaxialPotential(amp=1.0, alpha=alpha)
+        for func in [
+            lensing.ellipsoidal.surface_density,
+            lensing.ellipsoidal.deflection,
+            lensing.ellipsoidal.hessian,
+        ]:
+            with pytest.raises(ValueError, match="diverges for alpha <= 1"):
+                func(pot, 1.0, 0.5)
+    return None
+
+
 def test_ellipsoidal_far_inside_scale_radius():
     # Positions many orders of magnitude inside the scale radius: the
     # line-of-sight integral has two very different scales
