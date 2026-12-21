@@ -19322,6 +19322,7 @@ def test_actionAngleLiftInverse_unconverged():
         evaluatePotentials(MWPotential2014, R, z)
     )
     assert numpy.ptp(H) > 1e-4 * numpy.fabs(numpy.mean(H))
+    assert aAL.resonances(0.3, 0.6, 0.2) == []
     return None
 
 
@@ -19338,6 +19339,42 @@ def test_actionAngleLiftInverse_shortened_steps():
         aAL = actionAngleLiftInverse(jzs=0.05, **kw)
     errs = as_numpy(aAL.invariance_error(0.097, 0.983, 0.05))
     assert errs[-1] < 1e-3 * errs[0] and errs[2] > 0.5 * errs[0]
+    return None
+
+
+def test_actionAngleLiftInverse_resonance():
+    # Inside the island of the 1:1 resonance of the radial and vertical
+    # frequencies there is no torus of the potential with these actions: the
+    # torus set up is that of the potential without the resonant terms,
+    # around which the trapped orbit librates
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    jr, lz, jz = 0.097, 0.983, 0.0475
+    with pytest.warns(galpyWarning, match="lies within the resonance"):
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, delta=0.45, nmodes=(32, 32)
+        )
+    assert aAL.resonances(jr, lz, jz) == [(2, -2)]
+    errs = as_numpy(aAL.invariance_error(jr, lz, jz))
+    assert errs[-1] < 1e-3 * errs[0]
+    Or, _, Oz = (float(as_numpy(x)) for x in aAL.Freqs(jr, lz, jz))
+    assert numpy.fabs(Or / Oz - 1.0) < 0.01
+    # the orbit from a point of this torus stays near it but does not
+    # follow it: its angle 2 (theta_R - theta_z) librates
+    ts = numpy.linspace(0.0, 40.0 * numpy.pi / Or, 2001)
+    o = Orbit([float(as_numpy(x)) for x in aAL(jr, lz, jz, 0.3, 0.0, 1.0)])
+    o.integrate(ts, MWPotential2014, method="dop853_c")
+    R, vR, _, z, vz, _ = (
+        as_numpy(x) for x in aAL(jr, lz, jz, 0.3 + Or * ts, 0.0, 1.0 + Oz * ts)
+    )
+    oR, oz = as_numpy(o.R(ts)), as_numpy(o.z(ts))
+    dev = numpy.sqrt((oR - R) ** 2 + (oz - z) ** 2)
+    assert dev.max() > 1e-3
+    assert numpy.fabs(oR.max() / R.max() - 1.0) < 0.02
+    assert numpy.fabs(numpy.fabs(oz).max() / numpy.fabs(z).max() - 1.0) < 0.02
     return None
 
 
