@@ -88,8 +88,8 @@
 #   law of the elliptical radius, and the deflection and the Hessian are
 #   those of the elliptical power law in closed form (Tessore & Metcalf
 #   2015, A&A 580, A79, eqs. 13 and 17: a hypergeometric function of the
-#   elliptical angle), evaluated in the principal frame of the projected
-#   ellipse. No quadrature and no warning; agreement with the
+#   elliptical angle), written in terms of the projected shape matrix only
+#   (no principal frame; see _power_law). No quadrature and no warning; agreement with the
 #   one-dimensional integrals (nu=256) for alpha = 1.2 to 2.3, axis ratios
 #   down to 0.1, and rotated models: < 2e-14. Before, the integral over u
 #   converged slowly for steep power laws (alpha=2.6: 2e-7; 2.9: 2e-2).
@@ -351,27 +351,32 @@ def _power_law(pot, x, y, hess):
 
     Notes
     -----
-    The surface density is a power law of the elliptical radius, for which Tessore & Metcalf (2015; A&A 580, A79) give the deflection as a hypergeometric function (their eq. 13) and the shear in terms of the deflection (their eq. 17). In their notation, in the principal frame of the projected ellipse with the major axis along x: kappa = (2-t)/2 (b/R)^t with R^2 = q^2 x^2 + y^2, R e^{i phi} = q x + i y, and
+    The surface density is a power law of the elliptical radius, for which Tessore & Metcalf (2015; A&A 580, A79) give the deflection as a hypergeometric function (their eq. 13) and the shear in terms of the deflection (their eq. 17). In their notation, in the principal frame of the projected ellipse with the major axis along x': kappa = (2-t)/2 (b/R)^t with R^2 = q^2 x'^2 + y'^2, R e^{i phi} = q x' + i y', and
 
-    alpha_x + i alpha_y = 2b/(1+q) (b/R)^(t-1) e^{i phi} 2F1(1, t/2; 2-t/2; -[1-q]/[1+q] e^{2 i phi}) ,
+    alpha_x' + i alpha_y' = 2b/(1+q) (b/R)^(t-1) e^{i phi} 2F1(1, t/2; 2-t/2; -[1-q]/[1+q] e^{2 i phi}) ,
 
     gamma_1 + i gamma_2 = -kappa e^{2 i theta} + (1-t) e^{i theta} (alpha_x + i alpha_y) / r ,
 
-    with (r, theta) the polar coordinates of the position. Here t = alpha - 1 and kappa is 4 pi times the surface density.
+    with (r, theta) the polar coordinates of the position. Here t = alpha - 1 and kappa = K xi^-t is 4 pi times the surface density. These are evaluated directly in the frame of the sky and without the scale b (which overflows for alpha close to one), in terms of the projected shape matrix P only: with Delta = sqrt(det P), z = x + i y,
+
+    eps = (P_00 - P_11 + 2 i P_01) / (P_00 + P_11 + 2 Delta) ,  w = z - eps conj(z) ,
+
+    the elliptical angle is e^{i phi} = e^{-i phi_0} w / |w| with phi_0 the position angle of the major axis, eps = (1-q)/(1+q) e^{2 i phi_0}, and
+
+    alpha_x + i alpha_y = 2K/(2-t) g^t |w|^(1-t) (w/|w|) 2F1(1, t/2; 2-t/2; -conj(eps) w / conj(w)) ,  g = 2 Delta / sqrt(P_00 + P_11 + 2 Delta) .
+
+    This form, suggested in review by the galpy-backends session, needs no eigenvectors and is smooth through a round projection (eps = 0).
 
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
     P, prefac = _projected_shape(pot)
     t = pot.alpha - 1.0
-    # Principal frame of the projected ellipse: xi^2 = x'^2/p1 + y'^2/p2 with
-    # p1 >= p2, so that R^2 = p2 xi^2 and q^2 = p2/p1
-    evals, evecs = numpy.linalg.eigh(P)
-    p2, p1 = evals
-    q = numpy.sqrt(p2 / p1)
-    xp = evecs[0, 1] * x + evecs[1, 1] * y
-    yp = evecs[0, 0] * x + evecs[1, 0] * y
-    # kappa = knorm R^-t
+    Delta = numpy.sqrt(numpy.linalg.det(P))
+    trace = P[0, 0] + P[1, 1] + 2.0 * Delta
+    eps = (P[0, 0] - P[1, 1] + 2.0j * P[0, 1]) / trace
+    g = 2.0 * Delta / numpy.sqrt(trace)
+    # kappa = knorm xi^-t
     knorm = (
         4.0
         * numpy.pi
@@ -380,41 +385,30 @@ def _power_law(pot, x, y, hess):
         * numpy.sqrt(numpy.pi)
         * special.gamma(0.5 * t)
         / special.gamma(0.5 * (t + 1.0))
-        * p2 ** (0.5 * t)
     )
-    b = (2.0 * knorm / (2.0 - t)) ** (1.0 / t)
-    R = numpy.sqrt(q**2.0 * xp**2.0 + yp**2.0)
-    eiphi = (q * xp + 1j * yp) / R
+    z = x + 1j * y
+    w = z - eps * numpy.conj(z)
+    absw = numpy.absolute(w)
     alpha = (
         2.0
-        * b
-        / (1.0 + q)
-        * (b / R) ** (t - 1.0)
-        * eiphi
+        * knorm
+        / (2.0 - t)
+        * g**t
+        * absw ** (1.0 - t)
+        * (w / absw)
         * special.hyp2f1(
-            1.0, 0.5 * t, 2.0 - 0.5 * t, -(1.0 - q) / (1.0 + q) * eiphi**2.0
+            1.0, 0.5 * t, 2.0 - 0.5 * t, -numpy.conj(eps) * w / numpy.conj(w)
         )
     )
     if not hess:
-        # Back to the frame of the sky
-        return [
-            evecs[0, 1] * alpha.real + evecs[0, 0] * alpha.imag,
-            evecs[1, 1] * alpha.real + evecs[1, 0] * alpha.imag,
-        ]
-    kappa = knorm * R**-t
-    r = numpy.sqrt(xp**2.0 + yp**2.0)
-    eitheta = (xp + 1j * yp) / r
+        return [alpha.real, alpha.imag]
+    Pinv = numpy.linalg.inv(P)
+    xi2 = Pinv[0, 0] * x**2.0 + 2.0 * Pinv[0, 1] * x * y + Pinv[1, 1] * y**2.0
+    kappa = knorm * xi2 ** (-0.5 * t)
+    r = numpy.absolute(z)
+    eitheta = z / r
     gamma = -kappa * eitheta**2.0 + (1.0 - t) * eitheta * alpha / r
-    hxx, hxy, hyy = kappa + gamma.real, gamma.imag, kappa - gamma.real
-    # H = V H' V^T with V = [e_major, e_minor]
-    v = evecs[:, ::-1]
-    return [
-        v[0, 0] ** 2.0 * hxx + 2.0 * v[0, 0] * v[0, 1] * hxy + v[0, 1] ** 2.0 * hyy,
-        v[0, 0] * v[1, 0] * hxx
-        + (v[0, 0] * v[1, 1] + v[0, 1] * v[1, 0]) * hxy
-        + v[0, 1] * v[1, 1] * hyy,
-        v[1, 0] ** 2.0 * hxx + 2.0 * v[1, 0] * v[1, 1] * hxy + v[1, 1] ** 2.0 * hyy,
-    ]
+    return [kappa + gamma.real, gamma.imag, kappa - gamma.real]
 
 
 def _warn_if_not_converged(full, norm, halves):
