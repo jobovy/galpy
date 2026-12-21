@@ -740,6 +740,54 @@ def test_ellipsoidal_power_law_triaxial_closed_form():
     return None
 
 
+def test_ellipsoidal_power_law_near_alpha_one_and_large_amp():
+    # alpha just above one (where a scale radius b of the power law would
+    # overflow) and a large amplitude: spherical closed forms
+    from scipy import special
+
+    for alpha, amp in [
+        (1.001, 1.0),
+        (1.005, 1.0),
+        (1.01, 1.0),
+        (1.5, 1e30),
+        (2.5, 1e-30),
+    ]:
+        pot = potential.PowerTriaxialPotential(amp=amp, alpha=alpha)
+        sigma = (
+            pot._amp
+            * numpy.sqrt(numpy.pi)
+            * special.gamma(0.5 * (alpha - 1.0))
+            / special.gamma(0.5 * alpha)
+        )
+        ax, ay = lensing.ellipsoidal.deflection(pot, 1.0, 0.0)
+        assert (
+            numpy.fabs(ax / (8.0 * numpy.pi * sigma / (3.0 - alpha)) - 1.0) < 1e-12
+        ), (
+            f"Deflection of a power law with alpha={alpha}, amp={amp} is not the closed form"
+        )
+        assert numpy.fabs(ay) < 1e-12 * numpy.fabs(ax)
+        pxx, pxy, pyy = lensing.ellipsoidal.hessian(pot, 1.0, 0.0)
+        assert numpy.fabs((pxx + pyy) / (8.0 * numpy.pi * sigma) - 1.0) < 1e-12
+        # psi_yy = alpha_R / R on the x axis
+        assert numpy.fabs(pyy / ax - 1.0) < 1e-12
+    # a triaxial, rotated model with alpha close to one is finite and
+    # consistent with the surface density
+    pot = potential.PowerTriaxialPotential(
+        amp=1.0, alpha=1.001, b=0.6, c=0.3, zvec=[0.3, -0.5, 0.8], pa=0.7
+    )
+    pxx, pxy, pyy = lensing.ellipsoidal.hessian(pot, 0.7, -0.4)
+    assert (
+        numpy.fabs(
+            (pxx + pyy)
+            / (8.0 * numpy.pi * lensing.ellipsoidal.surface_density(pot, 0.7, -0.4))
+            - 1.0
+        )
+        < 1e-12
+    )
+    assert numpy.all(numpy.isfinite(lensing.ellipsoidal.deflection(pot, 0.7, -0.4)))
+    return None
+
+
 def test_ellipsoidal_power_law_divergent_projection_raises():
     # The projected mass of rho = r^-alpha diverges for alpha <= 1; the
     # closed form must not be continued there
