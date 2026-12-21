@@ -740,8 +740,13 @@ class actionAngleAdiabaticApprox(actionAngle):
         of the points (R,vR,vT,z,vz,phi) of pot with the given actions is
         half a turn off. The radial angle is in (0,pi) when the point moves
         outward and, close to a turning point (where its sine is small and
-        its error could decide), zero when the radial acceleration is
-        outward. The azimuthal and vertical angles are those for which
+        its error could decide), that of the two candidates for which the
+        point of the torus of aA= with the same actions lies at the radius
+        nearer to that of the point; where these two radii are close to
+        each other (nearly circular orbits) or without an inverse of aA=,
+        zero when the radial acceleration is outward (which holds near
+        the pericenter of an orbit that is not very eccentric only). The
+        azimuthal and vertical angles are those for which
         the point of the torus of aA= with the same actions and angles lies
         in the direction of the point and moves in its direction; without
         an inverse of aA= (or where it has no such torus), those nearest
@@ -765,6 +770,33 @@ class actionAngleAdiabaticApprox(actionAngle):
         )
         todo = numpy.ones(len(R), dtype="bool")
         if self._aAI is not None:
+            # (close to a turning point of an eccentric orbit the radial
+            # acceleration is outward very near pericenter only: there the
+            # pericenter and the apocenter of the torus of aA= tell the
+            # two candidates apart)
+            ra = numpy.array(
+                [
+                    numpy.sqrt(numpy.sum(xa[[0, 3]] ** 2.0, axis=0))
+                    for xa in (
+                        self._aux_points(
+                            actions,
+                            angles
+                            + numpy.pi
+                            * numpy.array([kk + 0 * off[0], 0 * off[0], 0 * off[0]]),
+                        )[0]
+                        for kk in range(2)
+                    )
+                ]
+            )
+            with numpy.errstate(invalid="ignore", divide="ignore"):
+                far = numpy.fabs(numpy.log(r / ra))
+                clear = (
+                    (numpy.fabs(numpy.sin(angles[0])) <= 0.3)
+                    & numpy.all(numpy.isfinite(far), axis=0)
+                    & (numpy.fabs(numpy.log(ra[0] / ra[1])) > 0.5)
+                )
+            off[0] = numpy.where(clear, far[1] < far[0], off[0])
+
             # (score of the four candidates: the cosines between the
             # positions and between the velocities)
             def cart(R, vR, vT, z, vz, phi):
