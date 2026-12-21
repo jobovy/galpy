@@ -1,0 +1,405 @@
+###############################################################################
+#   actionAngle: a Python module to calculate  actions, angles, and frequencies
+#
+#      class: actionAngleStaeckelTriaxial
+#
+#             Staeckel approximation for the actions in triaxial potentials
+#             (Sanders & Binney 2015, MNRAS 447, 2479)
+#
+#      methods:
+#             __call__: returns (jr,lz,jz) = (J_lambda,J_mu,J_nu)
+#
+###############################################################################
+# Notation: with Dy = delta2^2 and Dx = delta1^2 + delta2^2, the ellipsoidal
+# coordinates 0 <= nu <= Dy <= mu <= Dx <= lambda are the eigenvalues of
+# x x^T + diag(Dx,Dy,0). They are represented by (u,p,q) through
+#
+#   lambda = Dx + delta1^2 sinh^2 u, mu = Dy + delta1^2 sin^2 p, nu = Dy sin^2 q
+#
+# in which the motion is regular at the foci and the symmetry planes:
+#
+#   p_u^2 = 2 G(lambda)/lambda, p_p^2 = -2 G(mu)/mu, p_q^2 = 2 G(nu)/(Dx-nu)
+#
+# with G(tau) = E tau^2 - a tau + b + f(tau) in a Staeckel potential.
+import numpy
+
+from ..potential import CompositePotential
+from ..potential.Potential import (
+    PotentialError,
+    _accepts_node_array,
+    _check_potential_list_and_deprecate,
+    _evaluatePotentials,
+)
+from ..util import conversion
+from .actionAngle import UnboundError, actionAngle
+
+# smallest focal length used: the axisymmetric limit delta1 -> 0 is approached
+# as delta1^2, while the ellipsoidal coordinates degenerate at delta1 = 0
+_MIN_DELTA = 1e-4
+# scan for turning points: steps between a point and the symmetry plane, and
+# size and number of the outward steps in u (~ln r) before an orbit is unbound
+_NSCAN = 24
+_USTEP = 0.1
+_NUSTEP = 250
+_NBISECT = 52
+
+
+def _expand(arr, like):
+    """arr, with a trailing axis if like has a quadrature axis"""
+    return arr if numpy.ndim(like) == 1 else arr[:, None]
+
+
+class actionAngleStaeckelTriaxial(actionAngle):
+    """Action-angle formalism for triaxial potentials using the Staeckel approximation of Sanders & Binney (2015)
+
+    The potential must be static and symmetric about the planes x=0, y=0, and z=0, with x the long, y the intermediate, and z the short axis. Use RotateAndTiltWrapperPotential for a potential with its axes in another order. The actions are those along the ellipsoidal coordinates (lambda,mu,nu), returned in that order. For tubes around the short axis they are the radial action, the angular momentum around the z axis (with its sign), and the vertical action, that is, the triaxial versions of the (jr,lz,jz) of actionAngleStaeckel:
+
+    ====================  ======================  ======================  ======================
+    Orbit class           first (jr)              second (lz)             third (jz)
+    ====================  ======================  ======================  ======================
+    box                   oscillation in x        oscillation in y        oscillation in z
+    short-axis tube       radial                  rotation around z       oscillation in z
+    inner long-axis tube  oscillation in x        radial                  rotation around x
+    outer long-axis tube  radial                  oscillation in x        rotation around x
+    ====================  ======================  ======================  ======================
+
+    All actions are 1/(2 pi) times the integral over a full cycle. The radial action therefore jumps by a factor of two where a box turns into a tube.
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Initialize an actionAngleStaeckelTriaxial object.
+
+        Parameters
+        ----------
+        pot : potential or a combined potential formed using addition (pot1+pot2+…) (3D)
+            The potential; must be static and symmetric about the planes x=0, y=0, and z=0.
+        delta1 : float, numpy.ndarray, or Quantity
+            Focal length of the ellipsoidal coordinate system in the (x,y) plane (Delta_1 of Sanders & Binney 2015); zero in the axisymmetric limit. An array gives each phase-space point its own.
+        delta2 : float, numpy.ndarray, or Quantity
+            Focal length of the ellipsoidal coordinate system in the (y,z) plane (Delta_2 of Sanders & Binney 2015); the delta of actionAngleStaeckel in the axisymmetric limit. An array gives each phase-space point its own.
+        order : int, optional
+            Number of points to use in the Gauss-Legendre numerical integration of the actions. Default is 20.
+        ro : float or Quantity, optional
+            Distance scale for translation into internal units (default from configuration file).
+        vo : float or Quantity, optional
+            Velocity scale for translation into internal units (default from configuration file).
+
+        Notes
+        -----
+        - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
+        - 2026-12-21 - Started - Bovy (UofT).
+        """
+        actionAngle.__init__(self, ro=kwargs.get("ro", None), vo=kwargs.get("vo", None))
+        if not "pot" in kwargs:
+            raise OSError("Must specify pot= for actionAngleStaeckelTriaxial")
+        self._pot = _check_potential_list_and_deprecate(kwargs["pot"])
+        if not ("delta1" in kwargs and "delta2" in kwargs):
+            raise OSError(
+                "Must specify delta1= and delta2= for actionAngleStaeckelTriaxial"
+            )
+        self._delta1 = conversion.parse_length(kwargs["delta1"], ro=self._ro)
+        self._delta2 = conversion.parse_length(kwargs["delta2"], ro=self._ro)
+        self._order = kwargs.get("order", 20)
+        comps = self._pot if isinstance(self._pot, CompositePotential) else [self._pot]
+        self._vectorized = all(_accepts_node_array(p, "_evaluate") for p in comps)
+        self._check_symmetry()
+        # Check the units
+        self._check_consistent_units()
+        return None
+
+    def _check_symmetry(self):
+        """Raise an error for a potential without the required symmetry"""
+        signs = numpy.array([[1, 1, 1], [-1, 1, 1], [1, -1, 1], [1, 1, -1]])
+        for xyz in ([0.7, 0.4, 0.3], [2.1, 1.7, 0.9]):
+            x, y, z = (signs * numpy.array(xyz)).T
+            pots = self._potential(x, y, z)
+            later = self._potential(x, y, z, t=1.234)
+            if numpy.any(
+                numpy.fabs(numpy.append(pots, later) - pots[0])
+                > 1e-8 * numpy.fabs(pots[0])
+            ):
+                raise PotentialError(
+                    "actionAngleStaeckelTriaxial requires a static potential "
+                    "that is symmetric about the planes x=0, y=0, and z=0"
+                )
+        return None
+
+    def _potential(self, x, y, z, t=0.0):
+        """The potential at arrays of Cartesian positions"""
+        R, phi = numpy.hypot(x, y), numpy.arctan2(y, x)
+        if self._vectorized:
+            return _evaluatePotentials(self._pot, R, z, phi=phi, t=t)
+        return numpy.array(
+            [
+                _evaluatePotentials(self._pot, r, zz, phi=p, t=t)
+                for r, zz, p in zip(R.ravel(), z.ravel(), phi.ravel())
+            ]
+        ).reshape(R.shape)
+
+    def _potential_ellipsoidal(self, lam, mu, nu, s):
+        """The potential at arrays of ellipsoidal positions"""
+        Dx, Dy, d1 = (_expand(s[k], lam) for k in ("Dx", "Dy", "d1"))
+        root = lambda a: numpy.sqrt(numpy.maximum(a, 0.0))
+        return self._potential(
+            root((lam - Dx) * (Dx - mu) * (Dx - nu) / (d1 * Dx)),
+            root((lam - Dy) * (mu - Dy) * (Dy - nu) / (d1 * Dy)),
+            root(lam * mu * nu / (Dx * Dy)),
+        )
+
+    def _setup(self, args, kwargs):
+        """The ellipsoidal coordinates, their momenta, and the functions
+        G(tau) of every phase-space point"""
+        if len(args) == 5 or (len(args) < 3 and args[0].phasedim() in (3, 5)):
+            raise OSError(
+                "Must specify phi for actionAngleStaeckelTriaxial, because the "
+                "potential is not axisymmetric"
+            )
+        self._parse_eval_args(*args)
+        R, vR, vT, z, vz, phi = numpy.broadcast_arrays(
+            *(
+                numpy.atleast_1d(numpy.asarray(a, dtype="float64"))
+                for a in (
+                    self._eval_R,
+                    self._eval_vR,
+                    self._eval_vT,
+                    self._eval_z,
+                    self._eval_vz,
+                    self._eval_phi,
+                )
+            )
+        )
+        d1, Dy = (
+            numpy.broadcast_to(
+                numpy.maximum(
+                    conversion.parse_length(kwargs.get(name, default), ro=self._ro),
+                    _MIN_DELTA,
+                )
+                ** 2.0,
+                R.shape,
+            )
+            for name, default in (("delta1", self._delta1), ("delta2", self._delta2))
+        )
+        Dx = d1 + Dy
+        c, s = numpy.cos(phi), numpy.sin(phi)
+        x = numpy.array([R * c, R * s, z])
+        v = numpy.array([vR * c - vT * s, vR * s + vT * c, vz])
+        # reflect to the octant x,y,z >= 0
+        signs = numpy.where(x < 0.0, -1.0, 1.0)
+        x, v = x * signs, v * signs
+        L = x.T[:, :, None] * x.T[:, None, :]
+        L[:, 0, 0] += Dx
+        L[:, 1, 1] += Dy
+        nu, mu, lam = numpy.linalg.eigvalsh(L).T
+        # distances to the foci: the smaller of each pair from the product of
+        # the two, which keeps its relative accuracy near the symmetry planes
+        lamx, mux = _split(lam - Dx, Dx - mu, x[0] ** 2.0 * d1 * Dx / (Dx - nu))
+        muy, nuy = _split(mu - Dy, Dy - nu, x[1] ** 2.0 * d1 * Dy / (lam - Dy))
+        u = numpy.arcsinh(numpy.sqrt(lamx / d1))
+        p = numpy.arctan2(numpy.sqrt(muy), numpy.sqrt(mux))
+        q = numpy.arctan2(x[2] * numpy.sqrt(Dx * Dy / (lam * mu)), numpy.sqrt(nuy))
+        s = {"Dx": Dx, "Dy": Dy, "d1": d1, "signs": signs, "coords": (u, p, q)}
+        lam, mu, nu = (_tau(k, s["coords"][k], s) for k in range(3))
+        # momenta v . dx/d(u,p,q)
+        su, cu, sp, cp = numpy.sinh(u), numpy.cosh(u), numpy.sin(p), numpy.cos(p)
+        sq, cq, rd1 = numpy.sin(q), numpy.cos(q), numpy.sqrt(d1)
+        f, g = numpy.sqrt((Dx - nu) / Dx), numpy.sqrt(lam * mu / Dx)
+        pu = (
+            v[0] * rd1 * cu * cp * f
+            + v[1] * rd1 * su * sp * cq
+            + v[2] * sq * g * d1 * su * cu / lam
+        )
+        pp = (
+            -v[0] * rd1 * su * sp * f
+            + v[1] * rd1 * cu * cp * cq
+            + v[2] * sq * g * d1 * sp * cp / mu
+        )
+        pq = (
+            -v[0] * rd1 * su * cp * Dy * sq * cq / (Dx * f)
+            - v[1] * rd1 * cu * sp * sq
+            + v[2] * cq * g
+        )
+        s["momenta"] = (pu, pp, pq)
+        v2 = numpy.sum(v**2.0, axis=0)
+        E = v2 / 2.0 + self._potential(*x)
+        vLv = numpy.sum(x * v, axis=0) ** 2.0 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
+        s["G"] = self._separate(E, (lam, mu, nu), v2, vLv, s)
+        return s
+
+    def _separate(self, E, taus, v2, vLv, s):
+        """The three functions G(tau): the profile of the potential along each
+        coordinate at fixed reference values of the other two (nu=0 for lambda
+        and mu, as in the axisymmetric actionAngleStaeckel, otherwise those of
+        the point), and the constants from the phase-space point"""
+        lam, mu, nu = taus
+        zero = numpy.zeros_like(lam)
+        pu, pp, pq = s["momenta"]
+        out = []
+        # tau at the point, the coordinate m whose reference is that of the
+        # point, the third coordinate n and its reference, G at the point
+        for k, (tau0, m, n, ref, G0) in enumerate(
+            (
+                (lam, mu, nu, zero, pu**2.0 * lam / 2.0),
+                (mu, lam, nu, zero, -(pp**2.0) * mu / 2.0),
+                (nu, lam, mu, mu, pq**2.0 * (s["Dx"] - nu) / 2.0),
+            )
+        ):
+
+            def pot(t, k=k, m=m, ref=ref):
+                m, ref = (numpy.broadcast_to(_expand(a, t), t.shape) for a in (m, ref))
+                order = ((t, m, ref), (m, t, ref), (m, ref, t))[k]
+                return self._potential_ellipsoidal(*order, s)
+
+            Phi0 = pot(tau0)
+            a = E * (tau0 + m) - (tau0 - ref) * Phi0 - (vLv - n * v2) / 2.0
+            F0 = (tau0 - m) * (tau0 - ref) * Phi0
+
+            def G(t, pot=pot, a=a, F0=F0, tau0=tau0, m=m, ref=ref, G0=G0):
+                Et, a, F0, tau0, m, ref, G0 = (
+                    _expand(arr, t) for arr in (E, a, F0, tau0, m, ref, G0)
+                )
+                return (
+                    Et * (t**2.0 - tau0**2.0)
+                    - a * (t - tau0)
+                    - ((t - m) * (t - ref) * pot(t) - F0)
+                    + G0
+                )
+
+            out.append(G)
+        return out
+
+    def _limits(self, s):
+        """The range of each coordinate in the octant and whether it reaches
+        the symmetry planes: [(qmin, qmax, at_min, at_max) for u, p, q]"""
+        out = []
+        for k in range(3):
+            func = lambda t, k=k: _momentum2(k, t, s)
+            x0 = s["coords"][k]
+            qmin, at_min = _turning_point(func, x0, numpy.zeros_like(x0))
+            if k == 0:
+                far = x0 + _USTEP
+                for _ in range(_NUSTEP):
+                    inside = func(far) >= 0.0
+                    if not numpy.any(inside):
+                        break
+                    far = numpy.where(inside, far + _USTEP, far)
+                else:
+                    raise UnboundError("Orbit seems to be unbound")
+            else:
+                far = numpy.full_like(x0, numpy.pi / 2.0)
+            qmax, at_max = _turning_point(func, x0, far)
+            out.append((qmin, qmax, at_min, at_max & (k > 0)))
+        return out
+
+    def _evaluate(self, *args, **kwargs):
+        """
+        Evaluate the actions (jr,lz,jz) = (J_lambda,J_mu,J_nu).
+
+        Parameters
+        ----------
+        *args : tuple
+            Either:
+            a) R,vR,vT,z,vz,phi:
+                1) floats: phase-space value for single object (each can be a Quantity)
+                2) numpy.ndarray: [N] phase-space values for N objects (each can be a Quantity)
+            b) Orbit instance: initial condition used if that's it, orbit(t) if there is a time given as well as the second argument
+        delta1: float, numpy.ndarray, or Quantity, optional
+            can be used to override the object-wide focal length delta1; can also be an array with length N to allow different delta1 for different phase-space points
+        delta2: float, numpy.ndarray, or Quantity, optional
+            same for delta2
+        order: int, optional
+            number of points to use in the Gauss-Legendre numerical integration of the actions
+
+        Returns
+        -------
+        tuple
+            (jr,lz,jz); see the documentation of the class for their meaning for each orbit class
+
+        Notes
+        -----
+        - 2026-12-21 - Written - Bovy (UofT)
+        """
+        s = self._setup(args, kwargs)
+        glx, glw = numpy.polynomial.legendre.leggauss(kwargs.get("order", self._order))
+        sx, sy, sz = s["signs"]
+        out = []
+        for k, (qmin, qmax, at_min, at_max) in enumerate(self._limits(s)):
+            # x = center + ampl sin(psi) makes the integrand smooth at the
+            # turning points; to pi/2 from -pi/2, or from 0 at a symmetry plane
+            plane = at_min | at_max
+            center = numpy.where(
+                at_min, 0.0, numpy.where(at_max, qmax, (qmin + qmax) / 2.0)
+            )
+            ampl = numpy.where(plane, qmax - qmin, (qmax - qmin) / 2.0)
+            psimin = numpy.where(plane, 0.0, -numpy.pi / 2.0)
+            half = (numpy.pi / 2.0 - psimin) / 2.0
+            psi = psimin[:, None] + half[:, None] * (1.0 + glx)
+            # (a libration about pi/2 covers psi with x = pi/2 - ampl sin(psi))
+            sgn = numpy.where(at_max & ~at_min, -1.0, 1.0)
+            coord = center[:, None] + (sgn * ampl)[:, None] * numpy.sin(psi)
+            mom = numpy.sqrt(numpy.maximum(_momentum2(k, coord, s), 0.0))
+            action = (
+                numpy.where(plane, 2.0, 1.0)
+                / numpy.pi
+                * half
+                * ampl
+                * numpy.sum(glw * mom * numpy.cos(psi), axis=1)
+            )
+            # sign of the rotation of tubes
+            rot = at_min & at_max
+            sense = (1.0, sx * sy, sy * sz)[k] * s["momenta"][k]
+            out.append(numpy.where(rot & (sense < 0.0), -action, action))
+        return tuple(out)
+
+
+def _split(a, b, product):
+    """a >= 0 and b >= 0 with the smaller one computed from their product"""
+    a, b = numpy.maximum(a, 0.0), numpy.maximum(b, 0.0)
+    with numpy.errstate(divide="ignore", invalid="ignore"):
+        ratio_a, ratio_b = product / b, product / a
+    return (
+        numpy.where((a >= b) | (b == 0.0), a, ratio_a),
+        numpy.where((a >= b) & (a > 0.0), ratio_b, b),
+    )
+
+
+def _tau(k, x, s):
+    """lambda(u), mu(p), or nu(q) for k = 0, 1, or 2"""
+    Dx, Dy, d1 = (_expand(s[key], x) for key in ("Dx", "Dy", "d1"))
+    if k == 0:
+        return Dx + d1 * numpy.sinh(x) ** 2.0
+    elif k == 1:
+        return Dy + d1 * numpy.sin(x) ** 2.0
+    return Dy * numpy.sin(x) ** 2.0
+
+
+def _momentum2(k, x, s):
+    """The squared momentum of u, p, or q for k = 0, 1, or 2"""
+    tau = _tau(k, x, s)
+    G = s["G"][k](tau)
+    if k == 0:
+        return 2.0 * G / tau
+    elif k == 1:
+        return -2.0 * G / tau
+    return 2.0 * G / (_expand(s["Dx"], x) - tau)
+
+
+def _turning_point(func, x0, end):
+    """The first zero of func (>= 0 at x0) between x0 and end: (zero, False),
+    or (end, True) where there is none"""
+    inside, outside = x0, end
+    found = numpy.zeros(x0.shape, dtype=bool)
+    for ii in range(1, _NSCAN + 1):
+        x = end if ii == _NSCAN else x0 + (end - x0) * ii / _NSCAN
+        negative = (func(x) < 0.0) & ~found
+        outside = numpy.where(negative, x, outside)
+        found = found | negative
+        inside = numpy.where(found, inside, x)
+    for _ in range(_NBISECT):
+        mid = (inside + outside) / 2.0
+        negative = func(mid) < 0.0
+        inside, outside = (
+            numpy.where(negative, inside, mid),
+            numpy.where(negative, mid, outside),
+        )
+    return numpy.where(found, inside, end), ~found

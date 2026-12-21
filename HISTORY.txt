@@ -894,7 +894,9 @@ at release.]
 
 - [slot 67]
 
-- [slot 68]
+- Added ``actionAngleStaeckelTriaxial``, the Staeckel approximation for static
+  triaxial potentials of Sanders & Binney (2015), with focal lengths
+  ``delta1`` and ``delta2``.
 
 - [slot 69]
 
