@@ -49,20 +49,29 @@
 #   What the fixed nodes do not resolve by default is structure that is
 #   narrow compared to R but located at |z| ~ R or beyond, because the node
 #   spacing there is ~0.08 |z| (100/n): a disk of thickness h seen at an
-#   inclination, at R >> h. For a Miyamoto-Nagai disk with b = 0.1 at an
-#   inclination of 63 degrees the surface density at R = (1, 2.5, 30) is
-#   good to (2e-5, 2e-4, 1e-1) for n=100, (6e-11, 2e-9, 2e-1) for n=200,
-#   and (<1e-15, <1e-15, 2e-4) for n=800; increase n for such systems.
+#   inclination, at R >> h, where the line of sight crosses the disk plane
+#   far from z=0. The default n is then NOT sufficient, and the surface
+#   density is affected most (the forces are smoother along the line of
+#   sight). For a Miyamoto-Nagai disk with scale length a and b = 0.1 a at
+#   an inclination of 63 degrees, the error of the surface density with
+#   n=100 is 2e-5 to 6e-2 at R = 1 to 2.5 a, and a factor of a few at
+#   R = 10 to 30 a on the line of nodes' perpendicular (where the crossing
+#   is farthest from z=0); that of the deflection is at most 4e-4. With
+#   n=200 the surface density at R <= 2.5 a is good to 2e-9, with n=800 to
+#   1e-15 there and 2e-4 at R = 30 a. Use a large n for inclined disks.
 #   The nodes and weights are fixed, so the integrand is evaluated in a
 #   single vectorized call for all positions and all nodes.
 #
 #   Error estimate. Every other node is itself an exp-sinh rule with twice
 #   the step, so the difference between the two sums comes for free. Because
-#   the rule converges exponentially, the error of the full rule is roughly
-#   the square of that difference (measured: a difference of 1e-6 of the
-#   integral of |f| goes with an error ~1e-12, 1e-4 with ~1e-8, 3e-3 with
-#   ~1e-5). A galpyWarning is issued when the difference exceeds 1e-4 at
-#   any position, that is, when the result may be worse than ~1e-8.
+#   the rule converges exponentially, once it is converging the error of
+#   the full rule is roughly the square of that difference (measured: a
+#   difference of 1e-6 of the integral of |f| goes with an error ~1e-12,
+#   1e-4 with ~1e-8, 3e-3 with ~1e-5). When the difference is not small,
+#   the rule is not converging and the error is of the order of the
+#   difference itself, or larger. A galpyWarning that gives the largest
+#   difference and the number of positions affected is issued when the
+#   difference exceeds 1e-4 at any position.
 ###############################################################################
 import warnings
 
@@ -173,21 +182,23 @@ def _los_integrate(funcs, Pot, x, y, t, n, tmax, rmin):
     # Every other node on each half line: the same rule with twice the step
     half = numpy.arange(0, 2 * n + 1, 2)
     half = numpy.concatenate((half, 2 * n + 1 + half))
-    out, unconverged = [], False
+    out, nbad, maxdiff = [], 0, 0.0
     for func in funcs:
         integrand = wn * numpy.reshape(
             _evaluate_on_nodes(func, Pot, Rn.ravel(), zn.ravel(), phin.ravel(), t),
             zn.shape,
         )
         full = numpy.sum(integrand, axis=-1)
+        absint = numpy.sum(numpy.fabs(integrand), axis=-1)
         diff = numpy.fabs(full - 2.0 * numpy.sum(integrand[..., half], axis=-1))
-        unconverged = unconverged or numpy.any(
-            diff > _HALF_RULE_TOL * numpy.sum(numpy.fabs(integrand), axis=-1)
-        )
+        # Relative to the integral of |f|; zero when the integrand is zero
+        diff = diff / numpy.where(absint > 0.0, absint, 1.0)
+        nbad = max(nbad, numpy.sum(diff > _HALF_RULE_TOL))
+        maxdiff = max(maxdiff, numpy.amax(diff, initial=0.0))
         out.append(full)
-    if unconverged:
+    if nbad > 0:
         warnings.warn(
-            "galpy.lensing: the line-of-sight quadrature is not converged at some positions (results there may be less accurate than about 1e-8); increase n",
+            f"galpy.lensing: the line-of-sight quadrature is not converged at {nbad} of {R.size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error is about the square of this when it is small and as large as this, or larger, when it is not; increase n",
             galpyWarning,
         )
     return out, R, phi
@@ -215,7 +226,7 @@ def surface_density(
     t : float, optional
         Time (default: 0.0).
     n : int, optional
-        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100).
+        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100); a much larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
     tmax : float, optional
         Range of the transformed line-of-sight integration variable (default: 3.7).
     rmin : float, optional
@@ -257,7 +268,7 @@ def deflection(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT
     t : float, optional
         Time (default: 0.0).
     n : int, optional
-        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100).
+        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100); a much larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
     tmax : float, optional
         Range of the transformed line-of-sight integration variable (default: 3.7).
     rmin : float, optional
@@ -304,7 +315,7 @@ def hessian(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT_RM
     t : float, optional
         Time (default: 0.0).
     n : int, optional
-        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100).
+        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100); a much larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
     tmax : float, optional
         Range of the transformed line-of-sight integration variable (default: 3.7).
     rmin : float, optional

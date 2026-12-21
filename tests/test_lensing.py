@@ -356,9 +356,15 @@ def test_thin_inclined_disk_needs_more_nodes():
         assert (
             numpy.fabs(lensing.surface_density(pot, x, y, n=400) / fine - 1.0) < 1e-10
         )
-    with pytest.warns(galpyWarning, match="not converged"):
+    with pytest.warns(
+        galpyWarning, match=r"not converged at 1 of 1 positions.*by up to \d\.\de-0\d"
+    ):
         coarse = lensing.surface_density(pot, x, y)
     assert numpy.fabs(coarse / fine - 1.0) > 1e-5
+    # The warning counts the positions affected: only the outer ones here
+    xs, ys = numpy.array([0.01, 0.1, 2.5, 30.0]), numpy.array([0.02, 0.1, 2.0, 10.0])
+    with pytest.warns(galpyWarning, match="not converged at 2 of 4 positions"):
+        lensing.surface_density(pot, xs, ys)
     return None
 
 
