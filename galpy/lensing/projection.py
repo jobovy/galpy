@@ -1,0 +1,351 @@
+###############################################################################
+#   galpy.lensing.projection: line-of-sight projections of a galpy potential
+#   that give its gravitational-lensing properties
+#
+#   Notation, signs, and derivations follow chapter 15 ("Gravitational
+#   lensing") of Bovy, "Dynamics and Astrophysics of Galaxies"
+#   (galaxiesbook.org); docstrings refer to its sections.
+#
+#   This is the generic, slow-but-general path: every quantity is obtained by
+#   quadrature along the line of sight, for any potential that implements
+#   the density, the forces, and the second derivatives. It is the reference
+#   that faster, potential-specific paths are tested against.
+#
+#   Conventions:
+#
+#     * The line of sight is the z axis of the potential and the lens plane
+#       is its (x,y) plane. To view a galaxy from another direction, orient
+#       it with RotateAndTiltWrapperPotential (inclination, sky_pa, ... or
+#       zvec); no second rotation convention is defined here.
+#     * Everything is in galpy's internal units and no factor of the speed of
+#       light or of the angular-diameter distances is applied: these
+#       functions return pure projections of the potential.
+#
+#   Quadrature. All integrals are of the form int_{-inf}^{inf} dz f(x,y,z)
+#   at fixed lens-plane position, with R = sqrt(x^2+y^2). Along z, f is
+#   smooth through z=0, varies on the scale R (where r=sqrt(R^2+z^2) starts
+#   to grow) and on the intrinsic scales of the potential, which can be much
+#   smaller than R (a thin disk seen face-on) or much larger (the core of a
+#   halo seen close to its center), and decays as a power law at large |z|:
+#   as the density itself for the surface density, and as z^-3 (finite mass)
+#   or z^-2 (isothermal) for the transverse forces and second derivatives.
+#   Each half line is therefore mapped with the double-exponential
+#   ('exp-sinh') transformation of Takahasi & Mori (1974, Publ. RIMS Kyoto
+#   Univ. 9, 721),
+#
+#       z = +/- R exp( pi/2 sinh(u) ) ,
+#
+#   and integrated with the trapezoidal rule with 2n+1 equally-spaced nodes
+#   on -tmax <= u <= tmax (so 4n+2 nodes in total). The nodes are
+#   logarithmically spaced in |z|, densest around |z| = R and reaching
+#   R exp(+/- pi/2 sinh(tmax)) (R x 1e+/-13.7 for tmax=3.7), so structure on
+#   a wide range of scales is resolved without knowing those scales, and the
+#   trapezoidal rule converges exponentially with n for integrands that are
+#   analytic along z. Measured against adaptive quadrature and closed forms
+#   for cuspy, cored, flattened, and thin-disk potentials, the default n=100
+#   gives relative errors < 1e-9 when the intrinsic scales of the potential
+#   are within a factor of 1e4 of R, degrading to ~1e-5 at a factor of 1e8;
+#   increase n for more extreme ratios (n=150: < 1e-8 at a factor of 1e8).
+#   What the fixed nodes do not resolve by default is structure that is
+#   narrow compared to R but located at |z| ~ R or beyond, because the node
+#   spacing there is ~0.08 |z| (100/n): a disk of thickness h seen at an
+#   inclination, at R >> h. For a Miyamoto-Nagai disk with b = 0.1 at an
+#   inclination of 63 degrees the surface density at R = (1, 2.5, 30) is
+#   good to (2e-5, 2e-4, 1e-1) for n=100, (6e-11, 2e-9, 2e-1) for n=200,
+#   and (<1e-15, <1e-15, 2e-4) for n=800; increase n for such systems.
+#   The nodes and weights are fixed, so the integrand is evaluated in a
+#   single vectorized call for all positions and all nodes.
+###############################################################################
+import numpy
+
+from ..potential import (
+    evaluateDensities,
+    evaluatephi2derivs,
+    evaluatephitorques,
+    evaluateR2derivs,
+    evaluateRforces,
+    evaluateRphiderivs,
+)
+
+_DEFAULT_N = 100
+_DEFAULT_TMAX = 3.7
+_DEFAULT_RMIN = 1e-8
+
+
+def _exp_sinh_rule(n, tmax):
+    """
+    Nodes and weights of the two-sided double-exponential (exp-sinh) rule for the real line.
+
+    Parameters
+    ----------
+    n : int
+        The rule has 2n+1 nodes on each half line.
+    tmax : float
+        Range of the transformed variable u: -tmax <= u <= tmax.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        (nodes, weights), each of length 4n+2, such that int_{-inf}^{inf} dz f(z) ~ sum(weights * f(nodes)).
+
+    Notes
+    -----
+    - 2026-12-21 - Written, from Takahasi & Mori (1974) - Bovy (UofT)
+
+    """
+    us = numpy.linspace(-tmax, tmax, 2 * n + 1)
+    zs = numpy.exp(0.5 * numpy.pi * numpy.sinh(us))
+    ws = 0.5 * numpy.pi * numpy.cosh(us) * zs * (tmax / n)
+    return (numpy.concatenate((-zs[::-1], zs)), numpy.concatenate((ws[::-1], ws)))
+
+
+def _evaluate_on_nodes(func, Pot, R, z, phi, t):
+    # Evaluate func for arrays; potentials that only accept scalars (e.g.,
+    # RotateAndTiltWrapperPotential) are evaluated one point at a time
+    try:
+        out = func(Pot, R, z, phi=phi, t=t, use_physical=False)
+    except TypeError:
+        out = numpy.array(
+            [
+                func(Pot, tR, tz, phi=tphi, t=t, use_physical=False)
+                for tR, tz, tphi in zip(R, z, phi)
+            ]
+        )
+    # broadcast_to: e.g., the torque of an axisymmetric potential is a scalar
+    return numpy.broadcast_to(out, R.shape)
+
+
+def _los_integrate(funcs, Pot, x, y, t, n, tmax, rmin):
+    """
+    Integrate functions of (R,z,phi,t) of a potential along the line of sight (the z axis) at lens-plane positions (x,y).
+
+    Parameters
+    ----------
+    funcs : list of callable
+        Functions with signature func(Pot,R,z,phi=,t=,use_physical=) to integrate, e.g., galpy.potential.evaluateRforces.
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential or a combined potential formed using addition (pot1+pot2+…).
+    x, y : numpy.ndarray
+        Lens-plane positions, arrays of the same shape.
+    t : float
+        Time.
+    n : int
+        Sets the number of quadrature nodes, 4n+2.
+    tmax : float
+        Range of the transformed integration variable.
+    rmin : float
+        Positions with R < rmin are evaluated at R=rmin.
+
+    Returns
+    -------
+    tuple
+        (list with the integral of each function with the shape of x, R, phi) where R and phi are the polar coordinates at which the integrals were evaluated.
+
+    Notes
+    -----
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    R = numpy.sqrt(x**2.0 + y**2.0)
+    phi = numpy.arctan2(y, x)
+    R = numpy.where(R < rmin, rmin, R)
+    nodes, weights = _exp_sinh_rule(n, tmax)
+    # Positions along the leading axes, nodes along the last axis
+    Rn = R[..., None] + 0.0 * nodes
+    phin = phi[..., None] + 0.0 * nodes
+    zn = R[..., None] * nodes
+    wn = R[..., None] * weights
+    out = [
+        numpy.sum(
+            wn
+            * numpy.reshape(
+                _evaluate_on_nodes(func, Pot, Rn.ravel(), zn.ravel(), phin.ravel(), t),
+                zn.shape,
+            ),
+            axis=-1,
+        )
+        for func in funcs
+    ]
+    return out, R, phi
+
+
+def _parse_xy(x, y):
+    x, y = numpy.broadcast_arrays(
+        numpy.asarray(x, dtype="float64"), numpy.asarray(y, dtype="float64")
+    )
+    return x, y, x.ndim == 0
+
+
+def surface_density(
+    Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT_RMIN
+):
+    r"""
+    Surface density of a potential projected along the line of sight (the z axis).
+
+    Parameters
+    ----------
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
+    x, y : float or numpy.ndarray
+        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    t : float, optional
+        Time (default: 0.0).
+    n : int, optional
+        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100).
+    tmax : float, optional
+        Range of the transformed line-of-sight integration variable (default: 3.7).
+    rmin : float, optional
+        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+
+    Returns
+    -------
+    float or numpy.ndarray
+        Surface density in internal units.
+
+    Notes
+    -----
+    Computes
+
+    .. math::
+
+        \Sigma(x,y) = \int_{-\infty}^{\infty} \mathrm{d}z\,\rho(x,y,z)\,,
+
+    the surface density that sets the convergence :math:`\kappa = \Sigma/\Sigma_\mathrm{crit}` (galaxiesbook.org, Sec. 15.2.3, "The critical surface density"). The line-of-sight integral is computed with a double-exponential quadrature rule; see the header of ``galpy/lensing/projection.py``.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    x, y, scalar = _parse_xy(x, y)
+    (sigma,), _, _ = _los_integrate([evaluateDensities], Pot, x, y, t, n, tmax, rmin)
+    return sigma[()] if scalar else sigma
+
+
+def deflection(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT_RMIN):
+    r"""
+    Deflection of a light ray by a potential, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the transverse gradient of the potential.
+
+    Parameters
+    ----------
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
+    x, y : float or numpy.ndarray
+        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    t : float, optional
+        Time (default: 0.0).
+    n : int, optional
+        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100).
+    tmax : float, optional
+        Range of the transformed line-of-sight integration variable (default: 3.7).
+    rmin : float, optional
+        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+
+    Returns
+    -------
+    tuple of float or numpy.ndarray
+        (x component, y component) of the deflection in internal units.
+
+    Notes
+    -----
+    Computes
+
+    .. math::
+
+        c^2\,\hat{\boldsymbol{\alpha}}(x,y) = 2\int_{-\infty}^{\infty} \mathrm{d}z\,\nabla_\perp\Phi(x,y,z)\,,
+
+    with :math:`\nabla_\perp = (\partial/\partial x,\partial/\partial y)` (galaxiesbook.org, Sec. 15.1.1, "The deflection angle"). The deflection angle :math:`\hat{\boldsymbol{\alpha}}` follows by dividing by the square of the speed of light in internal units; it points away from the lens, such that the lens equation is :math:`\boldsymbol{\beta} = \boldsymbol{\theta}-(D_\mathrm{LS}/D_\mathrm{S})\,\hat{\boldsymbol{\alpha}}` (Sec. 15.1.2). The gradient is obtained from the potential's radial force and azimuthal torque.
+
+    - 2026-12-21 - Written, vectorized version of the function in the book - Bovy (UofT)
+
+    """
+    x, y, scalar = _parse_xy(x, y)
+    (int_Rforce, int_phitorque), R, phi = _los_integrate(
+        [evaluateRforces, evaluatephitorques], Pot, x, y, t, n, tmax, rmin
+    )
+    cp, sp = numpy.cos(phi), numpy.sin(phi)
+    ax = -2.0 * (int_Rforce * cp - int_phitorque * sp / R)
+    ay = -2.0 * (int_Rforce * sp + int_phitorque * cp / R)
+    return (ax[()], ay[()]) if scalar else (ax, ay)
+
+
+def hessian(Pot, x, y, t=0.0, n=_DEFAULT_N, tmax=_DEFAULT_TMAX, rmin=_DEFAULT_RMIN):
+    r"""
+    Lens-plane Hessian of the projected potential, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the transverse second derivatives of the potential.
+
+    Parameters
+    ----------
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
+    x, y : float or numpy.ndarray
+        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    t : float, optional
+        Time (default: 0.0).
+    n : int, optional
+        Sets the number of line-of-sight quadrature nodes, 4n+2 (default: 100).
+    tmax : float, optional
+        Range of the transformed line-of-sight integration variable (default: 3.7).
+    rmin : float, optional
+        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+
+    Returns
+    -------
+    tuple of float or numpy.ndarray
+        (xx, xy, yy) components of the Hessian in internal units.
+
+    Notes
+    -----
+    Computes
+
+    .. math::
+
+        H_{ij}(x,y) = 2\int_{-\infty}^{\infty} \mathrm{d}z\,\frac{\partial^2\Phi}{\partial x_i\,\partial x_j}(x,y,z)\,,\quad x_i \in (x,y)\,,
+
+    which is the derivative of the deflection returned by :func:`deflection` and which gives the convergence and shear of galaxiesbook.org, Sec. 15.3.3 ("Convergence and shear"): :math:`\kappa \propto (H_{xx}+H_{yy})/2`, :math:`\gamma_1 \propto (H_{xx}-H_{yy})/2`, and :math:`\gamma_2 \propto H_{xy}`. From the Poisson equation, :math:`H_{xx}+H_{yy} = 8\pi G\,\Sigma`. The second derivatives are obtained analytically from the potential's cylindrical forces and second derivatives.
+
+    - 2026-12-21 - Written, vectorized version of the function in the book - Bovy (UofT)
+
+    """
+    x, y, scalar = _parse_xy(x, y)
+    (
+        (int_Rforce, int_phitorque, int_R2deriv, int_phi2deriv, int_Rphideriv),
+        R,
+        phi,
+    ) = _los_integrate(
+        [
+            evaluateRforces,
+            evaluatephitorques,
+            evaluateR2derivs,
+            evaluatephi2derivs,
+            evaluateRphiderivs,
+        ],
+        Pot,
+        x,
+        y,
+        t,
+        n,
+        tmax,
+        rmin,
+    )
+    cp, sp = numpy.cos(phi), numpy.sin(phi)
+    cp2, sp2, cpsp = cp**2.0, sp**2.0, cp * sp
+    hxx = 2.0 * (
+        int_R2deriv * cp2
+        - 2.0 * int_Rphideriv * cpsp / R
+        + int_phi2deriv * sp2 / R**2.0
+        - int_Rforce * sp2 / R
+        - 2.0 * int_phitorque * cpsp / R**2.0
+    )
+    hyy = 2.0 * (
+        int_R2deriv * sp2
+        + 2.0 * int_Rphideriv * cpsp / R
+        + int_phi2deriv * cp2 / R**2.0
+        - int_Rforce * cp2 / R
+        + 2.0 * int_phitorque * cpsp / R**2.0
+    )
+    hxy = 2.0 * (
+        int_R2deriv * cpsp
+        + int_Rphideriv * (cp2 - sp2) / R
+        - int_phi2deriv * cpsp / R**2.0
+        + int_Rforce * cpsp / R
+        + int_phitorque * (cp2 - sp2) / R**2.0
+    )
+    return (hxx[()], hxy[()], hyy[()]) if scalar else (hxx, hxy, hyy)
