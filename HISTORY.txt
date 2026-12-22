@@ -903,7 +903,7 @@ at release.]
   weighting the positions by a power of radius. Implemented in Python and in C
   and available in ``Orbit`` methods with ``type='staeckelTriaxial'``.
   ``actionAngleStaeckelTriaxialInverse`` is the inverse transformation, for
-  tori of each of the orbit classes.
+  tori of each of the orbit classes or for an interpolated family of tori.
 
 - [slot 69]
 

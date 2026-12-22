@@ -13532,6 +13532,20 @@ def test_actionAngleStaeckelTriaxialInverse_units():
     for x, q, scale in zip(xv, xvu, 2 * scales):
         x = x * (units.rad if x is xv[5] else scale)
         assert numpy.all(numpy.fabs((q - x).value) < 1e-6)
+    # family of tori
+    kw = dict(kw, setup_interp=True, nR=3, nshape=3, mm_npt=8)
+    aAI = aASTI(delta1=0.23, delta2=0.3, Rmin=0.8, Rmax=1.5, **kw)
+    aAIu = aASTI(
+        delta1=0.23 * kpc,
+        delta2=0.3 * kpc,
+        Rmin=0.8 * kpc,
+        Rmax=1.5 * kpc,
+        ro=ro,
+        vo=vo,
+        **kw,
+    )
+    for o, q in zip(aAI.Freqs(*js), aAIu.Freqs(*(j * jo for j in js))):
+        assert numpy.fabs((q * jo / vo**2.0).to_value("km2/s2") - o) < 1e-8
     return None
 
 
