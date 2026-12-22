@@ -340,6 +340,8 @@ _UNDECORATED_BY_DESIGN = {
     ("jeans.py", "sigmar"),
     ("jeans.py", "sigmalos"),
     ("actionAngleStaeckel.py", "estimateDeltaStaeckel"),
+    # (coerces its own coordinates, with coerce_coords)
+    ("actionAngleStaeckelTriaxial.py", "estimateDeltaStaeckelTriaxial"),
     ("actionAngleIsochroneApprox.py", "estimateBIsochrone"),
     # scipy root-finders / quadrature over E, Lz, OmegaP, l: the coordinate-named
     # parameter is an evaluation time, and the solve itself is numpy.
