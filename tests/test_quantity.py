@@ -13488,41 +13488,20 @@ def test_actionAngleStaeckel_setup_delta_units():
 
 
 def test_actionAngleStaeckelTriaxial_units():
-    # Focal lengths and phase-space positions as Quantities, actions as
-    # Quantities
-    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.actionAngle import actionAngleStaeckelTriaxial as aAST
     from galpy.potential import PerfectEllipsoidPotential
 
     ro, vo = 9.0, 230.0
     pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
-    d1, d2 = 0.6, numpy.sqrt(0.28)
-    aA = actionAngleStaeckelTriaxial(pot=pot, delta1=d1, delta2=d2)
-    aAu = actionAngleStaeckelTriaxial(
-        pot=pot, delta1=d1 * ro * units.kpc, delta2=d2 * ro * units.kpc, ro=ro, vo=vo
-    )
-    R, vR, vT, z, vz, phi = 1.2, 0.05, 0.62, 0.1, 0.15, 0.3
-    args = (
-        R * ro * units.kpc,
-        vR * vo * units.km / units.s,
-        vT * vo * units.km / units.s,
-        z * ro * units.kpc,
-        vz * vo * units.km / units.s,
-        phi * units.rad,
-    )
-    for kw, kwu in [
-        ({}, {}),
-        (
-            {"delta1": 0.5, "delta2": 0.4},
-            {"delta1": 0.5 * ro * units.kpc, "delta2": 0.4 * ro * units.kpc},
-        ),
-    ]:
-        js = aA(R, vR, vT, z, vz, phi, **kw)
-        for j, ju in zip(js, aAu(*args, **kwu)):
-            assert numpy.all(
-                numpy.fabs(ju.to(units.kpc * units.km / units.s).value / ro / vo - j)
-                < 1e-10
-            ), "actionAngleStaeckelTriaxial does not handle units correctly"
-    return None
+    kpc, kms = ro * units.kpc, vo * units.km / units.s
+    aA = aAST(pot=pot, delta1=0.6, delta2=0.5)
+    aAu = aAST(pot=pot, delta1=0.6 * kpc, delta2=0.5 * kpc, ro=ro, vo=vo)
+    x = (1.2, 0.05, 0.62, 0.1, 0.15, 0.3)
+    xu = [c * u for c, u in zip(x, (kpc, kms, kms, kpc, kms, units.rad))]
+    for d in ({}, {"delta1": 0.5, "delta2": 0.4}):
+        js, ju = aA(*x, **d), aAu(*xu, **{k: v * kpc for k, v in d.items()})
+        for j, q in zip(js, ju):
+            assert numpy.all(numpy.fabs((q / kpc / kms).to_value("") - j) < 1e-10)
 
 
 def test_actionAngleStaeckelGrid_setup_delta_units():
