@@ -10631,6 +10631,114 @@ def test_RotateAndTiltWrapper_triaxial_integer_zvec():
     return None
 
 
+def _RotateAndTiltWrapper_array_setups():
+    # (wrapper, time) for wrapper configurations around an axisymmetric and a
+    # triaxial potential, to test array inputs
+    tt = numpy.linspace(-1.0, 3.0, 21)
+    q = _quaternions_about_axis(0.9 * tt + 0.2 * tt**2, [1.0, 2.0, 2.0])
+    xyz = numpy.array([0.3 * numpy.cos(tt), 0.3 * numpy.sin(tt), 0.1 * tt]).T
+    angles = {"inclination": 0.6, "sky_pa": 1.1, "galaxy_pa": -0.3}
+    offset = [0.1, -0.2, 0.05]
+    configs = [
+        ({"zvec": [0.3, -0.5, 0.7], "galaxy_pa": 0.4}, 0.0),
+        (angles, 0.0),
+        ({"offset": offset}, 0.0),  # no rotation
+        ({"offset": offset, **angles}, 0.0),
+        ({"center": [0.2, 0.1, -0.15], **angles}, 0.0),
+        ({"zvec": [0.3, -0.5, 0.7], "galaxy_pa": lambda t: 0.7 * t + 0.1}, 1.3),
+        ({"orientation": (tt, q), "center": (tt, xyz), "offset": offset}, 1.3),
+    ]
+    return [
+        (potential.RotateAndTiltWrapperPotential(pot=pot, **kwargs), t)
+        for pot in (
+            potential.MiyamotoNagaiPotential(normalize=1.0, a=0.5, b=0.1),
+            potential.TriaxialNFWPotential(normalize=1.0, b=0.8, c=0.6),
+        )
+        for kwargs, t in configs
+    ]
+
+
+@pytest.mark.parametrize("shape", [(6,), (2, 3)])
+def test_RotateAndTiltWrapper_array_inputs(shape):
+    # All methods accept arrays of R, z, and phi at a scalar time and agree
+    # with the evaluation point by point
+    rng = numpy.random.default_rng(len(shape))
+    R = rng.uniform(0.2, 3.0, shape)
+    z = rng.uniform(-1.5, 1.5, shape)
+    phi = rng.uniform(-numpy.pi, numpy.pi, shape)
+    # also a mix of arrays and scalars
+    points = [(R, z, phi), (R, 0.1, 0.3), (1.1, z, 0.3), (1.1, 0.1, phi)]
+    for ii, (pot, t) in enumerate(_RotateAndTiltWrapper_array_setups()):
+        # one setup for each potential for 1D arrays and for the mixes, which
+        # only change the broadcasting
+        if ii % 7 > 0 and len(shape) == 1:
+            continue
+        tpoints = points if ii % 7 == 0 and len(shape) == 1 else points[:1]
+        for method in (
+            "__call__",
+            "dens",
+            "Rforce",
+            "phitorque",
+            "zforce",
+            "R2deriv",
+            "z2deriv",
+            "Rzderiv",
+            "phi2deriv",
+            "Rphideriv",
+            "phizderiv",
+        ):
+            func = getattr(pot, method)
+            for tR, tz, tphi in tpoints:
+                got = as_numpy(func(tR, tz, phi=tphi, t=t))
+                assert got.shape == shape, (
+                    f"{method} of RotateAndTiltWrapperPotential does not return an array of the shape of its inputs"
+                )
+                want = numpy.array(
+                    [
+                        as_numpy(func(rr, zz, phi=pp, t=t))
+                        for rr, zz, pp in numpy.broadcast(tR, tz, tphi)
+                    ]
+                ).reshape(shape)
+                assert numpy.all(
+                    numpy.fabs(got - want) <= 1e-13 * numpy.amax(numpy.fabs(want))
+                ), (
+                    f"{method} of RotateAndTiltWrapperPotential for array inputs does not agree with that for scalar inputs"
+                )
+    return None
+
+
+def test_RotateAndTiltWrapper_array_inputs_infinity():
+    # Points at infinite R in an array are treated as scalar ones are
+    R = numpy.array([1.0, numpy.inf, 2.0])
+    for pot in (
+        potential.RotateAndTiltWrapperPotential(
+            pot=potential.TriaxialNFWPotential(normalize=1.0, b=0.8, c=0.6), **kwargs
+        )
+        for kwargs in ({"galaxy_pa": 0.4}, {"zvec": [0.3, -0.5, 0.7]})
+    ):
+        for func in (pot, pot.dens):
+            got = as_numpy(func(R, 0.1, phi=0.3))
+            want = numpy.array([as_numpy(func(rr, 0.1, phi=0.3)) for rr in R])
+            assert numpy.all(numpy.fabs(got - want) < 1e-13) and got[1] == 0.0, (
+                "RotateAndTiltWrapperPotential at infinity in an array does not agree with that at a scalar infinite R"
+            )
+    return None
+
+
+@pytest.mark.backend_managed  # jax and torch arrays of times are supported
+def test_RotateAndTiltWrapper_array_times_error():
+    # NumPy arrays of times are not supported
+    pot = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(normalize=1.0, a=0.5, b=0.1),
+        zvec=[0.3, -0.5, 0.7],
+    )
+    ts = numpy.array([0.0, 1.0])
+    for func in (pot, pot.dens, pot.Rforce, pot.R2deriv):
+        with pytest.raises(TypeError, match="do not accept array times"):
+            func(1.0, 0.1, phi=0.3, t=ts)
+    return None
+
+
 def test_vtermnegl_issue314():
     # Test related to issue 314: vterm for negative l
     rp = potential.RazorThinExponentialDiskPotential(normalize=1.0, hr=3.0 / 8.0)

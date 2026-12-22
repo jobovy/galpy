@@ -212,9 +212,7 @@ def _vertical_quad_needs_backend(
     which is exactly the situation here, since ``xp`` is not numpy. So a
     potential carrying the opt-in is safe to batch even though its methods are
     marked scalar-only for the numpy contract, and asking only
-    `_accepts_node_array` would wrongly exclude it: RotateAndTiltWrapper
-    decorates all of its force methods and is the wrapper under every one of the
-    measurements above.
+    `_accepts_node_array` would wrongly exclude it.
 
     Potentials with neither the opt-in nor a scalar-only marker (the common case,
     and every plain analytic potential) broadcast anyway. What is left out is a
@@ -237,8 +235,8 @@ def _accepts_node_array_on_backend(pot, *methods):
     `check_potential_inputs_not_arrays` rejects an array UNLESS the potential
     opts in with ``_backend_accepts_arrays`` and every array argument is a
     backend array. So on a backend path the opt-in OVERRIDES the scalar-only
-    marker, which states the numpy contract: RotateAndTiltWrapper decorates all
-    of its force methods and still broadcasts here.
+    marker, which states the numpy contract: DoubleExponentialDiskPotential
+    decorates all of its force methods and still broadcasts here.
 
     Asking `_accepts_node_array` alone would wrongly exclude exactly those
     potentials -- which is what `Potential.mass` did until it used this.
