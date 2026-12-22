@@ -19014,6 +19014,9 @@ def test_actionAngleStaeckelTriaxialInverse_errors():
             jphis=0.02,
             jzs=0.08,
         )
+    # for which the search does not get closer
+    with pytest.raises(RuntimeError, match="No box found"):
+        actionAngleStaeckelTriaxialInverse(**dict(kw, jrs=0.06, jphis=0.07, jzs=0.61))
     with pytest.raises(RuntimeError, match="No box found"):
         actionAngleStaeckelTriaxialInverse(**dict(kw, maxiter=1))
     aAI = actionAngleStaeckelTriaxialInverse(**kw)
@@ -19412,7 +19415,7 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse():
         [
             [1.38, -0.01, 1.91, -0.31, -1.23, 5.75],
             [0.07, -0.21, -0.13, -0.77, 0.16, 2.31],
-            [0.26, -0.09, -0.25, 0.53, -0.22, 3.68],
+            [0.86, -0.09, -0.25, 0.53, -0.22, 3.68],
         ]
     ).T
     with pytest.warns(galpyWarning, match="No torus of the inverse was found"):
@@ -19453,8 +19456,8 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse():
         (
             "inner long-axis tube",
             0.95,
-            6,
-            ((0.39444, 0.012, 0.49896), (0.45612, 0.00062, 0.4583)),
+            7,
+            ((0.39103, 0.01137, 0.50095), (0.44757, 0.00066, 0.46537)),
         ),
     ],
 )
