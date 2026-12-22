@@ -99,6 +99,7 @@ struct dJRStaeckelArg{
   double potu0v0;
   double umin;
   double umax;
+  int wd; // weight the dJR/dI3 integrands by sqrt(2) dp_u/ddelta sqrt(S)
   int nargs;
   struct potentialArg * actionAngleArgs;
 };
@@ -112,6 +113,8 @@ struct dJzStaeckelArg{
   double sinh2u0;
   double potupi2;
   double vmin;
+  int wu0; // weight the dJz/dI3 integrands by dV/du0 (1) or by
+           // sqrt(2) dp_v/ddelta sqrt(S) (2)
   int nargs;
   struct potentialArg * actionAngleArgs;
 };
@@ -129,17 +132,18 @@ EXPORT void calcu0(int,double *,double *,int,int *,double *,tfuncs_type_arr,
        int,double*,double *,int *);
 EXPORT void actionAngleStaeckel_uminUmaxVmin(int,double *,double *,double *,double *,
 				      double *,double *,int,int *,double *,tfuncs_type_arr,
-				      int,double *,double *,
+				      int,double *,int,double *,double *,
 				      double *,double *,int *);
 EXPORT void actionAngleStaeckel_actions(int,double *,double *,double *,double *,
 				 double *,double *,int,int *,double *,tfuncs_type_arr,int,
-				 double *,int,double *,double *,int *);
+				 double *,int,int,double *,double *,int *);
 EXPORT void actionAngleStaeckel_actionsFreqsAngles(int,double *,double *,double *,
 					    double *,double *,double *,
 					    int,int *,double *,tfuncs_type_arr,
-					    int,double *,int,double *,double *,
+					    int,double *,int,int,double *,double *,
 					    double *,double *,double *,
-					    double *,double *,double *,int *);
+					    double *,double *,double *,double *,int,double *,
+					    int *);
 EXPORT void actionAngleStaeckel_actionsFreqs(int,double *,double *,double *,double *,
 				      double *,double *,int,int *,double *,tfuncs_type_arr,
 				      int,double *,int,double *,double *,
@@ -150,7 +154,7 @@ void calcAnglesStaeckel(int,double *,double *,double *,double *,double *,
 			double *,double *,double *,double *,double *,double *,
 			double *,int,double *,double *,double *,double *,
 			double *,double *,double *,double *,double *,double *,
-			int,struct potentialArg *,int);
+			int,struct potentialArg *,int,int,double *,double *,int);
 void calcFreqsFromDerivsStaeckel(int,double *,double *,double *,
 				 double *,double *,double *,
 				 double *,double *,double *,double *);
@@ -204,6 +208,13 @@ double dJzdI3HighStaeckelIntegrand(double,void *);
 double u0Equation(double,void *);
 double evaluatePotentials(double,double,int, struct potentialArg *);
 double evaluatePotentialsUV(double,double,double,int,struct potentialArg *);
+static inline double SuTermsStaeckel(double,double,double,double,double,
+				     double,double,double,double,int,
+				     struct potentialArg *);
+static inline double dSuduStaeckel(double,double,double,double,double,double,
+				   int,struct potentialArg *);
+static inline double wdUStaeckel(double,double,struct dJRStaeckelArg *);
+static inline double wdVStaeckel(double,double,struct dJzStaeckelArg *);
 /*
   Actual functions, inlines first
 */
@@ -220,16 +231,27 @@ static inline void Rz_to_uv_vec(int ndata,
 				int ndelta,
 				double * delta){
   int ii;
-  double d12, d22, coshu, cosv,tdelta;
+  double tR, tz, tdelta, A, S, sinh2u, sin2v, d1, d2;
   int delta_stride= ndelta == 1 ? 0 : 1;
+  // sinh^2 u and sin^2 v without cancellation, as Rz_to_uv in
+  // OblateStaeckelWrapperPotential.c and galpy.util.coords
   for (ii=0; ii < ndata; ii++) {
     tdelta= *(delta+ii*delta_stride);
-    d12= (*(z+ii)+tdelta)*(*(z+ii)+tdelta)+(*(R+ii))*(*(R+ii));
-    d22= (*(z+ii)-tdelta)*(*(z+ii)-tdelta)+(*(R+ii))*(*(R+ii));
-    coshu= 0.5/tdelta*(sqrt(d12)+sqrt(d22));
-    cosv=  0.5/tdelta*(sqrt(d12)-sqrt(d22));
-    *u++= acosh(coshu);
-    *v++= acos(cosv);
+    tR= *(R+ii);
+    tz= *(z+ii);
+    A= tR * tR + ( tz - tdelta ) * ( tz + tdelta );
+    S= sqrt( A * A + 4. * tdelta * tdelta * tR * tR );
+    if ( A < 0. ) {
+      sinh2u= 2. * tR * tR / ( S - A );
+      sin2v= ( S - A ) / ( 2. * tdelta * tdelta );
+    } else {
+      sinh2u= ( A + S ) / ( 2. * tdelta * tdelta );
+      sin2v= ( S + A > 0. ) ? 2. * tR * tR / ( S + A ) : 0.;
+    }
+    d1= sqrt( ( tz + tdelta ) * ( tz + tdelta ) + tR * tR );
+    d2= sqrt( ( tz - tdelta ) * ( tz - tdelta ) + tR * tR );
+    *u++= asinh( sqrt( sinh2u ) );
+    *v++= atan2( sqrt( sin2v ) , 2. * tz / ( d1 + d2 ) );
   }
   u-= ndata;
   v-= ndata;
@@ -253,6 +275,703 @@ static inline void calcEL(int ndata,
       + 0.5 * *(vz+ii) * *(vz+ii);
     *(Lz+ii)= *(R+ii) * *(vT+ii);
   }
+}
+// The energy in the Staeckel model that the approximation with (delta, u0)
+// stands for, Phi = [U(u) - V(v)] / (sinh^2 u + sin^2 v) with U(u) =
+// cosh^2 u Phi(u,pi/2) and V(v) = cosh^2 u0 Phi(u0,pi/2) - (sinh^2 u0 +
+// sin^2 v) Phi(u0,v), in place of that in the potential itself: with it,
+// the actions, frequencies, and angles are those of this Staeckel model
+static inline void calcEModel(int ndata,
+			      double *vR,
+			      double *vT,
+			      double *vz,
+			      double *ux,
+			      double *vx,
+			      double *u0,
+			      int ndelta,
+			      double * delta,
+			      double *E,
+			      int nargs,
+			      struct potentialArg * actionAngleArgs){
+  int ii;
+  double tdelta, sinh2u, sin2v, sinh2u0;
+  int delta_stride= ndelta == 1 ? 0 : 1;
+#ifdef _OPENMP
+  int nthreads= ndata < omp_get_max_threads() ? ndata : omp_get_max_threads();
+#endif
+  UNUSED int chunk= CHUNKSIZE;
+#pragma omp parallel for num_threads(nthreads) schedule(static,chunk) private(ii,tdelta,sinh2u,sin2v,sinh2u0)
+  for (ii=0; ii < ndata; ii++){
+    struct potentialArg * targs= AA_TARGS(actionAngleArgs,nargs);
+    tdelta= *(delta+ii*delta_stride);
+    sinh2u= sinh(*(ux+ii)) * sinh(*(ux+ii));
+    sin2v= sin(*(vx+ii)) * sin(*(vx+ii));
+    sinh2u0= sinh(*(u0+ii)) * sinh(*(u0+ii));
+    *(E+ii)= ( ( sinh2u + 1. )
+	       * evaluatePotentialsUV(*(ux+ii),0.5 * M_PI,tdelta,nargs,targs)
+	       - ( sinh2u0 + 1. )
+	       * evaluatePotentialsUV(*(u0+ii),0.5 * M_PI,tdelta,nargs,targs)
+	       + ( sinh2u0 + sin2v )
+	       * evaluatePotentialsUV(*(u0+ii),*(vx+ii),tdelta,nargs,targs) )
+      / ( sinh2u + sin2v )
+      + 0.5 * *(vR+ii) * *(vR+ii)
+      + 0.5 * *(vT+ii) * *(vT+ii)
+      + 0.5 * *(vz+ii) * *(vz+ii);
+  }
+}
+// (the arguments of the functions whose roots the rules need)
+struct modelRootArg{
+  double E;
+  double Lz22delta;
+  double delta;
+  int nargs;
+  struct potentialArg * actionAngleArgs;
+};
+static double modelRootdSudu(double u,void * p){
+  struct modelRootArg * a= (struct modelRootArg *) p;
+  return dSuduStaeckel(u,a->E,a->Lz22delta,a->delta,0.5 * M_PI,1.,
+		       a->nargs,a->actionAngleArgs);
+}
+static double modelRootPhi(double R,void * p){
+  struct modelRootArg * a= (struct modelRootArg *) p;
+  return evaluatePotentials(R,0.,a->nargs,a->actionAngleArgs) - a->E;
+}
+// The root of f between a and b, where it changes sign (else their middle):
+// the false position with the Illinois modification
+static double modelRoot(double (*f)(double,void *),void * p,
+			double a,double b){
+  int it;
+  double fa= f(a,p), fb= f(b,p), c, fc;
+  if ( ! ( fa * fb < 0. ) ) return 0.5 * ( a + b );
+  for (it=0; it < 100; it++){
+    c= ( fa * b - fb * a ) / ( fa - fb );
+    fc= f(c,p);
+    if ( fc * fb < 0. ){
+      a= b;
+      fa= fb;
+    }
+    else fa*= 0.5;
+    b= c;
+    fb= fc;
+    if ( fc == 0. || fabs(b - a) <= 1.e-13 * fabs(b) ) break;
+  }
+  return b;
+}
+// The reference curve of the Staeckel model of the torus through each
+// point, for a curve that follows the tori (actionAngleStaeckelInverse):
+// rule 2, u0='torus', delta sinh(u0) = 2 / (1/R_- + 1/R_+) at the turning
+// points of the torus's u libration; rule 3, u0='planar', the same at those
+// of the planar orbit of the torus's energy and angular momentum; rule 5,
+// u0='shell', the u of the shell orbit of that energy and angular momentum,
+// where p_u^2 is largest between the torus's turning points. The
+// energy and the third integral of a point are those in its model, which
+// depend on u0: one application of the rule at the current u0. With warm,
+// the turning points are those handed in moved to the current model by
+// Newton's method (they move little between applications), and solved for
+// anew only where that does not converge
+static void modelRuleu0(int ndata,
+			double *R,
+			double *vR,
+			double *vT,
+			double *z,
+			double *vz,
+			double *u0,
+			double *u0new,
+			double *umin,
+			double *umax,
+			int warm,
+			int ndelta,
+			double * delta,
+			int rule,
+			int nargs,
+			struct potentialArg * actionAngleArgs,
+			double ** keep){
+  int ii, jj, kk, nfull= 0;
+  double tdelta, shux, pux, sm, sp, x, dx, Lz22delta;
+  int delta_stride= ndelta == 1 ? 0 : 1;
+  double *work= (double *) malloc ( 9 * ndata * sizeof(double) );
+  double *E= work, *Lz= work+ndata, *ux= work+2*ndata, *vx= work+3*ndata;
+  double *I3U= work+4*ndata, *sinh2u0= work+5*ndata, *v0= work+6*ndata;
+  double *sin2v0= work+7*ndata, *potu0v0= work+8*ndata;
+  int *full= (int *) malloc ( ndata * sizeof(int) );
+  Rz_to_uv_vec(ndata,R,z,ux,vx,ndelta,delta);
+  calcEModel(ndata,vR,vT,vz,ux,vx,u0,ndelta,delta,E,nargs,actionAngleArgs);
+#ifdef _OPENMP
+  int nthreads= ndata < omp_get_max_threads() ? ndata : omp_get_max_threads();
+#endif
+  UNUSED int chunk= CHUNKSIZE;
+#pragma omp parallel for num_threads(nthreads) schedule(static,chunk) private(ii,jj,kk,tdelta,shux,pux,x,dx,Lz22delta)
+  for (ii=0; ii < ndata; ii++){
+    struct potentialArg * targs= AA_TARGS(actionAngleArgs,nargs);
+    tdelta= *(delta+ii*delta_stride);
+    *(Lz+ii)= *(R+ii) * *(vT+ii);
+    Lz22delta= 0.5 * *(Lz+ii) * *(Lz+ii) / tdelta / tdelta;
+    *(sinh2u0+ii)= sinh(*(u0+ii)) * sinh(*(u0+ii));
+    *(v0+ii)= 0.5 * M_PI;
+    *(sin2v0+ii)= 1.;
+    *(potu0v0+ii)= evaluatePotentialsUV(*(u0+ii),0.5 * M_PI,tdelta,
+					nargs,targs);
+    if ( rule == 3 )
+      // the planar orbit's third integral: p_v = 0 in the midplane
+      *(I3U+ii)= Lz22delta - *(E+ii);
+    else {
+      shux= sinh(*(ux+ii));
+      pux= tdelta * (*(vR+ii) * cosh(*(ux+ii)) * sin(*(vx+ii))
+		     + *(vz+ii) * shux * cos(*(vx+ii)));
+      *(I3U+ii)= *(E+ii) * shux * shux
+	- 0.5 * pux * pux / tdelta / tdelta
+	- Lz22delta / shux / shux
+	- ( shux * shux + 1. )
+	* evaluatePotentialsUV(*(ux+ii),0.5 * M_PI,tdelta,nargs,targs);
+    }
+    *(I3U+ii)+= ( *(sinh2u0+ii) + 1. ) * *(potu0v0+ii);
+    *(full+ii)= 1 - warm;
+    for (jj=0; jj < 2 && ! *(full+ii); jj++){
+      x= jj == 0 ? *(umin+ii) : *(umax+ii);
+      // (a step below 1e-6 leaves its square)
+      dx= 1.;
+      for (kk=0; kk < 4 && fabs(dx) > 1.e-6 * x; kk++){
+	dx= SuTermsStaeckel(x,*(E+ii),*(I3U+ii),Lz22delta,tdelta,0.5 * M_PI,
+			    1.,*(sinh2u0+ii),*(potu0v0+ii),nargs,targs)
+	  / dSuduStaeckel(x,*(E+ii),Lz22delta,tdelta,0.5 * M_PI,1.,
+			  nargs,targs);
+	x-= dx;
+      }
+      if ( ! ( fabs(dx) <= 1.e-6 * x ) ) *(full+ii)= 1;
+      else if ( jj == 0 ) *(umin+ii)= x;
+      else *(umax+ii)= x;
+    }
+    if ( ! *(full+ii) && ! ( *(umin+ii) < *(umax+ii) ) ) *(full+ii)= 1;
+  }
+  for (ii=0; ii < ndata; ii++) nfull+= *(full+ii);
+  if ( nfull == ndata )
+    calcUminUmax(ndata,umin,umax,ux,ux,E,Lz,I3U,ndelta,delta,u0,sinh2u0,v0,
+		 sin2v0,potu0v0,nargs,actionAngleArgs);
+  else if ( nfull > 0 ){
+    // (the compressed arrays of the points to solve anew)
+    double *sub= (double *) malloc ( 11 * nfull * sizeof(double) );
+    double *arr[9]= {ux,E,Lz,I3U,u0,sinh2u0,v0,sin2v0,potu0v0};
+    for (ii=0, kk=0; ii < ndata; ii++)
+      if ( *(full+ii) ){
+	for (jj=0; jj < 9; jj++) *(sub+jj*nfull+kk)= *(arr[jj]+ii);
+	*(sub+9*nfull+kk++)= *(delta+ii*delta_stride);
+      }
+    // (the last block doubles as umin, the first as umax once ux is used)
+    double *smin= sub+10*nfull, *smax= (double *) malloc ( nfull * sizeof(double) );
+    calcUminUmax(nfull,smin,smax,sub,sub,sub+nfull,sub+2*nfull,sub+3*nfull,
+		 nfull,sub+9*nfull,sub+4*nfull,sub+5*nfull,sub+6*nfull,
+		 sub+7*nfull,sub+8*nfull,nargs,actionAngleArgs);
+    for (ii=0, kk=0; ii < ndata; ii++)
+      if ( *(full+ii) ){
+	*(umin+ii)= *(smin+kk);
+	*(umax+ii)= *(smax+kk++);
+      }
+    free(sub);
+    free(smax);
+  }
+#pragma omp parallel for num_threads(nthreads) schedule(static,chunk) private(ii,sm,sp)
+  for (ii=0; ii < ndata; ii++){
+    if ( rule == 5 ){
+      struct modelRootArg arg;
+      arg.E= *(E+ii);
+      arg.delta= *(delta+ii*delta_stride);
+      arg.Lz22delta= 0.5 * *(Lz+ii) * *(Lz+ii) / arg.delta / arg.delta;
+      arg.nargs= nargs;
+      arg.actionAngleArgs= AA_TARGS(actionAngleArgs,nargs);
+      *(u0new+ii)= modelRoot(&modelRootdSudu,&arg,*(umin+ii),*(umax+ii));
+      continue;
+    }
+    sm= sinh(*(umin+ii));
+    sp= sinh(*(umax+ii));
+    *(u0new+ii)= asinh(2. * sm * sp / ( sm + sp ));
+  }
+  // (kept for the caller, who frees it: E, L_z, u, v, I3U, sinh^2 u0, ...)
+  if ( keep ) *keep= work;
+  else free(work);
+  free(full);
+}
+// The fixed point of that rule for the points whose u0 is not finite: the
+// change of the reference curve under the rule decreases through zero at
+// the fixed point, which is bracketed on a grid of u0 and bisected. A
+// bracket that closes on a jump of the rule (where the inner turning point
+// passes from one lobe of p_u^2 to another) holds no fixed point, and the
+// point's u0 remains nan: no torus of the rule passes through it
+#define MODEL_NSCAN 21
+#define MODEL_NBISECT 34
+#define MODEL_JUMP 1.e-6
+// (sinh u0 from 1e-3 to 1e2)
+#define MODEL_USCAN(j) asinh(pow(10.,5. * (j) / ( MODEL_NSCAN - 1 ) - 3.))
+static void calcModelu0Bracket(int ndata,
+			       double **in,
+			       double *u0,
+			       int ndelta,
+			       double * delta,
+			       int rule,
+			       int nargs,
+			       struct potentialArg * actionAngleArgs,
+			       double *tmin,
+			       double *tmax){
+  int ii, jj, kk, iter, nf= 0, m;
+  double g0= 0., g1= 0.;
+  int delta_stride= ndelta == 1 ? 0 : 1;
+  for (ii=0; ii < ndata; ii++) nf+= ! isfinite(*(u0+ii));
+  if ( nf == 0 ) return;
+  int n= nf;
+  int *idx= (int *) malloc ( nf * sizeof(int) );
+  // (R,vR,vT,z,vz,delta), u0, the rule there, the turning points, the
+  // bracket and the change of u0 at its ends, and that on the grid (a grid
+  // value at a time: no more points at once than the potential's
+  // per-thread arguments were set up for)
+  double *work= (double *) malloc ( ( 14 + MODEL_NSCAN ) * nf * sizeof(double) );
+  double *cdelta= work+5*n, *cu= work+6*n, *cnew= work+7*n;
+  double *cmin= work+8*n, *cmax= work+9*n;
+  double *lo= work+10*n, *hi= work+11*n, *glo= work+12*n, *ghi= work+13*n;
+  double *g= work+14*n;
+  for (ii=0, kk=0; ii < ndata; ii++)
+    if ( ! isfinite(*(u0+ii)) ) *(idx+kk++)= ii;
+  for (kk=0; kk < nf; kk++){
+    for (ii=0; ii < 5; ii++) *(work+ii*n+kk)= *(in[ii]+*(idx+kk));
+    *(cdelta+kk)= *(delta+*(idx+kk)*delta_stride);
+  }
+  for (jj=0; jj < MODEL_NSCAN; jj++){
+    for (kk=0; kk < nf; kk++) *(cu+kk)= MODEL_USCAN(jj);
+    modelRuleu0(nf,work,work+n,work+2*n,work+3*n,work+4*n,cu,cnew,cmin,cmax,
+		0,nf,cdelta,rule,nargs,actionAngleArgs,NULL);
+    for (kk=0; kk < nf; kk++) *(g+kk*MODEL_NSCAN+jj)= *(cnew+kk) - *(cu+kk);
+  }
+  // the bracketed points, compressed
+  for (kk=0, m=0; kk < nf; kk++){
+    for (jj=0; jj < MODEL_NSCAN - 1; jj++){
+      g0= *(g+kk*MODEL_NSCAN+jj);
+      g1= *(g+kk*MODEL_NSCAN+jj+1);
+      if ( g0 > 0. && g1 < 0. ) break;
+    }
+    if ( jj == MODEL_NSCAN - 1 ) continue;
+    *(lo+m)= MODEL_USCAN(jj);
+    *(hi+m)= MODEL_USCAN(jj+1);
+    *(glo+m)= g0;
+    *(ghi+m)= g1;
+    for (ii=0; ii < 6; ii++) *(work+ii*n+m)= *(work+ii*n+kk);
+    *(idx+m++)= *(idx+kk);
+  }
+  for (iter=0; iter <= MODEL_NBISECT && m > 0; iter++){
+    for (kk=0; kk < m; kk++) *(cu+kk)= 0.5 * ( *(lo+kk) + *(hi+kk) );
+    modelRuleu0(m,work,work+n,work+2*n,work+3*n,work+4*n,cu,cnew,cmin,cmax,0,
+		m,cdelta,rule,nargs,actionAngleArgs,NULL);
+    for (kk=0; kk < m; kk++){
+      g0= *(cnew+kk) - *(cu+kk);
+      if ( g0 > 0. ){
+	*(lo+kk)= *(cu+kk);
+	*(glo+kk)= g0;
+      }
+      else {
+	*(hi+kk)= *(cu+kk);
+	*(ghi+kk)= g0;
+      }
+    }
+  }
+  // (the last application was at the middle of the bracket before it)
+  for (kk=0; kk < m; kk++)
+    if ( *(glo+kk) - *(ghi+kk) < MODEL_JUMP ){
+      *(u0+*(idx+kk))= *(cu+kk);
+      if ( tmin ){
+	*(tmin+*(idx+kk))= *(cmin+kk);
+	*(tmax+*(idx+kk))= *(cmax+kk);
+      }
+    }
+  free(idx);
+  free(work);
+}
+// The fixed point of that rule for each point, by iterating it with
+// Aitken's acceleration until the distance left (that of the geometric
+// series of the remaining steps, at the rate of the last two) is below
+// MODEL_TOL: from the u0 handed in where that is finite, else from the
+// point's own u. With tmin and tmax, the turning points of the last
+// application are handed back in them, and with warm those handed in are
+// where the first application starts from. Points that this does not
+// converge for (a first model in which the point is unbound, or a cycle
+// between two models) are solved for by bracketing (calcModelu0Bracket)
+#define MODEL_TOL 1.e-9
+#define MODEL_MAXITER 10
+#define MODEL_NWORK 14
+static void calcModelu0(int ndata,
+			double *R,
+			double *vR,
+			double *vT,
+			double *z,
+			double *vz,
+			double *u0,
+			int ndelta,
+			double * delta,
+			int rule,
+			int nargs,
+			struct potentialArg * actionAngleArgs,
+			double *tmin,
+			double *tmax,
+			int warm){
+  int ii, jj, kk, iter, n= ndata, m;
+  double d1, d2, den, acc;
+  int delta_stride= ndelta == 1 ? 0 : 1;
+  int *idx= (int *) malloc ( ndata * sizeof(int) );
+  // the points still iterated, compressed: (R,vR,vT,z,vz,delta), three
+  // iterates, the turning points, and the rate of convergence
+  double *work= (double *) malloc ( MODEL_NWORK * ndata * sizeof(double) );
+  double *in[5]= {R,vR,vT,z,vz};
+  double *cdelta= work+5*ndata, *c0= work+6*ndata, *c1= work+7*ndata;
+  double *c2= work+8*ndata, *cmin= work+9*ndata, *cmax= work+10*ndata;
+  double *rate= work+11*ndata;
+  for (ii=0; ii < ndata; ii++){
+    *(idx+ii)= ii;
+    for (jj=0; jj < 5; jj++) *(work+jj*ndata+ii)= *(in[jj]+ii);
+    *(cdelta+ii)= *(delta+ii*delta_stride);
+    *(c0+ii)= isfinite(*(u0+ii)) ? *(u0+ii)
+      : asinh(*(R+ii) / *(cdelta+ii));
+    *(rate+ii)= 0.9;
+    if ( tmin ){
+      *(cmin+ii)= *(tmin+ii);
+      *(cmax+ii)= *(tmax+ii);
+    }
+  }
+  for (iter=0; iter < MODEL_MAXITER && n > 0; iter++){
+    modelRuleu0(n,work,work+ndata,work+2*ndata,work+3*ndata,work+4*ndata,
+		c0,c1,cmin,cmax,iter > 0 || warm,n,cdelta,rule,nargs,
+		actionAngleArgs,NULL);
+    // done where this step alone leaves less than the tolerance
+    for (kk=0, m=0; kk < n; kk++){
+      if ( tmin ){
+	*(tmin+*(idx+kk))= *(cmin+kk);
+	*(tmax+*(idx+kk))= *(cmax+kk);
+      }
+      d1= fabs(*(c1+kk) - *(c0+kk));
+      if ( ! isfinite(d1)
+	   || d1 * *(rate+kk) / ( 1. - *(rate+kk) ) <= MODEL_TOL )
+	*(u0+*(idx+kk))= *(c1+kk);
+      else {
+	for (jj=0; jj < MODEL_NWORK; jj++)
+	  *(work+jj*ndata+m)= *(work+jj*ndata+kk);
+	*(idx+m++)= *(idx+kk);
+      }
+    }
+    n= m;
+    if ( n == 0 ) break;
+    modelRuleu0(n,work,work+ndata,work+2*ndata,work+3*ndata,work+4*ndata,
+		c1,c2,cmin,cmax,1,n,cdelta,rule,nargs,actionAngleArgs,NULL);
+    for (kk=0, m=0; kk < n; kk++){
+      if ( tmin ){
+	*(tmin+*(idx+kk))= *(cmin+kk);
+	*(tmax+*(idx+kk))= *(cmax+kk);
+      }
+      d1= fabs(*(c1+kk) - *(c0+kk));
+      d2= fabs(*(c2+kk) - *(c1+kk));
+      *(rate+kk)= d2 / ( d1 > 0. ? d1 : 1. );
+      if ( ! ( *(rate+kk) < 0.9 ) ) *(rate+kk)= 0.9;
+      den= *(c2+kk) - 2. * *(c1+kk) + *(c0+kk);
+      acc= *(c2+kk) - ( *(c2+kk) - *(c1+kk) ) * ( *(c2+kk) - *(c1+kk) ) / den;
+      acc= ( den != 0. && isfinite(acc) ) ? acc : *(c2+kk);
+      *(u0+*(idx+kk))= acc;
+      if ( isfinite(d2)
+	   && d2 * *(rate+kk) / ( 1. - *(rate+kk) ) > MODEL_TOL ){
+	*(c0+kk)= acc;
+	for (jj=0; jj < MODEL_NWORK; jj++)
+	  *(work+jj*ndata+m)= *(work+jj*ndata+kk);
+	*(idx+m++)= *(idx+kk);
+      }
+    }
+    n= m;
+  }
+  for (kk=0; kk < n; kk++) *(u0+*(idx+kk))= NAN;
+  calcModelu0Bracket(ndata,in,u0,ndelta,delta,rule,nargs,actionAngleArgs,
+		     tmin,tmax);
+  free(idx);
+  free(work);
+}
+// For a family whose focal length follows its tori by the fitted rule
+// (delta='fit' of actionAngleStaeckelInverse): the focal length of the torus
+// through each point is that rule at the torus's energy, angular momentum,
+// and fraction f of the way of its third integral from the planar to the
+// shell orbit's, all in its own model. dfit holds the rule: the degrees of
+// its tensor polynomial in (x, f, lam), the limits b0, b1 and their width m,
+// ln of the smallest |L_z| of the family's grid and the grid's span in ln
+// |L_z|, the polynomial's coefficients, and for each point the two
+// apocentres R0c and R0m between which the grid's energy variable x runs
+// (those of the nearest |L_z| of the grid outside its range)
+// One application of the rule in the models (delta, u0) of the points: the
+// reference curve moves to its fixed point at these focal lengths
+// (calcModelu0), and the rule gives the new focal lengths
+#define MODEL_CIRC 1.e-10
+static void modelRuleDelta(int ndata,
+			   double *R,
+			   double *vR,
+			   double *vT,
+			   double *z,
+			   double *vz,
+			   double *u0,
+			   double *delta,
+			   double *dnew,
+			   double *R0c,
+			   double *R0m,
+			   double *tmin,
+			   double *tmax,
+			   int warm,
+			   double *dfit,
+			   int rule,
+			   int nargs,
+			   struct potentialArg * actionAngleArgs){
+  int ii, i1, i2, i3;
+  int n1= (int) *dfit, n2= (int) *(dfit+1), n3= (int) *(dfit+2);
+  double b0= *(dfit+3), b1= *(dfit+4), m= *(dfit+5);
+  double *coef= dfit + 8;
+  double td, E, Lz22, shux, snvx, pux, pvx, I3U, ush, above, below, f, x, lam;
+  double P, Pj, Pk, t;
+  double *work;
+  double *unew= (double *) malloc ( ndata * sizeof(double) );
+  // (tmin and tmax: the turning points of the previous application, from
+  // which those of this one are found when warm)
+  calcModelu0(ndata,R,vR,vT,z,vz,u0,ndata,delta,rule,nargs,actionAngleArgs,
+	      tmin,tmax,warm);
+  // (the energies, the coordinates, and turning points that bracket the
+  // shell orbit's u: the torus's own or its planar orbit's)
+  modelRuleu0(ndata,R,vR,vT,z,vz,u0,unew,tmin,tmax,1,ndata,delta,
+	      rule,nargs,actionAngleArgs,&work);
+#ifdef _OPENMP
+  int nthreads= ndata < omp_get_max_threads() ? ndata : omp_get_max_threads();
+#endif
+  UNUSED int chunk= CHUNKSIZE;
+#pragma omp parallel for num_threads(nthreads) schedule(static,chunk) private(ii,i1,i2,i3,td,E,Lz22,shux,snvx,pux,pvx,I3U,ush,above,below,f,x,lam,P,Pj,Pk,t)
+  for (ii=0; ii < ndata; ii++){
+    struct potentialArg * targs= AA_TARGS(actionAngleArgs,nargs);
+    struct modelRootArg arg;
+    double ux= *(work+2*ndata+ii), vx= *(work+3*ndata+ii);
+    double sinh2u0= *(work+5*ndata+ii), potu0v0= *(work+8*ndata+ii);
+    td= *(delta+ii);
+    E= *(work+ii);
+    Lz22= 0.5 * *(work+ndata+ii) * *(work+ndata+ii) / td / td;
+    shux= sinh(ux);
+    snvx= sin(vx);
+    pux= td * ( *(vR+ii) * cosh(ux) * snvx + *(vz+ii) * shux * cos(vx) );
+    pvx= td * ( *(vR+ii) * shux * cos(vx) - *(vz+ii) * cosh(ux) * snvx );
+    // the torus's own third integral: below the shell orbit's by p_u^2 at
+    // the shell orbit's u, and above the planar orbit's (gauge V(pi/2) = 0)
+    I3U= E * shux * shux - 0.5 * pux * pux / td / td - Lz22 / shux / shux
+      - ( shux * shux + 1. )
+      * evaluatePotentialsUV(ux,0.5 * M_PI,td,nargs,targs)
+      + ( sinh2u0 + 1. ) * potu0v0;
+    arg.E= E;
+    arg.Lz22delta= Lz22;
+    arg.delta= td;
+    arg.nargs= nargs;
+    arg.actionAngleArgs= targs;
+    ush= modelRoot(&modelRootdSudu,&arg,*(tmin+ii),*(tmax+ii));
+    above= SuTermsStaeckel(ush,E,I3U,Lz22,td,0.5 * M_PI,1.,sinh2u0,potu0v0,
+			   nargs,targs);
+    below= - E * snvx * snvx + 0.5 * pvx * pvx / td / td + Lz22 / snvx / snvx
+      - ( sinh2u0 + 1. ) * potu0v0
+      + ( sinh2u0 + snvx * snvx )
+      * evaluatePotentialsUV(*(u0+ii),vx,td,nargs,targs)
+      - Lz22 + E;
+    // (a circular orbit has no fraction: one whose range of the third
+    // integral is at the level of the rounding)
+    f= below + above > MODEL_CIRC * fabs(E) ? below / ( below + above ) : 0.5;
+    f= f < 0. ? 0. : ( f > 1. ? 1. : f );
+    x= log(modelRoot(&modelRootPhi,&arg,0.01 * *(R0c+ii),10. * *(R0m+ii))
+	   / *(R0c+ii)) / log(*(R0m+ii) / *(R0c+ii));
+    lam= ( log(fabs(*(work+ndata+ii))) - *(dfit+6) ) / *(dfit+7);
+    // (beyond the grid's range of energy or of |L_z|, the rule is held at
+    // its value at the edge of the range)
+    x= x < 0. ? 0. : ( x > 1. ? 1. : x );
+    lam= lam < 0. ? 0. : ( lam > 1. ? 1. : lam );
+    for (i1=n1, P=0.; i1 >= 0; i1--){
+      for (i2=n2, Pj=0.; i2 >= 0; i2--){
+	for (i3=n3, Pk=0.; i3 >= 0; i3--)
+	  Pk= Pk * lam + *(coef + ( i1 * ( n2 + 1 ) + i2 ) * ( n3 + 1 ) + i3);
+	Pj= Pj * f + Pk;
+      }
+      P= P * x + Pj;
+    }
+    // limited softly to [b0, b1]
+    t= ( P - b1 ) / m;
+    lam= ( b0 - P ) / m;
+    P+= m * ( ( lam > 30. ? lam : log1p(exp(lam)) )
+	      - ( t > 30. ? t : log1p(exp(t)) ) );
+    *(dnew+ii)= exp(P);
+  }
+  free(work);
+  free(unew);
+}
+// The fixed point of that rule for the points whose focal length is not
+// finite, as calcModelu0Bracket finds that of the reference curve: the
+// change of the focal length under the rule decreases through zero at the
+// fixed point, which is bracketed on a grid over the rule's whole range
+// (b0, b1) and bisected. The rule is not defined at every focal length (a
+// point is on no torus of some), so a bracket may end where it is not
+// defined; one that closes there or on a jump holds no fixed point, and the
+// point's focal length remains nan
+#define MODEL_NDSCAN 17
+#define MODEL_DSCAN(j) exp(b0 + ( b1 - b0 ) * (j) / ( MODEL_NDSCAN - 1 ))
+#define MODEL_DRULE(k) for (kk=0; kk < k; kk++) *(cu0+kk)= NAN;\
+  modelRuleDelta(k,work,work+n,work+2*n,work+3*n,work+4*n,cu0,cd,cnew,\
+  work+5*n,work+6*n,tmin,tmax,0,dfit,rule,nargs,actionAngleArgs)
+static void calcModelDeltaBracket(int ndata,
+				  double **in,
+				  double *u0,
+				  double *delta,
+				  double *dfit,
+				  int rule,
+				  int nargs,
+				  struct potentialArg * actionAngleArgs){
+  int ii, jj, kk, iter, nf= 0, m;
+  double g0= 0., g1= 0.;
+  double b0= *(dfit+3), b1= *(dfit+4);
+  for (ii=0; ii < ndata; ii++) nf+= ! isfinite(*(delta+ii));
+  if ( nf == 0 ) return;
+  int n= nf;
+  int *idx= (int *) malloc ( nf * sizeof(int) );
+  // (R,vR,vT,z,vz) and the two apocentres, u0, delta, the rule there, the
+  // turning points, the bracket and the change of delta at its ends, and
+  // that on the grid (a grid value at a time, as in calcModelu0Bracket)
+  double *work= (double *) malloc ( ( 16 + MODEL_NDSCAN ) * nf * sizeof(double) );
+  double *cu0= work+7*n, *cd= work+8*n, *cnew= work+9*n;
+  double *tmin= work+10*n, *tmax= work+11*n;
+  double *lo= work+12*n, *hi= work+13*n, *glo= work+14*n, *ghi= work+15*n;
+  double *g= work+16*n;
+  for (ii=0, kk=0; ii < ndata; ii++)
+    if ( ! isfinite(*(delta+ii)) ) *(idx+kk++)= ii;
+  for (kk=0; kk < nf; kk++)
+    for (ii=0; ii < 7; ii++) *(work+ii*n+kk)= *(in[ii]+*(idx+kk));
+  for (jj=0; jj < MODEL_NDSCAN; jj++){
+    for (kk=0; kk < nf; kk++) *(cd+kk)= MODEL_DSCAN(jj);
+    MODEL_DRULE(nf);
+    for (kk=0; kk < nf; kk++) *(g+kk*MODEL_NDSCAN+jj)= *(cnew+kk) - *(cd+kk);
+  }
+  // the bracketed points, compressed
+  for (kk=0, m=0; kk < nf; kk++){
+    for (jj=0; jj < MODEL_NDSCAN - 1; jj++){
+      g0= *(g+kk*MODEL_NDSCAN+jj);
+      g1= *(g+kk*MODEL_NDSCAN+jj+1);
+      if ( g0 > 0. && ! ( g1 > 0. ) ) break;
+    }
+    if ( jj == MODEL_NDSCAN - 1 ) continue;
+    *(lo+m)= MODEL_DSCAN(jj);
+    *(hi+m)= MODEL_DSCAN(jj+1);
+    *(glo+m)= g0;
+    *(ghi+m)= g1;
+    for (ii=0; ii < 7; ii++) *(work+ii*n+m)= *(work+ii*n+kk);
+    *(idx+m++)= *(idx+kk);
+  }
+  for (iter=0; iter <= MODEL_NBISECT && m > 0; iter++){
+    for (kk=0; kk < m; kk++) *(cd+kk)= 0.5 * ( *(lo+kk) + *(hi+kk) );
+    MODEL_DRULE(m);
+    for (kk=0; kk < m; kk++){
+      g0= *(cnew+kk) - *(cd+kk);
+      if ( g0 > 0. ){
+	*(lo+kk)= *(cd+kk);
+	*(glo+kk)= g0;
+      }
+      else {
+	*(hi+kk)= *(cd+kk);
+	*(ghi+kk)= g0;
+      }
+    }
+  }
+  // (the last application was at the middle of the bracket before it)
+  for (kk=0; kk < m; kk++)
+    if ( *(glo+kk) - *(ghi+kk) < MODEL_JUMP ){
+      *(delta+*(idx+kk))= *(cd+kk);
+      *(u0+*(idx+kk))= *(cu0+kk);
+    }
+  free(idx);
+  free(work);
+}
+// The fixed point of that rule for each point, as calcModelu0 finds that of
+// the reference curve: the focal lengths and reference curves are written
+// to delta and u0 (nan for points without a model). Points that the
+// iteration does not converge for, or that it takes to a focal length
+// where the rule is not defined, are solved for by bracketing
+// (calcModelDeltaBracket)
+#define MODEL_DSTEP(a,b,w) modelRuleDelta(n,work,work+ndata,work+2*ndata,\
+  work+3*ndata,work+4*ndata,cu0,a,b,work+5*ndata,work+6*ndata,tmin,tmax,w,\
+  dfit,rule,nargs,actionAngleArgs)
+// (a point leaves with the focal length d; keep moves a kept one down)
+#define MODEL_DOUT(d) *(delta+*(idx+kk))= d;\
+  *(u0+*(idx+kk))= isfinite(d) ? *(cu0+kk) : d
+#define MODEL_DKEEP for (jj=0; jj < MODEL_NWORK; jj++)\
+    *(work+jj*ndata+m)= *(work+jj*ndata+kk);\
+  *(idx+m++)= *(idx+kk)
+static void calcModelDelta(int ndata,
+			   double *R,
+			   double *vR,
+			   double *vT,
+			   double *z,
+			   double *vz,
+			   double *u0,
+			   double *delta,
+			   double *dfit,
+			   int rule,
+			   int nargs,
+			   struct potentialArg * actionAngleArgs){
+  int ii, jj, kk, iter, n= ndata, m;
+  double e1, e2, den, acc;
+  int nc= ( (int) *dfit + 1 ) * ( (int) *(dfit+1) + 1 ) * ( (int) *(dfit+2) + 1 );
+  double *edges= dfit + 8 + nc;
+  int *idx= (int *) malloc ( ndata * sizeof(int) );
+  // the points still iterated, compressed: (R,vR,vT,z,vz), the two
+  // apocentres, the reference curve, three iterates, the turning points,
+  // and the rate of convergence
+  double *work= (double *) malloc ( MODEL_NWORK * ndata * sizeof(double) );
+  double *in[7]= {R,vR,vT,z,vz,edges,edges+ndata};
+  double *cu0= work+7*ndata, *d0= work+8*ndata, *d1= work+9*ndata;
+  double *d2= work+10*ndata, *tmin= work+11*ndata, *tmax= work+12*ndata;
+  double *rate= work+13*ndata;
+  for (ii=0; ii < ndata; ii++){
+    *(idx+ii)= ii;
+    for (jj=0; jj < 7; jj++) *(work+jj*ndata+ii)= *(in[jj]+ii);
+    *(cu0+ii)= *(u0+ii);
+    *(d1+ii)= *(delta+ii);
+    *(rate+ii)= 0.9;
+  }
+  // (the first application, from the focal length handed in)
+  MODEL_DSTEP(d1,d0,0);
+  for (kk=0, m=0; kk < n; kk++){
+    MODEL_DOUT(*(d0+kk));
+    if ( isfinite(*(d0+kk)) ){ MODEL_DKEEP; }
+  }
+  n= m;
+  for (iter=0; iter < MODEL_MAXITER && n > 0; iter++){
+    MODEL_DSTEP(d0,d1,1);
+    // done where this step alone leaves less than the tolerance
+    for (kk=0, m=0; kk < n; kk++){
+      e1= fabs(*(d1+kk) - *(d0+kk));
+      MODEL_DOUT(*(d1+kk));
+      if ( ! isfinite(e1) ) continue;
+      if ( e1 * *(rate+kk) / ( 1. - *(rate+kk) ) > MODEL_TOL * *(d1+kk) ){
+	MODEL_DKEEP;
+      }
+    }
+    n= m;
+    if ( n == 0 ) break;
+    MODEL_DSTEP(d1,d2,1);
+    for (kk=0, m=0; kk < n; kk++){
+      e1= fabs(*(d1+kk) - *(d0+kk));
+      e2= fabs(*(d2+kk) - *(d1+kk));
+      // (a step to a focal length where the rule is not defined leaves
+      // nan: acc is nan and the point is not kept)
+      *(rate+kk)= e2 / e1;
+      if ( ! ( *(rate+kk) < 0.9 ) ) *(rate+kk)= 0.9;
+      den= *(d2+kk) - 2. * *(d1+kk) + *(d0+kk);
+      acc= *(d2+kk) - ( *(d2+kk) - *(d1+kk) ) * ( *(d2+kk) - *(d1+kk) ) / den;
+      acc= ( den != 0. && isfinite(acc) ) ? acc : *(d2+kk);
+      MODEL_DOUT(acc);
+      if ( e2 * *(rate+kk) / ( 1. - *(rate+kk) ) > MODEL_TOL * *(d1+kk) ){
+	*(d0+kk)= acc;
+	MODEL_DKEEP;
+      }
+    }
+    n= m;
+  }
+  for (kk=0; kk < n; kk++){ MODEL_DOUT(NAN); }
+  calcModelDeltaBracket(ndata,in,u0,delta,dfit,rule,nargs,actionAngleArgs);
+  free(idx);
+  free(work);
 }
 /*
   MAIN FUNCTIONS
@@ -339,6 +1058,8 @@ void actionAngleStaeckel_uminUmaxVmin(int ndata,
               tfuncs_type_arr pot_tfuncs,
 				      int ndelta,
 				      double * delta,
+				      int model,
+				      double *dfit,
 				      double *umin,
 				      double *umax,
 				      double *vmin,
@@ -374,7 +1095,16 @@ void actionAngleStaeckel_uminUmaxVmin(int ndata,
   //Calculate all necessary parameters
   double *ux= (double *) malloc ( ndata * sizeof(double) );
   double *vx= (double *) malloc ( ndata * sizeof(double) );
+  // (the focal length of each point's torus from the fitted rule)
+  if ( dfit )
+    calcModelDelta(ndata,R,vR,vT,z,vz,u0,delta,dfit,model,npot,
+		   actionAngleArgs);
   Rz_to_uv_vec(ndata,R,z,ux,vx,ndelta,delta);
+  if ( model == 2 || model == 3 || model == 5 )
+    calcModelu0(ndata,R,vR,vT,z,vz,u0,ndelta,delta,model,npot,actionAngleArgs,
+		NULL,NULL,0);
+  if ( model )
+    calcEModel(ndata,vR,vT,vz,ux,vx,u0,ndelta,delta,E,npot,actionAngleArgs);
   double *coshux= (double *) malloc ( ndata * sizeof(double) );
   double *sinhux= (double *) malloc ( ndata * sizeof(double) );
   double *sinvx= (double *) malloc ( ndata * sizeof(double) );
@@ -466,6 +1196,7 @@ void actionAngleStaeckel_actions(int ndata,
          tfuncs_type_arr pot_tfuncs,
 				 int ndelta,
 				 double * delta,
+				 int model,
 				 int order,
 				 double *jr,
 				 double *jz,
@@ -500,6 +1231,11 @@ void actionAngleStaeckel_actions(int ndata,
   double *ux= (double *) malloc ( ndata * sizeof(double) );
   double *vx= (double *) malloc ( ndata * sizeof(double) );
   Rz_to_uv_vec(ndata,R,z,ux,vx,ndelta,delta);
+  if ( model == 2 || model == 3 || model == 5 )
+    calcModelu0(ndata,R,vR,vT,z,vz,u0,ndelta,delta,model,npot,actionAngleArgs,
+		NULL,NULL,0);
+  if ( model )
+    calcEModel(ndata,vR,vT,vz,ux,vx,u0,ndelta,delta,E,npot,actionAngleArgs);
   double *coshux= (double *) malloc ( ndata * sizeof(double) );
   double *sinhux= (double *) malloc ( ndata * sizeof(double) );
   double *sinvx= (double *) malloc ( ndata * sizeof(double) );
@@ -923,6 +1659,7 @@ void actionAngleStaeckel_actionsFreqsAngles(int ndata,
               tfuncs_type_arr pot_tfuncs,
 					    int ndelta,
 					    double * delta,
+					    int model,
 					    int order,
 					    double *jr,
 					    double *jz,
@@ -932,6 +1669,9 @@ void actionAngleStaeckel_actionsFreqsAngles(int ndata,
 					    double *Angler,
 					    double *Anglephi,
 					    double *Anglez,
+					    double * ddelta,
+					    int nddelta,
+					    double * du0,
 					    int * err){
   int ii;
   double tdelta;
@@ -963,6 +1703,11 @@ void actionAngleStaeckel_actionsFreqsAngles(int ndata,
   double *ux= (double *) malloc ( ndata * sizeof(double) );
   double *vx= (double *) malloc ( ndata * sizeof(double) );
   Rz_to_uv_vec(ndata,R,z,ux,vx,ndelta,delta);
+  if ( model == 2 || model == 3 || model == 5 )
+    calcModelu0(ndata,R,vR,vT,z,vz,u0,ndelta,delta,model,npot,actionAngleArgs,
+		NULL,NULL,0);
+  if ( model )
+    calcEModel(ndata,vR,vT,vz,ux,vx,u0,ndelta,delta,E,npot,actionAngleArgs);
   double *coshux= (double *) malloc ( ndata * sizeof(double) );
   double *sinhux= (double *) malloc ( ndata * sizeof(double) );
   double *sinvx= (double *) malloc ( ndata * sizeof(double) );
@@ -1049,6 +1794,21 @@ void actionAngleStaeckel_actionsFreqsAngles(int ndata,
   double *dI3dLz= (double *) malloc ( ndata * sizeof(double) );
   calcdI3dJFromDerivsStaeckel(ndata,dI3dJR,dI3dJz,dI3dLz,detA,
 			      dJRdE,dJzdE,dJRdLz,dJzdLz);
+  // u0='planar': the turning points of the planar orbit of each point's
+  // energy and angular momentum (third integral: p_v = 0 in the midplane),
+  // at which the rule and its partials are evaluated
+  double *uplanar= NULL;
+  if ( model == 3 ){
+    uplanar= (double *) malloc ( 3 * ndata * sizeof(double) );
+    for (ii=0; ii < ndata; ii++){
+      tdelta= *(delta+ii*delta_stride);
+      *(uplanar+2*ndata+ii)= 0.5 * *(Lz+ii) * *(Lz+ii) / tdelta / tdelta
+	- *(E+ii) + ( *(sinh2u0+ii) + *(sin2v0+ii) ) * *(potu0v0+ii);
+    }
+    calcUminUmax(ndata,uplanar,uplanar+ndata,ux,pux,E,Lz,uplanar+2*ndata,
+		 ndelta,delta,u0,sinh2u0,v0,sin2v0,potu0v0,npot,
+		 actionAngleArgs);
+  }
   calcAnglesStaeckel(ndata,Angler,Anglephi,Anglez,
 		     Omegar,Omegaphi,Omegaz,dI3dJR,dI3dJz,dI3dLz,
 		     dJRdE,dJRdLz,dJRdI3,
@@ -1057,8 +1817,10 @@ void actionAngleStaeckel_actionsFreqsAngles(int ndata,
 		     umin,umax,E,Lz,I3U,ndelta,delta,u0,sinh2u0,v0,sin2v0,
 		     potu0v0,
 		     vmin,I3V,cosh2u0,potupi2,
-		     npot,actionAngleArgs,order);
+		     npot,actionAngleArgs,order,model >= 2 ? model : 0,
+		     model == 4 ? du0 : uplanar,ddelta,nddelta);
   //Free
+  free(uplanar);
   free_potentialArgs(aa_nthreads*npot,actionAngleArgs);
   free(actionAngleArgs);
   free(E);
@@ -1175,6 +1937,7 @@ void calcdJRStaeckel(int ndata,
   for (tid=0; tid < nthreads; tid++){
     (params+tid)->nargs= nargs;
     (params+tid)->actionAngleArgs= actionAngleArgs + tid * nargs;
+    (params+tid)->wd= 0;
   }
   //Setup integrator
   gsl_integration_glfixed_table * T= gsl_integration_glfixed_table_alloc (order);
@@ -1268,6 +2031,7 @@ void calcdJzStaeckel(int ndata,
   for (tid=0; tid < nthreads; tid++){
     (params+tid)->nargs= nargs;
     (params+tid)->actionAngleArgs= actionAngleArgs + tid * nargs;
+    (params+tid)->wu0= 0;
   }
   //Setup integrator
   gsl_integration_glfixed_table * T= gsl_integration_glfixed_table_alloc (order);
@@ -1333,6 +2097,47 @@ void calcdJzStaeckel(int ndata,
   free(params);
   gsl_integration_glfixed_table_free ( T );
 }
+// The integral of the dJz/dI3 integrand along the orbit to the current v,
+// from the same origin as I3r2 in calcAnglesStaeckel below (dJzdX: the
+// complete integral)
+static inline double anglevPartialStaeckel(gsl_function * f,
+					   gsl_integration_glfixed_table * T,
+					   double vx,double pvx,double vmin,
+					   double delta,double dJzdX){
+  double mid, out;
+  double midpoint= vmin + 0.5 * ( 0.5 * M_PI - vmin );
+  int above= vx > 0.5 * M_PI;
+  if ( vx < midpoint || vx > (M_PI - midpoint) ) {
+    mid= 2. * asin( sqrt( fmin ( fmax ( ( above ? ( M_PI - vx - vmin )
+					  : ( vx - vmin ) )
+					/ ( M_PI - 2. * vmin ), 0. ), 1. ) ) );
+    f->function = &dJzdI3LowStaeckelIntegrand;
+    out= gsl_integration_glfixed (f,0.,mid,T) * delta / sqrt(2.);
+    if ( pvx > 0. ) return above ? M_PI * dJzdX - out : out;
+    return above ? M_PI * dJzdX + out : 2. * M_PI * dJzdX - out;
+  }
+  mid= sqrt( fabs ( 0.5 * M_PI - vx ) );
+  f->function = &dJzdI3HighStaeckelIntegrand;
+  out= gsl_integration_glfixed (f,0.,mid,T) * delta / sqrt(2.);
+  if ( pvx > 0. ) return 0.5 * M_PI * dJzdX + ( above ? out : -out );
+  return 1.5 * M_PI * dJzdX + ( above ? -out : out );
+}
+// The same for the dJR/dI3 integrand and the current u (without the
+// delta / sqrt(2) and the sign of I3r1 in calcAnglesStaeckel)
+static inline double angleuPartialStaeckel(gsl_function * f,
+					   gsl_integration_glfixed_table * T,
+					   double ux,double pux,double umin,
+					   double umax,double dJRdX){
+  int high= ux > umin + 0.5 * ( umax - umin );
+  double mid= 2. * asin( sqrt( fmin ( fmax ( ( high ? umax - ux : ux - umin )
+					     / ( umax - umin ), 0. ), 1. ) ) );
+  double out;
+  f->function = high ? &dJRdI3HighStaeckelIntegrand
+    : &dJRdI3LowStaeckelIntegrand;
+  out= gsl_integration_glfixed (f,0.,mid,T) / sqrt(2.);
+  if ( high ) return M_PI * dJRdX + ( pux > 0. ? -out : out );
+  return pux > 0. ? out : 2. * M_PI * dJRdX - out;
+}
 void calcAnglesStaeckel(int ndata,
 			double * Angler,
 			double * Anglephi,
@@ -1371,7 +2176,11 @@ void calcAnglesStaeckel(int ndata,
 			double * potupi2,
 			int nargs,
 			struct potentialArg * actionAngleArgs,
-			int order){
+			int order,
+			int torus,
+			double * uplanar,
+			double * ddelta,
+			int nddelta){
   int ii, tid, nthreads;
   double Or1, Or2, I3r1, I3r2,phitmp;
   double mid, midpoint;
@@ -1387,8 +2196,10 @@ void calcAnglesStaeckel(int ndata,
   for (tid=0; tid < nthreads; tid++){
     (paramsu+tid)->nargs= nargs;
     (paramsu+tid)->actionAngleArgs= actionAngleArgs + tid * nargs;
+    (paramsu+tid)->wd= 0;
     (paramsv+tid)->nargs= nargs;
     (paramsv+tid)->actionAngleArgs= actionAngleArgs + tid * nargs;
+    (paramsv+tid)->wu0= 0;
   }
   //Setup integrator
   gsl_integration_glfixed_table * T= gsl_integration_glfixed_table_alloc (order);
@@ -1615,6 +2426,161 @@ void calcAnglesStaeckel(int ndata,
       *(Angler+ii)-= 2. * M_PI;
     while ( *(Anglez+ii) > 2. * M_PI )
       *(Anglez+ii)-= 2. * M_PI;
+    if ( torus ) {
+      // A reference curve that follows the tori, delta sinh(u0) = 2 / (1/R_-
+      // + 1/R_+) at the turning points of the u libration (u0='torus' of
+      // actionAngleStaeckelInverse): the family's generating function is
+      // the model's at u0(J), so that its angles are the model's + K du0/dJ
+      // with K = dS/du0 at fixed position and actions, and its frequencies
+      // dE/dJ the model's + (dE/du0 at fixed actions) du0/dJ
+      double tdelta= *(delta+ii*delta_stride);
+      double dJzdu0, K, dEdu0, norm, sh2, chain, Rm, Rp;
+      double r[4]= {0.,0.,0.,0.}, du0[3];
+      double uturn[2]= {*(umin+ii),*(umax+ii)};
+      if ( torus == 3 ){
+	uturn[0]= *(uplanar+ii);
+	uturn[1]= *(uplanar+ndata+ii);
+      }
+      int jj;
+      (paramsv+tid)->wu0= 1;
+      mid= sqrt( 0.5 * (M_PI/2. - *(vmin+ii) ) );
+      (AnglevInt+tid)->function = &dJzdI3LowStaeckelIntegrand;
+      dJzdu0= gsl_integration_glfixed (AnglevInt+tid,0.,STAECKEL_CHI_MID,T);
+      (AnglevInt+tid)->function = &dJzdI3HighStaeckelIntegrand;
+      dJzdu0+= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+      dJzdu0*= sqrt(2.) * tdelta / M_PI;
+      K= anglevPartialStaeckel(AnglevInt+tid,T,*(vx+ii),*(pvx+ii),*(vmin+ii),
+			       tdelta,dJzdu0)
+	- ( *(Omegaz+ii) * ( Or1 + Or2 )
+	    + *(dI3dJz+ii) * ( I3r1 + I3r2 ) ) * dJzdu0;
+      (paramsv+tid)->wu0= 0;
+      // the rule's partials in (E, I3, Lz), by the level-set rule on the
+      // two turning points
+      Rm= tdelta * sinh(uturn[0]);
+      Rp= tdelta * sinh(uturn[1]);
+      // (torus 4, a rule evaluated by the caller: its partials are handed in)
+      for (jj=0; jj < 4 && torus == 4; jj++) r[jj]= *(uplanar+jj*ndata+ii);
+      if ( torus == 5 ){
+	// u0='shell': the level-set rule on d S_u / du = 0 at the shell
+	// orbit's u, S_u = E sinh^2 u - cosh^2 u Phi(delta sinh u,0) - L_z^2
+	// / (2 delta^2 sinh^2 u) (with the potential's second radial
+	// derivative, which the C potentials provide; an interpRZPotential
+	// only when it interpolates it)
+	double sh= sinh(*(u0+ii)), ch= cosh(*(u0+ii)), Rs= tdelta * sh;
+	double L2= *(Lz+ii) * *(Lz+ii) / tdelta / tdelta;
+	double PhiR= -calcRforce(Rs,0.,0.,0.,nargs,
+				 actionAngleArgs + tid * nargs);
+	double PhiRR= calcR2deriv(Rs,0.,0.,0.,nargs,
+				  actionAngleArgs + tid * nargs);
+	double Suu= 2. * cosh(2. * *(u0+ii))
+	  * ( *(E+ii) - evaluatePotentials(Rs,0.,nargs,
+					   actionAngleArgs + tid * nargs) )
+	  - 5. * tdelta * sh * ch * ch * PhiR
+	  - tdelta * tdelta * ch * ch * ch * ch * PhiRR
+	  + L2 * ( sh * sh - 3. * ch * ch ) / sh / sh / sh / sh;
+	r[0]= -sinh(2. * *(u0+ii)) / Suu;
+	r[2]= -2. * *(Lz+ii) / tdelta / tdelta * ch / sh / sh / sh / Suu;
+	r[3]= ( ( 2. * sh * sh * ch + ch * ch * ch ) * PhiR
+		+ tdelta * ch * ch * ch * sh * PhiRR
+		+ 2. * L2 / tdelta * ch / sh / sh / sh ) / Suu;
+      }
+      for (jj=0; jj < 2 && torus < 4; jj++){
+	sh2= sinh(uturn[jj]) * sinh(uturn[jj]);
+	chain= 2. * ( jj == 0 ? Rp * Rp : Rm * Rm ) / ( Rm + Rp ) / ( Rm + Rp )
+	  * cosh(uturn[jj]) / cosh(*(u0+ii))
+	  / dSuduStaeckel(uturn[jj],*(E+ii),(paramsu+tid)->Lz22delta,tdelta,
+			  *(v0+ii),*(sin2v0+ii),nargs,
+			  actionAngleArgs + tid * nargs);
+	r[0]-= chain * sh2;
+	r[1]+= chain;
+	r[2]+= chain * *(Lz+ii) / tdelta / tdelta / sh2;
+	r[3]-= chain * ( cosh(uturn[jj]) * cosh(uturn[jj]) * sinh(uturn[jj])
+			 * calcRforce(tdelta * sinh(uturn[jj]),0.,0.,0.,nargs,
+				      actionAngleArgs + tid * nargs)
+			 + *(Lz+ii) * *(Lz+ii) / tdelta / tdelta / tdelta / sh2 );
+      }
+      if ( torus == 3 ){
+	// along the planar orbit's third integral, L_z^2 / (2 delta^2) - E
+	r[0]-= r[1];
+	r[2]+= r[1] * *(Lz+ii) / tdelta / tdelta;
+	r[3]-= r[1] * *(Lz+ii) * *(Lz+ii) / tdelta / tdelta / tdelta;
+	r[1]= 0.;
+      }
+      dEdu0= - *(Omegaz+ii) * dJzdu0;
+      norm= 1. - r[0] * dEdu0 + r[1] * *(dI3dJz+ii) * dJzdu0;
+      du0[0]= r[0] * *(Omegar+ii) + r[1] * *(dI3dJR+ii);
+      du0[1]= r[0] * *(Omegaphi+ii) + r[1] * *(dI3dLz+ii) + r[2];
+      du0[2]= r[0] * *(Omegaz+ii) + r[1] * *(dI3dJz+ii);
+      if ( ddelta ) {
+	// A focal length that also follows the tori, with derivatives ddelta
+	// in (J_R, L_z, J_z): K_delta = dS/ddelta at fixed position and
+	// actions is the dilation of the point transformation, -(R p_R + z
+	// p_z)/delta, plus the integrals of dp_u/ddelta and dp_v/ddelta along
+	// the orbit less the angles times their complete versions
+	double dJRdD, dJzdD, KD, dEdD, dI3dD, shu, snv, feed;
+	double dD[3]= {*(ddelta+ii),*(ddelta+ndata+ii),*(ddelta+2*ndata+ii)};
+	(paramsu+tid)->wd= 1;
+	(AngleuInt+tid)->function = &dJRdI3LowStaeckelIntegrand;
+	dJRdD= gsl_integration_glfixed (AngleuInt+tid,0.,0.5 * M_PI,T);
+	(AngleuInt+tid)->function = &dJRdI3HighStaeckelIntegrand;
+	dJRdD+= gsl_integration_glfixed (AngleuInt+tid,0.,0.5 * M_PI,T);
+	dJRdD/= M_PI * sqrt(2.);
+	KD= angleuPartialStaeckel(AngleuInt+tid,T,*(ux+ii),*(pux+ii),
+				  *(umin+ii),*(umax+ii),dJRdD);
+	(paramsu+tid)->wd= 0;
+	(paramsv+tid)->wu0= 2;
+	(AnglevInt+tid)->function = &dJzdI3LowStaeckelIntegrand;
+	dJzdD= gsl_integration_glfixed (AnglevInt+tid,0.,STAECKEL_CHI_MID,T);
+	(AnglevInt+tid)->function = &dJzdI3HighStaeckelIntegrand;
+	dJzdD+= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	dJzdD*= sqrt(2.) / M_PI;
+	KD+= anglevPartialStaeckel(AnglevInt+tid,T,*(vx+ii),*(pvx+ii),
+				   *(vmin+ii),1.,dJzdD);
+	(paramsv+tid)->wu0= 0;
+	shu= sinh(*(ux+ii));
+	snv= sin(*(vx+ii));
+	KD-= ( shu * cosh(*(ux+ii)) * *(pux+ii)
+	       - snv * cos(*(vx+ii)) * *(pvx+ii) )
+	  / ( shu * shu + snv * snv ) / tdelta
+	  + ( *(Omegar+ii) * ( Or1 + Or2 )
+	      + *(dI3dJR+ii) * ( I3r1 + I3r2 ) ) * dJRdD
+	  + ( *(Omegaz+ii) * ( Or1 + Or2 )
+	      + *(dI3dJz+ii) * ( I3r1 + I3r2 ) ) * dJzdD;
+	dEdD= - ( *(Omegar+ii) * dJRdD + *(Omegaz+ii) * dJzdD );
+	dI3dD= - ( *(dI3dJR+ii) * dJRdD + *(dI3dJz+ii) * dJzdD );
+	feed= r[0] * dEdD + r[1] * dI3dD + r[3];
+	if ( nddelta == 4 ) {
+	  // ddelta holds the partials of the focal length's rule with respect
+	  // to (E, I_3, L_z, delta) instead: its derivatives in the actions
+	  // are those of the fixed point of the two rules along the family,
+	  // on which the energy and the third integral move with the actions
+	  // and with both parameters of the model (a linear system in the
+	  // derivatives of the focal length and the reference curve)
+	  double mdu= dD[0] * dEdu0 - dD[1] * *(dI3dJz+ii) * dJzdu0;
+	  double det= norm * ( 1. - dD[0] * dEdD - dD[1] * dI3dD
+			       - *(ddelta+3*ndata+ii) ) - feed * mdu;
+	  double adl[3]= {dD[0] * *(Omegar+ii) + dD[1] * *(dI3dJR+ii),
+			  dD[0] * *(Omegaphi+ii) + dD[1] * *(dI3dLz+ii) + dD[2],
+			  dD[0] * *(Omegaz+ii) + dD[1] * *(dI3dJz+ii)};
+	  for (jj=0; jj < 3; jj++)
+	    dD[jj]= ( norm * adl[jj] + mdu * du0[jj] ) / det;
+	}
+	for (jj=0; jj < 3; jj++) du0[jj]+= feed * dD[jj];
+	*(Angler+ii)+= KD * dD[0];
+	*(Anglephi+ii)+= KD * dD[1];
+	*(Anglez+ii)+= KD * dD[2];
+	*(Omegar+ii)+= dEdD * dD[0];
+	*(Omegaphi+ii)+= dEdD * dD[1];
+	*(Omegaz+ii)+= dEdD * dD[2];
+      }
+      for (jj=0; jj < 3; jj++) du0[jj]/= norm;
+      *(Angler+ii)= fmod(*(Angler+ii) + K * du0[0] + 4. * M_PI,2. * M_PI);
+      *(Anglephi+ii)+= K * du0[1];
+      *(Anglez+ii)= fmod(*(Anglez+ii) + K * du0[2] + 4. * M_PI,2. * M_PI);
+      *(Omegar+ii)+= dEdu0 * du0[0];
+      *(Omegaphi+ii)+= dEdu0 * du0[1];
+      *(Omegaz+ii)+= dEdu0 * du0[2];
+    }
   }
   free(AngleuInt);
   free(AnglevInt);
@@ -1952,7 +2918,25 @@ void calcVmin(int ndata,
     (JzRoot+tid)->function = &JzStaeckelIntegrandSquared;
     (JzRoot+tid)->params = params+tid;
     //Find starting points for minimum
-    if ( fabs(GSL_FN_EVAL(JzRoot+tid,*(vx+ii))) < 0.0000001) {//we are at vmin
+    if ( *(vx+ii) == 0.5 * M_PI
+	 && fabs(*(pvx+ii)) <= 1e-12 * *(delta+ii*delta_stride) ) {
+      //In the midplane (z == 0 makes v exactly pi/2) with no vertical
+      //momentum: W is symmetric about pi/2 with W(pi/2) = pv^2/2delta^2, so
+      //the true vmin is within ~|pv|/delta (< 1e-12) of pi/2. The root solve
+      //below instead lands on a ~1e-8 root of W's rounding noise (W(pi/2)
+      //is a difference of O(1) terms), which put zmax ~ 1e-8 on circular
+      //orbits depending on the last bits of the potential.
+      *(vmin+ii)= 0.5 * M_PI;
+    }
+    else if ( fabs(GSL_FN_EVAL(JzRoot+tid,*(vx+ii))) < 0.0000001
+	      && GSL_FN_EVAL(JzRoot+tid,
+			     fmax(( ( *(vx+ii) > 0.5 * M_PI ) ?
+				    M_PI - *(vx+ii): *(vx+ii) ) - 0.000001,
+				  0.000000001)) < 0. ) {//we are at vmin
+      //(W is this small everywhere along an orbit that stays within ~1e-3
+      //of the plane, so that W < 0 just below the point is what tells that
+      //the point is at vmin; the general search below finds the vmin of
+      //any other point of such an orbit)
       //The point lies within 1e-6 of vmin. Adopting the point itself as
       //the turning point is fine for the actions (an O(eps) endpoint
       //error only enters them at O(eps^1.5)), but the frequency and
@@ -2315,6 +3299,34 @@ double dJRdLzHighStaeckelIntegrand(double chi,
   if ( Q <= 0. ) return 0.;
   return D / sinh(u) / sinh(u) / sqrt(Q);
 }
+// sqrt(2) dp_u/ddelta sqrt(S) at fixed (E, I3), S = p_u^2 / (2 delta^2):
+// 2 S + Lz^2 / (delta^2 sinh^2 u) - delta dU/ddelta, with U(u) = cosh^2 u
+// Phi(u,pi/2)
+static inline double wdUStaeckel(double u,double S,
+				 struct dJRStaeckelArg * params){
+  double sh= sinh(u), ch= cosh(u);
+  return 2. * S + 2. * params->Lz22delta / sh / sh
+    + params->delta * ch * ch * sh
+    * calcRforce(params->delta * sh,0.,0.,0.,
+		 params->nargs,params->actionAngleArgs);
+}
+// The same for p_v: 2 S + Lz^2 / (delta^2 sin^2 v) + delta dV/ddelta
+static inline double wdVStaeckel(double v,double S,
+				 struct dJzStaeckelArg * params){
+  double R, z;
+  double delta= params->delta;
+  double sh= sinh(params->u0), ch= cosh(params->u0);
+  uv_to_Rz(params->u0,v,&R,&z,delta);
+  return 2. * S + 2. * params->Lz22delta / sin(v) / sin(v)
+    + delta * ( - ch * ch * sh
+		* calcRforce(delta * sh,0.,0.,0.,
+			     params->nargs,params->actionAngleArgs)
+		+ ( sh * sh + sin(v) * sin(v) )
+		* ( calcRforce(R,z,0.,0.,params->nargs,params->actionAngleArgs)
+		    * sh * sin(v)
+		    + calczforce(R,z,0.,0.,params->nargs,params->actionAngleArgs)
+		    * ch * cos(v) ) );
+}
 double dJRdI3LowStaeckelIntegrand(double chi,
 			      void * p){
   struct dJRStaeckelArg * params= (struct dJRStaeckelArg *) p;
@@ -2323,8 +3335,10 @@ double dJRdI3LowStaeckelIntegrand(double chi,
 			  params->delta,params->v0,params->sin2v0,params->sinh2u0,
 			  params->potu0v0,params->nargs,params->actionAngleArgs,&u);
   double D= params->umax - params->umin;
+  double y= sin(0.5*chi) * sin(0.5*chi);
   if ( Q <= 0. ) return 0.;
-  return D / sqrt(Q);
+  return ( params->wd ? wdUStaeckel(u,Q * y * ( 1. - y ),params) : 1. )
+    * D / sqrt(Q);
 }
 double dJRdI3HighStaeckelIntegrand(double chi,
 			      void * p){
@@ -2334,8 +3348,10 @@ double dJRdI3HighStaeckelIntegrand(double chi,
 			  params->delta,params->v0,params->sin2v0,params->sinh2u0,
 			  params->potu0v0,params->nargs,params->actionAngleArgs,&u);
   double D= params->umax - params->umin;
+  double y= sin(0.5*chi) * sin(0.5*chi);
   if ( Q <= 0. ) return 0.;
-  return D / sqrt(Q);
+  return ( params->wd ? wdUStaeckel(u,Q * y * ( 1. - y ),params) : 1. )
+    * D / sqrt(Q);
 }
 
 double dJzdELowStaeckelIntegrand(double chi,
@@ -2382,6 +3398,25 @@ double dJzdLzStaeckelIntegrand(double v,
   if ( out <= 0. ) return 0.;
   else return 1./sin(v)/sin(v)/sqrt(out);
 }
+// The derivative of V(v) = cosh^2 u0 Phi(u0,pi/2) - (sinh^2 u0 + sin^2 v)
+// Phi(u0,v) with respect to the reference u0 along which it is built
+static inline double dVdu0Staeckel(double v,struct dJzStaeckelArg * params){
+  double R, z;
+  double delta= params->delta;
+  double sh= sinh(params->u0), ch= cosh(params->u0);
+  double R0= delta * sh;
+  uv_to_Rz(params->u0,v,&R,&z,delta);
+  return 2. * sh * ch
+    * ( evaluatePotentials(R0,0.,params->nargs,params->actionAngleArgs)
+	- evaluatePotentials(R,z,params->nargs,params->actionAngleArgs) )
+    - ch * ch * ch * delta
+    * calcRforce(R0,0.,0.,0.,params->nargs,params->actionAngleArgs)
+    + ( sh * sh + sin(v) * sin(v) ) * delta
+    * ( calcRforce(R,z,0.,0.,params->nargs,params->actionAngleArgs)
+	* ch * sin(v)
+	+ calczforce(R,z,0.,0.,params->nargs,params->actionAngleArgs)
+	* sh * cos(v) );
+}
 double dJzdI3LowStaeckelIntegrand(double chi,
 			      void * p){
   struct dJzStaeckelArg * params= (struct dJzStaeckelArg *) p;
@@ -2390,8 +3425,11 @@ double dJzdI3LowStaeckelIntegrand(double chi,
 			  params->delta,params->u0,params->cosh2u0,params->sinh2u0,
 			  params->potupi2,params->nargs,params->actionAngleArgs,&v);
   double D= M_PI - 2. * params->vmin;
+  double y= sin(0.5*chi) * sin(0.5*chi);
   if ( Q <= 0. ) return 0.;
-  return D / sqrt(Q);
+  return ( params->wu0 == 1 ? dVdu0Staeckel(v,params)
+	   : ( params->wu0 == 2 ? wdVStaeckel(v,Q * y * ( 1. - y ),params)
+	       : 1. ) ) * D / sqrt(Q);
 }
 double dJzdI3HighStaeckelIntegrand(double t,
 				   void * p){
@@ -2400,9 +3438,12 @@ double dJzdI3HighStaeckelIntegrand(double t,
 }
 double dJzdI3StaeckelIntegrand(double v,
 			       void * p){
+  struct dJzStaeckelArg * params= (struct dJzStaeckelArg *) p;
   double out= JzStaeckelIntegrandSquared4dJz(v,p);
   if ( out <= 0. ) return 0.;
-  else return 1./sqrt(out);
+  else return ( params->wu0 == 1 ? dVdu0Staeckel(v,params)
+		: ( params->wu0 == 2 ? wdVStaeckel(v,out,params) : 1. ) )
+	 / sqrt(out);
 }
 double u0Equation(double u, void * p){
   struct u0EqArg * params= (struct u0EqArg *) p;

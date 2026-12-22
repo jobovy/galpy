@@ -1,5 +1,6 @@
 # Test the functions in galpy/util/__init__.py
 import numpy
+import pytest
 
 
 def test_save_pickles():
@@ -39,6 +40,59 @@ def test_save_pickles():
     )
     if os.path.exists(tmp_savefilename):
         os.remove(tmp_savefilename)
+    return None
+
+
+class _RunsCode:
+    # a crafted save file: unpickling it calls exec
+    def __init__(self, marker):
+        self.marker = str(marker)
+
+    def __reduce__(self):
+        return (exec, (f"open({self.marker!r}, 'w').close()",))
+
+
+def test_load_pickle(tmp_path):
+    import copyreg
+    import io
+    import pickle
+
+    from galpy.util import load_pickle, save_pickles
+
+    # Round trip: arrays at every protocol galpy writes (save_pickles uses the
+    # highest, the plot caches the default), and the diskdf corrections' lists
+    arrs = [numpy.linspace(0.0, 1.0, 11), numpy.ones((3, 4)).T, numpy.arange(5)]
+    for protocol in range(3, pickle.HIGHEST_PROTOCOL + 1):
+        with open(tmp_path / "f.sav", "wb") as savefile:
+            for a in arrs:
+                pickle.dump(a, savefile, protocol)
+        with open(tmp_path / "f.sav", "rb") as savefile:
+            for a in arrs:
+                b = load_pickle(savefile)
+                assert type(b) is numpy.ndarray and b.dtype == a.dtype
+                assert numpy.array_equal(b, a), "load_pickle changed an array"
+    save_pickles(str(tmp_path / "g.sav"), [[1.0, 2.0], [3.0]])
+    with open(tmp_path / "g.sav", "rb") as savefile:
+        assert load_pickle(savefile) == [[1.0, 2.0], [3.0]]
+    # A crafted file does not run code
+    marker = tmp_path / "ran"
+    with open(tmp_path / "h.sav", "wb") as savefile:
+        pickle.dump(_RunsCode(marker), savefile)
+    with open(tmp_path / "h.sav", "rb") as savefile:
+        with pytest.raises(pickle.UnpicklingError, match="builtins.exec"):
+            load_pickle(savefile)
+    assert not marker.exists(), "load_pickle ran code from a crafted file"
+    # ... also when it reaches exec through an extension code whose callable
+    # an earlier unpickle cached (code 240 is for private use)
+    copyreg.add_extension("builtins", "exec", 240)
+    try:
+        crafted = pickle.dumps(_RunsCode(marker), 2)
+        pickle.loads(pickle.dumps(exec, 2))
+        with pytest.raises(pickle.UnpicklingError, match="extension codes"):
+            load_pickle(io.BytesIO(crafted))
+    finally:
+        copyreg.remove_extension("builtins", "exec", 240)
+    assert not marker.exists(), "load_pickle ran code from a crafted file"
     return None
 
 
@@ -179,3 +233,79 @@ def test_parallel_map_numcores_one_does_not_fork():
     assert numpy.array_equal(numpy.asarray(out), numpy.arange(8) ** 2), (
         "parallel_map(numcores=1) returned the wrong result"
     )
+
+
+def _fake_pypi(monkeypatch, releases, version):
+    # Point galpy's new-version check at a fake PyPI JSON response, with
+    # galpy.__version__ set to version
+    import http.client
+    import io
+    import json
+    import urllib.request
+
+    import galpy
+
+    class _Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", _Connection)
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda url, timeout: io.BytesIO(json.dumps({"releases": releases}).encode()),
+    )
+    monkeypatch.setattr(galpy, "__version__", version)
+    return galpy
+
+
+_FAKE_RELEASES = {
+    "1.11.2": [{"yanked": False}],
+    "1.12.1": [{"yanked": False}, {"yanked": False}],
+    "1.12.2": [{"yanked": True}],  # yanked
+    "1.13.0": [],  # no files
+    "2.0.0b1": [{"yanked": False}],
+    "2.0.0b2": [{"yanked": False}],
+}
+
+
+def test_latest_pypi_version_skips_prereleases_and_yanked(monkeypatch):
+    galpy = _fake_pypi(monkeypatch, _FAKE_RELEASES, "1.12.1")
+    assert galpy.latest_pypi_version("galpy") == "1.12.1", (
+        "latest_pypi_version should skip pre-releases, yanked releases and releases without files"
+    )
+    assert not galpy.check_pypi_version("galpy"), (
+        "check_pypi_version should not report a newer version when running the latest release"
+    )
+    # A .devN version is not a pre-release for this purpose
+    galpy = _fake_pypi(monkeypatch, _FAKE_RELEASES, "1.12.1.dev0")
+    assert galpy.latest_pypi_version("galpy") == "1.12.1", (
+        "latest_pypi_version should skip pre-releases when running a .devN version"
+    )
+    return None
+
+
+def test_latest_pypi_version_running_prerelease(monkeypatch):
+    galpy = _fake_pypi(monkeypatch, _FAKE_RELEASES, "2.0.0b1")
+    assert galpy.latest_pypi_version("galpy") == "2.0.0b2", (
+        "latest_pypi_version should include pre-releases when running a pre-release"
+    )
+    assert galpy.check_pypi_version("galpy"), (
+        "check_pypi_version should report a newer pre-release when running a pre-release"
+    )
+    return None
+
+
+def test_latest_pypi_version_bad_response(monkeypatch):
+    # Anything unexpected from PyPI falls back to the installed version
+    galpy = _fake_pypi(monkeypatch, {"not a version": [{"yanked": False}]}, "1.12.1")
+    assert galpy.latest_pypi_version("galpy") == "1.12.1", (
+        "latest_pypi_version should return the installed version when PyPI's response cannot be parsed"
+    )
+    return None

@@ -186,6 +186,9 @@ ellipsoidal triaxial potentials below.
    potentialpowerspherwcut.rst
    potentialpseudoiso.rst
    potentialsphericalshell.rst
+   potentialtruncatedhernquist.rst
+   potentialtruncatednfw.rst
+   potentialtruncatedtwopower.rst
 
 Axisymmetric potentials
 ***********************

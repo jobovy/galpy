@@ -285,6 +285,33 @@ Action-Angle Coordinates
       One-dimensional action-angle coordinates for harmonic oscillators
       and vertical oscillations, and their inverse transformations.
 
+   .. grid-item-card:: Inverse Transformations (spherical)
+      :img-top: images/tutorials/action_angle_spherical_inverse.png
+      :link: tutorials/action_angle/spherical_inverse
+      :link-type: doc
+
+      Compute phase-space coordinates from given actions and angles
+      in any spherical potential, through an exactly symplectic map.
+
+   .. grid-item-card:: Inverse Transformations (Staeckel)
+      :img-top: images/tutorials/action_angle_staeckel_inverse.png
+      :link: tutorials/action_angle/staeckel_inverse
+      :link-type: doc
+
+      Compute phase-space coordinates from given actions and angles
+      in axisymmetric Staeckel potentials, and in the Staeckel
+      approximation of any axisymmetric potential, through an exactly
+      symplectic map.
+
+   .. grid-item-card:: Adiabatic Deformation Method and its Inverse
+      :img-top: images/tutorials/action_angle_adiabatic_approx.png
+      :link: tutorials/action_angle/adiabatic_approx
+      :link-type: doc
+
+      Actions, frequencies, and angles in any potential by slowly
+      deforming it into an auxiliary potential, and the inverse
+      transformation from actions and angles to phase space.
+
    .. grid-item-card:: Inverse Transformations (TorusMapping)
       :img-top: images/tutorials/action_angle_torus.png
       :link: tutorials/action_angle/torus

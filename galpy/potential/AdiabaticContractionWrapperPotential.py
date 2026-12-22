@@ -5,7 +5,6 @@
 #                                            component
 ###############################################################################
 import numpy
-from scipy import integrate
 from scipy.interpolate import interp1d
 from scipy.optimize import fixed_point
 
@@ -79,8 +78,9 @@ class AdiabaticContractionWrapperPotential(interpSphericalPotential):
         .. [2] Blumenthal et al. (1986), Astrophys. J., 301, 27. ADS:  https://ui.adsabs.harvard.edu/abs/1986ApJ...301...27B
         .. [3] Gnedin et al. (2004), Astrophys. J., 616, 16. ADS:  https://ui.adsabs.harvard.edu/abs/2004ApJ...616...16G
         """
-        # Initialize with Force just to parse (ro,vo)
-        Force.__init__(self, ro=ro, vo=vo)
+        # Initialize with Force just to parse (amp,ro,vo)
+        Force.__init__(self, amp=amp, ro=ro, vo=vo)
+        amp = self._amp
         rmax = conversion.parse_length(rmax, ro=self._ro)
         rmin = (
             conversion.parse_length(rmin, ro=self._ro)
@@ -117,14 +117,21 @@ class AdiabaticContractionWrapperPotential(interpSphericalPotential):
         new_rforce = numpy.concatenate(([0.0], new_rforce))
         new_rforce_func = lambda r: -numpy.interp(r, rgrid, new_rforce)
         # Potential at zero = int_0^inf dr rforce, and enc. mass constant
-        # outside of last rgrid point
+        # outside of last rgrid point; the force is piecewise linear, so its
+        # integral is the exact trapezoid sum (scipy's quad stopped at 50
+        # subintervals: Phi0 was ~5e-7 off, by an amount varying with the
+        # parameters)
         Phi0 = (
-            integrate.quad(new_rforce_func, rgrid[0], rgrid[-1])[0]
+            -numpy.sum(
+                0.5 * (new_rforce[1:] + new_rforce[:-1]) * (rgrid[1:] - rgrid[:-1])
+            )
             - new_rforce[-1] * rgrid[-1]
         )
         interpSphericalPotential.__init__(
             self, rforce=new_rforce_func, rgrid=rgrid, Phi0=Phi0, ro=ro, vo=vo
         )
+        # interpSphericalPotential always sets amp=1
+        self._amp = amp
 
 
 def _contraction_Cautun2020(r, M_DMO, Mbar, fbar):

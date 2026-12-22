@@ -1,6 +1,8 @@
 from . import (
     actionAngle,
     actionAngleAdiabatic,
+    actionAngleAdiabaticApprox,
+    actionAngleAdiabaticApproxInverse,
     actionAngleAdiabaticGrid,
     actionAngleHarmonic,
     actionAngleHarmonicInverse,
@@ -9,8 +11,10 @@ from . import (
     actionAngleIsochroneApprox,
     actionAngleIsochroneInverse,
     actionAngleSpherical,
+    actionAngleSphericalInverse,
     actionAngleStaeckel,
     actionAngleStaeckelGrid,
+    actionAngleStaeckelInverse,
     actionAngleTorus,
     actionAngleVertical,
     actionAngleVerticalInverse,
@@ -33,13 +37,18 @@ dePeriod = actionAngleIsochroneApprox.dePeriod
 actionAngle = actionAngle.actionAngle
 actionAngleInverse = actionAngleInverse.actionAngleInverse
 actionAngleAdiabatic = actionAngleAdiabatic.actionAngleAdiabatic
+actionAngleAdiabaticApprox = actionAngleAdiabaticApprox.actionAngleAdiabaticApprox
+actionAngleAdiabaticApproxInverse = (
+    actionAngleAdiabaticApproxInverse.actionAngleAdiabaticApproxInverse
+)
 actionAngleAdiabaticGrid = actionAngleAdiabaticGrid.actionAngleAdiabaticGrid
-actionAngleStaeckelSingle = actionAngleStaeckel.actionAngleStaeckelSingle
 actionAngleStaeckel = actionAngleStaeckel.actionAngleStaeckel
 actionAngleStaeckelGrid = actionAngleStaeckelGrid.actionAngleStaeckelGrid
 actionAngleIsochrone = actionAngleIsochrone.actionAngleIsochrone
 actionAngleIsochroneApprox = actionAngleIsochroneApprox.actionAngleIsochroneApprox
 actionAngleSpherical = actionAngleSpherical.actionAngleSpherical
+actionAngleSphericalInverse = actionAngleSphericalInverse.actionAngleSphericalInverse
+actionAngleStaeckelInverse = actionAngleStaeckelInverse.actionAngleStaeckelInverse
 actionAngleTorus = actionAngleTorus.actionAngleTorus
 actionAngleIsochroneInverse = actionAngleIsochroneInverse.actionAngleIsochroneInverse
 actionAngleHarmonic = actionAngleHarmonic.actionAngleHarmonic

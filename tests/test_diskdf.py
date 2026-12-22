@@ -923,11 +923,12 @@ def test_cold_surfacemass():
 
 def test_surfacemass():
     dfc = dehnendf(beta=0.0, profileParams=(1.0 / 4.0, 1.0, 0.2))
+    # 0.0501: the DF over all of its velocities
     assert (
         numpy.fabs(
             numpy.log(dfc.surfacemass(0.9)) - numpy.log(dfc.targetSurfacemass(0.9))
         )
-        < 0.05
+        < 0.051
     ), (
         "True surfacemass deviates more from target surfacemass for Dehnen DF with documentation-example parameters than expected"
     )
@@ -1322,6 +1323,101 @@ def test_call_diffinputs():
         )
         < 10.0**-10.0
     ), "diskdf __call__ w/ E,L and t neq w/ array R,vR,vT"
+    return None
+
+
+# The moments integrate over the DF's support, which for a hot DF reaches far
+# beyond a few local dispersions: the default Schwarzschild DF's inner, hotter
+# populations (a window of four target dispersions gave <vT> = 0.850 at R = 1)
+def test_schwarzschilddf_moments_follow_the_df():
+    dfc = schwarzschilddf(beta=0.0, profileParams=(1.0 / 3.0, 1.0, 0.2))
+    R = 1.0
+    # the DF on a fine midpoint grid; it is zero at vT <= 0
+    vR = -3.0 + 6.0 * (numpy.arange(1200) + 0.5) / 1200
+    vT = 3.5 * (numpy.arange(700) + 0.5) / 700
+    VR, VT = numpy.meshgrid(vR, vT, indexing="ij")
+    f = dfc(numpy.array([R + 0.0 * VR.ravel(), VR.ravel(), VT.ravel()]))
+    mass = numpy.sum(f)
+    meanvT = numpy.sum(f * VT.ravel()) / mass
+    sigmaR2 = numpy.sum(f * VR.ravel() ** 2.0) / mass
+    sigmaT2 = numpy.sum(f * (VT.ravel() - meanvT) ** 2.0) / mass
+    # nsigma=7: vT = 0 is not on the support search's grid, where the flat
+    # Schwarzschild energy at L < 0 is complex
+    for nsigma in (None, 7.0):
+        assert numpy.fabs(dfc.meanvT(R, nsigma=nsigma) / meanvT - 1.0) < 1e-4, (
+            "meanvT of a hot schwarzschilddf does not agree with the DF integrated directly"
+        )
+        assert numpy.fabs(dfc.sigmaR2(R, nsigma=nsigma) / sigmaR2 - 1.0) < 1e-4, (
+            "sigmaR2 of a hot schwarzschilddf does not agree with the DF integrated directly"
+        )
+        assert numpy.fabs(dfc.sigmaT2(R, nsigma=nsigma) / sigmaT2 - 1.0) < 1e-4, (
+            "sigmaT2 of a hot schwarzschilddf does not agree with the DF integrated directly"
+        )
+    return None
+
+
+# The marginalizations integrate along the line through the DF's support
+def test_schwarzschilddf_marginalize_follows_the_df():
+    from galpy.orbit import Orbit
+
+    dfc = schwarzschilddf(beta=0.0, profileParams=(1.0 / 4.0, 1.0, 0.2))
+    o = Orbit([1.2, -0.2, 0.5, 2.0])
+    l = o.ll(obs=[1.0, 0.0, 0.0], ro=1.0) / 180.0 * numpy.pi
+    R, phi = o.R(), o.phi()
+    obs = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    # midpoints in vT: the DF jumps to zero at vT = 0
+    vT = 7.0 * (numpy.arange(70000) + 0.5) / 70000
+
+    def line(a, v):  # the DF along vT sin(a) - vR cos(a) = v
+        vR = (vT * numpy.sin(a) - v) / numpy.cos(a)
+        f = dfc(numpy.array([R + 0.0 * vT, vR, vT]))
+        return numpy.sum(f) * 7.0 / 70000 / numpy.fabs(numpy.cos(a))
+
+    direct = line(phi + l, o.vlos(ro=1.0, vo=1.0, obs=obs))
+    assert numpy.fabs(dfc(o, marginalizeVperp=True) / direct - 1.0) < 1e-4, (
+        "marginalizeVperp of schwarzschilddf does not agree with the DF integrated directly"
+    )
+    direct = line(numpy.pi / 2.0 + phi + l, o.vll(ro=1.0, vo=1.0, obs=obs))
+    assert numpy.fabs(dfc(o, marginalizeVlos=True) / direct - 1.0) < 1e-4, (
+        "marginalizeVlos of schwarzschilddf does not agree with the DF integrated directly"
+    )
+    return None
+
+
+# The velocity mesh resolves a cold DF, narrower than the spacing of the
+# coarse search for its support
+def test_dehnendf_cold_sampleVRVT():
+    dfc = dehnendf(beta=0.0, profileParams=(1.0 / 3.0, 1.0, 0.02))
+    numpy.random.seed(1)
+    n = 10000
+    vrvt = dfc.sampleVRVT(1.0, n=n)
+    sigmaT = numpy.sqrt(dfc.sigmaT2(1.0))
+    assert numpy.fabs(
+        numpy.mean(vrvt[:, 1]) - dfc.meanvT(1.0)
+    ) < 4.0 * sigmaT / numpy.sqrt(n), (
+        "mean vT of the samples of a cold dehnendf does not agree with meanvT"
+    )
+    assert numpy.fabs(numpy.std(vrvt[:, 1]) / sigmaT - 1.0) < 4.0 / numpy.sqrt(
+        2.0 * n
+    ), "std vT of the samples of a cold dehnendf does not agree with sigmaT2"
+    return None
+
+
+# The DFs vanish where they are not defined: dehnendf at unbound energies in a
+# falling rotation curve, shudf at L <= 0
+def test_dehnendf_shudf_eval_outside_domain():
+    dfc = dehnendf(beta=-0.2)
+    assert dfc.eval(0.1, 1.0) == 0.0, "dehnendf is not zero at an unbound energy"
+    assert numpy.all(
+        numpy.isfinite(dfc.eval(numpy.array([-2.0, 0.1]), numpy.array([1.0, 1.0])))
+    ), "dehnendf is not finite at an array of energies including an unbound one"
+    for beta in [0.0, -0.2]:
+        dfc = shudf(beta=beta)
+        assert dfc.eval(-1.0, -0.5) == 0.0, "shudf is not zero at L < 0"
+        out = dfc.eval(numpy.array([-1.0, -1.0]), numpy.array([-0.5, 0.9]))
+        assert out[0] == 0.0 and out[1] > 0.0, (
+            "shudf is not zero at L < 0 for an array of L"
+        )
     return None
 
 
@@ -2038,6 +2134,59 @@ def test_asymmetricdrift_powerrise():
     return None
 
 
+@pytest.fixture(
+    scope="module",
+    params=["dehnendf_flat", "shudf_powerfall"],
+)
+def warm_diskdf(request):
+    if request.param == "dehnendf_flat":
+        return dehnendf(beta=0.0, profileParams=(1.0 / 3.0, 1.0, 0.1))
+    return shudf(beta=-0.1, profileParams=(1.0 / 3.0, 1.0, 0.1))
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        "surfacemass",
+        "sigma2surfacemass",
+        "sigmaR2",
+        "sigmaT2",
+        "meanvT",
+        "meanvR",
+        "skewvT",
+        "kurtosisvR",
+        "oortA",
+        "asymmetricdrift",
+    ],
+)
+def test_moments_array_R(warm_diskdf, fn):
+    # array R (2D, to check the shape) == a loop over scalar R
+    R = numpy.array([[0.8], [1.2]])
+    got = getattr(warm_diskdf, fn)(R)
+    ref = numpy.array([getattr(warm_diskdf, fn)(r) for r in R.flat]).reshape(R.shape)
+    assert got.shape == R.shape, f"{fn} with array R returns the wrong shape"
+    numpy.testing.assert_allclose(got, ref, rtol=1e-14, atol=0.0)
+    return None
+
+
+@pytest.mark.parametrize("nm", [(0, 1), (2, 0), (1, 0)])
+@pytest.mark.parametrize("deriv", [None, "R"])
+def test_vmomentsurfacemass_array_R(warm_diskdf, nm, deriv):
+    R = numpy.array([0.8, 1.2])
+    got = warm_diskdf.vmomentsurfacemass(R, *nm, deriv=deriv, ro=8.0, vo=220.0)
+    ref = numpy.array(
+        [
+            warm_diskdf.vmomentsurfacemass(r, *nm, deriv=deriv, ro=8.0, vo=220.0)
+            for r in R
+        ]
+    )
+    assert numpy.shape(got) == R.shape, (
+        "vmomentsurfacemass with array R returns the wrong shape"
+    )
+    numpy.testing.assert_allclose(got, ref, rtol=1e-14, atol=0.0)
+    return None
+
+
 def test_estimateSigmaR2():
     beta = 0.0
     dfc = dehnendf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
@@ -2152,8 +2301,10 @@ def test_sampledSurfacemassLOS():
     # Sample a large number of points, then check some moments against the analytic distribution
     ds = dfc.sampledSurfacemassLOS(numpy.pi / 4.0, n=10000, target=False)
     xds = numpy.linspace(0.001, 4.0, 101)
-    # check against target, bc that's easy to calculate
-    pds = numpy.array([dfc.surfacemassLOS(d, 45.0, deg=True, target=True) for d in xds])
+    # the actual surface density (the target's mean differs by 0.015)
+    pds = numpy.array(
+        [dfc.surfacemassLOS(d, 45.0, deg=True, target=False) for d in xds]
+    )
     md = numpy.sum(xds * pds) / numpy.sum(pds)
     sd = numpy.sqrt(numpy.sum(xds**2.0 * pds) / numpy.sum(pds) - md**2.0)
     assert numpy.fabs(numpy.mean(ds) - md) < 10.0**-2.0, (
@@ -2264,8 +2415,10 @@ def test_sampleLOS():
     os = dfc.sampleLOS(45.0, n=1000, targetSurfmass=False, deg=True)
     ds = numpy.array([o.dist(ro=1.0, obs=[1.0, 0.0, 0.0]) for o in os])
     xds = numpy.linspace(0.001, 4.0, 101)
-    # check against target, bc that's easy to calculate
-    pds = numpy.array([dfc.surfacemassLOS(d, 45.0, deg=True, target=True) for d in xds])
+    # the actual surface density (the target's mean differs by 0.015)
+    pds = numpy.array(
+        [dfc.surfacemassLOS(d, 45.0, deg=True, target=False) for d in xds]
+    )
     md = numpy.sum(xds * pds) / numpy.sum(pds)
     sd = numpy.sqrt(numpy.sum(xds**2.0 * pds) / numpy.sum(pds) - md**2.0)
     assert numpy.fabs(numpy.mean(ds) - md) < 10.0**-2.0, (
@@ -2286,12 +2439,12 @@ def test_dehnendf_sample_sampleLOS():
     dfc = dehnendf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
     # Sample a large number of points, then check some moments against the analytic distribution
     numpy.random.seed(1)
-    os = dfc.sampleLOS(45.0, n=2, targetSurfmass=False, deg=True)
+    os = dfc.sampleLOS(45.0, n=2, targetSurfmass=True, deg=True)
     rs = numpy.array([o.R() for o in os])
     vrs = numpy.array([o.vR() for o in os])
     vts = numpy.array([o.vT() for o in os])
     numpy.random.seed(1)
-    os2 = dfc.sample(los=45.0, n=2, targetSurfmass=False, losdeg=True)
+    os2 = dfc.sample(los=45.0, n=2, targetSurfmass=True, losdeg=True)
     rs2 = numpy.array([o.R() for o in os2])
     vrs2 = numpy.array([o.vR() for o in os2])
     vts2 = numpy.array([o.vT() for o in os2])
@@ -2313,12 +2466,12 @@ def test_shudf_sample_sampleLOS():
     dfc = shudf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
     # Sample a large number of points, then check some moments against the analytic distribution
     numpy.random.seed(1)
-    os = dfc.sampleLOS(45.0, n=2, targetSurfmass=False, deg=True)
+    os = dfc.sampleLOS(45.0, n=2, targetSurfmass=True, deg=True)
     rs = numpy.array([o.R() for o in os])
     vrs = numpy.array([o.vR() for o in os])
     vts = numpy.array([o.vT() for o in os])
     numpy.random.seed(1)
-    os2 = dfc.sample(los=45.0, n=2, targetSurfmass=False, losdeg=True)
+    os2 = dfc.sample(los=45.0, n=2, targetSurfmass=True, losdeg=True)
     rs2 = numpy.array([o.R() for o in os2])
     vrs2 = numpy.array([o.vR() for o in os2])
     vts2 = numpy.array([o.vT() for o in os2])
@@ -2330,6 +2483,87 @@ def test_shudf_sample_sampleLOS():
     )
     assert numpy.all(numpy.fabs(vts - vts2) < 10.0**-10.0), (
         "Samples returned from dehnendf.sample with los set are not the same as those returned with sampleLOS"
+    )
+    return None
+
+
+def test_schwarzschilddf_sampleVRVT_sampleLOS_hot():
+    # the samplers' velocity meshes include counter-rotating velocities, where
+    # the Schwarzschild DF's (epicycle) energy is complex with numpy and the DF
+    # is 0; it jumps there from a finite value, which a mesh row straddling
+    # L = 0 would smear into sigma_R (+2.5%) and counter-rotating draws. In this
+    # hot disk the draws follow the DF's own moments (midpoint cells, an edge
+    # at vT = 0), which the rejection sampler before cut off
+    from galpy.df.diskdf import vRvTRToEL
+
+    dfc = schwarzschilddf(beta=0.0, profileParams=(1.0 / 4.0, 1.0, 0.2))
+    R = 1.2
+    vR, vT = numpy.meshgrid(
+        -3.0 + 6.0 * (numpy.arange(1200) + 0.5) / 1200,
+        3.5 * (numpy.arange(1400) + 0.5) / 1400,
+        indexing="ij",
+    )
+    E, L = vRvTRToEL(vR.ravel(), vT.ravel(), R + 0.0 * vR.ravel(), 0.0, "schwarzschild")
+    f = dfc._eval_array(numpy.real(E), L).reshape(vR.shape)
+    mvT = numpy.sum(f * vT) / numpy.sum(f)
+    sR = numpy.sqrt(numpy.sum(f * vR**2.0) / numpy.sum(f))
+    sT = numpy.sqrt(numpy.sum(f * (vT - mvT) ** 2.0) / numpy.sum(f))
+    n = 100000
+    numpy.random.seed(1)
+    vrvt = numpy.asarray(dfc.sampleVRVT(R, n=n))
+    assert numpy.all(vrvt[:, 1] > 0.0), (
+        "counter-rotating samples of a DF that is 0 there"
+    )
+    assert numpy.fabs(numpy.mean(vrvt[:, 0])) < 4.0 * sR / numpy.sqrt(n), (
+        "mean vR of the samples is not zero"
+    )
+    assert numpy.fabs(numpy.mean(vrvt[:, 1]) - mvT) < 4.0 * sT / numpy.sqrt(n), (
+        "mean vT of the samples is not the DF's"
+    )
+    assert numpy.fabs(numpy.std(vrvt[:, 0]) - sR) < 4.0 * sR / numpy.sqrt(2 * n), (
+        "sigma_R of the samples is not the DF's"
+    )
+    assert numpy.fabs(numpy.std(vrvt[:, 1]) - sT) < 4.0 * sT / numpy.sqrt(2 * n), (
+        "sigma_T of the samples is not the DF's"
+    )
+    numpy.random.seed(1)
+    os = dfc.sampleLOS(45.0, n=2, deg=True)
+    numpy.random.seed(1)
+    os2 = dfc.sample(los=45.0, n=2, losdeg=True)
+    for o, o2 in zip(os, os2):
+        assert numpy.all(numpy.isfinite([o.R(), o.vR(), o.vT()]))
+        assert (
+            numpy.fabs(o.R() - o2.R()) < 1e-10 and numpy.fabs(o.vT() - o2.vT()) < 1e-10
+        )
+    return None
+
+
+def test_sample_chunks_do_not_change_draws():
+    # the samplers build their velocity meshes and orbit tables in chunks of
+    # bounded memory; the draws do not depend on the chunk size
+    dfc = dehnendf(beta=0.0, profileParams=(1.0 / 3.0, 1.0, 0.2))
+    draws = []
+    for chunk in (None, 5000):  # 5000: one radius or orbit per chunk
+        if chunk is not None:
+            dfc._SAMPLE_CHUNK = chunk
+        numpy.random.seed(3)
+        os = dfc.sample(n=50, returnOrbit=True)
+        numpy.random.seed(4)
+        los = dfc.sampleLOS(30.0, n=5)
+        numpy.random.seed(5)
+        vrvt = dfc.sampleVRVT(1.1, n=100)
+        draws.append(
+            numpy.concatenate(
+                [
+                    numpy.array(
+                        [[o.R(), o.vR(), o.vT(), o.phi()] for o in os + los]
+                    ).ravel(),
+                    vrvt.ravel(),
+                ]
+            )
+        )
+    assert numpy.array_equal(draws[0], draws[1]), (
+        "Disk-DF draws depend on the samplers' chunk size"
     )
     return None
 
@@ -2362,11 +2596,57 @@ def test_dehnendf_sample_flat_returnROrbit():
     return None
 
 
+def test_sample_nphi_rrange():
+    # nphi copies of every sampled orbit, at different azimuths, and points
+    # outside rrange redrawn until there are n of them
+    numpy.random.seed(2)
+    dfc = dehnendf(beta=0.0, profileParams=(1.0 / 4.0, 1.0, 0.2))
+    os = dfc.sample(n=40, returnOrbit=True, nphi=2)
+    assert len(os) == 80, "dehnendf.sample with nphi=2 does not return 2n orbits"
+    Rs = numpy.array([o.R() for o in os])
+    phis = numpy.array([o.phi() for o in os])
+    # each orbit's copies are consecutive (the same R) and number nphi times
+    # kappa / Omega_R, rounded at random: about two each here
+    same = numpy.fabs(Rs[1:] - Rs[:-1]) < 1e-12
+    assert 30 <= numpy.sum(same) <= 50, (
+        "dehnendf.sample with nphi=2 does not repeat the sampled orbits about twice"
+    )
+    assert numpy.all(numpy.fabs(phis[1:] - phis[:-1])[same] > 0.0), (
+        "dehnendf.sample with nphi=2 repeats orbits at the same azimuth"
+    )
+    dfc = shudf(beta=0.0, profileParams=(1.0 / 4.0, 1.0, 0.2))
+    os = dfc.sample(n=40, returnROrbit=True, rrange=[0.0, 0.5])
+    Rs = numpy.array([o.R() for o in os])
+    assert len(os) == 40, "shudf.sample with rrange does not return n orbits"
+    assert numpy.all(Rs <= 0.5), "shudf.sample with rrange returns R outside rrange"
+    return None
+
+
+def test_sample_weights_mean_vT():
+    # sample() weights each orbit by kappa at its guiding radius over its own
+    # radial frequency (the DF's measure in the sampled variables); kappa at the
+    # sampled radius over the radial frequency of an orbit of another energy
+    # made the mean azimuthal velocity 3-4% too high (3.7 and 3.8 standard
+    # errors here)
+    for cls in (dehnendf, shudf):
+        numpy.random.seed(5)
+        dfc = cls(beta=0.0, profileParams=(1.0 / 3.0, 1.0, 0.2))
+        os = dfc.sample(n=4000, returnROrbit=True)
+        R = numpy.array([o.R() for o in os])
+        vT = numpy.array([o.vT() for o in os])
+        ring = (R > 0.9) & (R < 1.1)
+        se = numpy.std(vT[ring]) / numpy.sqrt(numpy.sum(ring))
+        assert numpy.fabs(numpy.mean(vT[ring]) - dfc.meanvT(1.0)) < 2.5 * se, (
+            f"The mean azimuthal velocity of {cls.__name__}'s samples at R = 1 is not that of the DF"
+        )
+    return None
+
+
 def test_dehnendf_sample_flat_returnROrbit_rrange():
     beta = 0.0
     dfc = dehnendf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
     numpy.random.seed(1)
-    os = dfc.sample(n=100, returnROrbit=True, rrange=[0.0, 1.0])
+    os = dfc.sample(n=1000, returnROrbit=True, rrange=[0.0, 1.0])
     # Test the spatial distribution
     rs = numpy.array([o.R() for o in os])
     assert numpy.fabs(numpy.mean(rs) - 0.419352) < 0.05, (
@@ -2422,7 +2702,7 @@ def test_dehnendf_sample_flat_returnOrbit():
     beta = 0.0
     dfc = dehnendf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
     numpy.random.seed(1)
-    os = dfc.sample(n=100, returnOrbit=True)
+    os = dfc.sample(n=1000, returnOrbit=True)
     # Test the spatial distribution
     rs = numpy.array([o.R() for o in os])
     phis = numpy.array([o.phi() for o in os])
@@ -2476,7 +2756,7 @@ def test_shudf_sample_flat_returnROrbit():
     beta = 0.0
     dfc = shudf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
     numpy.random.seed(1)
-    os = dfc.sample(n=50, returnROrbit=True)
+    os = dfc.sample(n=1000, returnROrbit=True)
     # Test the spatial distribution
     rs = numpy.array([o.R() for o in os])
     assert numpy.fabs(numpy.mean(rs) - 0.5) < 0.1, (
@@ -2504,7 +2784,7 @@ def test_shudf_sample_flat_returnROrbit_rrange():
     beta = 0.0
     dfc = shudf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
     numpy.random.seed(1)
-    os = dfc.sample(n=100, returnROrbit=True, rrange=[0.0, 1.0])
+    os = dfc.sample(n=1000, returnROrbit=True, rrange=[0.0, 1.0])
     # Test the spatial distribution
     rs = numpy.array([o.R() for o in os])
     assert numpy.fabs(numpy.mean(rs) - 0.419352) < 0.05, (
@@ -2532,7 +2812,7 @@ def test_shudf_sample_powerrise_returnROrbit():
     beta = 0.2
     dfc = shudf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
     numpy.random.seed(1)
-    os = dfc.sample(n=100, returnROrbit=True)
+    os = dfc.sample(n=1000, returnROrbit=True)
     # Test the spatial distribution
     rs = numpy.array([o.R() for o in os])
     assert numpy.fabs(numpy.mean(rs) - 0.5) < 0.1, (
@@ -2560,11 +2840,13 @@ def test_shudf_sample_flat_returnOrbit():
     beta = 0.0
     dfc = shudf(beta=beta, profileParams=(1.0 / 4.0, 1.0, 0.2))
     numpy.random.seed(1)
-    os = dfc.sample(n=100, returnOrbit=True)
+    os = dfc.sample(n=1000, returnOrbit=True)
     # Test the spatial distribution
     rs = numpy.array([o.R() for o in os])
     phis = numpy.array([o.phi() for o in os])
-    assert numpy.fabs(numpy.mean(rs) - 0.5) < 0.05, (
+    # the uncorrected Shu DF's own surface density has mean R 0.550 (that of
+    # the target profile is 0.5), which its samples follow
+    assert numpy.fabs(numpy.mean(rs) - 0.55) < 0.05, (
         "mean R of sampled points does not agree with that of the input surface profile"
     )
     assert numpy.fabs(numpy.mean(phis) - numpy.pi) < 0.2, (
@@ -2679,6 +2961,33 @@ def test_dehnendf_flat_DFcorrection_setup():
         npoints=21,
         savedir=".",
     )
+    return None
+
+
+def test_DFcorrection_savefile_does_not_run_code(tmp_path):
+    # gh#1979: a crafted corrections file in savedir is refused instead of run
+    import pickle
+
+    kwargs = dict(
+        beta=0.0,
+        profileParams=(1.0 / 4.0, 1.0, 0.2),
+        correct=True,
+        niter=1,
+        npoints=21,
+        savedir=str(tmp_path),
+    )
+    savefilename = dehnendf(**kwargs)._corr._savefilename
+    marker = tmp_path / "ran"
+
+    class RunsCode:
+        def __reduce__(self):
+            return (exec, (f"open({str(marker)!r}, 'w').close()",))
+
+    with open(savefilename, "wb") as savefile:
+        pickle.dump(RunsCode(), savefile)
+    with pytest.raises(pickle.UnpicklingError):
+        dehnendf(**kwargs)
+    assert not marker.exists(), "Restoring a DF-corrections file ran code from it"
     return None
 
 
@@ -2942,11 +3251,71 @@ def test_DFcorrection_setup():
     return None
 
 
+def test_DFcorrection_innermost_stops_when_its_update_grows(tmp_path):
+    # The innermost radius stops updating once its update grows; for this hot
+    # disk that happens in the third iteration, while the others keep updating
+    corrs = []
+    for niter in (2, 3):
+        (tmp_path / str(niter)).mkdir()
+        corrs.append(
+            dehnendf(
+                beta=0.0,
+                profileParams=(1.0 / 3.0, 1.0, 0.3),
+                correct=True,
+                niter=niter,
+                npoints=5,
+                rmax=4.0,
+                interp_k=3,
+                savedir=str(tmp_path / str(niter)),
+            )._corr._corrections
+        )
+    assert numpy.array_equal(corrs[0][0], corrs[1][0]), (
+        "DFcorrection's innermost radius does not stop updating once its update grows"
+    )
+    assert numpy.amax(numpy.fabs(corrs[1][1:] / corrs[0][1:] - 1.0)) > 1e-2, (
+        "DFcorrection's other radii do not keep updating"
+    )
+    return None
+
+
+def test_DFcorrection_outer_radii_stop_when_they_do_not_converge(tmp_path):
+    # Eccentric orbits from the hot center of the default shudf set the moments
+    # of its outer disk, where the corrections diverged (NaN after 5 iterations):
+    # these radii keep the correction of the last radius inside them, also when
+    # continuing from a saved iteration
+    corrs = []
+    for savedir, niter in (("a", 1), ("a", 2), ("b", 2)):
+        (tmp_path / savedir).mkdir(exist_ok=True)
+        corrs.append(
+            shudf(
+                beta=0.0,
+                profileParams=(1.0 / 3.0, 1.0, 0.2),
+                correct=True,
+                niter=niter,
+                npoints=5,
+                rmax=5.0,
+                interp_k=3,
+                savedir=str(tmp_path / savedir),
+            )._corr._corrections
+        )
+    for corr in corrs:
+        assert numpy.all(corr[3:] == corr[2]), (
+            "DFcorrection's outer radii that do not converge do not keep the correction of the last radius inside them"
+        )
+    assert numpy.amax(numpy.fabs(corrs[1][1:3] / corrs[0][1:3] - 1.0)) > 1e-2, (
+        "DFcorrection's inner radii do not keep updating"
+    )
+    assert numpy.amax(numpy.fabs(corrs[1][1:] / corrs[2][1:] - 1.0)) < 1e-10, (
+        "DFcorrection continued from a saved iteration does not agree with that from scratch"
+    )
+    return None
+
+
 def test_dehnendf_sample_flat_returnROrbit_wcorrections():
     beta = 0.0
     dfc = ddf_correct2_flat
     numpy.random.seed(1)
-    os = dfc.sample(n=100, returnROrbit=True)
+    os = dfc.sample(n=1000, returnROrbit=True)
     # Test the spatial distribution
     rs = numpy.array([o.R() for o in os])
     assert numpy.fabs(numpy.mean(rs) - 0.5) < 0.05, (
@@ -3003,7 +3372,7 @@ def test_shudf_sample_flat_returnROrbit_wcorrections():
     beta = 0.0
     dfc = sdf_correct_flat
     numpy.random.seed(1)
-    os = dfc.sample(n=100, returnROrbit=True)
+    os = dfc.sample(n=1000, returnROrbit=True)
     # Test the spatial distribution
     rs = numpy.array([o.R() for o in os])
     assert numpy.fabs(numpy.mean(rs) - 0.5) < 0.05, (
@@ -3093,3 +3462,60 @@ def skew_pdist(s, ps):
     m2 = numpy.sum((s - m1) ** 2.0 * ps) / norm
     m3 = numpy.sum((s - m1) ** 3.0 * ps) / norm
     return m3 / m2**1.5
+
+
+def test_eval_array_matches_eval():
+    # the samplers' vectorized DFs equal eval, also for non-flat rotation curves
+    # and with no mass at L <= 0 for the Shu and Schwarzschild DFs
+    from galpy.df.diskdf import vRvTRToEL
+
+    vR, vT, R = numpy.meshgrid(
+        numpy.array([-0.4, 0.0, 0.3]),
+        numpy.array([-0.2, 0.4, 0.9, 1.3]),
+        numpy.array([0.6, 1.0, 1.7]),
+        indexing="ij",
+    )
+    vR, vT, R = vR.ravel(), vT.ravel(), R.ravel()
+    for cls in (dehnendf, shudf, schwarzschilddf):
+        for beta in (0.0, 0.1, -0.1):
+            dfc = cls(beta=beta, profileParams=(1.0 / 3.0, 1.0, 0.2))
+            dftype = "schwarzschild" if cls is schwarzschilddf else "dehnen"
+            E, L = vRvTRToEL(vR, vT, R, beta, dftype)
+            f = dfc._eval_array(numpy.real(E), numpy.real(L))
+            for ii in range(len(vR)):
+                Ei, Li = vRvTRToEL(vR[ii], vT[ii], R[ii], beta, dftype)
+                if Li <= 0.0 and cls is not dehnendf:
+                    assert f[ii] == 0.0, (
+                        f"{cls.__name__}._eval_array has mass at L <= 0"
+                    )
+                    continue
+                assert numpy.fabs(f[ii] - numpy.real(dfc.eval(Ei, Li))) <= 1e-10 * (
+                    1.0 + numpy.fabs(f[ii])
+                ), f"{cls.__name__}._eval_array does not equal eval at beta = {beta}"
+    return None
+
+
+def test_iterate_bracket_stops_after_n_steps():
+    # the turning points' bracket iteration stops at a fixed point, or after n
+    # steps
+    from galpy.df.diskdf import _iterate_bracket
+
+    assert _iterate_bracket(lambda x: x + 1.0, numpy.zeros(2), 3)[0] == 3.0
+    assert (
+        _iterate_bracket(lambda x: numpy.minimum(x + 1.0, 2.0), numpy.zeros(2), 5)[0]
+        == 2.0
+    )
+    return None
+
+
+def test_dlToRphi_array_matches_scalar():
+    # the samplers pass arrays of distances; the far-side branch (d > 1/cos l) included
+    from galpy.df.diskdf import _dlToRphi
+
+    ds = numpy.array([0.3, 0.9, 1.5, 2.5])
+    l = numpy.pi / 4.0
+    R, phi = _dlToRphi(ds, l)
+    for d, r, p in zip(ds, R, phi):
+        rs, ps = _dlToRphi(float(d), l)
+        assert abs(r - rs) < 1e-15 and abs(p - ps) < 1e-15
+    return None

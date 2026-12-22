@@ -700,6 +700,21 @@ def test_actionAngleIsochrone_noninclinedorbit_linear_angles():
     return None
 
 
+# The angles of a retrograde orbit in the plane also increase linearly: the
+# angle in the orbital plane is measured along the direction of rotation
+def test_actionAngleIsochrone_retrograde_noninclinedorbit_linear_angles():
+    from galpy.actionAngle import actionAngleIsochrone
+    from galpy.orbit import Orbit
+    from galpy.potential import IsochronePotential
+
+    pot = IsochronePotential(normalize=1.0, b=1.2)
+    aA = actionAngleIsochrone(ip=pot)
+    # in the plane, and so close to it that the inclination is at round-off
+    for vz in [0.0, 1e-9]:
+        check_actionAngle_retrograde_planar_rates(aA, pot, vz)
+    return None
+
+
 def test_actionAngleIsochrone_almostnoninclinedorbit_linear_angles():
     from galpy.actionAngle import actionAngleIsochrone
     from galpy.orbit import Orbit
@@ -1146,6 +1161,20 @@ def test_actionAngleSpherical_noninclinedorbit_linear_angles():
             -8.0,
             ntimes=501,
         )  # need fine sampling for de-period
+    return None
+
+
+# Same for a retrograde orbit in the plane
+def test_actionAngleSpherical_retrograde_noninclinedorbit_linear_angles():
+    from galpy.actionAngle import actionAngleSpherical
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, q=1.0)
+    aA = actionAngleSpherical(pot=pot)
+    # in the plane, and so close to it that the inclination is at round-off
+    for vz in [0.0, 1e-9]:
+        check_actionAngle_retrograde_planar_rates(aA, pot, vz)
     return None
 
 
@@ -2963,6 +2992,10 @@ def test_actionAngleAdiabaticGrid_outsidegrid_c():
     assert numpy.fabs(js[2] - aAA.Jz(R, vR, vT, z, vz, phi)) < 10.0**-8.0, (
         "actionAngleAdiabaticGrid evaluation outside of the grid fails"
     )
+    # Jz also takes (R,vR,vT,z,vz), without phi
+    assert numpy.fabs(js[2] - aAA.Jz(R, vR, vT, z, vz)) < 10.0**-8.0, (
+        "actionAngleAdiabaticGrid Jz without phi outside of the grid fails"
+    )
     # Also for array
     s = numpy.ones(2)
     js = aA(R, vR, vT, z, vz, phi)
@@ -3617,6 +3650,37 @@ def test_actionAngleStaeckel_basic_freqs_u0():
     return None
 
 
+# Test that the C frequencies and angles agree with the Python ones along an
+# orbit that stays very close to the plane: the momentum function of the v
+# libration is then small everywhere, which C took for a point at the
+# vertical turning point
+def test_actionAngleStaeckel_smalljz_freqs_angles_c():
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    o = Orbit([1.1, 0.14907, 1.0679, 5.8111e-4, -7.0220e-5, 2.5817])
+    ts = numpy.linspace(0.0, 20.0, 401)
+    o.integrate(ts, MWPotential2014)
+    out = [
+        numpy.array(
+            actionAngleStaeckel(
+                pot=MWPotential2014, delta=0.45, c=c
+            ).actionsFreqsAngles(
+                o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts), o.phi(ts)
+            )
+        )
+        for c in (True, False)
+    ]
+    diff = numpy.fabs(out[0] - out[1])
+    diff[6:] = numpy.fabs((diff[6:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+    assert numpy.all(diff[:6] < 5e-3) and numpy.all(diff[6:] < 5e-3), (
+        "C and Python actionAngleStaeckel frequencies and angles differ along "
+        "an orbit very close to the plane"
+    )
+    return None
+
+
 # Basic sanity checking of the actionAngleStaeckel actions, unbound
 def test_actionAngleStaeckel_unboundr_freqs_c():
     from galpy.actionAngle import actionAngleStaeckel
@@ -3750,44 +3814,44 @@ def test_actionAngleStaeckel_angles_order_c():
     return None
 
 
-# Test that the pure-Python (c=False) actionAngleStaeckel frequencies and angles
-# agree with the C implementation over a grid of ICs hitting every branch.
-def test_actionAngleStaeckel_single_action_cache():
-    # actionAngleStaeckelSingle caches JR/Jz per (fixed_quad, order): a repeat
-    # call with the same settings returns the cached value, while changing the
-    # order recomputes (the cache used to ignore order, which silently
-    # returned the first result for any subsequent order)
-    from galpy.actionAngle.actionAngleStaeckel import actionAngleStaeckelSingle
-    from galpy.potential import MWPotential2014
+def test_actionAngleStaeckel_python_scalar_only_potential():
+    # A potential whose forces take scalar coordinates only is evaluated point
+    # by point on the vectorized pure-Python path: its actions, frequencies, and
+    # angles agree with C's
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import DoubleExponentialDiskPotential, HernquistPotential
 
-    aA = actionAngleStaeckelSingle(
-        1.1, 0.05, 0.9, 0.15, 0.12, pot=MWPotential2014, delta=0.45
+    pot = DoubleExponentialDiskPotential(
+        normalize=0.6, hr=1.0 / 3.0, hz=1.0 / 27.0
+    ) + HernquistPotential(normalize=0.4, a=2.0)
+    xv = (
+        numpy.array([1.0, 0.9]),
+        numpy.array([0.05, -0.1]),
+        numpy.array([0.95, 1.05]),
+        numpy.array([0.05, -0.02]),
+        numpy.array([0.03, 0.06]),
+        numpy.array([0.3, 2.0]),
     )
-    jr1 = numpy.atleast_1d(aA.JR(fixed_quad=True, order=10))[0]
-    jr2 = numpy.atleast_1d(aA.JR(fixed_quad=True, order=10))[0]  # cache hit
-    assert jr1 == jr2, (
-        "Repeated actionAngleStaeckelSingle.JR call with identical settings "
-        "does not return the cached value"
-    )
-    jz1 = numpy.atleast_1d(aA.Jz(fixed_quad=True, order=10))[0]
-    jz2 = numpy.atleast_1d(aA.Jz(fixed_quad=True, order=10))[0]  # cache hit
-    assert jz1 == jz2, (
-        "Repeated actionAngleStaeckelSingle.Jz call with identical settings "
-        "does not return the cached value"
-    )
-    # Changing the order must recompute, not return the cached value; both
-    # are converged, so they agree to machine precision without being
-    # bit-identical in general
-    jr3 = numpy.atleast_1d(aA.JR(fixed_quad=True, order=40))[0]
-    jz3 = numpy.atleast_1d(aA.Jz(fixed_quad=True, order=40))[0]
-    assert numpy.fabs(jr3 - jr1) < 1e-12, (
-        "actionAngleStaeckelSingle.JR at a different order does not agree "
-        "with the default order"
-    )
-    assert numpy.fabs(jz3 - jz1) < 1e-12, (
-        "actionAngleStaeckelSingle.Jz at a different order does not agree "
-        "with the default order"
-    )
+    aAp = actionAngleStaeckel(pot=pot, delta=0.3, c=False)
+    aAc = actionAngleStaeckel(pot=pot, delta=0.3, c=True)
+    for p, c in zip(aAp.actionsFreqsAngles(*xv), aAc.actionsFreqsAngles(*xv)):
+        numpy.testing.assert_allclose(p, c, rtol=1e-8, atol=1e-10)
+    return None
+
+
+def test_actionAngleStaeckel_iterate_bracket():
+    # The turning points' bracket expansion runs at most n steps, stopping
+    # early at a fixed point (only an orbit over the pole uses all of them)
+    from galpy.actionAngle.actionAngleStaeckel import _iterate_bracket
+
+    halve_to_one = lambda x: numpy.maximum(0.5 * x, 1.0)
+    assert _iterate_bracket(halve_to_one, numpy.array([8.0, 2.0]), 10).tolist() == [
+        1.0,
+        1.0,
+    ], "_iterate_bracket does not stop at the fixed point"
+    assert _iterate_bracket(lambda x: 0.5 * x, numpy.array([8.0]), 2).tolist() == [
+        2.0
+    ], "_iterate_bracket does not stop after n steps"
     return None
 
 
@@ -3804,16 +3868,16 @@ def test_actionAngleStaeckel_chi_quadrature_convergence():
     aAS = actionAngleStaeckel(pot=kksp, delta=1.4, c=False)
     # The tolerances are set by the evaluation noise of the fudge-form
     # momentum function S (a difference of O(1) potential terms), not by the
-    # quadrature rule: a few 1e-12 for generic orbits, and looser for a
+    # quadrature rule: a few 1e-11 for generic orbits, and looser for a
     # nearly planar orbit whose tiny v oscillation has S far below the
     # cancellation scale (the old fixed-order rule erred at 4.6e-4 here)
     for ic, tol in (
-        ([1.0, 0.5, 1.1, 0.2, -0.3, 0.4], 3e-11),
-        ([1.0, -0.2, 1.1, -0.2, 0.25, 2.1], 3e-11),  # z<0, vR<0: other branches
+        ([1.0, 0.5, 1.1, 0.2, -0.3, 0.4], 1e-10),
+        ([1.0, -0.2, 1.1, -0.2, 0.25, 2.1], 1e-10),  # z<0, vR<0: other branches
         ([1.1, 0.02, 0.9, 0.002, 0.02, 1.0], 1e-8),  # nearly planar
     ):
-        lo = aAS.actionsFreqsAngles(*ic, fixed_quad=True, order=10)
-        hi = aAS.actionsFreqsAngles(*ic, fixed_quad=True, order=200)
+        lo = aAS.actionsFreqsAngles(*ic, order=10)
+        hi = aAS.actionsFreqsAngles(*ic, order=200)
         for ii in range(9):
             assert numpy.fabs(lo[ii][0] - hi[ii][0]) < tol, (
                 "Pure-Python actionAngleStaeckel chi-quadrature output %i at "
@@ -4843,7 +4907,7 @@ def test_actionAngleStaeckel_wSpherical_conserved_actions_c():
 
 
 # Test the actions of an actionAngleStaeckel
-def test_actionAngleStaeckel_conserved_actions_fixed_quad():
+def test_actionAngleStaeckel_conserved_actions_phi():
     from galpy.actionAngle import actionAngleStaeckel
     from galpy.orbit import Orbit
     from galpy.orbit.Orbits import ext_loaded
@@ -4860,7 +4924,6 @@ def test_actionAngleStaeckel_conserved_actions_fixed_quad():
             -5.0,
             -2.0,
             ntimes=101,
-            fixed_quad=True,
             inclphi=True,
         )
     else:
@@ -4872,7 +4935,6 @@ def test_actionAngleStaeckel_conserved_actions_fixed_quad():
             -8.0,
             -2.0,
             ntimes=101,
-            fixed_quad=True,
             inclphi=True,
         )
     return None
@@ -5096,40 +5158,6 @@ def test_actionAngleStaeckel_otherIsochrone_actions():
     djr = numpy.fabs((ji[0] - jia[0]) / ji[0])
     dlz = numpy.fabs((ji[1] - jia[1]) / ji[1])
     djz = numpy.fabs((ji[2] - jia[2]) / ji[2])
-    assert djr < 10.0**-3.0, (
-        "actionAngleStaeckel applied to isochrone potential fails for Jr at %f%%"
-        % (djr * 100.0)
-    )
-    # Lz and Jz are easy, because ip is a spherical potential
-    assert dlz < 10.0**-10.0, (
-        "actionAngleStaeckel applied to isochrone potential fails for Lz at %f%%"
-        % (dlz * 100.0)
-    )
-    assert djz < 10.0**-3.0, (
-        "actionAngleStaeckel applied to isochrone potential fails for Jz at %f%%"
-        % (djz * 100.0)
-    )
-    return None
-
-
-# Test the actionAngleStaeckel against an isochrone potential: actions
-def test_actionAngleStaeckel_otherIsochrone_actions_fixed_quad():
-    from galpy.actionAngle import (
-        actionAngleIsochrone,
-        actionAngleStaeckel,
-        estimateDeltaStaeckel,
-    )
-    from galpy.potential import IsochronePotential
-
-    ip = IsochronePotential(normalize=1.0, b=1.2)
-    aAI = actionAngleIsochrone(ip=ip)
-    aAA = actionAngleStaeckel(pot=ip, c=False, delta=0.1)  # not ideal
-    R, vR, vT, z, vz, phi = 1.01, 0.05, 1.05, 0.05, 0.0, 2.0
-    ji = aAI(R, vR, vT, z, vz, phi)
-    jia = aAA(R, vR, vT, z, vz, phi, fixed_quad=True)
-    djr = numpy.fabs((ji[0] - jia[0]) / ji[0])[0]
-    dlz = numpy.fabs((ji[1] - jia[1]) / ji[1])[0]
-    djz = numpy.fabs((ji[2] - jia[2]) / ji[2])[0]
     assert djr < 10.0**-3.0, (
         "actionAngleStaeckel applied to isochrone potential fails for Jr at %f%%"
         % (djr * 100.0)
@@ -5462,6 +5490,37 @@ def test_actionAngleStaeckelGrid_basic_EccZmaxRperiRap_c():
     assert numpy.fabs(tzmax) < 2.0 * 10.0**-2.0, (
         "Close-to-circular orbit in the MWPotential does not have small zmax"
     )
+    return None
+
+
+# Without interpecc, the grid's EccZmaxRperiRap is the Staeckel approximation's
+def test_actionAngleStaeckelGrid_EccZmaxRperiRap_nointerpecc_c():
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelGrid
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential
+
+    aAG = actionAngleStaeckelGrid(pot=MWPotential, delta=0.71, c=True, nLz=20)
+    aAS = actionAngleStaeckel(pot=MWPotential, delta=0.71, c=True)
+    R, vR, vT, z, vz = (
+        numpy.array([1.0, 0.8]),
+        numpy.array([0.1, -0.2]),
+        numpy.array([1.1, 0.9]),
+        numpy.array([0.1, 0.0]),
+        numpy.array([0.05, 0.1]),
+    )
+    o = Orbit([1.01, 0.01, 1.0, 0.01, 0.01])
+    for args in [(R, vR, vT, z, vz), (1.0, 0.1, 1.1, 0.1, 0.05), (o,)]:
+        grid, exact = aAG.EccZmaxRperiRap(*args), aAS.EccZmaxRperiRap(*args)
+        assert numpy.all(
+            numpy.array(grid) == numpy.array(exact).reshape(numpy.array(grid).shape)
+        ), (
+            "actionAngleStaeckelGrid without interpecc does not return the Staeckel EccZmaxRperiRap"
+        )
+        # shaped as the input, as are the grid's actions
+        for out in (grid[0], aAG(*args)[0]):
+            assert numpy.shape(out) == numpy.shape(args[0]), (
+                "actionAngleStaeckelGrid does not return outputs shaped as its input"
+            )
     return None
 
 
@@ -6060,6 +6119,1357 @@ def test_actionAngleIsochroneApprox_plotting():
     obs.integrate(numpy.linspace(0.0, 200.0, 20001), lp)
     aAI.plot(obs, type="jr")
     pyplot.close("all")
+    return None
+
+
+# Setup for the tests of actionAngleAdiabaticApprox against actionAngleSpherical:
+# an NFW potential transformed to an isochrone, points along one orbit, and the
+# actions, frequencies, and angles of these points from actionAngleSpherical
+def setup_actionAngleAdiabaticApprox_nfw(npoints=2):
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleIsochrone,
+        actionAngleSpherical,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import IsochronePotential, NFWPotential
+
+    nfw = NFWPotential(a=1.0, normalize=1.0)
+    aAA = actionAngleAdiabaticApprox(
+        pot=nfw,
+        aA=actionAngleIsochrone(ip=IsochronePotential(b=0.5, normalize=1.0)),
+        tintJ=200.0,
+        npoints=npoints,
+    )
+    obs = Orbit([1.0, 0.9, 1.1, 0.1, 0.3, 0.0])
+    times = numpy.linspace(0.0, 10.0, 6)
+    obs.integrate(times, nfw, method="dop853_c")
+    args = (
+        obs.R(times),
+        obs.vR(times),
+        obs.vT(times),
+        obs.z(times),
+        obs.vz(times),
+        obs.phi(times),
+    )
+    return aAA, args, times, actionAngleSpherical(pot=nfw).actionsFreqsAngles(*args)
+
+
+# Test the actionAngleAdiabaticApprox against actionAngleSpherical: actions
+def test_actionAngleAdiabaticApprox_nfw_actions():
+    aAA, args, times, jfa = setup_actionAngleAdiabaticApprox_nfw()
+    js = aAA(*args)
+    djr = numpy.amax(numpy.fabs(js[0] / jfa[0] - 1.0))
+    dlz = numpy.amax(numpy.fabs(js[1] / jfa[1] - 1.0))
+    djz = numpy.amax(numpy.fabs(js[2] / jfa[2] - 1.0))
+    assert djr < 10.0**-4.5, (
+        "actionAngleAdiabaticApprox applied to NFW potential fails for Jr at %g%%"
+        % (djr * 100.0)
+    )
+    # Lz and Jz are easy, because both potentials are spherical
+    assert dlz < 10.0**-9.0, (
+        "actionAngleAdiabaticApprox applied to NFW potential fails for Lz at %g%%"
+        % (dlz * 100.0)
+    )
+    assert djz < 10.0**-9.0, (
+        "actionAngleAdiabaticApprox applied to NFW potential fails for Jz at %g%%"
+        % (djz * 100.0)
+    )
+    return None
+
+
+# Test the actionAngleAdiabaticApprox against actionAngleSpherical: frequencies
+@pytest.mark.parametrize("npoints", [2, 4])
+def test_actionAngleAdiabaticApprox_nfw_freqs(npoints):
+    aAA, args, times, jfa = setup_actionAngleAdiabaticApprox_nfw(npoints=npoints)
+    jfs = aAA.actionsFreqs(*args)
+    assert len(jfs) == 6, "actionAngleAdiabaticApprox.actionsFreqs does not return six"
+    djr = numpy.amax(numpy.fabs(jfs[0] / jfa[0] - 1.0))
+    assert djr < 10.0**-4.5, (
+        "actionAngleAdiabaticApprox.actionsFreqs applied to NFW potential fails for Jr at %g%%"
+        % (djr * 100.0)
+    )
+    for ii, name in zip(range(3, 6), ["Or", "Op", "Oz"]):
+        dO = numpy.amax(numpy.fabs(jfs[ii] / jfa[ii] - 1.0))
+        assert dO < 10.0**-3.5, (
+            "actionAngleAdiabaticApprox applied to NFW potential fails for %s at %g%%"
+            % (name, dO * 100.0)
+        )
+    return None
+
+
+# Test the actionAngleAdiabaticApprox against actionAngleSpherical: the angles
+# are those of the torus up to an offset that is constant along the orbit (the
+# phase accumulated during the transformation), so they increase at the true
+# frequencies
+def test_actionAngleAdiabaticApprox_nfw_angles():
+    aAA, args, times, jfa = setup_actionAngleAdiabaticApprox_nfw()
+    jfas = aAA.actionsFreqsAngles(*args)
+    for ii, name in zip(range(6, 9), ["ar", "ap", "az"]):
+        offset = jfas[ii] - jfa[ii]
+        doffset = (offset - offset[0] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.amax(numpy.fabs(doffset)) < 10.0**-3.3, (
+            "actionAngleAdiabaticApprox applied to NFW potential has an offset from the true %s that is not constant along the orbit, but varies by %g"
+            % (name, numpy.amax(numpy.fabs(doffset)))
+        )
+        dangle = (jfas[ii] - jfas[ii][0] - jfa[ii - 3] * times + numpy.pi) % (
+            2.0 * numpy.pi
+        ) - numpy.pi
+        assert numpy.amax(numpy.fabs(dangle)) < 10.0**-3.3, (
+            "actionAngleAdiabaticApprox applied to NFW potential has %s that does not increase at the true frequency, off by %g"
+            % (name, numpy.amax(numpy.fabs(dangle)))
+        )
+    return None
+
+
+# Test that the actions are conserved along an orbit in MWPotential2014 when
+# transforming to a Staeckel potential, and better so than the Staeckel
+# approximation in MWPotential2014 itself
+def test_actionAngleAdiabaticApprox_staeckel_conserved_actions():
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleStaeckel
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014, OblateStaeckelWrapperPotential
+
+    delta = 0.4
+    aAA = actionAngleAdiabaticApprox(
+        pot=MWPotential2014,
+        aA=actionAngleStaeckel(
+            pot=OblateStaeckelWrapperPotential(
+                pot=MWPotential2014, delta=delta, u0=1.0
+            ),
+            delta=delta,
+        ),
+        ntintJ=101,
+    )
+    aAS = actionAngleStaeckel(pot=MWPotential2014, delta=delta)
+    obs = Orbit([1.0, 0.2, 1.1, 0.1, 0.3, 0.0])
+    times = numpy.linspace(0.0, 20.0, 11)
+    obs.integrate(times, MWPotential2014, method="dop853_c")
+    js = numpy.array(aAA(obs(times)))
+    jss = numpy.array(aAS(obs(times)))
+    maxdj = numpy.amax(numpy.fabs(js.T / numpy.mean(js, axis=1) - 1.0), axis=0)
+    maxdjs = numpy.amax(numpy.fabs(jss.T / numpy.mean(jss, axis=1) - 1.0), axis=0)
+    assert maxdj[0] < 10.0**-3.0, "Jr conservation fails at %g%%" % (100.0 * maxdj[0])
+    assert maxdj[1] < 10.0**-9.0, "Lz conservation fails at %g%%" % (100.0 * maxdj[1])
+    assert maxdj[2] < 10.0**-3.0, "Jz conservation fails at %g%%" % (100.0 * maxdj[2])
+    assert maxdj[0] < maxdjs[0] / 10.0, (
+        "Jr is not conserved better by actionAngleAdiabaticApprox than by actionAngleStaeckel"
+    )
+    assert maxdj[2] < maxdjs[2] / 2.0, (
+        "Jz is not conserved better by actionAngleAdiabaticApprox than by actionAngleStaeckel"
+    )
+    # and the actions are close to those of the Staeckel approximation
+    assert numpy.all(
+        numpy.fabs(numpy.mean(js, axis=1) / numpy.mean(jss, axis=1) - 1.0) < 0.01
+    ), "actionAngleAdiabaticApprox actions are not close to actionAngleStaeckel's"
+    return None
+
+
+# Test the other action-angle methods that one can transform to:
+# actionAngleSpherical and actionAngleAdiabatic
+def test_actionAngleAdiabaticApprox_otheraA():
+    from galpy.actionAngle import (
+        actionAngleAdiabatic,
+        actionAngleAdiabaticApprox,
+        actionAngleSpherical,
+        actionAngleStaeckel,
+    )
+    from galpy.potential import (
+        HernquistPotential,
+        MiyamotoNagaiPotential,
+        MWPotential2014,
+        NFWPotential,
+    )
+
+    # actionAngleSpherical: NFW --> Hernquist
+    nfw = NFWPotential(a=1.0, normalize=1.0)
+    aAA = actionAngleAdiabaticApprox(
+        pot=nfw,
+        aA=actionAngleSpherical(pot=HernquistPotential(a=2.0, normalize=1.0)),
+        ntintJ=101,
+    )
+    R, vR, vT, z, vz, phi = 1.0, 0.9, 1.1, 0.1, 0.3, 0.0
+    jfs = aAA.actionsFreqs(R, vR, vT, z, vz, phi)
+    jfa = actionAngleSpherical(pot=nfw).actionsFreqs(R, vR, vT, z, vz, phi)
+    for ii, tol in enumerate([-6.0, -9.0, -9.0, -4.0, -4.0, -4.0]):
+        assert numpy.fabs(jfs[ii] / jfa[ii] - 1.0) < 10.0**tol, (
+            "actionAngleAdiabaticApprox with actionAngleSpherical fails for output %i at %g%%"
+            % (ii, 100.0 * numpy.fabs(jfs[ii] / jfa[ii] - 1.0))
+        )
+    # actionAngleAdiabatic: MWPotential2014 --> Miyamoto-Nagai, for a disk
+    # orbit; compare to the Staeckel approximation
+    aAA = actionAngleAdiabaticApprox(
+        pot=MWPotential2014,
+        aA=actionAngleAdiabatic(
+            pot=MiyamotoNagaiPotential(a=0.5, b=0.05, normalize=1.0), gamma=1.0
+        ),
+        tintJ=20.0,
+        ntintJ=101,
+    )
+    R, vR, vT, z, vz, phi = 1.0, 0.1, 1.1, 0.03, 0.05, 0.0
+    jfas = aAA.actionsFreqsAngles(R, vR, vT, z, vz, phi)
+    jfa = actionAngleStaeckel(pot=MWPotential2014, delta=0.4).actionsFreqsAngles(
+        R, vR, vT, z, vz, phi
+    )
+    assert len(jfas) == 9, (
+        "actionAngleAdiabaticApprox.actionsFreqsAngles does not return nine"
+    )
+    for ii, tol in enumerate([0.05, 1e-9, 0.05, 0.05, 0.05]):
+        assert numpy.fabs(jfas[ii] / jfa[ii] - 1.0) < tol, (
+            "actionAngleAdiabaticApprox with actionAngleAdiabatic fails for output %i at %g%%"
+            % (ii, 100.0 * numpy.fabs(jfas[ii] / jfa[ii] - 1.0))
+        )
+    return None
+
+
+# Test the different forms of input
+def test_actionAngleAdiabaticApprox_inputs():
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.orbit import Orbit
+    from galpy.potential import IsochronePotential, NFWPotential
+
+    nfw = NFWPotential(a=1.0, normalize=1.0)
+    aAI = actionAngleIsochrone(ip=IsochronePotential(b=0.5, normalize=1.0))
+    aAA = actionAngleAdiabaticApprox(pot=nfw, aA=aAI, tintJ=20.0, ntintJ=101)
+    vxvv = numpy.array(
+        [[1.0, 0.9, 1.1, 0.1, 0.3, 0.0], [1.1, 0.3, 0.9, -0.2, 0.1, 2.0]]
+    )
+    # arrays are the reference
+    jfa = numpy.array(aAA.actionsFreqsAngles(*vxvv.T))
+    assert jfa.shape == (9, 2), (
+        "actionAngleAdiabaticApprox output for array input does not have the correct shape"
+    )
+    # floats
+    for ii in range(2):
+        assert numpy.all(
+            numpy.fabs(
+                numpy.array(aAA.actionsFreqsAngles(*vxvv[ii]))[:, 0] - jfa[:, ii]
+            )
+            < 1e-10
+        ), "actionAngleAdiabaticApprox for float input does not agree with array input"
+    # Orbit, single and multiple
+    assert numpy.all(
+        numpy.fabs(numpy.array(aAA.actionsFreqsAngles(Orbit(vxvv))) - jfa) < 1e-10
+    ), "actionAngleAdiabaticApprox for Orbit input does not agree with array input"
+    assert numpy.all(
+        numpy.fabs(numpy.array(aAA(Orbit(vxvv[0])))[:, 0] - jfa[:3, 0]) < 1e-10
+    ), "actionAngleAdiabaticApprox for Orbit input does not agree with array input"
+    # planar: R,vR,vT,phi as floats, arrays, and Orbits against z=vz=0
+    vxvv[:, 3:5] = 0.0
+    jfa = numpy.array(aAA.actionsFreqsAngles(*vxvv.T))
+    assert numpy.all(numpy.fabs(jfa[2]) < 1e-10), (
+        "actionAngleAdiabaticApprox for a planar orbit does not give zero Jz"
+    )
+    planar = vxvv[:, [0, 1, 2, 5]]
+    assert numpy.all(
+        numpy.fabs(numpy.array(aAA.actionsFreqsAngles(*planar.T)) - jfa) < 1e-10
+    ), "actionAngleAdiabaticApprox for planar array input does not agree with z=vz=0"
+    assert numpy.all(
+        numpy.fabs(numpy.array(aAA.actionsFreqs(*planar[0]))[:, 0] - jfa[:6, 0]) < 1e-10
+    ), "actionAngleAdiabaticApprox for planar float input does not agree with z=vz=0"
+    assert numpy.all(
+        numpy.fabs(numpy.array(aAA.actionsFreqsAngles(Orbit(planar))) - jfa) < 1e-10
+    ), "actionAngleAdiabaticApprox for planar Orbit input does not agree with z=vz=0"
+    return None
+
+
+# Test that a negative npoints raises an error
+def test_actionAngleAdiabaticApprox_npoints_error():
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.potential import NFWPotential
+
+    with pytest.raises(OSError, match="npoints= must be at least 0"):
+        actionAngleAdiabaticApprox(
+            pot=NFWPotential(a=1.0, normalize=1.0),
+            aA=actionAngleIsochrone(b=0.5),
+            npoints=-2,
+        )
+    with pytest.raises(ValueError, match="npoints= must be even"):
+        actionAngleAdiabaticApprox(
+            pot=NFWPotential(a=1.0, normalize=1.0),
+            aA=actionAngleIsochrone(b=0.5),
+            npoints=3,
+        )
+    return None
+
+
+# Test npoints=0: each point is transformed on its own, without frequencies
+def test_actionAngleAdiabaticApprox_singlepoint():
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleIsochrone,
+        actionAngleSpherical,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import NFWPotential
+
+    np = NFWPotential(a=1.0, normalize=1.0)
+    aAS = actionAngleSpherical(pot=np)
+    aAA = actionAngleAdiabaticApprox(
+        pot=np, aA=actionAngleIsochrone(b=0.5), tintJ=200.0, npoints=0
+    )
+    o = Orbit([1.0, 0.9, 1.1, 0.1, 0.3, 0.0])
+    ts = numpy.linspace(0.0, 10.0, 6)
+    o.integrate(ts, np)
+    true = numpy.array(aAS.actionsFreqsAngles(o(ts)))
+    out = numpy.array(aAA.actionsFreqsAngles(o(ts)))
+    assert numpy.all(numpy.fabs(out[:3] / true[:3] - 1.0) < 10.0**-4.5), (
+        "actionAngleAdiabaticApprox with npoints=0 does not return the actions"
+    )
+    assert numpy.all(numpy.isnan(out[3:6])), (
+        "actionAngleAdiabaticApprox with npoints=0 returns frequencies"
+    )
+    assert numpy.all((out[6:] >= 0.0) & (out[6:] < 2.0 * numpy.pi)), (
+        "actionAngleAdiabaticApprox with npoints=0 does not return angles in [0, 2 pi)"
+    )
+    # the angles are those of the torus up to a constant offset
+    dang = (out[6:] - true[6:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(dang - dang[:, :1]) < 10.0**-3.0), (
+        "actionAngleAdiabaticApprox with npoints=0 does not return angles that "
+        "differ from the true angles by a constant on a torus"
+    )
+    # __call__ and actionsFreqs
+    assert numpy.allclose(numpy.array(aAA(o(ts))), out[:3], rtol=0.0, atol=1e-10)
+    assert numpy.allclose(
+        numpy.array(aAA.actionsFreqs(o(ts)))[:3], out[:3], rtol=0.0, atol=1e-10
+    )
+    return None
+
+
+# Test the angles' range, integer input, and an Orbit without phi
+def test_actionAngleAdiabaticApprox_inputs_and_range():
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.orbit import Orbit
+    from galpy.potential import NFWPotential
+
+    aAA = actionAngleAdiabaticApprox(
+        pot=NFWPotential(a=1.0, normalize=1.0),
+        aA=actionAngleIsochrone(b=0.5),
+        tintJ=20.0,
+    )
+    o = Orbit([1.0, 0.9, 1.1, 0.1, 0.3, 0.0])
+    ts = numpy.linspace(0.0, 30.0, 31)
+    o.integrate(ts, NFWPotential(a=1.0, normalize=1.0))
+    ang = numpy.array(aAA.actionsFreqsAngles(o(ts)))[6:]
+    assert numpy.all((ang >= 0.0) & (ang < 2.0 * numpy.pi)), (
+        "actionAngleAdiabaticApprox does not return angles in [0, 2 pi)"
+    )
+    # integers
+    assert numpy.allclose(
+        numpy.array(aAA(1, 0.9, 1.1, 0.1, 0.3, 0)),
+        numpy.array(aAA(1.0, 0.9, 1.1, 0.1, 0.3, 0.0)),
+        rtol=0.0,
+        atol=1e-12,
+    ), "actionAngleAdiabaticApprox does not accept integer input"
+    # an Orbit without phi, also after a call with phi
+    with pytest.raises(ValueError, match="Must specify phi"):
+        aAA(Orbit([1.0, 0.9, 1.1, 0.1, 0.3]))
+    return None
+
+
+# Test that actionAngleAdiabaticApproxInverse is the inverse of
+# actionAngleAdiabaticApprox for any duration of the transformation, and
+# returns points with the requested actions for a long one
+def test_actionAngleAdiabaticApproxInverse_inverse():
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleAdiabaticApproxInverse,
+        actionAngleIsochrone,
+        actionAngleIsochroneInverse,
+        actionAngleSpherical,
+    )
+    from galpy.potential import NFWPotential
+
+    np = NFWPotential(a=1.0, normalize=1.0)
+    aAS = actionAngleSpherical(pot=np)
+    rng = numpy.random.default_rng(0)
+    jr, lz, jz = (
+        rng.uniform(0.05, 0.5, 6),
+        rng.uniform(0.5, 1.5, 6),
+        rng.uniform(0.01, 0.3, 6),
+    )
+    acts = numpy.array([jr, lz, jz])
+    ang = rng.uniform(0.0, 2.0 * numpy.pi, (3, 6))
+    for tintJ, tol in zip((20.0, 200.0), (10.0**-1.0, 10.0**-3.5)):
+        aAAI = actionAngleAdiabaticApproxInverse(
+            pot=np, aAI=actionAngleIsochroneInverse(b=0.5), tintJ=tintJ
+        )
+        aAA = actionAngleAdiabaticApprox(
+            pot=np, aA=actionAngleIsochrone(b=0.5), tintJ=tintJ, npoints=0
+        )
+        xv = aAAI(jr, lz, jz, *ang)
+        back = numpy.array(aAA.actionsFreqsAngles(*xv))
+        dang = (back[6:] - ang + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(back[:3] - acts) < 1e-8) and numpy.all(
+            numpy.fabs(dang) < 1e-7
+        ), (
+            "actionAngleAdiabaticApproxInverse is not the inverse of "
+            f"actionAngleAdiabaticApprox for tintJ={tintJ}"
+        )
+        assert numpy.all(numpy.fabs(numpy.array(aAS(*xv)) / acts - 1.0) < tol), (
+            "actionAngleAdiabaticApproxInverse does not return points with the "
+            f"requested actions for tintJ={tintJ}"
+        )
+    return None
+
+
+# Test the frequencies and the broadcasting of
+# actionAngleAdiabaticApproxInverse
+def test_actionAngleAdiabaticApproxInverse_freqs_shapes():
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleAdiabaticApproxInverse,
+        actionAngleIsochrone,
+        actionAngleIsochroneInverse,
+        actionAngleSpherical,
+    )
+    from galpy.actionAngle.actionAngleInverse import actionAngleInverse
+    from galpy.potential import NFWPotential
+
+    np = NFWPotential(a=1.0, normalize=1.0)
+    aAS = actionAngleSpherical(pot=np)
+    aAAI = actionAngleAdiabaticApproxInverse(
+        pot=np,
+        aAI=actionAngleIsochroneInverse(b=0.5),
+        aA=actionAngleIsochrone(b=0.5),
+        tintJ=200.0,
+    )
+    jr, lz, jz = (
+        numpy.array([0.1, 0.3]),
+        numpy.array([1.0, 0.8]),
+        numpy.array([0.05, 0.2]),
+    )
+    angs = numpy.array([0.5, 2.0, 4.0])
+    # every angle on every torus
+    out = numpy.array(
+        aAAI.xvFreqs(jr[:, None], lz[:, None], jz[:, None], angs, 1.0, 2.0)
+    )
+    assert out.shape == (9, 2, 3), (
+        "actionAngleAdiabaticApproxInverse does not broadcast actions against angles"
+    )
+    true = numpy.array(aAS.actionsFreqs(*(x.ravel() for x in out[:6])))
+    assert numpy.all(
+        numpy.fabs(out[6:].reshape((3, 6)) / true[3:] - 1.0) < 10.0**-3.0
+    ), "actionAngleAdiabaticApproxInverse.xvFreqs does not return the frequencies"
+    freqs = numpy.array(aAAI.Freqs(jr, lz, jz))
+    assert freqs.shape == (3, 2) and numpy.all(
+        numpy.fabs(freqs / out[6:, :, 0] - 1.0) < 10.0**-3.0
+    ), "actionAngleAdiabaticApproxInverse.Freqs does not return the frequencies"
+    # one torus, floats
+    one = numpy.array(aAAI(0.1, 1.0, 0.05, 0.5, 1.0, 2.0))
+    assert numpy.allclose(one[:, 0], out[:6, 0, 0], rtol=0.0, atol=1e-10)
+    # without aA=, the frequencies are those of the forward transformation
+    # that is set up from aAI=
+    auto = actionAngleAdiabaticApproxInverse(
+        pot=np, aAI=actionAngleIsochroneInverse(b=0.5), tintJ=200.0
+    )
+    assert numpy.allclose(
+        numpy.array(auto.Freqs(jr, lz, jz)), freqs, rtol=0.0, atol=1e-10
+    ), "actionAngleAdiabaticApproxInverse without aA= does not return the frequencies"
+
+    # ... unless galpy cannot set that up from aAI=
+    class otherInverse(actionAngleInverse):
+        def __init__(self, aAI):
+            actionAngleInverse.__init__(self)
+            self._aAI, self._pot = aAI, aAI._pot
+
+        def _evaluate(self, *args, **kwargs):
+            return self._aAI(*args, **kwargs)
+
+    other = otherInverse(actionAngleIsochroneInverse(b=0.5))
+    nofreq = actionAngleAdiabaticApproxInverse(pot=np, aAI=other, tintJ=200.0)
+    assert numpy.allclose(
+        numpy.array(nofreq(0.1, 1.0, 0.05, 0.5, 1.0, 2.0)), one, rtol=0.0, atol=1e-10
+    )
+    with pytest.raises(RuntimeError, match="require aA= at initialization"):
+        nofreq.Freqs(0.1, 1.0, 0.05)
+    with pytest.raises(ValueError, match="aA= is necessary when"):
+        actionAngleAdiabaticApprox.from_inverse(nofreq)
+    return None
+
+
+# Test the frequencies of actionAngleAdiabaticApproxInverse against the exact
+# frequencies of the returned points in a spherical potential: they converge
+# with the duration of the transformation
+def test_actionAngleAdiabaticApproxInverse_freqs_converge():
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApproxInverse,
+        actionAngleIsochroneInverse,
+        actionAngleSpherical,
+    )
+    from galpy.potential import NFWPotential
+
+    np = NFWPotential(a=2.0, normalize=1.0)
+    aAS = actionAngleSpherical(pot=np)
+    jr, lz, jz = (
+        numpy.array([0.05, 0.2]),
+        numpy.array([1.0, 0.6]),
+        numpy.array([0.1, 0.3]),
+    )
+    angs = (numpy.array([1.0, 2.0]), numpy.array([2.0, 3.0]), numpy.array([3.0, 4.0]))
+    err = []
+    for tintJ, tol in zip((20.0, 100.0, 400.0), (1e-3, 3e-5, 3e-6)):
+        aAAI = actionAngleAdiabaticApproxInverse(
+            pot=np, aAI=actionAngleIsochroneInverse(b=1.0), tintJ=tintJ
+        )
+        out = numpy.array(aAAI.xvFreqs(jr, lz, jz, *angs))
+        true = numpy.array(aAS.actionsFreqs(*out[:5]))[3:]
+        err.append(numpy.amax(numpy.fabs(out[6:] / true - 1.0)))
+        assert err[-1] < tol, (
+            "actionAngleAdiabaticApproxInverse.xvFreqs does not return the "
+            f"frequencies of the returned points for tintJ={tintJ}"
+        )
+        # those of the torus are evaluated at one of its points
+        assert (
+            numpy.amax(numpy.fabs(numpy.array(aAAI.Freqs(jr, lz, jz)) / true - 1.0))
+            < 3.0 * tol
+        ), (
+            "actionAngleAdiabaticApproxInverse.Freqs does not return the "
+            f"frequencies of the tori for tintJ={tintJ}"
+        )
+    assert err[2] < err[1] / 5.0 < err[0] / 25.0, (
+        "The frequencies of actionAngleAdiabaticApproxInverse do not converge "
+        "with tintJ"
+    )
+    return None
+
+
+# Test that each of actionAngleAdiabaticApprox and
+# actionAngleAdiabaticApproxInverse can be set up from an instance of the other
+def test_actionAngleAdiabaticApprox_from_each_other():
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleAdiabaticApproxInverse,
+        actionAngleIsochrone,
+        actionAngleIsochroneInverse,
+        actionAngleSpherical,
+        actionAngleSphericalInverse,
+        actionAngleStaeckel,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        HernquistPotential,
+        MWPotential2014,
+        NFWPotential,
+        OblateStaeckelWrapperPotential,
+    )
+
+    np = NFWPotential(a=1.0, normalize=1.0)
+    x = (1.0, 0.3, 1.1, 0.1, 0.2, 0.5)
+    # isochrone: either from the other, nothing else given
+    aAA = actionAngleAdiabaticApprox(
+        pot=np, aA=actionAngleIsochrone(b=0.5), tintJ=30.0, npoints=0, dt=0.01
+    )
+    aAAI = actionAngleAdiabaticApproxInverse.from_forward(aAA)
+    jfa = numpy.array(aAA.actionsFreqsAngles(*x))[:, 0]
+    assert numpy.allclose(
+        numpy.array(aAAI(*jfa[:3], *jfa[6:]))[:, 0], x, rtol=0.0, atol=1e-8
+    ), "actionAngleAdiabaticApproxInverse.from_forward() is not the inverse of aAA"
+    assert numpy.allclose(
+        numpy.array(
+            actionAngleAdiabaticApprox.from_inverse(aAAI, npoints=0).actionsFreqsAngles(
+                *x
+            )
+        )[[0, 1, 2, 6, 7, 8], 0],
+        jfa[[0, 1, 2, 6, 7, 8]],
+        rtol=0.0,
+        atol=1e-10,
+    ), (
+        "actionAngleAdiabaticApprox.from_inverse() is not the transformation aAAI inverts"
+    )
+    # also when the inverse was set up without aA=, or with aA= given here
+    bare = actionAngleAdiabaticApproxInverse(
+        pot=np, aAI=actionAngleIsochroneInverse(b=0.5), tintJ=30.0, dt=0.01
+    )
+    for kw in ({}, dict(aA=actionAngleIsochrone(b=0.5))):
+        assert numpy.allclose(
+            numpy.array(
+                actionAngleAdiabaticApprox.from_inverse(bare, npoints=0, **kw)(*x)
+            )[:, 0],
+            jfa[:3],
+            rtol=0.0,
+            atol=1e-10,
+        ), "actionAngleAdiabaticApprox.from_inverse() differs from the direct set-up"
+    # the frequencies with points on either side of a point are fit about the
+    # advance of the angles at the auxiliary's frequencies, such that
+    # npoints_dt does not have to resolve half a period
+    aAS = actionAngleSpherical(pot=np)
+    wide = numpy.array(
+        actionAngleAdiabaticApprox.from_inverse(aAAI, npoints_dt=4.0).actionsFreqs(*x)
+    )[3:, 0]
+    assert numpy.all(
+        numpy.fabs(wide / numpy.array(aAS.actionsFreqs(*x[:5]))[3:, 0] - 1.0) < 1e-3
+    ), "actionAngleAdiabaticApprox frequencies fail for a large npoints_dt"
+    # a Staeckel auxiliary: the forward transformation from its inverse
+    aux = OblateStaeckelWrapperPotential(pot=MWPotential2014, delta=0.45, u0=1.0)
+    aAAI = actionAngleAdiabaticApproxInverse(
+        pot=MWPotential2014,
+        aAI=actionAngleStaeckelInverse(
+            pot=aux, delta=0.45, jrs=[0.05], Lzs=[1.0], jzs=[0.03], progressbar=False
+        ),
+        tintJ=30.0,
+    )
+    xv = numpy.array(aAAI(0.05, 1.0, 0.03, 1.0, 2.0, 3.0))[:, 0]
+    back = numpy.array(
+        actionAngleAdiabaticApprox.from_inverse(aAAI, npoints=0).actionsFreqsAngles(*xv)
+    )[:, 0]
+    assert numpy.allclose(
+        back[[0, 1, 2, 6, 7, 8]], [0.05, 1.0, 0.03, 1.0, 2.0, 3.0], rtol=0.0, atol=1e-5
+    ), (
+        "actionAngleAdiabaticApprox.from_inverse() with a Staeckel auxiliary is not the inverse"
+    )
+    assert numpy.all(numpy.isfinite(numpy.array(aAAI.Freqs(0.05, 1.0, 0.03))))
+    # a Staeckel inverse set up with delta= from the potential itself: the
+    # auxiliary potential is the Staeckel potential that it approximates the
+    # potential with, not the potential
+    direct = actionAngleAdiabaticApproxInverse(
+        pot=MWPotential2014,
+        aAI=actionAngleStaeckelInverse(
+            pot=MWPotential2014,
+            delta=0.45,
+            u0=1.0,
+            jrs=[0.05],
+            Lzs=[1.0],
+            jzs=[0.03],
+            progressbar=False,
+        ),
+        tintJ=30.0,
+    )
+    assert numpy.allclose(
+        numpy.array(direct(0.05, 1.0, 0.03, 1.0, 2.0, 3.0))[:, 0],
+        xv,
+        rtol=0.0,
+        atol=1e-9,
+    ), (
+        "actionAngleAdiabaticApproxInverse does not transform from the "
+        "Staeckel potential of an actionAngleStaeckelInverse with delta="
+    )
+    assert numpy.allclose(
+        numpy.array(
+            actionAngleAdiabaticApprox.from_inverse(
+                direct, npoints=0
+            ).actionsFreqsAngles(*xv)
+        )[[0, 1, 2, 6, 7, 8], 0],
+        back[[0, 1, 2, 6, 7, 8]],
+        rtol=0.0,
+        atol=1e-9,
+    ), (
+        "actionAngleAdiabaticApprox does not transform to the Staeckel "
+        "potential of an actionAngleStaeckelInverse with delta="
+    )
+    # an actionAngleStaeckel for a potential that is not of Staeckel form
+    # (its Staeckel approximation) stands for the Staeckel potential with
+    # its focal length
+    wrapped = OblateStaeckelWrapperPotential(pot=MWPotential2014, delta=0.45)
+    for kw in ({}, dict(ro=8.0, vo=220.0)):
+        assert numpy.allclose(
+            numpy.array(
+                actionAngleAdiabaticApprox(
+                    pot=MWPotential2014,
+                    aA=actionAngleStaeckel(pot=MWPotential2014, delta=0.45, **kw),
+                    tintJ=30.0,
+                ).actionsFreqsAngles(*xv)
+            ),
+            numpy.array(
+                actionAngleAdiabaticApprox(
+                    pot=MWPotential2014,
+                    aA=actionAngleStaeckel(pot=wrapped, delta=0.45, **kw),
+                    tintJ=30.0,
+                ).actionsFreqsAngles(*xv)
+            ),
+            rtol=1e-10,
+            atol=1e-10,
+        ), (
+            "actionAngleAdiabaticApprox with an actionAngleStaeckel aA= for a "
+            "potential that is not of Staeckel form does not transform to the "
+            "Staeckel potential of its focal length"
+        )
+    # one whose Staeckel potential follows its tori: each torus is transformed
+    # from its own Staeckel potential
+    follows = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta=0.45,
+        u0="torus",
+        jrs=[0.05],
+        Lzs=[1.0],
+        jzs=[0.03],
+        progressbar=False,
+    )
+    aAAI = actionAngleAdiabaticApproxInverse(
+        pot=MWPotential2014, aAI=follows, tintJ=30.0
+    )
+    angles = numpy.array([[1.0, 2.0], [0.5, 3.0], [2.0, 4.0]])
+    back = numpy.array(
+        actionAngleAdiabaticApprox.from_inverse(aAAI, npoints=0).actionsFreqsAngles(
+            *aAAI(0.05, 1.0, 0.03, *angles)
+        )
+    )
+    assert numpy.allclose(
+        back[:3], [[0.05], [1.0], [0.03]], rtol=0.0, atol=1e-6
+    ) and numpy.allclose(back[6:], angles, rtol=0.0, atol=1e-6), (
+        "actionAngleAdiabaticApprox does not invert "
+        "actionAngleAdiabaticApproxInverse for an explicit torus whose "
+        "reference curve follows it"
+    )
+    # a spherical auxiliary other than the isochrone: likewise
+    hp = HernquistPotential(a=1.5, normalize=1.0)
+    jr, lz, jz = (float(j[0]) for j in actionAngleSpherical(pot=hp)(*x[:5]))
+    aAAI = actionAngleAdiabaticApproxInverse(
+        pot=np,
+        aAI=actionAngleSphericalInverse(
+            pot=hp,
+            Es=[Orbit(list(x)).E(pot=hp)],
+            Ls=[numpy.fabs(lz) + jz],
+            progressbar=False,
+        ),
+        tintJ=30.0,
+    )
+    xv = numpy.array(aAAI(jr, lz, jz, 1.0, 2.0, 3.0))[:, 0]
+    back = numpy.array(
+        actionAngleAdiabaticApprox.from_inverse(aAAI, npoints=0).actionsFreqsAngles(*xv)
+    )[:, 0]
+    assert numpy.allclose(
+        back[[0, 1, 2, 6, 7, 8]], [jr, lz, jz, 1.0, 2.0, 3.0], rtol=0.0, atol=1e-5
+    ), (
+        "actionAngleAdiabaticApprox.from_inverse() with a spherical auxiliary is not the inverse"
+    )
+    assert numpy.all(numpy.isfinite(numpy.array(aAAI.Freqs(jr, lz, jz))))
+    # the inverse of a transformation to a potential without a known inverse
+    with pytest.raises(ValueError, match="aAI= is necessary when"):
+        actionAngleAdiabaticApproxInverse.from_forward(
+            actionAngleAdiabaticApprox(pot=np, aA=actionAngleSpherical(pot=np))
+        )
+    return None
+
+
+# Test the calibrated angles of actionAngleAdiabaticApprox and its inverse
+# against the angles of a spherical potential
+def test_actionAngleAdiabaticApprox_staeckel_family():
+    # A family of tori whose Staeckel potential follows its tori (a fitted
+    # focal length and u0="torus", for the whole of a galaxy) as the
+    # auxiliary: each point is transformed to the Staeckel potential of its
+    # own torus
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleAdiabaticApproxInverse,
+        actionAngleStaeckel,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    def wrap(x):
+        return (x + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+
+    fam = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        u0="torus",
+        setup_interp=True,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=32,
+        progressbar=False,
+    )
+    aAS = actionAngleStaeckel.from_inverse(fam)
+    o = Orbit([1.0, 0.3, 0.9, 0.3, 0.5, 0.5])
+    ts = numpy.linspace(0.0, 30.0, 6)
+    o.integrate(ts, MWPotential2014)
+    x = numpy.array([o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts), o.phi(ts)])
+    # The C integrators integrate all points at once, each in its own
+    # potential; the Python ones one at a time, with the same result
+    assert numpy.all(
+        numpy.fabs(
+            numpy.array(
+                actionAngleAdiabaticApprox(
+                    pot=MWPotential2014, aA=aAS, tintJ=2.0, npoints=0
+                )(*x[:, :2])
+            )
+            - numpy.array(
+                actionAngleAdiabaticApprox(
+                    pot=MWPotential2014,
+                    aA=aAS,
+                    tintJ=2.0,
+                    npoints=0,
+                    integrate_method="dop853",
+                )(*x[:, :2])
+            )
+        )
+        < 1e-7
+    ), (
+        "actionAngleAdiabaticApprox with a Staeckel family as the auxiliary "
+        "differs between the C and Python orbit integrators"
+    )
+    # Actions and frequencies are constant along the orbit and the angles
+    # advance at the frequencies, far better than those of the family (the
+    # Staeckel approximation) itself
+    out = numpy.array(
+        actionAngleAdiabaticApprox(
+            pot=MWPotential2014, aA=aAS, tintJ=50.0
+        ).actionsFreqsAngles(*x)
+    )
+    fudge = numpy.array(aAS.actionsFreqsAngles(*x))
+    for ii in (0, 2, 3, 4, 5):
+        assert numpy.std(out[ii]) < 3e-4 * numpy.mean(out[ii]), (
+            "Actions or frequencies of actionAngleAdiabaticApprox with a "
+            "Staeckel family as the auxiliary are not constant along an orbit"
+        )
+    assert numpy.std(fudge[0]) > 100.0 * numpy.std(out[0]) and numpy.std(
+        fudge[2]
+    ) > 100.0 * numpy.std(out[2]), (
+        "Actions of actionAngleAdiabaticApprox with a Staeckel family as the "
+        "auxiliary are not far better conserved than those of the family"
+    )
+    for ii in range(3):
+        resid = numpy.unwrap(wrap(out[6 + ii] - numpy.mean(out[3 + ii]) * ts))
+        assert numpy.ptp(resid) < 2e-3, (
+            "Angles of actionAngleAdiabaticApprox with a Staeckel family as "
+            "the auxiliary do not advance at the frequencies along an orbit"
+        )
+    # Each point on its own, and the inverse: exact inverses
+    for calibrate in (False, True):
+        aAA = actionAngleAdiabaticApprox(
+            pot=MWPotential2014,
+            aA=aAS,
+            tintJ=50.0,
+            npoints=0,
+            calibrate_angles=calibrate,
+        )
+        aAAI = actionAngleAdiabaticApproxInverse.from_forward(
+            aAA, aAI=fam, calibrate_angles=calibrate
+        )
+        out = numpy.array(aAA.actionsFreqsAngles(*x))
+        back = numpy.array(aAAI(*out[:3], *out[6:]))
+        assert numpy.all(numpy.fabs(back[:5] - x[:5]) < 1e-6) and numpy.all(
+            numpy.fabs(wrap(back[5] - x[5])) < 1e-6
+        ), (
+            "actionAngleAdiabaticApproxInverse with a Staeckel family as the "
+            "auxiliary is not the inverse of actionAngleAdiabaticApprox "
+            f"(calibrate_angles={calibrate})"
+        )
+        if calibrate:
+            # (the usual convention: close to the angles of the family)
+            assert numpy.all(numpy.fabs(wrap(out[6:] - fudge[6:])) < 0.03), (
+                "Calibrated angles of actionAngleAdiabaticApprox with a "
+                "Staeckel family as the auxiliary are not close to the "
+                "family's"
+            )
+    # The inverse set up from the family alone; tori that the family does not
+    # have are nan
+    aAAI = actionAngleAdiabaticApproxInverse(pot=MWPotential2014, aAI=fam, tintJ=50.0)
+    jr, lz, jz = numpy.mean(out[:3], axis=1)
+    angles = numpy.array([[1.0, 4.0], [2.0, 5.0], [3.0, 0.5]])
+    xvf = numpy.array(
+        aAAI.xvFreqs(
+            numpy.array([jr, jr, 50.0]),
+            lz,
+            numpy.array([jz, jz, 0.1]),
+            *numpy.hstack([angles, [[1.0], [2.0], [3.0]]]),
+        )
+    )
+    assert numpy.all(numpy.isnan(xvf[:, 2])) and numpy.all(
+        numpy.isfinite(xvf[:, :2])
+    ), (
+        "actionAngleAdiabaticApproxInverse with a Staeckel family as the "
+        "auxiliary does not return nan for tori that the family does not have"
+    )
+    assert numpy.all(
+        numpy.isnan(numpy.array(aAAI.xvFreqs(50.0, lz, 0.1, 1.0, 2.0, 3.0)))
+    ), (
+        "actionAngleAdiabaticApproxInverse with a Staeckel family as the "
+        "auxiliary does not return nan for a torus that the family does not have"
+    )
+    back = numpy.array(
+        actionAngleAdiabaticApprox.from_inverse(aAAI, npoints=0).actionsFreqsAngles(
+            *xvf[:6, :2]
+        )
+    )
+    assert numpy.all(
+        numpy.fabs(back[:3] - numpy.array([[jr], [lz], [jz]])) < 1e-6
+    ) and numpy.all(numpy.fabs(wrap(back[6:] - angles)) < 1e-6), (
+        "actionAngleAdiabaticApprox with a Staeckel family as the auxiliary "
+        "does not return the actions and angles of the points of "
+        "actionAngleAdiabaticApproxInverse"
+    )
+    assert numpy.all(
+        numpy.fabs(
+            xvf[6:, :2] / numpy.array(aAAI.Freqs(jr, lz, jz)).reshape((3, 1)) - 1.0
+        )
+        < 1e-3
+    ), (
+        "Frequencies of actionAngleAdiabaticApproxInverse with a Staeckel "
+        "family as the auxiliary are not those of the torus"
+    )
+    return None
+
+
+def test_actionAngleAdiabaticApprox_staeckel_family_canonical():
+    # With a family of tori whose Staeckel potential follows its tori as the
+    # auxiliary, the Staeckel potential that a point is transformed to
+    # depends on its actions: the returned angles hold the terms that make
+    # them canonically conjugate to the actions for any duration of the
+    # transformation (without them, their Poisson brackets with each other
+    # are of order unity)
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleStaeckel,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import MWPotential2014
+
+    fam = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        u0="torus",
+        setup_interp=True,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=32,
+        progressbar=False,
+    )
+    aAS = actionAngleStaeckel.from_inverse(fam)
+    aAA = actionAngleAdiabaticApprox(
+        pot=MWPotential2014, aA=aAS, tintJ=10.0, npoints=0, niter=8
+    )
+    # The Poisson brackets of (angles, actions) with respect to the
+    # canonical (R,phi,z,pR,Lz,pz), by central differences
+    x0, h = numpy.array([1.0, 0.4, 0.15, 0.14, 0.85, 0.1]), 1e-4
+    R, phi, z, pR, Lz, pz = numpy.concatenate(
+        [x0 + h * numpy.eye(6), x0 - h * numpy.eye(6)]
+    ).T
+    out = numpy.array(aAA.actionsFreqsAngles(R, pR, Lz / R, z, pz, phi))
+    diff = (out[[6, 7, 8, 0, 1, 2], :6] - out[[6, 7, 8, 0, 1, 2], 6:]).T
+    diff[:, :3] = (diff[:, :3] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    jac = (diff / 2.0 / h).T
+    symp = numpy.block(
+        [[numpy.zeros((3, 3)), numpy.eye(3)], [-numpy.eye(3), numpy.zeros((3, 3))]]
+    )
+    assert numpy.amax(numpy.fabs(jac @ symp @ jac.T - symp)) < 3e-4, (
+        "The angles of actionAngleAdiabaticApprox with a Staeckel family as "
+        "the auxiliary are not canonically conjugate to the actions"
+    )
+    # Without updates of each point's Staeckel potential the angles are
+    # still returned
+    assert numpy.all(
+        numpy.isfinite(
+            actionAngleAdiabaticApprox(
+                pot=MWPotential2014, aA=aAS, tintJ=2.0, npoints=0, niter=0
+            ).actionsFreqsAngles(*x0[[0, 3]], x0[4], x0[2], x0[5], x0[1])
+        )[[0, 1, 2, 6, 7, 8]]
+    ), (
+        "actionAngleAdiabaticApprox with a Staeckel family as the auxiliary "
+        "and niter=0 does not return actions and angles"
+    )
+    return None
+
+
+def test_actionAngleAdiabaticApproxInverse_staeckel_family_passes(monkeypatch):
+    # With a family of tori whose Staeckel potential follows its tori as the
+    # auxiliary, the inverse finds the angles in each point's Staeckel
+    # potential by iteration, one orbit integration per pass and point: it
+    # inverts the forward transformation, and each point stops when its
+    # angles have converged or no longer change at the precision of the
+    # integration, after a few passes
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleAdiabaticApproxInverse,
+        actionAngleStaeckel,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import MWPotential2014
+
+    fam = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        u0="torus",
+        setup_interp=True,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=32,
+        progressbar=False,
+    )
+    aAA = actionAngleAdiabaticApprox(
+        pot=MWPotential2014,
+        aA=actionAngleStaeckel.from_inverse(fam),
+        tintJ=100.0,
+        npoints=0,
+    )
+    rng = numpy.random.default_rng(3)
+    n = 6
+    x = numpy.array(
+        [
+            1.0 + 0.1 * rng.standard_normal(n),
+            0.1 * rng.standard_normal(n),
+            1.0 + 0.1 * rng.standard_normal(n),
+            0.05 * rng.standard_normal(n),
+            0.05 * rng.standard_normal(n),
+            rng.uniform(0.0, 6.0, n),
+        ]
+    )
+    jfa = numpy.array(aAA.actionsFreqsAngles(*x))
+    aAAI = actionAngleAdiabaticApproxInverse.from_forward(aAA)
+    integrated, flow = [], actionAngleAdiabaticApprox._deform_flow
+
+    def counted(self, xv, *args, **kwargs):
+        integrated.append(len(xv))
+        return flow(self, xv, *args, **kwargs)
+
+    monkeypatch.setattr(actionAngleAdiabaticApprox, "_deform_flow", counted)
+    xb = numpy.array(aAAI(*jfa[:3], *jfa[6:]))
+    assert numpy.all(numpy.fabs(xb[:5] - x[:5]) < 1e-6), (
+        "actionAngleAdiabaticApproxInverse with a Staeckel family as the "
+        "auxiliary does not invert actionAngleAdiabaticApprox"
+    )
+    assert integrated[0] == n and sum(integrated) <= 6 * n, (
+        "actionAngleAdiabaticApproxInverse with a Staeckel family as the "
+        "auxiliary integrates more than a few orbits per point"
+    )
+    assert integrated[-1] < n, (
+        "actionAngleAdiabaticApproxInverse with a Staeckel family as the "
+        "auxiliary keeps iterating points that have converged"
+    )
+    return None
+
+
+def test_actionAngleAdiabaticApprox_ncalibrate():
+    # The offset that calibrate_angles=True removes, measured at one point
+    # of each torus, is the gradient of a function of the actions up to the
+    # error of the angles: the calibrated angles then fail to commute with
+    # each other by that error. The mean of the offset over ncalibrate^2
+    # points of each torus is a gradient to second order
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleAdiabaticApproxInverse,
+        actionAngleIsochrone,
+    )
+    from galpy.potential import NFWPotential
+
+    pot = NFWPotential(a=2.0, normalize=1.0)
+    x0, h = numpy.array([1.0, 0.4, 0.15, 0.14, 0.85, 0.1]), 1e-4
+    R, phi, z, pR, Lz, pz = numpy.concatenate(
+        [x0 + h * numpy.eye(6), x0 - h * numpy.eye(6)]
+    ).T
+    symp = numpy.block(
+        [[numpy.zeros((3, 3)), numpy.eye(3)], [-numpy.eye(3), numpy.zeros((3, 3))]]
+    )
+    defect = {}
+    for ncalibrate in (1, 4):
+        aAA = actionAngleAdiabaticApprox(
+            pot=pot,
+            aA=actionAngleIsochrone(b=0.8),
+            tintJ=10.0,
+            npoints=0,
+            calibrate_angles=True,
+            ncalibrate=ncalibrate,
+        )
+        out = numpy.array(aAA.actionsFreqsAngles(R, pR, Lz / R, z, pz, phi))
+        diff = (out[[6, 7, 8, 0, 1, 2], :6] - out[[6, 7, 8, 0, 1, 2], 6:]).T
+        diff[:, :3] = (diff[:, :3] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        jac = (diff / 2.0 / h).T
+        defect[ncalibrate] = numpy.amax(numpy.fabs(jac @ symp @ jac.T - symp))
+    assert defect[1] > 1e-3 and defect[4] < 1e-4, (
+        "Averaging the offset of calibrate_angles=True over each torus with "
+        "ncalibrate= does not make the calibrated angles of "
+        "actionAngleAdiabaticApprox canonically conjugate to the actions"
+    )
+    # The class methods take ncalibrate= from the instance, such that they
+    # return its inverse
+    aAAI = actionAngleAdiabaticApproxInverse.from_forward(aAA)
+    assert numpy.allclose(
+        aAAI(*out[[0, 1, 2, 6, 7, 8], :2]),
+        [x[:2] for x in (R, pR, Lz / R, z, pz, phi)],
+        rtol=0.0,
+        atol=1e-8,
+    ), (
+        "actionAngleAdiabaticApproxInverse.from_forward does not invert "
+        "actionAngleAdiabaticApprox with ncalibrate="
+    )
+    assert numpy.allclose(
+        numpy.array(
+            actionAngleAdiabaticApprox.from_inverse(aAAI, npoints=0).actionsFreqsAngles(
+                R[:2], pR[:2], (Lz / R)[:2], z[:2], pz[:2], phi[:2]
+            )
+        )[[0, 1, 2, 6, 7, 8]],
+        out[[0, 1, 2, 6, 7, 8], :2],
+        rtol=0.0,
+        atol=1e-10,
+    ), (
+        "actionAngleAdiabaticApprox.from_inverse does not take ncalibrate= "
+        "from the instance"
+    )
+    return None
+
+
+def test_actionAngleAdiabaticApprox_calibrate_angles_eccentric():
+    # The calibrated radial angle of an eccentric orbit close to its
+    # turning points: the radial acceleration is outward very near
+    # pericenter only, so it cannot decide the half turn there
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleIsochrone,
+        actionAngleSpherical,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import NFWPotential
+
+    pot = NFWPotential(a=1.0, normalize=1.0)
+    aAS = actionAngleSpherical(pot=pot)
+    o = Orbit([1.0, 0.3, 0.05, 0.1, 0.02, 0.3])
+    jfa = numpy.array(aAS.actionsFreqsAngles(o)).flatten()
+    # Before and after pericenter and apocenter, and away from both
+    targets = numpy.array([-0.25, 0.25, numpy.pi - 0.25, numpy.pi + 0.25, 1.5, 4.5])
+    ts = numpy.sort(((targets - jfa[6]) % (2.0 * numpy.pi)) / jfa[3])
+    ts = numpy.concatenate(([0.0], ts))
+    o.integrate(ts, pot, method="dop853_c")
+    xv = [f(ts[1:]) for f in (o.R, o.vR, o.vT, o.z, o.vz, o.phi)]
+    aAA = actionAngleAdiabaticApprox(
+        pot=pot,
+        aA=actionAngleIsochrone(b=0.5),
+        tintJ=16.0 * numpy.pi / jfa[3],
+        npoints=0,
+        calibrate_angles=True,
+    )
+    diff = numpy.array(aAA.actionsFreqsAngles(*xv)[6:]) - numpy.array(
+        aAS.actionsFreqsAngles(*xv)[6:]
+    )
+    assert numpy.all(
+        numpy.fabs((diff + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) < 1e-2
+    ), (
+        "The calibrated angles of actionAngleAdiabaticApprox are not those of "
+        "actionAngleSpherical close to the turning points of an eccentric orbit"
+    )
+
+
+def test_actionAngleAdiabaticApprox_calibrate_angles_apocenter():
+    # The calibrated radial angle at the apocenter of an orbit when the
+    # potential of aA= has a different scale than pot: the apocenter of
+    # the orbit lies inside the pericenter of the torus of aA= with the
+    # same actions, so their radii cannot decide the half turn
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.potential import IsochronePotential
+
+    pot = IsochronePotential(b=0.5, normalize=True)
+    aAI = actionAngleIsochrone(ip=pot)
+    xv = (1.0, 0.0, 0.7, 0.25, 0.0, 0.3)
+    jfa = numpy.array(aAI.actionsFreqsAngles(*xv)).flatten()
+    aAA = actionAngleAdiabaticApprox(
+        pot=pot,
+        aA=actionAngleIsochrone(ip=IsochronePotential(b=1.0, amp=pot._amp / 2.0)),
+        tintJ=128.0 * numpy.pi / jfa[3],
+        npoints=0,
+        calibrate_angles=True,
+    )
+    assert numpy.fabs(aAA.actionsFreqsAngles(*xv)[6] - jfa[6]) < 1e-3, (
+        "The calibrated radial angle of actionAngleAdiabaticApprox is not that "
+        "of actionAngleIsochrone at the apocenter of an orbit when the potential "
+        "of aA= has a different scale"
+    )
+
+
+def test_actionAngleAdiabaticApprox_calibrate_angles_batch():
+    # The calibrated radial angle of a point at apocenter does not depend
+    # on the other points of the call: a point with a much shorter
+    # dynamical time sets a first step along the orbits over which the
+    # radius of the outer point changes by less than the precision of the
+    # integration, which must not decide its half turn
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.potential import IsochronePotential
+
+    pot = IsochronePotential(b=0.5, normalize=True)
+    aAI = actionAngleIsochrone(ip=pot)
+    outer = (150.0, 0.0, 0.02, 10.0, 0.0, 0.3)
+    inner = (0.02, 0.01, 0.2, 0.01, 0.02, 1.0)
+    jfa = numpy.array(aAI.actionsFreqsAngles(*outer)).flatten()
+    aAA = actionAngleAdiabaticApprox(
+        pot=pot,
+        aA=aAI,
+        tintJ=4.0 * numpy.pi / jfa[3],
+        npoints=0,
+        calibrate_angles=True,
+    )
+    alone = aAA.actionsFreqsAngles(*outer)[6]
+    both = aAA.actionsFreqsAngles(*(numpy.array([o, i]) for o, i in zip(outer, inner)))[
+        6
+    ]
+    assert numpy.fabs(alone - jfa[6]) < 1e-6 and numpy.fabs(both[0] - jfa[6]) < 1e-6, (
+        "The calibrated radial angle of actionAngleAdiabaticApprox at an "
+        "apocenter depends on the other points of the call"
+    )
+
+
+def test_actionAngleAdiabaticApprox_calibrate_angles():
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleAdiabaticApproxInverse,
+        actionAngleIsochrone,
+        actionAngleIsochroneInverse,
+        actionAngleSpherical,
+    )
+    from galpy.actionAngle.actionAngleInverse import actionAngleInverse
+    from galpy.potential import IsochronePotential, NFWPotential
+
+    def wrap(x):
+        return (x + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+
+    np = NFWPotential(a=1.0, normalize=1.0)
+    aAS = actionAngleSpherical(pot=np)
+    rng = numpy.random.default_rng(1)
+    n = 40
+    x = (
+        rng.uniform(0.5, 1.5, n),
+        rng.normal(0.0, 0.3, n),
+        rng.choice([-1.0, 1.0], n, p=[0.2, 0.8]) * rng.uniform(0.5, 1.2, n),
+        rng.uniform(-0.5, 0.5, n),
+        rng.normal(0.0, 0.3, n),
+        rng.uniform(0.0, 2.0 * numpy.pi, n),
+    )
+    true = numpy.array(aAS.actionsFreqsAngles(*x))[6:]
+    # forward: the auxiliary's inverse set up automatically for an isochrone
+    for npoints in (0, 2):
+        aAA = actionAngleAdiabaticApprox(
+            pot=np,
+            aA=actionAngleIsochrone(b=0.5),
+            tintJ=300.0,
+            npoints=npoints,
+            calibrate_angles=True,
+        )
+        ang = numpy.array(aAA.actionsFreqsAngles(*x))[6:]
+        assert numpy.all(numpy.fabs(wrap(ang - true)) < 1e-3), (
+            "actionAngleAdiabaticApprox with calibrate_angles=True does not "
+            f"return the angles of the usual convention for npoints={npoints}"
+        )
+    # they differ from the uncalibrated ones
+    raw = numpy.array(
+        actionAngleAdiabaticApprox(
+            pot=np, aA=actionAngleIsochrone(b=0.5), tintJ=300.0
+        ).actionsFreqsAngles(*x)
+    )[6:]
+    assert numpy.amax(numpy.fabs(wrap(raw - true))) > 1.0
+    # without the auxiliary's inverse: the half turns from the angles that
+    # the auxiliary assigns to the points themselves
+    ip = IsochronePotential(b=0.5, normalize=1.0)
+    aAA = actionAngleAdiabaticApprox(
+        pot=np,
+        aA=actionAngleSpherical(pot=ip),
+        tintJ=300.0,
+        npoints=0,
+        calibrate_angles=True,
+    )
+    assert numpy.all(
+        numpy.fabs(wrap(numpy.array(aAA.actionsFreqsAngles(*x))[6:] - true)) < 1e-3
+    ), (
+        "actionAngleAdiabaticApprox with calibrate_angles=True does not return "
+        "the angles of the usual convention without an inverse of aA="
+    )
+    # a point that is unbound in the auxiliary potential before the
+    # transformation: no such angles, with a warning
+    light = IsochronePotential(b=0.5, normalize=0.3)
+    aAA = actionAngleAdiabaticApprox(
+        pot=np,
+        aA=actionAngleSpherical(pot=light),
+        tintJ=300.0,
+        npoints=0,
+        calibrate_angles=True,
+    )
+    fast = (1.0, 0.3, 1.1, 0.1, 0.2, 0.5)
+    with pytest.warns(galpyWarning, match="may be half a turn off"):
+        ang = numpy.array(aAA.actionsFreqsAngles(*fast))[6:, 0]
+    # (correct up to the half turns, at the precision of this poor auxiliary)
+    assert numpy.all(
+        numpy.fabs(numpy.sin(ang - numpy.array(aAS.actionsFreqsAngles(*fast))[6:, 0]))
+        < 0.1
+    ), "calibrated angles of a point that is unbound in the auxiliary are off"
+    # inverse
+    jr, lz, jz = (
+        rng.uniform(0.02, 0.4, n),
+        rng.choice([-1.0, 1.0], n, p=[0.2, 0.8]) * rng.uniform(0.4, 1.4, n),
+        rng.uniform(0.0, 0.4, n),
+    )
+    ang = rng.uniform(0.0, 2.0 * numpy.pi, (3, n))
+    aAAI = actionAngleAdiabaticApproxInverse(
+        pot=np,
+        aAI=actionAngleIsochroneInverse(b=0.5),
+        tintJ=300.0,
+        calibrate_angles=True,
+    )
+    xv = aAAI(jr, lz, jz, *ang)
+    # (these tori include more eccentric ones, with larger errors at this tintJ)
+    assert numpy.all(
+        numpy.fabs(wrap(numpy.array(aAS.actionsFreqsAngles(*xv))[6:] - ang)) < 3e-3
+    ), (
+        "actionAngleAdiabaticApproxInverse with calibrate_angles=True does not "
+        "return points with the requested angles of the usual convention"
+    )
+    # and the two calibrated transformations invert each other to the
+    # precision of the orbit integration: the offset is the same function of
+    # the actions in both
+    back = numpy.array(
+        actionAngleAdiabaticApprox.from_inverse(aAAI, npoints=0).actionsFreqsAngles(*xv)
+    )
+    assert numpy.all(
+        numpy.fabs(back[:3] - numpy.array([jr, lz, jz])) < 1e-8
+    ) and numpy.all(numpy.fabs(wrap(back[6:] - ang)) < 1e-6), (
+        "actionAngleAdiabaticApprox and its inverse with calibrate_angles=True "
+        "do not invert each other"
+    )
+    aAA = actionAngleAdiabaticApprox(
+        pot=np,
+        aA=actionAngleIsochrone(b=0.5),
+        tintJ=300.0,
+        npoints=0,
+        calibrate_angles=True,
+    )
+    jfa = numpy.array(aAA.actionsFreqsAngles(*x))
+    xb = numpy.array(
+        actionAngleAdiabaticApproxInverse.from_forward(aAA)(*jfa[:3], *jfa[6:])
+    )
+    assert numpy.all(numpy.fabs(xb[:5] - numpy.array(x)[:5]) < 1e-6) and numpy.all(
+        numpy.fabs(wrap(xb[5] - x[5])) < 1e-6
+    ), (
+        "actionAngleAdiabaticApproxInverse with calibrate_angles=True does not "
+        "return the points that actionAngleAdiabaticApprox was given"
+    )
+    # (the class methods take the convention of the angles from the instance
+    # that they are given, unless told otherwise)
+    raw = numpy.array(
+        actionAngleAdiabaticApproxInverse.from_forward(aAA, calibrate_angles=False)(
+            *jfa[:3], *jfa[6:]
+        )
+    )
+    assert numpy.any(numpy.fabs(raw[:5] - numpy.array(x)[:5]) > 1e-3), (
+        "actionAngleAdiabaticApproxInverse.from_forward(calibrate_angles=False) "
+        "of a calibrated actionAngleAdiabaticApprox uses calibrated angles"
+    )
+
+    # calibration needs the forward transformation
+    class otherInverse(actionAngleInverse):
+        def __init__(self, aAI):
+            actionAngleInverse.__init__(self)
+            self._aAI, self._pot = aAI, aAI._pot
+
+        def _evaluate(self, *args, **kwargs):  # pragma: no cover
+            return self._aAI(*args, **kwargs)
+
+    with pytest.raises(ValueError, match="calibrate_angles=True requires aA="):
+        actionAngleAdiabaticApproxInverse(
+            pot=np,
+            aAI=otherInverse(actionAngleIsochroneInverse(b=0.5)),
+            calibrate_angles=True,
+        )
+    return None
+
+
+# Test that using MWPotential throws a warning
+def test_actionAngleAdiabaticApprox_MWPotential_warning():
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.potential import MWPotential
+
+    with pytest.warns(galpyWarning, match="Use of MWPotential as a Milky-Way-like"):
+        actionAngleAdiabaticApprox(pot=MWPotential, aA=actionAngleIsochrone(b=0.8))
     return None
 
 
@@ -7699,6 +9109,42 @@ def test_actionAngleIsochroneInverse_wrtIsochrone_noninclinedorbit():
     return None
 
 
+# In the plane, the torus's points follow an orbit in either direction of
+# rotation, and the azimuth advances with the azimuthal angle
+def test_actionAngleIsochroneInverse_noninclinedorbit_azimuth():
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    ip = IsochronePotential(normalize=2.0, b=1.5)
+    aAII = actionAngleIsochroneInverse(ip=ip)
+    jr, dt = 0.05, 1e-5
+    angles = numpy.array([0.7, 1.9, 0.4])
+
+    def wrap(dphi):
+        return (dphi + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+
+    for jphi in [1.1, -1.1]:
+        Om = numpy.array(aAII.Freqs(jr, jphi, 0.0))
+
+        def point(a):
+            return aAII(jr, jphi, 0.0, *[numpy.array([x]) for x in a])
+
+        R, _, vT, _, _, phi = point(angles)
+        dphidt = (
+            wrap(point(angles + Om * dt)[5][0] - point(angles - Om * dt)[5][0])
+            / 2.0
+            / dt
+        )
+        assert numpy.fabs(dphidt - vT[0] / R[0]) < 1e-6, (
+            "Azimuth of a non-inclined torus does not advance at vT/R"
+        )
+        shifted = point(angles + numpy.array([0.0, 0.3, 0.0]))[5][0]
+        assert numpy.fabs(wrap(shifted - phi[0]) - 0.3) < 1e-10, (
+            "Azimuth of a non-inclined torus does not advance with the azimuthal angle"
+        )
+    return None
+
+
 # Basic sanity checking: close-to-circular orbit should have freq. = epicycle freq.
 def test_actionAngleIsochroneInverse_basic_freqs():
     from galpy.actionAngle import actionAngleIsochroneInverse
@@ -8869,20 +10315,23 @@ def test_actionAngleVerticalInverse_convergence_warnings():
         if PY2:
             reset_warning_registry("galpy")
         warnings.simplefilter("always", galpyWarning)
+        # with the forward transformation's accurate actions, frequencies
+        # and turning points the torus-mapping iteration converges even at
+        # this energy, so the warnings are exercised with a small maxiter
         aAVI = actionAngleVerticalInverse(
             pot=isopot,
             nta=4 * 128,
             Es=[300.0],
             use_pointtransform=False,
             momentum_matched=False,
-            maxiter=100,
+            maxiter=5,
         )
         # Should raise convergence warnings
         raisedWarning = False
         for wa in w:
             raisedWarning = (
                 str(wa.message)
-                == "Torus mapping with Newton-Raphson did not converge in 100 iterations, falling back onto simple bisection (increase maxiter to try harder with Newton-Raphson)"
+                == "Torus mapping with Newton-Raphson did not converge in 5 iterations, falling back onto simple bisection (increase maxiter to try harder with Newton-Raphson)"
             )
             if raisedWarning:
                 break
@@ -8892,7 +10341,7 @@ def test_actionAngleVerticalInverse_convergence_warnings():
         for wa in w:
             raisedWarning = (
                 str(wa.message)
-                == "Torus mapping with bisection did not converge in 100 iterations for energies: 300"
+                == "Torus mapping with bisection did not converge in 5 iterations for energies: 300"
             )
             if raisedWarning:
                 break
@@ -8905,8 +10354,14 @@ def test_actionAngleVerticalInverse_convergence_warnings():
     # harmonics, and fails outright when the turning point cannot be found
     with pytest.warns(galpyWarning, match="not converged for energies: 30"):
         actionAngleVerticalInverse(pot=isopot, nta=128, Es=[1.0, 30.0])
+    # and fails outright when the turning point cannot be found: an energy
+    # above the escape energy of a potential that has one
+    from galpy.potential import MWPotential2014, toVerticalPotential
+
     with pytest.raises(RuntimeError, match="turning point could not be found"):
-        actionAngleVerticalInverse(pot=isopot, nta=128, Es=[300.0])
+        actionAngleVerticalInverse(
+            pot=toVerticalPotential(MWPotential2014, 1.0), nta=128, Es=[0.1, 5.0]
+        )
     return None
 
 
@@ -9080,34 +10535,11 @@ def check_actionAngle_conserved_actions(
 ):
     times = numpy.linspace(0.0, 100.0, ntimes)
     obs.integrate(times, pot, method="dopr54_c")
-    if fixed_quad and inclphi:
-        js = aA(
-            obs.R(times),
-            obs.vR(times),
-            obs.vT(times),
-            obs.z(times),
-            obs.vz(times),
-            obs.phi(times),
-            fixed_quad=True,
-        )
-    elif fixed_quad and not inclphi:
-        js = aA(
-            obs.R(times),
-            obs.vR(times),
-            obs.vT(times),
-            obs.z(times),
-            obs.vz(times),
-            fixed_quad=True,
-        )
-    elif inclphi:
-        js = aA(
-            obs.R(times),
-            obs.vR(times),
-            obs.vT(times),
-            obs.z(times),
-            obs.vz(times),
-            obs.phi(times),
-        )
+    if fixed_quad or inclphi:
+        args = [obs.R(times), obs.vR(times), obs.vT(times), obs.z(times), obs.vz(times)]
+        if inclphi:
+            args.append(obs.phi(times))
+        js = aA(*args, **({"fixed_quad": True} if fixed_quad else {}))
     else:
         # Test Orbit with multiple objects case, but calling
         js = aA(obs(times))
@@ -9121,6 +10553,29 @@ def check_actionAngle_conserved_actions(
 
 
 # Test that the angles increase linearly
+def check_actionAngle_retrograde_planar_rates(aA, pot, vz):
+    # the three angles of a retrograde orbit in the plane advance at the
+    # frequencies
+    from galpy.orbit import Orbit
+
+    o = Orbit([1.1, 0.3, -1.2, 0.0, vz, 2.0])
+    times = numpy.linspace(0.0, 2.0, 5)
+    o.integrate(times, pot, method="dopr54_c")
+    acfs = aA.actionsFreqsAngles(
+        o.R(times), o.vR(times), o.vT(times), o.z(times), o.vz(times), o.phi(times)
+    )
+    for freq, angle, name in zip(
+        acfs[3:6], acfs[6:9], ["radial", "azimuthal", "vertical"]
+    ):
+        rates = ((numpy.diff(angle) + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) / (
+            times[1] - times[0]
+        )
+        assert numpy.all(numpy.fabs(rates - freq[0]) < 1e-6), (
+            f"The {name} angle of a retrograde orbit in the plane does not advance at its frequency"
+        )
+    return None
+
+
 def check_actionAngle_linear_angles(
     aA,
     obs,
@@ -9513,6 +10968,74 @@ def test_actionAngleIsochroneInverse_kepler_bracketing_fallback():
     return None
 
 
+def test_actionAngleIsochroneInverse_array_actions():
+    # Arrays of actions broadcast against the angles by numpy's rules, as for
+    # the other inverses: actions of shape (n,1) with angles of shape (m,)
+    # are every angle on every torus, an array of actions at a scalar angle
+    # is that angle on every torus, and arrays of one shape are paired; each
+    # reproduces the single torus to round-off, frequencies included, also when
+    # Kepler's equation goes through the bracketing solve
+    import sys
+
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    aAII = actionAngleIsochroneInverse(ip=IsochronePotential(amp=1.2, b=0.6))
+    rng = numpy.random.default_rng(3)
+    n, m = 6, 5
+    jr = rng.uniform(0.01, 0.3, n)
+    jphi = rng.uniform(0.5, 1.2, n) * rng.choice([-1.0, 1.0], n)
+    jz = rng.uniform(0.0, 0.3, n)
+    ang = numpy.linspace(0.2, 6.0, m)
+    _m = sys.modules["galpy.actionAngle.actionAngleIsochroneInverse"]
+    tol = _m._KEPLER_RESID_TOL
+    for resid_tol in (tol, -1.0):  # the Halley iteration, the bracketing solve
+        try:
+            _m._KEPLER_RESID_TOL = resid_tol
+            grid = numpy.array(
+                aAII.xvFreqs(
+                    jr[:, None], jphi[:, None], jz[:, None], ang, 2.0 * ang, ang[::-1]
+                )
+            )
+            fixed = numpy.array(aAII(jr, jphi, jz, ang[1], 2.0 * ang[1], ang[3]))
+            paired = numpy.array(aAII(jr[:m], jphi[:m], jz[:m], ang, 2.0 * ang, ang))
+            ones = [
+                aAII.xvFreqs(jr[ii], jphi[ii], jz[ii], ang, 2.0 * ang, ang[::-1])
+                for ii in range(n)
+            ]
+            diag = [
+                aAII(jr[ii], jphi[ii], jz[ii], ang[ii], 2.0 * ang[ii], ang[ii])
+                for ii in range(m)
+            ]
+        finally:
+            _m._KEPLER_RESID_TOL = tol
+        assert grid.shape == (9, n, m), "(n,1) actions with (m,) angles are not (n,m)"
+        assert fixed.shape == (6, n), "Arrays of actions at a scalar angle are not (n,)"
+        for ii in range(n):
+            assert (
+                numpy.amax(numpy.fabs(grid[:6, ii] - numpy.array(ones[ii][:6]))) < 1e-12
+            ), "Every angle on every torus differs from the single torus"
+            assert (
+                numpy.amax(numpy.fabs(grid[6:, ii, 0] - numpy.array(ones[ii][6:])))
+                < 1e-12
+            ), "The frequencies of an array of tori differ from the single torus's"
+        assert numpy.amax(numpy.fabs(fixed - grid[:6, :, 1])) < 1e-12, (
+            "Arrays of actions at a scalar angle differ from the same points of the grid"
+        )
+        assert (
+            numpy.amax(
+                numpy.fabs(paired[:, :, None] - numpy.array(diag).transpose(1, 0, 2))
+            )
+            < 1e-12
+        ), "Paired arrays of actions and angles differ from the single tori"
+    assert numpy.array(aAII.Freqs(jr[:, None], jphi[:, None], jz[:, None])).shape == (
+        3,
+        n,
+        1,
+    ), "The frequencies of an array of tori do not keep its shape"
+    return None
+
+
 def test_actionAngleStaeckel_nearaxis_c_python_parity():
     # main had no near-axis Staeckel coverage, which is how two defects shipped:
     # (a) an axis-reaching orbit (Lz == 0) drove the Lz^2 cosh(u)/sinh^3(u) term
@@ -9557,6 +11080,36 @@ def test_actionAngleStaeckel_nearaxis_c_python_parity():
     assert numpy.fabs(j0 - j1) < 1e-6, (
         "C actionAngleStaeckel jr is discontinuous at Lz = 0"
     )
+    return None
+
+
+def test_actionAngleStaeckel_python_smalllz_belowplane():
+    # The Python code's vertical action for orbits with very little angular
+    # momentum: the lower turning point in v, close to the symmetry axis, has
+    # to be found from points far from the plane on either side of it (it was
+    # searched for below the point's own v over a limited range, which missed
+    # it for points below the plane and for the smallest angular momenta, and
+    # the vertical action then came out as zero or too small)
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import MWPotential2014
+
+    Lz = numpy.array([1e-3, 1e-4, 1e-5, 1e-5, 1e-4, 1e-3])
+    z = numpy.array([1.2, 1.2, 1.2, -1.2, -1.2, -1.2])
+    R, vR = 0.083 * numpy.ones(6), 0.73 * numpy.ones(6)
+    vz = -0.37 * numpy.sign(z)
+    aAF = actionAngleStaeckel(pot=MWPotential2014, delta=0.33, c=False)
+    aAC = actionAngleStaeckel(pot=MWPotential2014, delta=0.33, c=True)
+    jr_f, _, jz_f = aAF(R, vR, Lz / R, z, vz)
+    jr_c, _, jz_c = aAC(R, vR, Lz / R, z, vz)
+    numpy.testing.assert_allclose(jr_f, jr_c, rtol=1e-7)
+    # (the C code's quadrature is the less precise one this close to the axis)
+    numpy.testing.assert_allclose(jz_f, jz_c, rtol=1e-4)
+    # the mirror image of a point in the plane has the same actions
+    numpy.testing.assert_allclose(jz_f[:3], jz_f[:2:-1], rtol=1e-10)
+    # and the actions are continuous down to an orbit that reaches the axis
+    jr_0, _, jz_0 = aAF(R[2:4], vR[2:4], numpy.zeros(2), z[2:4], vz[2:4])
+    numpy.testing.assert_allclose(jr_0, jr_f[2:4], rtol=1e-6)
+    numpy.testing.assert_allclose(jz_0, jz_f[2:4], rtol=1e-4)
     return None
 
 
@@ -9940,6 +11493,94 @@ def test_actionAngleVerticalInverse_momentum_matched_turning_points():
     return None
 
 
+def test_actionAngleVerticalInverse_momentum_matched_range():
+    # A family is not extrapolated beyond its tori, and a single torus is
+    # only evaluated at its own action
+    from galpy.actionAngle import actionAngleVerticalInverse
+    from galpy.potential import IsothermalDiskPotential
+
+    pot = IsothermalDiskPotential(amp=1.0, sigma=0.5)
+    Es = numpy.linspace(0.0, 2.0, 5)
+    aAVI = actionAngleVerticalInverse(pot=pot, Es=Es, nta=64)
+    jtop = aAVI.J(Es[-1])
+    # the top torus itself, also within round-off above it
+    x, v = aAVI(jtop, 1.0)
+    xr, vr = aAVI(jtop * (1.0 + 1e-13), 1.0)
+    assert numpy.fabs(x - xr) < 1e-10 and numpy.fabs(v - vr) < 1e-10
+    assert numpy.fabs(aAVI.Freqs(jtop * (1.0 + 1e-13)) - aAVI.Freqs(jtop)) < 1e-10
+    for call in (
+        lambda: aAVI(1.01 * jtop, 1.0),
+        lambda: aAVI.xvFreqs(numpy.array([0.5 * jtop, 1.01 * jtop]), 1.0),
+        lambda: aAVI.Freqs(1.01 * jtop),
+    ):
+        with pytest.raises(ValueError, match="Action outside of the range"):
+            call()
+    with pytest.raises(ValueError, match="must be non-negative"):
+        aAVI(-0.1, 1.0)
+    # the same for the energies of a family set up for interpolation
+    fam = actionAngleVerticalInverse(pot=pot, Es=Es, nta=64, setup_interp=True)
+    assert numpy.fabs(fam.J(2.0 * (1.0 + 1e-13)) - jtop) < 1e-10
+    assert numpy.fabs(fam.E(fam.J(1.3)) - 1.3) < 1e-10
+    with pytest.raises(ValueError, match="Energy outside of the range"):
+        fam.J(2.1)
+    one = actionAngleVerticalInverse(pot=pot, Es=[1.0], nta=64)
+    j1 = one.J(1.0)
+    one(j1, numpy.linspace(0.0, 6.0, 5))
+    one.Freqs(j1)
+    for call in (lambda: one(0.9 * j1, 1.0), lambda: one.Freqs(1.1 * j1)):
+        with pytest.raises(ValueError, match="a single torus can only be evaluated"):
+            call()
+    return None
+
+
+def test_actionAngleVerticalInverse_momentum_matched_bottom_slopes():
+    # The slopes of the tables at J = 0 are the closed forms of first-order
+    # perturbation theory, not an estimate from the grid: tori just above
+    # J = 0 are then accurate also on a coarse grid, as measured by the
+    # forward transformation
+    from galpy.actionAngle import actionAngleVertical, actionAngleVerticalInverse
+    from galpy.potential import IsothermalDiskPotential
+
+    pot = IsothermalDiskPotential(amp=1.0, sigma=0.5)
+    aAV = actionAngleVertical(pot=pot)
+    aAVI = actionAngleVerticalInverse(pot=pot, Es=numpy.linspace(0.0, 0.5, 3), nta=128)
+    j = 0.01 * aAVI.J(0.25)
+    x, v = aAVI(j, numpy.linspace(0.1, 6.0, 30))
+    assert numpy.amax(numpy.fabs(aAV(x, v) / j - 1.0)) < 5e-8, (
+        "A torus just above J = 0 of a coarse family does not have its action"
+    )
+    return None
+
+
+def test_actionAngleVerticalInverse_second_order_tables():
+    # A torus's one-node family is quadratic: the second action derivatives
+    # of the storage variable and of the anomaly-map coefficients, and the
+    # action derivative of the frequency, all computed from the torus
+    # alone, agree with finite differences of the first-order tables across
+    # tori set up at E +- h (as for actionAngleSphericalInverse)
+    from galpy.actionAngle import actionAngleVerticalInverse
+    from galpy.potential import IsothermalDiskPotential
+
+    pot = IsothermalDiskPotential(amp=1.0, sigma=0.5)
+    h = 1e-3
+    for E in (0.3, 1.0, 2.0):
+        aAVI = actionAngleVerticalInverse(pot=pot, Es=[E - h, E, E + h], nta=128)
+        lo, mid, hi = (aAVI._quadratic_node(ii) for ii in range(3))
+        dJ = aAVI.J(E + h) - aAVI.J(E - h)
+        for second, first in (("dOmega", "Omega"), ("d2K", "dK"), ("d2D", "dD")):
+            fd = (hi[first] - lo[first]) / dJ
+            assert numpy.amax(numpy.fabs(mid[second] - fd)) < 1e-5 * numpy.amax(
+                numpy.fabs(fd)
+            ), f"{second} of a single torus disagrees with finite differences"
+        # the frequency's derivative is that of E(J) twice
+        assert numpy.fabs(mid["Omega"] - aAVI.Freqs(aAVI.J(E))) < 1e-11
+    # at J = 0 the second derivatives are not set
+    bottom = actionAngleVerticalInverse(pot=pot, Es=[0.0, 0.5], nta=128)
+    assert numpy.all(bottom._quadratic_node(0)["d2D"] == 0.0)
+    assert bottom._quadratic_node(0)["d2K"] == 0.0
+    return None
+
+
 def test_actionAngleVerticalInverse_momentum_matched_symplectic():
     # The point of the construction: the map (J, theta) -> (x, v) is
     # canonical whatever the tables contain, because the evaluation
@@ -9974,9 +11615,10 @@ def test_actionAngleVerticalInverse_momentum_matched_symplectic():
         Es = numpy.linspace(0.0, 2.0, nE)
         aAVI = actionAngleVerticalInverse(pot=pot, Es=Es, nta=128)
         js = numpy.array([aAVI.J(E) for E in Es])
-        # at a node, and in the middle of every interval, the first and the
-        # last included
-        for J in numpy.concatenate([js[1:], 0.5 * (js[:-1] + js[1:])]):
+        # at the nodes below the top one (the differences in J around the
+        # top node would leave the family, which is not extrapolated), and
+        # in the middle of every interval, the first and the last included
+        for J in numpy.concatenate([js[1:-1], 0.5 * (js[:-1] + js[1:])]):
             assert bracket(aAVI, J) < 1e-6, (
                 "The momentum-matched map is not canonical (%d energies, J = %g)"
                 % (nE, J)
@@ -9988,6 +11630,26 @@ def test_actionAngleVerticalInverse_momentum_matched_symplectic():
             x, v = aAVI(J, angles)
             assert numpy.amax(numpy.fabs(aAV(x, v)[0] - J)) / J > 1e-5, (
                 "The coarse grid is too accurate for this check to mean anything"
+            )
+        # the map's Jacobian is continuous across the grid tori: the
+        # derivatives of (x, v) with respect to the action from either side
+        # of an interior torus agree (the tables are twice continuously
+        # differentiable in the action; the angle is their first derivative)
+        for J in js[1:-1]:
+            h = 1e-5 * J
+
+            def onesided(sign):
+                f0, f1, f2 = (
+                    numpy.array(aAVI(J + sign * kk * h, angles)) for kk in range(3)
+                )
+                return sign * (-3.0 * f0 + 4.0 * f1 - f2) / (2.0 * h)
+
+            right, left = onesided(1.0), onesided(-1.0)
+            assert numpy.amax(numpy.fabs(right - left)) < 1e-4 * numpy.amax(
+                numpy.fabs(right)
+            ), (
+                "The momentum-matched map's action derivative jumps at a grid "
+                "torus (%d energies, J = %g)" % (nE, J)
             )
     old = actionAngleVerticalInverse(
         pot=pot,
@@ -10221,6 +11883,52 @@ def test_actionAngleVerticalInverse_zero_energy_frequency():
     return None
 
 
+def test_actionAngleVerticalInverse_zmax():
+    # zmax= sets up nE tori between rest and the torus that reaches zmax,
+    # uniform in the speed with which they cross the midplane: the same
+    # object as the corresponding energies given by hand, in
+    # the momentum-matched and in the mapping modes, whose largest torus
+    # reaches zmax, and which cannot be combined with Es=
+    from galpy.actionAngle import actionAngleVerticalInverse
+    from galpy.potential import IsothermalDiskPotential, evaluatelinearPotentials
+
+    pot = IsothermalDiskPotential(amp=1.0, sigma=0.5)
+    zmax, nE = 1.3, 17
+    Es = evaluatelinearPotentials(pot, zmax) * numpy.linspace(0.0, 1.0, nE) ** 2
+    angles = numpy.linspace(0.0, 2.0 * numpy.pi, 21)
+    for momentum_matched in (True, False):
+        aAVI = actionAngleVerticalInverse(
+            pot=pot,
+            zmax=zmax,
+            nE=nE,
+            setup_interp=True,
+            momentum_matched=momentum_matched,
+        )
+        aAVI_Es = actionAngleVerticalInverse(
+            pot=pot, Es=Es, setup_interp=True, momentum_matched=momentum_matched
+        )
+        Jmax = float(aAVI.J(Es[-1]))
+        for J in (0.3 * Jmax, Jmax):
+            assert numpy.all(
+                numpy.array(aAVI(J, angles)) == numpy.array(aAVI_Es(J, angles))
+            ), "zmax= does not set up the tori of the corresponding energies"
+        # (the mapping mode's torus is accurate to its generating function)
+        assert numpy.fabs(numpy.amax(aAVI(Jmax, angles)[0]) / zmax - 1.0) < (
+            1e-12 if momentum_matched else 1e-6
+        ), "The largest torus set up with zmax= does not reach zmax"
+    with pytest.raises(ValueError) as excinfo:
+        actionAngleVerticalInverse(pot=pot, zmax=zmax, Es=Es)
+    assert "not both" in str(excinfo.value)
+    # without either, the two default tori
+    aAVI = actionAngleVerticalInverse(pot=pot)
+    aAVI_Es = actionAngleVerticalInverse(pot=pot, Es=[0.1, 0.3])
+    for E in (0.1, 0.3):
+        assert aAVI.J(E) == aAVI_Es.J(E), (
+            "The default tori are not those at E = 0.1 and 0.3"
+        )
+    return None
+
+
 def test_actionAngleVerticalInverse_momentum_matched_interpolation():
     # With setup_interp=True, J(E) and E(J) are available between the grid
     # tori, from the same Hermite energy interpolant whose derivative is the
@@ -10233,9 +11941,10 @@ def test_actionAngleVerticalInverse_momentum_matched_interpolation():
     pot = IsothermalDiskPotential(amp=1.0, sigma=0.5)
     aAV = actionAngleVertical(pot=pot)
     angles = numpy.linspace(0.05, 6.2, 41)
-    Et = numpy.array([0.9, 1.0, 1.3])
     for Es in ([1.0], [0.5, 1.5], [0.0, 1.0, 2.0], numpy.linspace(0.0, 2.0, 9)):
         aAVI = actionAngleVerticalInverse(pot=pot, Es=Es, nta=128, setup_interp=True)
+        # (a single torus is only evaluated at its own action)
+        Et = numpy.array([1.0] if len(Es) == 1 else [0.9, 1.0, 1.3])
         Jt = aAVI.J(Et)
         assert numpy.amax(numpy.fabs(aAVI.E(Jt) - Et)) < 1e-12, (
             "E(J(E)) does not return the energy"
@@ -10245,7 +11954,7 @@ def test_actionAngleVerticalInverse_momentum_matched_interpolation():
             == 0.0
         ), "J(E) differs between array and scalar input"
         h = 1e-6
-        for J in Jt:
+        for J in Jt if len(Es) > 1 else []:
             fd = (aAVI.E(J + h) - aAVI.E(J - h)) / (2.0 * h)
             assert numpy.fabs(aAVI.Freqs(J) / fd - 1.0) < 1e-6, (
                 "Freqs is not the derivative of E(J)"
@@ -10264,4 +11973,6391 @@ def test_actionAngleVerticalInverse_momentum_matched_interpolation():
             assert numpy.fabs(aAVI.E(aAVI.J(1.0)) - 1.0) < 1e-14
             x, v = aAVI(aAVI.J(1.0), angles)
             assert numpy.amax(numpy.fabs(aAV(x, v)[0] - aAVI.J(1.0))) < 1e-10
+    return None
+
+
+# Midplane orbits with no vertical momentum stay in the plane: zmax = 0 and
+# jz = 0 exactly. The C vmin solve used to land on a ~1e-8 root of W's
+# rounding noise at the double root v = pi/2 (zmax 1.9e-8 at R = 1 + 1e-15),
+# so whether a circular orbit got zmax = 0 depended on the last bits.
+@pytest.mark.parametrize("R", [0.9, 0.99, 1.0, 1.0 + 1e-15, 1.0 + 1e-12, 1.01, 1.1])
+def test_actionAngleStaeckel_c_midplane_zmax_zero(R):
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential, vcirc
+
+    aAS = actionAngleStaeckel(pot=MWPotential, delta=0.71, c=True, useu0=True)
+    o = Orbit([R, 0.0, vcirc(MWPotential, R), 0.0, 0.0])
+    _, tzmax, _, _ = aAS.EccZmaxRperiRap(o)
+    assert numpy.fabs(tzmax) < 1e-16, f"zmax = {tzmax} for a midplane orbit"
+    assert numpy.fabs(aAS(o)[2]) < 1e-16, "jz != 0 for a midplane orbit"
+
+
+# ---------- actionAngleSphericalInverse tests: the momentum-matched canonical
+# ---------- map for spherical potentials (canonical.tex, the spherical case)
+
+
+def _spherical_inverse_potential():
+    from galpy.potential import LogarithmicHaloPotential
+
+    return LogarithmicHaloPotential(normalize=1.0)
+
+
+def test_actionAngleVerticalInverse_array_actions():
+    # Arrays of actions and angles broadcast against each other, so that a
+    # population of stars, each on its own torus, is mapped in one call; the
+    # result agrees with evaluating every torus on its own, including the
+    # zero-action torus (the bottom of the potential) and repeated tori, and
+    # a single action keeps its scalar frequency
+    from galpy.actionAngle import actionAngleVerticalInverse
+    from galpy.potential import IsothermalDiskPotential
+
+    pot = IsothermalDiskPotential(amp=1.0, sigma=0.5)
+    aAVI = actionAngleVerticalInverse(
+        pot=pot, Es=numpy.linspace(0.0, 2.0, 17), nta=128, setup_interp=True
+    )
+    rng = numpy.random.default_rng(3)
+    Jmax = float(aAVI.J(2.0))
+    J = rng.uniform(0.0, Jmax, 40)
+    J[::7] = 0.0
+    J[3] = J[10]
+    angles = rng.uniform(0.0, 2.0 * numpy.pi, 40)
+    x, v, Om = aAVI.xvFreqs(J, angles)
+    assert x.shape == (40,) and v.shape == (40,) and Om.shape == (40,), (
+        "Array actions do not return arrays of the actions' shape"
+    )
+    for ii in range(40):
+        xi, vi, Omi = aAVI.xvFreqs(J[ii], angles[ii])
+        assert numpy.fabs(x[ii] - xi[0]) < 1e-12, (
+            "x of an array of actions differs from the torus's own"
+        )
+        assert numpy.fabs(v[ii] - vi[0]) < 1e-12, (
+            "v of an array of actions differs from the torus's own"
+        )
+        assert numpy.fabs(Om[ii] - Omi) < 1e-12, (
+            "The frequency of an array of actions differs from the torus's own"
+        )
+    x2, v2 = aAVI(J, angles)
+    assert numpy.all(x2 == x) and numpy.all(v2 == v), (
+        "__call__ with array actions differs from xvFreqs"
+    )
+    assert numpy.all(aAVI.Freqs(J) == Om), (
+        "Freqs with array actions differs from xvFreqs"
+    )
+    # (5, 1) actions against (7,) angles
+    x3, v3, Om3 = aAVI.xvFreqs(J[:5, None], angles[None, :7])
+    assert x3.shape == (5, 7) and Om3.shape == (5, 7), (
+        "Actions and angles do not broadcast against each other"
+    )
+    for ii in range(5):
+        xi, vi, Omi = aAVI.xvFreqs(J[ii], angles[:7])
+        assert numpy.amax(numpy.fabs(x3[ii] - xi)) < 1e-12, (
+            "Broadcast actions and angles differ from the torus's own"
+        )
+        assert numpy.amax(numpy.fabs(v3[ii] - vi)) < 1e-12, (
+            "Broadcast actions and angles differ from the torus's own"
+        )
+        assert numpy.all(Om3[ii] == Omi), (
+            "Broadcast actions and angles differ from the torus's own"
+        )
+    # a single action with many angles keeps its float frequency
+    x4, v4, Om4 = aAVI.xvFreqs(J[1], angles)
+    assert isinstance(Om4, float) and x4.shape == (40,), (
+        "A single action does not return a float frequency"
+    )
+    # many actions at one angle
+    x5, v5, Om5 = aAVI.xvFreqs(J[:4], 1.0)
+    assert x5.shape == (4,) and Om5.shape == (4,), (
+        "Array actions at one angle do not return arrays of the actions' shape"
+    )
+    for ii in range(4):
+        assert numpy.fabs(x5[ii] - aAVI.xvFreqs(J[ii], 1.0)[0][0]) < 1e-12, (
+            "Array actions at one angle differ from the torus's own"
+        )
+    # a negative action raises
+    with pytest.raises(ValueError):
+        aAVI(numpy.array([0.1, -0.1]), angles[:2])
+    # a call over many points is evaluated in chunks: the same answer
+    import galpy.actionAngle.actionAngleInverseUtil as util
+
+    chunk = util._EVAL_CHUNK
+    util._EVAL_CHUNK = 7
+    try:
+        x7, v7, Om7 = aAVI.xvFreqs(J, angles)
+    finally:
+        util._EVAL_CHUNK = chunk
+    assert numpy.all(x7 == x) and numpy.all(v7 == v) and numpy.all(Om7 == Om), (
+        "Evaluation in chunks differs from the evaluation in one piece"
+    )
+    # a family of a single torus takes arrays too
+    aAVI1 = actionAngleVerticalInverse(pot=pot, Es=[1.0], nta=128, setup_interp=True)
+    J1 = float(aAVI1.J(1.0)) * numpy.ones(3)
+    x6, v6, Om6 = aAVI1.xvFreqs(J1, angles[:3])
+    for ii in range(3):
+        xi, vi, Omi = aAVI1.xvFreqs(J1[ii], angles[ii])
+        assert (
+            numpy.fabs(x6[ii] - xi[0]) < 1e-12 and numpy.fabs(v6[ii] - vi[0]) < 1e-12
+        ), "Array actions on a one-torus family differ from the torus's own"
+        assert numpy.fabs(Om6[ii] - Omi) < 1e-12, (
+            "Array actions on a one-torus family differ from the torus's own"
+        )
+    return None
+
+
+@pytest.fixture(scope="module")
+def spherical_inverse_interp():
+    # a small (E, L) interpolation grid in the logarithmic halo
+    from galpy.actionAngle import actionAngleSphericalInverse
+
+    return actionAngleSphericalInverse(
+        pot=_spherical_inverse_potential(),
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.4,
+        Rinf=6.0,
+        nE=8,
+        nL=8,
+        mm_nta=128,
+        mm_npt=24,
+    )
+
+
+@pytest.fixture(scope="module")
+def spherical_inverse_explicit():
+    # two explicit tori in the logarithmic halo, set up without the progress
+    # bar (the interpolated fixture keeps it)
+    from galpy.actionAngle import actionAngleSphericalInverse
+
+    return actionAngleSphericalInverse(
+        pot=_spherical_inverse_potential(),
+        Es=[0.7, 1.1],
+        Ls=[0.9, 0.7],
+        progressbar=False,
+    )
+
+
+def _spherical_inverse_E_of_u(u, L, Rinf=6.0):
+    # the energy at fraction u from the circular orbit's to the grid's top,
+    # in the grid's quadratic spacing, for the logarithmic halo (v_c = 1)
+    Ec = 0.5 + numpy.log(L)
+    return Ec + (numpy.log(Rinf) - Ec) * u**2
+
+
+def _spherical_inverse_forward_jr(E, L):
+    # the forward transformation's own J_r of a point on the (E, L) torus
+    from galpy.actionAngle import actionAngleSpherical
+    from galpy.potential import evaluatePotentials, rl
+
+    pot = _spherical_inverse_potential()
+    r0 = rl(pot, L, use_physical=False)
+    vR = numpy.sqrt(2.0 * (E - evaluatePotentials(pot, r0, 0.0)) - L**2 / r0**2)
+    return float(actionAngleSpherical(pot=pot)(r0, vR, L / r0, 0.0, 0.0, 0.0)[0][0])
+
+
+def _spherical_inverse_roundtrip(aAI, jr, jphi, jz, angler, anglephi, anglez):
+    # evaluate the public map and pass the result through the forward
+    # transformation: (action, angle, frequency) errors and the energy spread
+    from galpy.actionAngle import actionAngleSpherical
+    from galpy.potential import evaluatePotentials
+
+    pot = _spherical_inverse_potential()
+    R, vR, vT, z, vz, phi = aAI(jr, jphi, jz, angler, anglephi, anglez)
+    f = actionAngleSpherical(pot=pot).actionsFreqsAngles(R, vR, vT, z, vz, phi)
+    Om = aAI.Freqs(jr, jphi, jz)
+    wrap = lambda d: numpy.amax(
+        numpy.fabs((d + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+    )
+    dJ = numpy.amax(
+        numpy.fabs(f[0] - jr) + numpy.fabs(f[1] - jphi) + numpy.fabs(f[2] - jz)
+    ) / (jr + jz + numpy.fabs(jphi))
+    dth = max(wrap(f[6] - angler), wrap(f[7] - anglephi), wrap(f[8] - anglez))
+    dOm = max(
+        numpy.amax(numpy.fabs(f[3] / Om[0] - 1.0)),
+        numpy.amax(numpy.fabs(f[4] / Om[1] - 1.0)),
+        numpy.amax(numpy.fabs(f[5] / Om[2] - 1.0)),
+    )
+    H = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(pot, R, z)
+    return dJ, dth, dOm, numpy.ptp(H) / numpy.fabs(numpy.mean(H))
+
+
+def _spherical_inverse_symplectic_defect(xvmap, jr, jphi, jz, ar, ap, az, h=1e-6):
+    # max |A^T Omega A - Omega| of the finite-difference 6x6 Jacobian of the
+    # public map (theta, J) -> (q, p), q = (R, z, phi), p = (v_R, v_z, R v_phi)
+    def qp(jr, jphi, jz, ar, ap, az):
+        R, vR, vT, z, vz, phi = xvmap(jr, jphi, jz, ar, ap, az)
+        return numpy.array([R[0], z[0], phi[0], vR[0], vz[0], R[0] * vT[0]])
+
+    x = [ar, ap, az, jr, jphi, jz]
+    A = numpy.empty((6, 6))
+    for k in range(6):
+        up, dn = list(x), list(x)
+        up[k] += h
+        dn[k] -= h
+        A[:, k] = (qp(*up[3:], *up[:3]) - qp(*dn[3:], *dn[:3])) / (2.0 * h)
+    Omega = numpy.zeros((6, 6))
+    Omega[:3, 3:] = numpy.eye(3)
+    Omega[3:, :3] = -numpy.eye(3)
+    return numpy.amax(numpy.fabs(A.T @ Omega @ A - Omega))
+
+
+def test_actionAngleSphericalInverse_nodes(spherical_inverse_explicit):
+    # A discrete family returns its own tori: the action label is the forward
+    # transformation's, and the map round-trips through it at the forward
+    # code's floor, for inclined orbits and all three angles
+    aAI = spherical_inverse_explicit
+    angler = numpy.linspace(0.05, 6.2, 41)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+    for E, L in ((0.7, 0.9), (1.1, 0.7)):
+        jr = aAI.Jr(E, L)
+        assert numpy.fabs(jr - _spherical_inverse_forward_jr(E, L)) < 1e-10, (
+            "The family's action label is not the forward transformation's"
+        )
+        for jphi in (0.7 * L, -0.4 * L):
+            jz = L - numpy.fabs(jphi)
+            dJ, dth, dOm, dH = _spherical_inverse_roundtrip(
+                aAI, jr, jphi, jz, angler, anglephi, anglez
+            )
+            assert dJ < 1e-10, "The map does not return the requested torus: %g" % dJ
+            assert dth < 1e-7, "The map does not return the requested angles: %g" % dth
+            assert dOm < 1e-8, "The frequencies are not the torus's: %g" % dOm
+            assert dH < 1e-10, "The reconstructed loop is not at one energy: %g" % dH
+    return None
+
+
+def test_actionAngleSphericalInverse_orbit(spherical_inverse_explicit):
+    # Traversing a torus at its frequencies is an orbit of the potential: at
+    # a node the energy is constant along the torus to the map's truncation,
+    # and the points agree with an integrated orbit started from the first
+    # of them over ten radial periods
+    from galpy.orbit import Orbit
+
+    aAI = spherical_inverse_explicit
+    pot = _spherical_inverse_potential()
+    wrap = lambda d: (d + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    for E, L in zip([0.7, 1.1], [0.9, 0.7]):
+        jr, jphi, jz = aAI.Jr(E, L), 0.6 * L, 0.4 * L
+        Om = aAI.Freqs(jr, jphi, jz)
+        ts = numpy.linspace(0.0, 10.0 * 2.0 * numpy.pi / Om[0], 1001)
+        R, vR, vT, z, vz, phi = aAI(
+            jr, jphi, jz, 0.4 + Om[0] * ts, 1.1 + Om[1] * ts, 2.3 + Om[2] * ts
+        )
+        H = 0.5 * (vR**2 + vT**2 + vz**2) + pot(R, z)
+        assert numpy.std(H) / numpy.fabs(numpy.mean(H)) < 1e-10, (
+            "Energy is not conserved along an actionAngleSphericalInverse torus at a node: %g"
+            % (numpy.std(H) / numpy.fabs(numpy.mean(H)))
+        )
+        orb = Orbit([R[0], vR[0], vT[0], z[0], vz[0], phi[0]])
+        orb.integrate(ts, pot, method="dop853_c")
+        for name, torus, orbit in (
+            ("R", R, orb.R(ts)),
+            ("z", z, orb.z(ts)),
+            ("vR", vR, orb.vR(ts)),
+            ("vT", vT, orb.vT(ts)),
+            ("vz", vz, orb.vz(ts)),
+            ("phi", phi, phi + wrap(orb.phi(ts) - phi)),
+        ):
+            assert numpy.amax(numpy.fabs(orbit - torus)) < 1e-8, (
+                "%s along an actionAngleSphericalInverse torus at a node does not agree with the integrated orbit: %g"
+                % (name, numpy.amax(numpy.fabs(orbit - torus)))
+            )
+    return None
+
+
+def test_actionAngleSphericalInverse_interpolation(spherical_inverse_interp):
+    # The interpolated family: exact at a node of its own grid, accurate to
+    # the family's interpolation error between nodes, its frequencies those
+    # of the returned orbits, and J_r(E, L) the forward transformation's
+    aAI = spherical_inverse_interp
+    angler = numpy.linspace(0.05, 6.2, 41)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+    Lgrid = numpy.geomspace(0.7, 1.4, 8)
+    # (u, L) = (3/7, Lgrid[4]) is a node of this grid (u runs from the
+    # circular edge, 0, to 1 in eight steps, and L is spaced in the
+    # logarithm by default), where the action, the angles,
+    # and the frequencies are all at the forward transformation's floor,
+    # because the family's first partials are exact there (its frequencies
+    # and the analytic slopes of its tables are Hermite constraints);
+    # (0.55, 0.99) is between nodes, at the family's interpolation error
+    for u, L, tolJ, tolth, tolOm in (
+        (3.0 / 7.0, Lgrid[4], 1e-10, 1e-7, 1e-8),
+        (0.55, 0.99, 1e-4, 1e-4, 1e-4),
+    ):
+        E = _spherical_inverse_E_of_u(u, L)
+        jrf = _spherical_inverse_forward_jr(E, L)
+        assert numpy.fabs(aAI.Jr(E, L) / jrf - 1.0) < tolJ, (
+            "J_r(E, L) of the family is not the forward transformation's"
+        )
+        jphi, jz = 0.6 * L, 0.4 * L
+        dJ, dth, dOm, dH = _spherical_inverse_roundtrip(
+            aAI, jrf, jphi, jz, angler, anglephi, anglez
+        )
+        assert dJ < tolJ, "The map does not return the requested torus: %g" % dJ
+        assert dth < tolth, "The map does not return the requested angles: %g" % dth
+        assert dOm < tolOm, "The frequencies are not the torus's: %g" % dOm
+        assert dH < tolJ, "The reconstructed loop is not at one energy: %g" % dH
+        # Freqs is exactly the frequency of the returned orbits
+        assert numpy.all(
+            numpy.array(aAI.Freqs(jrf, jphi, jz))
+            == numpy.array(aAI.xvFreqs(jrf, jphi, jz, 0.3, 1.0, 2.0)[6:])
+        ), "Freqs and xvFreqs disagree"
+    return None
+
+
+def test_actionAngleSphericalInverse_turning_point_derivatives():
+    # The closed-form derivatives of the radial turning points with respect
+    # to E at fixed L and to L at fixed E (the level-set rule on the
+    # effective potential, which the family's Hermite constraints use) agree
+    # with finite differences of the turning points themselves
+    from galpy.actionAngle import actionAngleSphericalInverse
+
+    aAI = actionAngleSphericalInverse(
+        pot=_spherical_inverse_potential(), Es=[0.9, 1.5], Ls=[0.9, 0.75]
+    )
+    h = 1e-6
+    for E, L in ((0.9, 0.9), (1.5, 0.75)):
+        for q in range(2):
+            r = aAI._turning_points(E, L)[q]
+            dE, dL = aAI._turning_point_derivs(r, E, L)
+            fdE = (
+                aAI._turning_points(E + h, L)[q] - aAI._turning_points(E - h, L)[q]
+            ) / (2.0 * h)
+            fdL = (
+                aAI._turning_points(E, L + h)[q] - aAI._turning_points(E, L - h)[q]
+            ) / (2.0 * h)
+            assert numpy.fabs(dE - fdE) < 1e-7 * (1.0 + numpy.fabs(fdE)), (
+                "The turning point's E-derivative is not the level-set rule's"
+            )
+            assert numpy.fabs(dL - fdL) < 1e-7 * (1.0 + numpy.fabs(fdL)), (
+                "The turning point's L-derivative is not the level-set rule's"
+            )
+    return None
+
+
+def test_actionAngleSphericalInverse_second_order_tables():
+    # An explicit torus's one-node family is quadratic: the second
+    # derivatives of its turning points and anomaly-map coefficients in
+    # (E, L), and the derivatives of its frequencies, all computed from the
+    # torus alone, agree with finite differences of the first-order tables
+    # across explicit tori built at E +- h and L +- h with the auxiliary
+    # held fixed (a one-node family fits its own isochrone, which would
+    # otherwise move between the tori)
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.potential import IsochronePotential
+
+    pot = _spherical_inverse_potential()
+    h = 1e-4
+    for E, L in ((0.9, 0.9), (1.1, 0.7)):
+        base = actionAngleSphericalInverse(
+            pot=pot, Es=[E], Ls=[L], mm_npt=48, progressbar=False
+        )
+        aux = IsochronePotential(amp=base._GM, b=base._b)
+
+        def tables(dE, dL):
+            inst = actionAngleSphericalInverse(
+                pot=pot,
+                Es=[E + dE],
+                Ls=[L + dL],
+                mm_npt=48,
+                progressbar=False,
+                auxiliary=aux,
+            )
+            return numpy.concatenate(
+                [
+                    inst._turning_point_derivs(inst._rps[0], E + dE, L + dL),
+                    inst._turning_point_derivs(inst._ras[0], E + dE, L + dL),
+                    [inst._OmRs[0], inst._Ompsis[0]],
+                    inst._dDm_dEs[0],
+                    inst._dDm_dLs[0],
+                ]
+            )
+
+        fdE = (tables(h, 0.0) - tables(-h, 0.0)) / (2.0 * h)
+        fdL = (tables(0.0, h) - tables(0.0, -h)) / (2.0 * h)
+        d2rp, d2ra, D2 = base._d2rps[0], base._d2ras[0], base._d2Dms[0]
+        dOmR, dOmpsi = base._dOmRs[0], base._dOmpsis[0]
+        anaE = numpy.concatenate(
+            [
+                [d2rp[0], d2rp[1], d2ra[0], d2ra[1], dOmR[0], dOmpsi[0]],
+                D2[:, 0],
+                D2[:, 1],
+            ]
+        )
+        anaL = numpy.concatenate(
+            [
+                [d2rp[1], d2rp[2], d2ra[1], d2ra[2], dOmR[1], dOmpsi[1]],
+                D2[:, 1],
+                D2[:, 2],
+            ]
+        )
+        for fd, ana, name in ((fdE, anaE, "E"), (fdL, anaL, "L")):
+            scale = numpy.maximum(numpy.fabs(ana), numpy.amax(numpy.fabs(ana)) * 1e-2)
+            assert numpy.amax(numpy.fabs(fd - ana) / scale) < 1e-5, (
+                "The second-order tables' %s-derivatives are not the finite "
+                "differences of the first-order ones: %g"
+                % (name, numpy.amax(numpy.fabs(fd - ana) / scale))
+            )
+        # the chain to the actions is consistent with the frequencies
+        q = base._quadratic_node(0)
+        assert (
+            numpy.fabs(q["Om"][0] - base._OmRs[0]) < 1e-14
+            and numpy.fabs(q["d2E"][0] - dOmR[0] * base._OmRs[0]) < 1e-14
+        ), "The quadratic one-node family's chain to the actions is inconsistent"
+    return None
+
+
+def test_actionAngleSphericalInverse_symplectic(spherical_inverse_interp):
+    # Manifest canonicity: the symplectic defect of the public map is at the
+    # finite-difference floor -- measured on the analytic isochrone inverse
+    # with the same harness -- between the nodes of the family, and just as
+    # much on a grid so coarse that its interpolation error is large
+    from galpy.actionAngle import (
+        actionAngleIsochroneInverse,
+        actionAngleSphericalInverse,
+    )
+    from galpy.potential import IsochronePotential
+
+    floor = _spherical_inverse_symplectic_defect(
+        actionAngleIsochroneInverse(ip=IsochronePotential(amp=1.0, b=0.5)),
+        0.2,
+        0.6,
+        0.3,
+        0.7,
+        1.0,
+        2.0,
+    )
+    aAI = spherical_inverse_interp
+    L = 0.99
+    jr = _spherical_inverse_forward_jr(_spherical_inverse_E_of_u(0.55, L), L)
+    defect = _spherical_inverse_symplectic_defect(
+        aAI, jr, 0.6 * L, 0.4 * L, 0.7, 1.0, 2.0
+    )
+    assert defect < 20.0 * floor + 1e-9, (
+        "The symplectic defect between the nodes is above the finite-difference "
+        "floor: %g vs %g" % (defect, floor)
+    )
+    coarse = actionAngleSphericalInverse(
+        pot=_spherical_inverse_potential(),
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.4,
+        Rinf=6.0,
+        nE=4,
+        nL=4,
+        mm_nta=128,
+        mm_npt=24,
+    )
+    angler = numpy.linspace(0.05, 6.2, 21)
+    dJ = _spherical_inverse_roundtrip(
+        coarse, jr, 0.6 * L, 0.4 * L, angler, 0.0 * angler + 1.0, 0.0 * angler + 2.0
+    )[0]
+    assert dJ > 1e-5, "The coarse grid is too accurate for this check to mean anything"
+    defect = _spherical_inverse_symplectic_defect(
+        coarse, jr, 0.6 * L, 0.4 * L, 0.7, 1.0, 2.0
+    )
+    assert defect < 20.0 * floor + 1e-9, (
+        "The symplectic defect on the coarse grid is above the floor: %g vs %g, "
+        "so canonicity is contingent on the tables" % (defect, floor)
+    )
+    return None
+
+
+def test_actionAngleSphericalInverse_small_action(spherical_inverse_interp):
+    # A radial action down to round-off above zero resolves to a small u,
+    # not to the circular edge itself: the frequencies stay finite and tend
+    # to the epicycle and circular frequencies, and the point tends to the
+    # circular orbit's (L = 1 is a row of the fixture's grid, where the
+    # edge's slopes are exact)
+    from galpy.potential import epifreq, rl
+
+    aAI = spherical_inverse_interp
+    pot = _spherical_inverse_potential()
+    L, jphi, jz = 1.0, 0.6, 0.4
+    rc, kappa, Omc = rl(pot, L), epifreq(pot, rl(pot, L)), 1.0 / rl(pot, L)
+    circ = numpy.array(aAI(0.0, jphi, jz, 0.3, 1.0, 2.0)).flatten()
+    for jr in (1e-16, 1e-12, 1e-8):
+        Om = numpy.array(aAI.Freqs(jr, jphi, jz))
+        out = numpy.array(aAI(jr, jphi, jz, 0.3, 1.0, 2.0)).flatten()
+        assert numpy.all(numpy.isfinite(Om)) and numpy.all(numpy.isfinite(out)), (
+            "A tiny radial action J_r = %g gives non-finite output" % jr
+        )
+        assert (
+            numpy.fabs(Om[0] / kappa - 1.0) < 1e-6
+            and numpy.fabs(Om[2] / Omc - 1.0) < 1e-6
+        ), (
+            "The frequencies at J_r = %g are not the epicycle limit's: %s vs (%g, %g)"
+            % (jr, Om, kappa, Omc)
+        )
+        # the libration's half-width in the epicycle limit, sqrt(2 J_r / kappa)
+        amp = numpy.sqrt(2.0 * jr / kappa)
+        assert (
+            numpy.fabs(numpy.sqrt(out[0] ** 2 + out[3] ** 2) - rc) < 2.0 * amp + 1e-9
+        ), (
+            "The point at J_r = %g is not within the epicycle amplitude of the circular radius"
+            % jr
+        )
+        assert numpy.amax(numpy.fabs(out - circ)) < 3.0 * amp + 1e-9, (
+            "The point at J_r = %g is not continuous with the circular orbit's" % jr
+        )
+    return None
+
+
+def test_actionAngleSphericalInverse_symplectic_perturbed(spherical_inverse_interp):
+    # Manifest canonicity: the map is symplectic for whatever the tables
+    # contain, because every derivative it uses is the stored interpolant's
+    # own. Perturb the stored values and slopes of a copy of the family by
+    # amounts that spoil its accuracy, rebuild the interpolants, and check
+    # that the symplectic defect is still at the finite-difference floor
+    import copy
+
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    floor = _spherical_inverse_symplectic_defect(
+        actionAngleIsochroneInverse(ip=IsochronePotential(amp=1.0, b=0.5)),
+        0.2,
+        0.6,
+        0.3,
+        0.7,
+        1.0,
+        2.0,
+    )
+    aAP = copy.deepcopy(spherical_inverse_interp)
+    rng = numpy.random.default_rng(3)
+    nu, nL = aAP._jr_tab.shape
+    # the action and its slopes (the edge row stays at J_r = 0)
+    aAP._jr_tab[1:] *= 1.0 + 1e-3 * rng.uniform(-1.0, 1.0, (nu - 1, nL))
+    aAP._jr_dx *= 1.0 + 1e-2 * rng.uniform(-1.0, 1.0, (nu, nL))
+    aAP._jr_dL += 1e-3 * rng.uniform(-1.0, 1.0, (nu, nL))
+    # the turning points, pericentres in and apocentres out, and their slopes
+    aAP._sup_tab[1:, :, 0] -= 1e-3 * rng.uniform(0.0, 1.0, (nu - 1, nL))
+    aAP._sup_tab[1:, :, 1] += 1e-3 * rng.uniform(0.0, 1.0, (nu - 1, nL))
+    aAP._sup_du *= 1.0 + 1e-2 * rng.uniform(-1.0, 1.0, aAP._sup_du.shape)
+    aAP._sup_dL += 1e-3 * rng.uniform(-1.0, 1.0, aAP._sup_dL.shape)
+    # the map's coefficients and their slopes
+    aAP._Dm_tab += 1e-3 * rng.uniform(-1.0, 1.0, aAP._Dm_tab.shape)
+    aAP._Dm_du *= 1.0 + 0.1 * rng.uniform(-1.0, 1.0, aAP._Dm_du.shape)
+    aAP._Dm_dL += 1e-3 * rng.uniform(-1.0, 1.0, aAP._Dm_dL.shape)
+    aAP._rebuild_interp()
+    L = 0.99
+    jr = _spherical_inverse_forward_jr(_spherical_inverse_E_of_u(0.55, L), L)
+    angler = numpy.linspace(0.05, 6.2, 21)
+    dJ = _spherical_inverse_roundtrip(
+        aAP, jr, 0.6 * L, 0.4 * L, angler, 0.0 * angler + 1.0, 0.0 * angler + 2.0
+    )[0]
+    assert dJ > 1e-5, "The perturbation of the tables is too small to mean anything"
+    defect = _spherical_inverse_symplectic_defect(
+        aAP, jr, 0.6 * L, 0.4 * L, 0.7, 1.0, 2.0
+    )
+    assert defect < 20.0 * floor + 1e-9, (
+        "The symplectic defect with perturbed tables is above the floor: %g vs %g, "
+        "so canonicity is contingent on the tables" % (defect, floor)
+    )
+    return None
+
+
+def test_actionAngleSphericalInverse_jacobian_continuous(spherical_inverse_interp):
+    # The map's Jacobian is continuous across the grid tori: the derivatives
+    # of (x, v) with respect to J_r (across a grid line in u) and to J_z
+    # (across one in L) from either side of an interior torus of the grid
+    # agree (the tables are twice continuously differentiable in both grid
+    # variables, and the map holds their first derivatives); a family cubic
+    # in L would leave a jump of 2e-6 to 2e-5 in the J_z-derivative here
+    aAI = spherical_inverse_interp
+    Lgrid = numpy.geomspace(0.7, 1.4, 8)
+    angler = numpy.linspace(0.1, 6.1, 7)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+    for ii, jj in ((3, 4), (5, 2), (2, 5)):
+        L = Lgrid[jj]
+        jr = aAI.Jr(_spherical_inverse_E_of_u(ii / 7.0, L), L)
+        jphi, jz = 0.6 * L, 0.4 * L
+        for name, xv, x0 in (
+            ("J_r", lambda x: aAI(x, jphi, jz, angler, anglephi, anglez), jr),
+            ("J_z", lambda x: aAI(jr, jphi, x, angler, anglephi, anglez), jz),
+        ):
+            h = 1e-4 * x0
+
+            def onesided(sign):
+                f0, f1, f2 = (numpy.array(xv(x0 + sign * kk * h)) for kk in range(3))
+                return sign * (-3.0 * f0 + 4.0 * f1 - f2) / (2.0 * h)
+
+            right, left = onesided(1.0), onesided(-1.0)
+            jump = numpy.amax(numpy.fabs(right - left)) / numpy.amax(numpy.fabs(right))
+            assert jump < 1e-7, (
+                "The map's %s-derivative jumps at the grid torus (u, L) = (%g, %g): %g"
+                % (name, ii / 7.0, L, jump)
+            )
+    return None
+
+
+def test_actionAngleSphericalInverse_extremes():
+    # A grid spanning a factor ~7 in angular momentum, with tori up to
+    # eccentricity ~0.9: the defect stays at the floor and the round trip is
+    # the (coarse) grid's interpolation error
+    from galpy.actionAngle import actionAngleSphericalInverse
+
+    aAI = actionAngleSphericalInverse(
+        pot=_spherical_inverse_potential(),
+        setup_interp=True,
+        Rmin=0.15,
+        Rmax=1.0,
+        Rinf=3.0,
+        nE=12,
+        nL=12,
+    )
+    L = 0.57
+    E = _spherical_inverse_E_of_u(0.55, L, Rinf=3.0)
+    jr = _spherical_inverse_forward_jr(E, L)
+    defect = _spherical_inverse_symplectic_defect(aAI, jr, 0.3, L - 0.3, 2.0, 1.0, 2.0)
+    assert defect < 1e-7, (
+        "The symplectic defect on the wide, eccentric grid is not at the "
+        "finite-difference floor: %g" % defect
+    )
+    angler = numpy.linspace(0.4, 2.7, 5)
+    dJ = _spherical_inverse_roundtrip(
+        aAI, jr, 0.3, L - 0.3, angler, 0.0 * angler + 1.0, 0.0 * angler + 2.0
+    )[0]
+    assert dJ < 1e-2, (
+        "The wide-grid reconstruction's actions do not round-trip within the "
+        "grid's interpolation error: %g" % dJ
+    )
+    return None
+
+
+def test_actionAngleSphericalInverse_convergence_warnings():
+    # An under-resolved map warns and names the torus; a torus that reaches
+    # beyond the depth of the fitted auxiliary raises
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.util import galpyWarning
+
+    pot = _spherical_inverse_potential()
+    with pytest.warns(
+        galpyWarning,
+        match="not converged for 1 of the 1 tori .*maximum .* at "
+        "\\(E, L\\) = \\(1.53, 0.9\\)",
+    ):
+        aAI = actionAngleSphericalInverse(
+            pot=pot, Es=[1.53], Ls=[0.9], mm_npt=2, mm_nta=16
+        )
+    # unconverged_tori returns the tori that the warning counts, with the
+    # variation of the auxiliary action along each
+    E, L, err = aAI.unconverged_tori()
+    assert numpy.all(E == [1.53]) and numpy.all(L == [0.9]) and err[0] > 1e-6, (
+        "unconverged_tori does not return the torus that the warning names"
+    )
+    # and nothing for a converged setup
+    aAI = actionAngleSphericalInverse(pot=pot, Es=[1.53], Ls=[0.9])
+    assert all(len(x) == 0 for x in aAI.unconverged_tori()), (
+        "unconverged_tori returns tori for a converged setup"
+    )
+    # the message states how many harmonics the torus needs: about six times
+    # the square root of its ratio of apocentre to pericentre
+    with pytest.raises(
+        RuntimeError,
+        match="not bound in the fitted auxiliary.*about six times the square "
+        "root of that ratio in harmonics",
+    ):
+        actionAngleSphericalInverse(pot=pot, Es=[5.0], Ls=[0.8])
+    return None
+
+
+def test_actionAngleSphericalInverse_escape_grid():
+    # In a potential with an escape energy the apocentre of every torus
+    # diverges there, so the family's tables have a pole just beyond the
+    # top of a grid that reaches far out; the grid's energies are therefore
+    # uniform in the logarithm of the radial orbit's apocentre rather than
+    # in the energy, which keeps the tables smooth up to the top row. Checked
+    # on a Hernquist grid reaching to two hundred times its innermost circular
+    # radius: the round trip through the forward transformation at the
+    # midpoint of the top cell, which the linear spacing gets wrong by
+    # order unity, and the grid's coverage (the top row at the potential at
+    # Rinf, the circular orbits at the bottom)
+    from scipy.optimize import brentq
+
+    from galpy.actionAngle import actionAngleSpherical, actionAngleSphericalInverse
+    from galpy.potential import HernquistPotential, evaluatePotentials, rl, vcirc
+
+    pot = HernquistPotential(normalize=1.0, a=0.5)
+    aAI = actionAngleSphericalInverse(
+        pot=pot,
+        setup_interp=True,
+        Rmin=0.1,
+        Rmax=3.0,
+        Rinf=20.0,
+        nE=16,
+        nL=8,
+        mm_npt=256,
+        progressbar=False,
+    )
+    aAS = actionAngleSpherical(pot=pot)
+    # a column of the grid, so that the interpolation is along the energy (the
+    # L derivatives between energy nodes still lean on the neighbouring
+    # columns, through the estimated cross derivatives)
+    L = numpy.geomspace(0.1 * vcirc(pot, 0.1), 3.0 * vcirc(pot, 3.0), 8)[4]
+    Emax = evaluatePotentials(pot, 20.0, 0.0)
+    rc = rl(pot, L)
+    Ec = evaluatePotentials(pot, rc, 0.0) + L**2 / (2.0 * rc**2)
+    assert aAI.Jr(Ec, L) == 0.0, "The circular orbit is not the bottom of the grid"
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI.Jr(Emax + 1e-6, L)
+    # the top cell's midpoint in the grid's own variable: the apocentre of
+    # the radial orbit at the geometric mean of those at the top two rows
+    r0 = lambda E: brentq(lambda r: evaluatePotentials(pot, r, 0.0) - E, rc, 20.0)
+    r0c = r0(Ec)
+    x = 0.5 * ((14.0 / 15.0) ** 2 + 1.0)
+    E = evaluatePotentials(pot, r0c * (20.0 / r0c) ** x, 0.0)
+    jr = aAI.Jr(E, L)
+    angler = numpy.linspace(0.05, 6.2, 41)
+    anglephi, anglez = 0.3 + 1.7 * angler, 0.7 + 2.3 * angler
+    R, vR, vT, z, vz, phi = aAI(jr, 0.6 * L, 0.4 * L, angler, anglephi, anglez)
+    f = aAS.actionsFreqsAngles(R, vR, vT, z, vz, phi)
+    dth = max(
+        numpy.amax(
+            numpy.fabs((f[6] - angler + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+        ),
+        numpy.amax(
+            numpy.fabs((f[7] - anglephi + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+        ),
+        numpy.amax(
+            numpy.fabs((f[8] - anglez + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+        ),
+    )
+    assert numpy.amax(numpy.fabs(f[0] - jr)) / jr < 1e-3, (
+        "The top cell of a grid reaching toward the escape energy does not "
+        "interpolate the action"
+    )
+    assert dth < 3e-3, (
+        "The top cell of a grid reaching toward the escape energy does not "
+        "interpolate the angles"
+    )
+    return None
+
+
+def test_actionAngleSphericalInverse_errors(
+    spherical_inverse_interp, spherical_inverse_explicit
+):
+    # every guarded misuse raises informatively
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.potential import IsochronePotential
+
+    pot = _spherical_inverse_potential()
+    with pytest.raises(ValueError, match="unbound"):
+        actionAngleSphericalInverse(
+            pot=IsochronePotential(normalize=1.0), Es=[0.5], Ls=[0.9]
+        )
+    with pytest.raises(OSError, match="Must specify pot="):
+        actionAngleSphericalInverse()
+    with pytest.raises(ValueError, match="same length"):
+        actionAngleSphericalInverse(pot=pot, Es=[0.7, 1.1], Ls=[0.9])
+    with pytest.raises(ValueError, match="even"):
+        actionAngleSphericalInverse(pot=pot, Es=[0.7], Ls=[0.9], mm_nta=127)
+    with pytest.raises(ValueError, match="mm_nta must exceed"):
+        actionAngleSphericalInverse(pot=pot, Es=[0.7], Ls=[0.9], mm_nta=64, mm_npt=99)
+    with pytest.raises(ValueError, match="mm_nta must exceed"):
+        # clears the samples' own Nyquist harmonic but not the map's highest
+        actionAngleSphericalInverse(pot=pot, Es=[0.7], Ls=[0.9], mm_nta=64, mm_npt=20)
+    with pytest.raises(ValueError, match="nE >= 4"):
+        actionAngleSphericalInverse(pot=pot, setup_interp=True, nE=3)
+    with pytest.raises(ValueError, match="below"):
+        # E below the circular orbit's energy at this L
+        actionAngleSphericalInverse(pot=pot, Es=[0.0], Ls=[1.0])
+    with pytest.raises(ValueError, match="Rinf"):
+        # Rinf below the grid's radial range
+        actionAngleSphericalInverse(
+            pot=pot, setup_interp=True, Rmin=0.7, Rmax=1.4, Rinf=1.0
+        )
+    aAI = spherical_inverse_interp
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI.Freqs(0.15, 5.0, 0.0)  # L outside the grid
+    with pytest.raises(ValueError, match="outside the interpolated family"):
+        aAI(50.0, 0.65, 0.35, 0.3, 1.0, 2.0)  # J_r outside the family
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI.Jr(1.0, 5.0)
+    with pytest.raises(ValueError, match="outside the interpolation grid at L"):
+        aAI.Jr(0.1, 1.0)  # below the circular orbit's energy
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI.Freqs(0.0, 0.3, 0.2)  # a circular request outside the grid's L range
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI(0.0, 0.3, 0.2, 0.3, 1.0, 2.0)
+    aAD = spherical_inverse_explicit
+    with pytest.raises(ValueError, match="not one of the set-up tori"):
+        aAD.Freqs(0.123, 0.4, 0.2)
+    with pytest.raises(ValueError, match="not one of the set-up tori"):
+        aAD(0.123, 0.4, 0.2, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match="not one of the set-up tori"):
+        aAD.Jr(0.8, 0.9)
+    return None
+
+
+def test_actionAngleSphericalInverse_circular(spherical_inverse_interp):
+    # The circular orbit is the edge of the family and a torus in its own
+    # right: the family's grid has the circular orbits as its bottom row,
+    # with the epicycle limit's exact partials (J_r, the turning points) and
+    # the map's slope extrapolated from the next rows, so J_r -> 0 is
+    # reached continuously; the circular orbit itself (J_r = 0) evaluates
+    # in closed form, with the epicycle and circular frequencies, in both
+    # kinds of family. The forward transformation cannot take an exactly
+    # circular orbit, so that one is checked through its invariants and its
+    # continuity with tiny J_r
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.potential import epifreq, evaluatePotentials, omegac, rl
+
+    pot = _spherical_inverse_potential()
+    aAI = spherical_inverse_interp
+    angler = numpy.linspace(0.05, 6.2, 41)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+
+    def invariants(aAI, L, jphi):
+        rc = rl(pot, L, use_physical=False)
+        R, vR, vT, z, vz, phi = aAI(
+            0.0, jphi, L - numpy.fabs(jphi), angler, anglephi, anglez
+        )
+        r = numpy.sqrt(R**2 + z**2)
+        Ltot = numpy.sqrt((R * vT) ** 2 + (z * vT) ** 2 + (R * vz - z * vR) ** 2)
+        E = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(pot, R, z)
+        Ec = evaluatePotentials(pot, rc, 0.0) + L**2 / (2.0 * rc**2)
+        return max(
+            numpy.amax(numpy.fabs(r / rc - 1.0)),
+            numpy.amax(numpy.fabs((R * vR + z * vz) / rc)),
+            numpy.amax(numpy.fabs(R * vT - jphi)),
+            numpy.amax(numpy.fabs(Ltot - L)),
+            numpy.amax(numpy.fabs(E - Ec)),
+        )
+
+    for L, jphi in ((0.99, 0.7 * 0.99), (0.99, -0.4 * 0.99), (1.3, 1.3)):
+        rc = rl(pot, L, use_physical=False)
+        Ec = evaluatePotentials(pot, rc, 0.0) + L**2 / (2.0 * rc**2)
+        assert aAI.Jr(Ec, L) == 0.0, "The circular orbit's radial action is not zero"
+        Om = aAI.Freqs(0.0, jphi, L - numpy.fabs(jphi))
+        assert numpy.fabs(Om[0] / epifreq(pot, rc, use_physical=False) - 1.0) < 1e-12, (
+            "The circular orbit's radial frequency is not the epicycle frequency"
+        )
+        assert numpy.fabs(Om[2] / omegac(pot, rc, use_physical=False) - 1.0) < 1e-12, (
+            "The circular orbit's vertical frequency is not the circular frequency"
+        )
+        assert invariants(aAI, L, jphi) < 1e-13, (
+            "The circular orbit is not at the circular radius with no radial "
+            "motion and the requested angular momenta and energy"
+        )
+    # continuity: the map at tiny J_r approaches the circular orbit as its
+    # amplitude, sqrt(2 J_r / kappa)
+    L, jphi = 0.99, 0.7 * 0.99
+    rc = rl(pot, L, use_physical=False)
+    circ = numpy.array(aAI(0.0, jphi, L - jphi, angler, anglephi, anglez))
+    for jr in (1e-6, 1e-8):
+        near = numpy.array(aAI(jr, jphi, L - jphi, angler, anglephi, anglez))
+        amp = numpy.sqrt(2.0 * jr / epifreq(pot, rc, use_physical=False)) / rc
+        assert numpy.amax(numpy.fabs(near - circ)) < 5.0 * amp, (
+            "The map does not approach the circular orbit as its amplitude"
+        )
+    # the first cell above the edge round-trips through the forward
+    # transformation at the family's accuracy
+    for u in (0.02, 0.08):
+        E = _spherical_inverse_E_of_u(u, L)
+        jr = _spherical_inverse_forward_jr(E, L)
+        dJ, dth, dOm, dH = _spherical_inverse_roundtrip(
+            aAI, jr, jphi, L - jphi, angler, anglephi, anglez
+        )
+        assert dJ < 1e-5 and dth < 1e-3 and dOm < 1e-5, (
+            "The family is inaccurate just above the circular edge: %g %g %g"
+            % (dJ, dth, dOm)
+        )
+    # discrete families: a circular torus among librating ones, and alone
+    L = 0.9
+    rc = rl(pot, L, use_physical=False)
+    Ec = evaluatePotentials(pot, rc, 0.0) + L**2 / (2.0 * rc**2)
+    for Es in ([Ec, 0.9], [Ec]):
+        aAD = actionAngleSphericalInverse(pot=pot, Es=Es, Ls=[L] * len(Es))
+        assert aAD.Jr(Ec, L) == 0.0
+        assert invariants(aAD, L, 0.63) < 1e-13, (
+            "A discrete family's circular torus is not the circular orbit"
+        )
+        assert (
+            numpy.fabs(
+                aAD.Freqs(0.0, 0.63, L - 0.63)[0] / epifreq(pot, rc, use_physical=False)
+                - 1.0
+            )
+            < 1e-12
+        )
+    return None
+
+
+def test_actionAngleSphericalInverse_array_actions(spherical_inverse_interp):
+    # Arrays of actions and angles broadcast against each other: a population
+    # of stars on distinct tori, circular orbits among them, is mapped in one
+    # call and agrees with evaluating each torus on its own; a single torus
+    # keeps its scalar frequencies; the first action outside the family is
+    # named
+    aAI = spherical_inverse_interp
+    rng = numpy.random.default_rng(4)
+    n = 30
+    L = rng.uniform(aAI._Lgrid[0], aAI._Lgrid[-1], n)
+    jrmax = numpy.array([aAI.Jr(aAI._Emax, tL) for tL in L])
+    jr = rng.uniform(0.0, 1.0, n) * jrmax
+    jr[::8] = 0.0
+    jphi = rng.uniform(-1.0, 1.0, n) * L
+    jz = L - numpy.fabs(jphi)
+    angler, anglephi, anglez = rng.uniform(0.0, 2.0 * numpy.pi, (3, n))
+    out = aAI.xvFreqs(jr, jphi, jz, angler, anglephi, anglez)
+    assert len(out) == 9 and all(o.shape == (n,) for o in out), (
+        "Array actions do not return nine arrays of the actions' shape"
+    )
+    for ii in range(n):
+        outi = aAI.xvFreqs(
+            jr[ii], jphi[ii], jz[ii], angler[ii], anglephi[ii], anglez[ii]
+        )
+        for kk in range(6):
+            assert numpy.fabs(out[kk][ii] - outi[kk][0]) < 1e-9 * (
+                1.0 + numpy.fabs(outi[kk][0])
+            ), "Array actions differ from the torus's own evaluation"
+        for kk in range(6, 9):
+            assert numpy.fabs(out[kk][ii] - outi[kk]) < 1e-9 * (
+                1.0 + numpy.fabs(outi[kk])
+            ), "Frequencies of array actions differ from the torus's own"
+    out2 = aAI(jr, jphi, jz, angler, anglephi, anglez)
+    assert all(numpy.all(out2[kk] == out[kk]) for kk in range(6)), (
+        "__call__ with array actions differs from xvFreqs"
+    )
+    fr = aAI.Freqs(jr, jphi, jz)
+    assert all(numpy.all(fr[kk] == out[6 + kk]) for kk in range(3)), (
+        "Freqs with array actions differs from xvFreqs"
+    )
+    # (4, 1) actions against (5,) angles
+    out3 = aAI.xvFreqs(
+        jr[:4, None],
+        jphi[:4, None],
+        jz[:4, None],
+        angler[None, :5],
+        anglephi[None, :5],
+        anglez[None, :5],
+    )
+    assert out3[0].shape == (4, 5) and out3[6].shape == (4, 5), (
+        "Actions and angles do not broadcast against each other"
+    )
+    for ii in range(4):
+        outi = aAI.xvFreqs(
+            jr[ii], jphi[ii], jz[ii], angler[:5], anglephi[:5], anglez[:5]
+        )
+        for kk in range(6):
+            assert numpy.amax(numpy.fabs(out3[kk][ii] - outi[kk])) < 1e-9 * (
+                1.0 + numpy.amax(numpy.fabs(outi[kk]))
+            ), "Broadcast actions and angles differ from the torus's own"
+        for kk in range(6, 9):
+            assert numpy.all(
+                numpy.fabs(out3[kk][ii] - outi[kk])
+                < 1e-9 * (1.0 + numpy.fabs(outi[kk]))
+            ), "Broadcast actions and angles differ from the torus's own"
+    # a call over many points is evaluated in chunks: the same answer, to
+    # the round-off of the circular-radius solve, whose route depends on the
+    # number of angular momenta it is given
+    import galpy.actionAngle.actionAngleInverseUtil as util
+
+    chunk = util._EVAL_CHUNK
+    util._EVAL_CHUNK = 7
+    try:
+        out7 = aAI.xvFreqs(jr, jphi, jz, angler, anglephi, anglez)
+    finally:
+        util._EVAL_CHUNK = chunk
+    assert all(
+        numpy.all(numpy.fabs(out7[kk] - out[kk]) < 1e-10 * (1.0 + numpy.fabs(out[kk])))
+        for kk in range(9)
+    ), "Evaluation in chunks differs from the evaluation in one piece"
+    # a single torus at many angles keeps its float frequencies
+    outs = aAI.xvFreqs(jr[1], jphi[1], jz[1], angler, anglephi, anglez)
+    assert all(isinstance(outs[kk], float) for kk in range(6, 9)) and outs[0].shape == (
+        n,
+    ), "A single torus does not return float frequencies"
+    frs = aAI.Freqs(jr[1], jphi[1], jz[1])
+    assert all(isinstance(frs[kk], float) for kk in range(3)), (
+        "A single torus does not return float frequencies"
+    )
+    # the first action outside the family is named
+    Lbad = L.copy()
+    Lbad[5] = 10.0 * aAI._Lgrid[-1]
+    with pytest.raises(
+        ValueError, match="L = %s outside the interpolation grid" % Lbad[5]
+    ):
+        aAI.Freqs(jr, 0.0 * jphi, Lbad)
+    jrbad = jr.copy()
+    jrbad[7] = 3.0 * jrmax[7]
+    with pytest.raises(ValueError, match="outside the interpolated family's range"):
+        aAI.xvFreqs(jrbad, jphi, jz, angler, anglephi, anglez)
+    return None
+
+
+def test_actionAngleSphericalInverse_array_actions_explicit(spherical_inverse_explicit):
+    # Arrays of actions on explicit tori: the set-up tori, repeated, at their
+    # own angles, agree with evaluating each on its own; an action that is
+    # not one of the tori is named
+    aAI = spherical_inverse_explicit
+    rng = numpy.random.default_rng(5)
+    jr = numpy.tile(aAI._jrs, 3)
+    L = numpy.tile(aAI._Ls, 3)
+    jphi = rng.uniform(-1.0, 1.0, len(L)) * L
+    jz = L - numpy.fabs(jphi)
+    angler, anglephi, anglez = rng.uniform(0.0, 2.0 * numpy.pi, (3, len(L)))
+    out = aAI.xvFreqs(jr, jphi, jz, angler, anglephi, anglez)
+    for ii in range(len(L)):
+        outi = aAI.xvFreqs(
+            jr[ii], jphi[ii], jz[ii], angler[ii], anglephi[ii], anglez[ii]
+        )
+        for kk in range(6):
+            assert numpy.fabs(out[kk][ii] - outi[kk][0]) < 1e-10 * (
+                1.0 + numpy.fabs(outi[kk][0])
+            ), "Array actions on explicit tori differ from the torus's own evaluation"
+        for kk in range(6, 9):
+            assert out[kk][ii] == outi[kk], (
+                "Frequencies of array actions on explicit tori differ from the torus's own"
+            )
+    fr = aAI.Freqs(jr, jphi, jz)
+    assert all(numpy.all(fr[kk] == out[6 + kk]) for kk in range(3)), (
+        "Freqs with array actions differs from xvFreqs"
+    )
+    with pytest.raises(ValueError, match="is not one of the set-up tori"):
+        aAI.Freqs(1.1 * jr, jphi, jz)
+    with pytest.raises(ValueError, match="is not one of the set-up tori"):
+        aAI.xvFreqs(1.1 * jr, jphi, jz, angler, anglephi, anglez)
+    return None
+
+
+def test_actionAngleSphericalInverse_tau_solve_fallback(spherical_inverse_explicit):
+    # With a single Newton step allowed, the anomaly solve falls back to a
+    # bracketed root find for every angle that has not converged, and
+    # returns the same phase-space points
+    from galpy.actionAngle import actionAngleSphericalInverse
+
+    aAI = spherical_inverse_explicit
+    aAI1 = actionAngleSphericalInverse(
+        pot=_spherical_inverse_potential(),
+        Es=[0.7],
+        Ls=[0.9],
+        progressbar=False,
+        maxiter=1,
+    )
+    jr, L = aAI1._jrs[0], 0.9
+    angler = numpy.linspace(0.1, 6.1, 7)
+    out = aAI.xvFreqs(jr, 0.5, L - 0.5, angler, 0.3 + 0.0 * angler, 1.2 + 0.0 * angler)
+    out1 = aAI1.xvFreqs(
+        jr, 0.5, L - 0.5, angler, 0.3 + 0.0 * angler, 1.2 + 0.0 * angler
+    )
+    for kk in range(6):
+        assert numpy.amax(numpy.fabs(out[kk] - out1[kk])) < 1e-10, (
+            "The bracketed fallback of the anomaly solve differs from the Newton solve"
+        )
+    return None
+
+
+def test_actionAngleSphericalInverse_auxiliary_kepler():
+    # A Kepler target has no isochrone scale: the auxiliary's fit runs to its
+    # floor in b and stops there, and the torus is still exact, the Kepler
+    # torus being the isochrone's at b -> 0
+    from galpy.actionAngle import actionAngleSpherical, actionAngleSphericalInverse
+    from galpy.potential import KeplerPotential
+
+    kp = KeplerPotential(normalize=1.0)
+    aAI = actionAngleSphericalInverse(pot=kp, Es=[-0.4], Ls=[0.9], progressbar=False)
+    assert aAI.auxiliary.b < 1e-7, (
+        "The auxiliary's scale radius did not run to its floor for a Kepler target"
+    )
+    assert numpy.fabs(aAI.auxiliary._amp - 1.0) < 1e-6, (
+        "The auxiliary's mass is not the Kepler potential's"
+    )
+    jr = aAI._jrs[0]
+    angles = numpy.linspace(0.1, 6.0, 7)
+    R, vR, vT, z, vz, phi = aAI(
+        jr, 0.5, 0.4, angles, 0.3 + 0.0 * angles, 1.1 + 0.0 * angles
+    )
+    jrb, jpb, jzb = actionAngleSpherical(pot=kp)(R, vR, vT, z, vz, phi)
+    assert numpy.amax(numpy.fabs(jrb - jr)) < 1e-10, (
+        "The Kepler torus does not round-trip through the forward transformation"
+    )
+    assert numpy.amax(numpy.fabs(jzb - 0.4)) < 1e-10, (
+        "The Kepler torus does not round-trip through the forward transformation"
+    )
+    return None
+
+
+def test_actionAngleSphericalInverse_auxiliary():
+    # the fitted auxiliary is exposed; a given one is used instead of the
+    # fit and gives the same tori to the forward transformation's floor
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.potential import IsochronePotential
+
+    pot = _spherical_inverse_potential()
+    Es, Ls = [0.7, 1.1], [0.9, 0.7]
+    aAF = actionAngleSphericalInverse(pot=pot, Es=Es, Ls=Ls)
+    assert isinstance(aAF.auxiliary, IsochronePotential), (
+        "The fitted auxiliary is not exposed as an IsochronePotential"
+    )
+    ip = IsochronePotential(amp=4.0, b=0.5)
+    aAG = actionAngleSphericalInverse(pot=pot, Es=Es, Ls=Ls, auxiliary=ip)
+    assert aAG.auxiliary is ip, "The given auxiliary is not the one used"
+    assert numpy.fabs(aAG.auxiliary._amp - aAF.auxiliary._amp) > 1e-3, (
+        "The given auxiliary coincides with the fitted one, so the test is void"
+    )
+    angler = numpy.linspace(0.0, 2.0 * numpy.pi, 17, endpoint=False)
+    for E, L in zip(Es, Ls):
+        for aAI in (aAF, aAG):
+            dj, dth, dOm, dE = _spherical_inverse_roundtrip(
+                aAI, aAI.Jr(E, L), 0.6 * L, 0.4 * L, angler, 0.3, 1.1
+            )
+            assert dj < 1e-9 and dth < 1e-7 and dOm < 1e-8 and dE < 1e-10, (
+                "A torus does not round-trip through the forward transformation with the %s auxiliary: %g %g %g %g"
+                % ("given" if aAI is aAG else "fitted", dj, dth, dOm, dE)
+            )
+    with pytest.raises(TypeError, match="IsochronePotential"):
+        actionAngleSphericalInverse(pot=pot, Es=Es, Ls=Ls, auxiliary=pot)
+    return None
+
+
+def test_actionAngleSphericalInverse_maxiter(
+    spherical_inverse_explicit, spherical_inverse_interp
+):
+    # maxiter governs the angle solve: with none, the solve falls back on
+    # safeguarded root-finding and still returns the torus, for explicit
+    # tori and for the interpolated family alike (the fixtures' tori, built
+    # again with maxiter=0, against the fixtures)
+    from galpy.actionAngle import actionAngleSphericalInverse
+
+    pot = _spherical_inverse_potential()
+    angler = numpy.linspace(0.05, 6.2, 11)
+    aAD = actionAngleSphericalInverse(pot=pot, Es=[0.7, 1.1], Ls=[0.9, 0.7], maxiter=0)
+    jrD = aAD.Jr(0.7, 0.9)
+    fbD = numpy.array(aAD(jrD, 0.6, 0.3, angler, 1.0, 2.0))
+    ntD = numpy.array(spherical_inverse_explicit(jrD, 0.6, 0.3, angler, 1.0, 2.0))
+    assert numpy.amax(numpy.fabs(fbD - ntD)) < 1e-9, (
+        "The safeguarded fallback of the angle solve does not agree with Newton for an explicit torus: %g"
+        % numpy.amax(numpy.fabs(fbD - ntD))
+    )
+    aAI = actionAngleSphericalInverse(
+        pot=pot,
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.4,
+        Rinf=6.0,
+        nE=8,
+        nL=8,
+        mm_nta=128,
+        mm_npt=24,
+        maxiter=0,
+    )
+    L = 0.99
+    jr = _spherical_inverse_forward_jr(_spherical_inverse_E_of_u(0.55, L), L)
+    fb = numpy.array(
+        aAI(jr, 0.6 * L, 0.4 * L, angler, 0.0 * angler + 1.0, 0.0 * angler + 2.0)
+    )
+    nt = numpy.array(
+        spherical_inverse_interp(
+            jr, 0.6 * L, 0.4 * L, angler, 0.0 * angler + 1.0, 0.0 * angler + 2.0
+        )
+    )
+    assert numpy.amax(numpy.fabs(fb - nt)) < 1e-9, (
+        "The safeguarded fallback of the angle solve does not agree with Newton: %g"
+        % numpy.amax(numpy.fabs(fb - nt))
+    )
+    return None
+
+
+# ---------- the momentum-matched Staeckel inverse
+def _staeckel_inverse_potential():
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+
+    return KuzminKutuzovStaeckelPotential(amp=4.0, ac=5.0, Delta=1.3)
+
+
+_STAECKEL_INVERSE_DELTA = 1.3
+_STAECKEL_INVERSE_ICS = {
+    "benign": [1.1, 0.3, 0.9, 0.25, 0.2, 0.0],
+    "eccentric": [1.1, 0.9, 0.35, 0.15, 0.1, 0.0],
+    "near-shell": [1.1, 0.001, 0.8425895627614183, 0.15, 0.25, 0.0],
+    "near-planar": [1.1, 0.4, 0.9, 0.002, 0.002, 0.0],
+}
+
+
+def _staeckel_inverse_labels(ic, pot=None, delta=_STAECKEL_INVERSE_DELTA):
+    # (E, L_z, I_3) of a phase-space point, from the separated
+    # Hamilton-Jacobi equation in the prolate spheroidal coordinates of the
+    # potential's focal length, independently of the inverse's internals
+    from galpy.orbit import Orbit
+    from galpy.potential import evaluatePotentials
+
+    pot = _staeckel_inverse_potential() if pot is None else pot
+    o = Orbit(ic)
+    E = float(o.E(pot=pot))
+    Lz = float(o.R() * o.vT())
+    R, z, vR, vz = float(o.R()), float(o.z()), float(o.vR()), float(o.vz())
+    d1 = numpy.sqrt(R**2 + (z + delta) ** 2)
+    d2 = numpy.sqrt(R**2 + (z - delta) ** 2)
+    u = numpy.arccosh((d1 + d2) / 2.0 / delta)
+    v = numpy.arccos((d1 - d2) / 2.0 / delta)
+    pu = delta * (vR * numpy.cosh(u) * numpy.sin(v) + vz * numpy.sinh(u) * numpy.cos(v))
+    Uu = evaluatePotentials(pot, delta * numpy.sinh(u), 0.0) * (
+        numpy.sinh(u) ** 2 + 1.0
+    )
+    I3 = (
+        E * numpy.sinh(u) ** 2
+        - Uu
+        - (pu**2 + Lz**2 / numpy.sinh(u) ** 2) / (2.0 * delta**2)
+    )
+    return E, Lz, float(I3)
+
+
+def _staeckel_inverse_forward():
+    from galpy.actionAngle import actionAngleStaeckel
+
+    return actionAngleStaeckel(
+        pot=_staeckel_inverse_potential(),
+        delta=_STAECKEL_INVERSE_DELTA,
+        c=True,
+        order=200,
+    )
+
+
+@pytest.fixture(scope="module")
+def staeckel_inverse_interp():
+    # a small (L_z, E, I_3) interpolation grid in a Kuzmin-Kutuzov potential
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    return actionAngleStaeckelInverse(
+        pot=_staeckel_inverse_potential(),
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.6,
+        Rinf=3.5,
+        nE=8,
+        nLz=8,
+        nI3=8,
+        mm_npt=48,
+    )
+
+
+@pytest.fixture(scope="module")
+def staeckel_inverse_explicit():
+    # two explicit tori, a benign and an eccentric one
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    labels = [
+        _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS[k])
+        for k in ("benign", "eccentric")
+    ]
+    return actionAngleStaeckelInverse(
+        pot=_staeckel_inverse_potential(),
+        Es=[l[0] for l in labels],
+        Lzs=[l[1] for l in labels],
+        I3s=[l[2] for l in labels],
+    )
+
+
+def _staeckel_inverse_roundtrip(
+    aAI, jr, jphi, jz, angler, anglephi, anglez, aAS=None, pot=None
+):
+    # evaluate the public map and pass the result through the forward
+    # transformation: (action, angle, frequency) errors and the energy spread
+    from galpy.potential import evaluatePotentials
+
+    pot = _staeckel_inverse_potential() if pot is None else pot
+    aAS = _staeckel_inverse_forward() if aAS is None else aAS
+    R, vR, vT, z, vz, phi = aAI(jr, jphi, jz, angler, anglephi, anglez)
+    f = aAS.actionsFreqsAngles(R, vR, vT, z, vz, phi)
+    Om = aAI.Freqs(jr, jphi, jz)
+    wrap = lambda d: numpy.amax(
+        numpy.fabs((d + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+    )
+    dJ = numpy.amax(
+        numpy.fabs(f[0] - jr) + numpy.fabs(f[1] - jphi) + numpy.fabs(f[2] - jz)
+    ) / (jr + jz + numpy.fabs(jphi))
+    dth = max(wrap(f[6] - angler), wrap(f[7] - anglephi), wrap(f[8] - anglez))
+    dOm = max(
+        numpy.amax(numpy.fabs(f[3] / Om[0] - 1.0)),
+        numpy.amax(numpy.fabs(f[4] / Om[1] - 1.0)),
+        numpy.amax(numpy.fabs(f[5] / Om[2] - 1.0)),
+    )
+    H = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(pot, R, z)
+    return dJ, dth, dOm, numpy.ptp(H) / numpy.fabs(numpy.mean(H))
+
+
+def test_actionAngleStaeckelInverse_nodes(staeckel_inverse_explicit):
+    # A discrete family returns its own tori: the action labels are the
+    # forward transformation's, and the map round-trips through it at the
+    # forward code's floor, for all three angles, for the benign and the
+    # eccentric torus
+    aAI = staeckel_inverse_explicit
+    aAS = _staeckel_inverse_forward()
+    angler = numpy.linspace(0.05, 6.2, 41)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+    for key in ("benign", "eccentric"):
+        ic = _STAECKEL_INVERSE_ICS[key]
+        E, Lz, I3 = _staeckel_inverse_labels(ic)
+        jrf, _, jzf = (float(numpy.atleast_1d(x)[0]) for x in aAS(*ic))
+        jr, jz = aAI.JR(E, Lz, I3), aAI.Jz(E, Lz, I3)
+        assert numpy.fabs(jr - jrf) < 1e-9 and numpy.fabs(jz - jzf) < 1e-9, (
+            "The family's action labels are not the forward transformation's"
+        )
+        dJ, dth, dOm, dH = _staeckel_inverse_roundtrip(
+            aAI, jr, Lz, jz, angler, anglephi, anglez, aAS=aAS
+        )
+        assert dJ < 1e-9, "The map does not return the requested torus: %g" % dJ
+        assert dth < 1e-7, "The map does not return the requested angles: %g" % dth
+        assert dOm < 1e-8, "The frequencies are not the torus's: %g" % dOm
+        assert dH < 1e-10, "The reconstructed torus is not at one energy: %g" % dH
+    return None
+
+
+def test_actionAngleStaeckelInverse_angleconventions(staeckel_inverse_explicit):
+    # The forward actionAngleStaeckel's angles of a point, fed to the
+    # inverse, return that point: the angle conventions match (theta_R = 0
+    # at the inner u turning point, theta_z = 0 at the upward midplane
+    # crossing at pericentre)
+    aAI = staeckel_inverse_explicit
+    aAS = _staeckel_inverse_forward()
+    for key in ("benign", "eccentric"):
+        ic = _STAECKEL_INVERSE_ICS[key]
+        E, Lz, I3 = _staeckel_inverse_labels(ic)
+        out = aAS.actionsFreqsAngles(*ic)
+        ar, ap, az = (numpy.asarray(out[i]).ravel() for i in (6, 7, 8))
+        rec = numpy.array(
+            aAI(aAI.JR(E, Lz, I3), Lz, aAI.Jz(E, Lz, I3), ar, ap, az)
+        ).flatten()
+        diff = rec - numpy.array(ic)
+        diff[5] = (diff[5] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.amax(numpy.fabs(diff)) < 1e-9, (
+            "Feeding the forward actionAngleStaeckel angles to "
+            "actionAngleStaeckelInverse does not return the original point: %g"
+            % numpy.amax(numpy.fabs(diff))
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_orbit(staeckel_inverse_explicit):
+    # Traversing a torus at its frequencies is an orbit of the potential: at
+    # a node the energy is constant along the torus to the maps' truncation,
+    # and the points agree with an integrated orbit started from the first
+    # of them over ten radial periods
+    from galpy.orbit import Orbit
+    from galpy.potential import evaluatePotentials
+
+    aAI = staeckel_inverse_explicit
+    pot = _staeckel_inverse_potential()
+    wrap = lambda d: (d + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    for key in ("benign", "eccentric"):
+        E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS[key])
+        jr, jz = aAI.JR(E, Lz, I3), aAI.Jz(E, Lz, I3)
+        Om = aAI.Freqs(jr, Lz, jz)
+        ts = numpy.linspace(0.0, 10.0 * 2.0 * numpy.pi / Om[0], 1001)
+        R, vR, vT, z, vz, phi = aAI(
+            jr, Lz, jz, 0.4 + Om[0] * ts, 1.1 + Om[1] * ts, 2.3 + Om[2] * ts
+        )
+        H = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(pot, R, z)
+        assert numpy.std(H) / numpy.fabs(numpy.mean(H)) < 1e-11, (
+            "Energy is not conserved along an actionAngleStaeckelInverse torus at a node: %g"
+            % (numpy.std(H) / numpy.fabs(numpy.mean(H)))
+        )
+        orb = Orbit([R[0], vR[0], vT[0], z[0], vz[0], phi[0]])
+        orb.integrate(ts, pot, method="dop853_c")
+        for name, torus, orbit in (
+            ("R", R, orb.R(ts)),
+            ("z", z, orb.z(ts)),
+            ("vR", vR, orb.vR(ts)),
+            ("vT", vT, orb.vT(ts)),
+            ("vz", vz, orb.vz(ts)),
+            ("phi", phi, phi + wrap(orb.phi(ts) - phi)),
+        ):
+            assert numpy.amax(numpy.fabs(orbit - torus)) < 1e-7, (
+                "%s along an actionAngleStaeckelInverse torus at a node does not agree with the integrated orbit: %g"
+                % (name, numpy.amax(numpy.fabs(orbit - torus)))
+            )
+    return None
+
+
+def test_actionAngleStaeckelInverse_interpolation(staeckel_inverse_interp):
+    # The interpolated family: exact at a node of its own grid, accurate to
+    # the family's interpolation error between nodes, its frequencies those
+    # of the returned orbits, and (J_R, J_z)(E, L_z, I_3) the forward
+    # transformation's
+    aAI = staeckel_inverse_interp
+    aAS = _staeckel_inverse_forward()
+    angler = numpy.linspace(0.05, 6.2, 41)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+    # a node of the grid (the fourth energy, third third-integral, and
+    # fifth angular momentum), where the actions, the angles, and the
+    # frequencies are all at the forward transformation's floor, because
+    # the family's first partials are exact there; and a torus between
+    # nodes, at the family's interpolation error
+    nI, nL = 8, 8
+    ii = (4 * nI + 3) * nL + 5
+    for (E, Lz, I3), tolJ, tolth, tolOm in (
+        ((aAI._Es[ii], aAI._Lzs[ii], aAI._I3s[ii]), 1e-9, 1e-7, 1e-8),
+        (_staeckel_inverse_labels([1.05, 0.25, 0.95, 0.2, 0.3, 0.0]), 1e-5, 1e-4, 1e-4),
+    ):
+        jr, jz = aAI.JR(E, Lz, I3), aAI.Jz(E, Lz, I3)
+        # the forward transformation's actions of a point on this torus:
+        # the inverse's own point, at the family's accuracy
+        R, vR, vT, z, vz, phi = (
+            numpy.atleast_1d(q)[0] for q in aAI(jr, Lz, jz, 0.7, 1.0, 2.0)
+        )
+        jrf, _, jzf = (
+            float(numpy.atleast_1d(x)[0]) for x in aAS(R, vR, vT, z, vz, phi)
+        )
+        assert numpy.fabs(jr - jrf) + numpy.fabs(jz - jzf) < tolJ * (jr + jz), (
+            "(J_R, J_z)(E, L_z, I_3) of the family is not the forward transformation's"
+        )
+        dJ, dth, dOm, dH = _staeckel_inverse_roundtrip(
+            aAI, jr, Lz, jz, angler, anglephi, anglez, aAS=aAS
+        )
+        assert dJ < tolJ, "The map does not return the requested torus: %g" % dJ
+        assert dth < tolth, "The map does not return the requested angles: %g" % dth
+        assert dOm < tolOm, "The frequencies are not the torus's: %g" % dOm
+        assert dH < tolJ, "The reconstructed torus is not at one energy: %g" % dH
+        assert numpy.all(
+            numpy.array(aAI.Freqs(jr, Lz, jz))
+            == numpy.array(aAI.xvFreqs(jr, Lz, jz, 0.3, 1.0, 2.0)[6:])
+        ), "Freqs and xvFreqs disagree"
+    return None
+
+
+def test_actionAngleStaeckelInverse_turning_point_derivatives(
+    staeckel_inverse_explicit,
+):
+    # The closed-form derivatives of the turning points (the level-set rule
+    # on the separated momenta, which the family's Hermite constraints use)
+    # and of the shell u agree with finite differences of the turning points
+    # themselves across neighbouring tori
+    aAI = staeckel_inverse_explicit
+    h = 1e-6
+    for key in ("benign", "eccentric"):
+        E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS[key])
+        uc, wu, wv, ush, _, _ = aAI._turning_points(E, Lz, I3)
+        dinner = aAI._tp_derivs_u(uc - wu, E, Lz)
+        douter = aAI._tp_derivs_u(uc + wu, E, Lz)
+        dvm = aAI._tp_derivs_v(0.5 * numpy.pi - wv, E, Lz)
+        dush = aAI._dushell(ush, E, Lz)
+        for k, (dE, dI, dL) in enumerate(((h, 0.0, 0.0), (0.0, h, 0.0), (0.0, 0.0, h))):
+            up = aAI._turning_points(E + dE, Lz + dL, I3 + dI)
+            dn = aAI._turning_points(E - dE, Lz - dL, I3 - dI)
+            fd = [
+                ((up[0] - up[1]) - (dn[0] - dn[1])) / (2.0 * h),
+                ((up[0] + up[1]) - (dn[0] + dn[1])) / (2.0 * h),
+                ((0.5 * numpy.pi - up[2]) - (0.5 * numpy.pi - dn[2])) / (2.0 * h),
+            ]
+            for name, ana, num in (
+                ("inner u", dinner[k], fd[0]),
+                ("outer u", douter[k], fd[1]),
+                ("v", dvm[k], fd[2]),
+            ):
+                assert numpy.fabs(ana - num) < 1e-6 * (1.0 + numpy.fabs(num)), (
+                    "The %s turning point's derivative is not the level-set rule's"
+                    % name
+                )
+            if k != 1:
+                assert numpy.fabs(dush[k // 2] - (up[3] - dn[3]) / (2.0 * h)) < 1e-6 * (
+                    1.0 + numpy.fabs(dush[k // 2])
+                ), "The shell u's derivative is not the level-set rule's"
+    return None
+
+
+def test_actionAngleStaeckelInverse_second_order_tables():
+    # An explicit torus's one-node family is quadratic: the second
+    # derivatives of its turning points, of its two actions (the period
+    # matrix's derivatives) and of both maps' coefficients in (E, I_3, L_z),
+    # all computed from the torus alone, agree with finite differences of the
+    # first-order tables across explicit tori built at each integral +- h
+    # with the auxiliary held fixed (a one-node family fits its own
+    # isochrone, which would otherwise move between the tori), and the
+    # frequencies' derivatives in the actions, chained through the inverse
+    # period matrix, agree with finite differences of the frequencies
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import IsochronePotential
+
+    pot = _staeckel_inverse_potential()
+    h = 1e-3
+    pairs = ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
+    for key in ("benign", "eccentric"):
+        E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS[key])
+        base = actionAngleStaeckelInverse(
+            pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], progressbar=False
+        )
+        aux = IsochronePotential(amp=base._GM, b=base._b)
+
+        def tables(da):
+            inst = actionAngleStaeckelInverse(
+                pot=pot,
+                Es=[E + da[0]],
+                Lzs=[Lz + da[2]],
+                I3s=[I3 + da[1]],
+                progressbar=False,
+                auxiliary=aux,
+            )
+            return {
+                "sup": inst._dsups[0],
+                "M": numpy.linalg.inv(inst._Ns[0])[:2],
+                "Om": inst._Ns[0][0],
+                "Dmu": inst._dDmus[0],
+                "Dmv": inst._dDmvs[0],
+            }
+
+        # Richardson-extrapolated central differences, which leave the
+        # first-order tables' own round-off as the floor
+        fd = []
+        for b in range(3):
+            da = numpy.zeros(3)
+            da[b] = h
+            t1, t2 = (tables(f * da) for f in (1.0, 2.0))
+            m1, m2 = (tables(-f * da) for f in (1.0, 2.0))
+            fd.append(
+                {
+                    k: (4.0 * (t1[k] - m1[k]) / (2.0 * h) - (t2[k] - m2[k]) / (4.0 * h))
+                    / 3.0
+                    for k in t1
+                }
+            )
+        for name, ana, tol in (
+            ("sup", base._d2sups[0], 1e-5),
+            ("M", base._d2Ms[0], 1e-5),
+            ("Dmu", base._d2Dmus[0], 1e-5),
+            # the v slopes carry the round-off of the thin libration's
+            # matching, which the differences amplify
+            ("Dmv", base._d2Dmvs[0], 2e-4),
+        ):
+            scale = numpy.maximum(numpy.fabs(ana), 1e-2 * numpy.amax(numpy.fabs(ana)))
+            worst = max(
+                numpy.amax(numpy.fabs(fd[j][name][:, i] - ana[:, kk]) / scale[:, kk])
+                for kk, (i, j) in enumerate(pairs)
+            )
+            assert worst < tol, (
+                "The second-order %s tables are not the finite differences of "
+                "the first-order ones on the %s torus: %g" % (name, key, worst)
+            )
+        # the frequencies' derivatives in the actions, through the chain:
+        # dOmega_i/dalpha_b = sum_j E_ij dJ_j/dalpha_b
+        q = base._quadratic_node(0)
+        pred = q["d2E"] @ numpy.linalg.inv(base._Ns[0])
+        num = numpy.array([fd[b]["Om"] for b in range(3)]).T
+        scale = numpy.maximum(numpy.fabs(pred), 1e-2 * numpy.amax(numpy.fabs(pred)))
+        assert numpy.amax(numpy.fabs(num - pred) / scale) < 1e-5, (
+            "The quadratic one-node family's frequency derivatives are not the "
+            "finite differences of the frequencies on the %s torus: %g"
+            % (key, numpy.amax(numpy.fabs(num - pred) / scale))
+        )
+        assert numpy.amax(
+            numpy.fabs(q["d2E"] - q["d2E"].T)
+        ) < 1e-12 and numpy.array_equal(q["Om"], base._Ns[0][0]), (
+            "The quadratic one-node family's chain to the actions is inconsistent"
+        )
+    # a torus with a degenerate libration keeps zero second-order tables and
+    # chains to vanishing derivatives of the degenerate half-width
+    E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    aAI = actionAngleStaeckelInverse(
+        pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], progressbar=False
+    )
+    with aAI._in_chart(E, Lz):
+        Ipl = aAI._I3_planar(E, Lz)
+    aAP = actionAngleStaeckelInverse(
+        pot=pot, Es=[E], Lzs=[Lz], I3s=[Ipl], progressbar=False
+    )
+    q = aAP._quadratic_node(0)
+    assert (
+        not numpy.any(aAP._d2Dmvs[0])
+        and not numpy.any(q["dwv"])
+        and not numpy.any(q["d2wv"])
+    ), "A planar orbit's one-node family has derivatives of its v half-width"
+    return None
+
+
+def test_actionAngleStaeckelInverse_symplectic(staeckel_inverse_interp):
+    # Manifest canonicity: the symplectic defect of the public map is at the
+    # finite-difference floor -- measured on the analytic isochrone inverse
+    # with the same harness -- between the nodes of the family, and just as
+    # much on a grid so coarse that its interpolation error is large
+    from galpy.actionAngle import (
+        actionAngleIsochroneInverse,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import IsochronePotential
+
+    floor = _spherical_inverse_symplectic_defect(
+        actionAngleIsochroneInverse(ip=IsochronePotential(amp=4.0, b=0.5)),
+        0.06,
+        0.9,
+        0.1,
+        0.7,
+        1.0,
+        2.0,
+    )
+    aAI = staeckel_inverse_interp
+    for jr, Lz, jz in ((0.06, 0.93, 0.10), (0.15, 1.21, 0.03), (0.02, 0.8, 0.2)):
+        defect = _spherical_inverse_symplectic_defect(aAI, jr, Lz, jz, 0.7, 1.0, 2.0)
+        assert defect < 20.0 * floor + 1e-9, (
+            "The symplectic defect between the nodes is above the finite-difference "
+            "floor: %g vs %g" % (defect, floor)
+        )
+    coarse = actionAngleStaeckelInverse(
+        pot=_staeckel_inverse_potential(),
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.6,
+        Rinf=3.5,
+        nE=4,
+        nLz=4,
+        nI3=4,
+        mm_npt=48,
+    )
+    angler = numpy.linspace(0.05, 6.2, 21)
+    dJ = _staeckel_inverse_roundtrip(
+        coarse, 0.06, 0.93, 0.10, angler, 0.0 * angler + 1.0, 0.0 * angler + 2.0
+    )[0]
+    assert dJ > 1e-5, "The coarse grid is too accurate for this check to mean anything"
+    defect = _spherical_inverse_symplectic_defect(
+        coarse, 0.06, 0.93, 0.10, 0.7, 1.0, 2.0
+    )
+    assert defect < 20.0 * floor + 1e-9, (
+        "The symplectic defect on the coarse grid is above the floor: %g vs %g, "
+        "so canonicity is contingent on the tables" % (defect, floor)
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_symplectic_perturbed(staeckel_inverse_interp):
+    # Manifest canonicity: the map is symplectic for whatever the tables
+    # contain, because every derivative it uses is the stored interpolant's
+    # own. Perturb the stored values and slopes of a copy of the family by
+    # amounts that spoil its accuracy, rebuild the interpolants, and check
+    # that the symplectic defect is still at the finite-difference floor
+    import copy
+
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    floor = _spherical_inverse_symplectic_defect(
+        actionAngleIsochroneInverse(ip=IsochronePotential(amp=4.0, b=0.5)),
+        0.06,
+        0.9,
+        0.1,
+        0.7,
+        1.0,
+        2.0,
+    )
+    aAP = copy.deepcopy(staeckel_inverse_interp)
+    rng = numpy.random.default_rng(3)
+    # every table and every slope, where they are not identically zero (the
+    # degenerate faces stay degenerate)
+    for name in (
+        "_A_tab",
+        "_A_dx",
+        "_A_dy",
+        "_A_dL",
+        "_U_tab",
+        "_U_dwE",
+        "_U_dsu",
+        "_U_dL",
+        "_V_tab",
+        "_V_dwE",
+        "_V_dsv",
+        "_V_dL",
+    ):
+        tab = getattr(aAP, name)
+        mask = tab != 0.0
+        tab[mask] *= 1.0 + 1e-3 * rng.uniform(-1.0, 1.0, tab.shape)[mask]
+    aAP._rebuild_interp()
+    jr, Lz, jz = 0.06, 0.93, 0.10
+    angler = numpy.linspace(0.05, 6.2, 21)
+    dJ = _staeckel_inverse_roundtrip(
+        aAP, jr, Lz, jz, angler, 0.0 * angler + 1.0, 0.0 * angler + 2.0
+    )[0]
+    assert dJ > 1e-5, "The perturbation of the tables is too small to mean anything"
+    defect = _spherical_inverse_symplectic_defect(aAP, jr, Lz, jz, 0.7, 1.0, 2.0)
+    assert defect < 20.0 * floor + 1e-9, (
+        "The symplectic defect with perturbed tables is above the floor: %g vs %g, "
+        "so canonicity is contingent on the tables" % (defect, floor)
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_jacobian_continuous():
+    # The map's Jacobian is continuous across the grid tori in each of the
+    # grid's three directions: the derivatives of (x, v) along each grid
+    # variable from either side of an interior node agree (the tables are
+    # twice continuously differentiable in all three variables; the map
+    # holds their first derivatives). The node is placed from the grid's
+    # definition: L_z uniform in its logarithm between the circular orbits
+    # of Rmin and Rmax; the energy variable x = w_E^2, the fraction of the
+    # way in the logarithm of the apocentre of the planar orbit without
+    # angular momentum from the circular orbit's energy to that of the
+    # planar orbit with apocentre Rinf; with axis_weight=0, y = sin^2(pi
+    # w_I / 2), the fraction of the way from the planar to the shell
+    # orbit's I_3; w_E and w_I uniform
+    from scipy.optimize import brentq
+
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import evaluatePotentials, rl, vcirc
+
+    pot, delta = _staeckel_inverse_potential(), _STAECKEL_INVERSE_DELTA
+    Rmin, Rmax, Rinf, n = 0.7, 1.6, 3.5, 5
+    aAI = actionAngleStaeckelInverse(
+        pot=pot,
+        setup_interp=True,
+        Rmin=Rmin,
+        Rmax=Rmax,
+        Rinf=Rinf,
+        nE=n,
+        nLz=n,
+        nI3=n,
+        mm_npt=32,
+        axis_weight=0.0,
+        progressbar=False,
+    )
+
+    def phi(R):
+        return evaluatePotentials(pot, R, 0.0)
+
+    def integrals(x, y, Lz):
+        # (E, L_z, I_3) at the grid coordinates (x, y, L_z)
+        Rc = rl(pot, Lz)
+        Ec, Emax = (phi(R) + Lz**2 / (2.0 * R**2) for R in (Rc, Rinf))
+        R0c = brentq(lambda R: phi(R) - Ec, Rc, Rinf, xtol=1e-14)
+        R0m = brentq(lambda R: phi(R) - Emax, Rinf, 10.0 * Rinf, xtol=1e-14)
+        fE = (phi(R0c * (R0m / R0c) ** x) - Ec) / (Emax - Ec)
+        return _staeckel_inverse_general_labels(pot, delta, Rinf, Lz, fE, y)
+
+    grids = (
+        numpy.linspace(0.0, 1.0, n) ** 2,
+        numpy.sin(0.5 * numpy.pi * numpy.linspace(0.0, 1.0, n)) ** 2,
+        numpy.geomspace(Rmin * vcirc(pot, Rmin), Rmax * vcirc(pot, Rmax), n),
+    )
+    angles = numpy.array([[0.3, 1.0, 2.0], [2.5, 2.0, 5.1], [4.4, 3.0, 3.3]]).T
+    node = numpy.array([grid[2] for grid in grids])
+    for k, name in enumerate(("energy", "third-integral", "angular-momentum")):
+        h = 1e-3 * (grids[k][3] - grids[k][2])
+        tori = []
+        for t in numpy.arange(-2, 3) * h:
+            E, Lz, I3 = integrals(*(node + t * numpy.eye(3)[k]))
+            tori.append([aAI.JR(E, Lz, I3), Lz, aAI.Jz(E, Lz, I3)])
+        tori = numpy.repeat(numpy.array(tori), angles.shape[1], axis=0).T
+        out = numpy.array(aAI(*tori, *numpy.tile(angles, 5))).reshape(6, 5, -1)
+        right = (-3.0 * out[:, 2] + 4.0 * out[:, 3] - out[:, 4]) / (2.0 * h)
+        left = (3.0 * out[:, 2] - 4.0 * out[:, 1] + out[:, 0]) / (2.0 * h)
+        jump = numpy.amax(numpy.fabs(right - left)) / numpy.amax(numpy.fabs(right))
+        assert jump < 1e-5, (
+            "The map's Jacobian jumps at a grid torus along the %s variable "
+            "by %g" % (name, jump)
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_small_action(staeckel_inverse_interp):
+    # Actions down to round-off above zero resolve to the edges' immediate
+    # neighbourhood, not to the edges themselves: the frequencies stay
+    # finite and tend to the epicycle, circular, and vertical frequencies,
+    # and the point tends to the circular orbit's within the librations'
+    # amplitudes; a vanishing action alone puts the torus on the shell or
+    # the planar face, where the other action round-trips through the
+    # forward transformation
+    from galpy.potential import epifreq, rl, verticalfreq
+
+    aAI = staeckel_inverse_interp
+    aAS = _staeckel_inverse_forward()
+    pot = _staeckel_inverse_potential()
+    # a row of the fixture's grid in angular momentum, where the edge's
+    # values and slopes are exact
+    Lz = float(aAI._Lzgrid[3])
+    Rc = rl(pot, Lz)
+    kappa, Omc, nu = epifreq(pot, Rc), Lz / Rc**2, verticalfreq(pot, Rc)
+    circ = numpy.array(aAI(0.0, Lz, 0.0, 0.3, 1.0, 2.0)).flatten()
+    for jr, jz in (
+        (1e-16, 1e-16),
+        (1e-12, 1e-12),
+        (1e-8, 0.0),
+        (0.0, 1e-8),
+        (1e-8, 1e-8),
+    ):
+        Om = numpy.array(aAI.Freqs(jr, Lz, jz))
+        out = numpy.array(aAI(jr, Lz, jz, 0.3, 1.0, 2.0)).flatten()
+        assert numpy.all(numpy.isfinite(Om)) and numpy.all(numpy.isfinite(out)), (
+            "Tiny actions (J_R, J_z) = ({:g}, {:g}) give non-finite output".format(
+                jr, jz
+            )
+        )
+        assert numpy.amax(numpy.fabs(Om / [kappa, Omc, nu] - 1.0)) < 1e-6, (
+            "The frequencies at (J_R, J_z) = (%g, %g) are not the epicycle limit's: %s"
+            % (jr, jz, Om)
+        )
+        # the librations' half-widths in the epicycle limit
+        amp = numpy.sqrt(2.0 * jr / kappa) + numpy.sqrt(2.0 * jz / nu)
+        assert numpy.amax(numpy.fabs(out - circ)) < 3.0 * amp + 1e-9, (
+            "The point at (J_R, J_z) = (%g, %g) is not continuous with the circular orbit's"
+            % (jr, jz)
+        )
+    angler = numpy.linspace(0.05, 6.2, 11)
+    for jr, jz in ((0.0, 0.05), (0.05, 0.0)):
+        R, vR, vT, z, vz, phi = aAI(jr, Lz, jz, angler, 1.0, 2.0)
+        f = aAS(R, vR, vT, z, vz, phi)
+        assert (
+            numpy.amax(numpy.fabs(f[0] - jr)) < 1e-5
+            and numpy.amax(numpy.fabs(f[2] - jz)) < 1e-5
+        ), (
+            "The torus on the %s face does not round-trip through the forward transformation"
+            % ("shell" if jr == 0.0 else "planar")
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_extremes():
+    # Explicit tori at the edges of the (E, L_z, I_3) space: near-shell
+    # (J_R -> 0) and near-planar (J_z -> 0) tori are the forward
+    # transformation's tori and are orbits of the potential (the forward
+    # code's angles and frequencies are themselves inaccurate that close to
+    # a degenerate libration, so those are checked against an integrated
+    # orbit), and a near-polar torus (L_z -> 0) works with the many
+    # harmonics its v map needs, of the order of L / |L_z|
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import evaluatePotentials
+    from galpy.util import galpyWarning
+
+    pot = _staeckel_inverse_potential()
+    aAS = _staeckel_inverse_forward()
+    angler = numpy.linspace(0.05, 6.2, 21)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+    wrap = lambda d: (d + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    for key in ("near-shell", "near-planar"):
+        E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS[key])
+        aAI = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3])
+        jr, jz = aAI.JR(E, Lz, I3), aAI.Jz(E, Lz, I3)
+        dJ = _staeckel_inverse_roundtrip(
+            aAI, jr, Lz, jz, angler, anglephi, anglez, aAS=aAS
+        )[0]
+        assert dJ < 1e-9, (
+            "The %s torus's actions do not round-trip through the forward transformation: %g"
+            % (key, dJ)
+        )
+        Om = aAI.Freqs(jr, Lz, jz)
+        ts = numpy.linspace(0.0, 5.0 * 2.0 * numpy.pi / Om[0], 501)
+        R, vR, vT, z, vz, phi = aAI(
+            jr, Lz, jz, 0.4 + Om[0] * ts, 1.1 + Om[1] * ts, 2.3 + Om[2] * ts
+        )
+        H = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(pot, R, z)
+        assert numpy.std(H) / numpy.fabs(numpy.mean(H)) < 1e-11, (
+            "Energy is not conserved along the %s torus" % key
+        )
+        orb = Orbit([R[0], vR[0], vT[0], z[0], vz[0], phi[0]])
+        orb.integrate(ts, pot, method="dop853_c")
+        for name, torus, orbit in (
+            ("R", R, orb.R(ts)),
+            ("z", z, orb.z(ts)),
+            ("vR", vR, orb.vR(ts)),
+            ("vz", vz, orb.vz(ts)),
+            ("phi", phi, phi + wrap(orb.phi(ts) - phi)),
+        ):
+            assert numpy.amax(numpy.fabs(orbit - torus)) < 1e-7, (
+                "%s along the %s torus does not agree with the integrated orbit: %g"
+                % (name, key, numpy.amax(numpy.fabs(orbit - torus)))
+            )
+    # near-polar: a torus with L / |L_z| ~ 8
+    E, Lz, I3 = _staeckel_inverse_labels([1.0, 0.2, 0.03, 0.3, 0.6, 0.0])
+    with pytest.warns(galpyWarning, match="v anomaly map is not converged"):
+        actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=16)
+    aAI = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=128)
+    assert aAI.Jz(E, Lz, I3) / numpy.fabs(Lz) > 5.0, (
+        "The near-polar torus is not near-polar"
+    )
+    dJ, dth, dOm, dH = _staeckel_inverse_roundtrip(
+        aAI, aAI.JR(E, Lz, I3), Lz, aAI.Jz(E, Lz, I3), angler, anglephi, anglez, aAS=aAS
+    )
+    assert dJ < 1e-8 and dth < 1e-6 and dOm < 1e-7 and dH < 1e-10, (
+        "The near-polar torus does not round-trip through the forward transformation: %g %g %g %g"
+        % (dJ, dth, dOm, dH)
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_convergence_warnings():
+    # An under-resolved map warns and names the torus; a torus that reaches
+    # beyond the depth of the fitted auxiliary raises
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.util import galpyWarning
+
+    pot = _staeckel_inverse_potential()
+    E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["eccentric"])
+    with pytest.warns(
+        galpyWarning,
+        match="u anomaly map is not converged for 1 of the 1 tori .*maximum .* at "
+        "\\(E, L_z, I_3\\) = \\(%.6g, %.6g, %.6g\\)" % (E, Lz, I3),
+    ):
+        aAI = actionAngleStaeckelInverse(
+            pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=2, mm_nta=16
+        )
+    # unconverged_tori returns the tori that the warnings count, with the
+    # variation of the auxiliary's action along each libration
+    out = aAI.unconverged_tori()
+    assert (
+        numpy.all(out[0] == [E])
+        and numpy.all(out[1] == [Lz])
+        and numpy.all(out[2] == [I3])
+        and out[3][0] > 1e-6
+    ), "unconverged_tori does not return the torus that the warning names"
+    # and nothing for a converged setup
+    aAI = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3])
+    assert all(len(x) == 0 for x in aAI.unconverged_tori()), (
+        "unconverged_tori returns tori for a converged setup"
+    )
+    # a deep radial orbit (its u libration spans a factor of two hundred in
+    # radius), whose lift with two harmonics is unbound by a wide margin on
+    # every platform (the lifted energy is -0.46 of the auxiliary torus's,
+    # against the 0.05 at which the guard trips; four harmonics keep it bound,
+    # at 0.19, and only warn)
+    E, Lz, I3 = _staeckel_inverse_labels([1.0, 1.9, 0.15, 0.05, 0.05, 0.0])
+    with pytest.raises(
+        RuntimeError,
+        match="not bound in the fitted auxiliary.*at most about six times its "
+        "square root",
+    ):
+        actionAngleStaeckelInverse(
+            pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=2, mm_nta=16
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_nonfinite_tables():
+    # A family with tori whose tables are not finite cannot be interpolated,
+    # and its set-up says which tori: here the potential's forces are not
+    # finite above |z| = 1.2, which the most inclined tori of the grid reach
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import LogarithmicHaloPotential, Potential
+
+    class Holed(Potential):
+        def __init__(self):
+            Potential.__init__(self, amp=1.0)
+            self._lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+
+        def _hole(self, z):
+            return numpy.where(numpy.fabs(z) > 1.2, numpy.nan, 1.0)
+
+        def _evaluate(self, R, z, phi=0.0, t=0.0):
+            return self._lp(R, z, use_physical=False)
+
+        def _Rforce(self, R, z, phi=0.0, t=0.0):
+            return self._lp.Rforce(R, z, use_physical=False) * self._hole(z)
+
+        def _zforce(self, R, z, phi=0.0, t=0.0):
+            return self._lp.zforce(R, z, use_physical=False) * self._hole(z)
+
+        def _R2deriv(self, R, z, phi=0.0, t=0.0):
+            return self._lp.R2deriv(R, z, use_physical=False) * self._hole(z)
+
+        def _z2deriv(self, R, z, phi=0.0, t=0.0):
+            return self._lp.z2deriv(R, z, use_physical=False) * self._hole(z)
+
+        def _Rzderiv(self, R, z, phi=0.0, t=0.0):
+            return self._lp.Rzderiv(R, z, use_physical=False) * self._hole(z)
+
+    with pytest.raises(
+        ValueError,
+        match="The tables of the \\(E, L_z, I_3\\) tori \\(.* are not finite",
+    ):
+        actionAngleStaeckelInverse(
+            pot=Holed(),
+            delta=0.8,
+            setup_interp=True,
+            Rmin=0.7,
+            Rmax=1.5,
+            Rinf=4.0,
+            nE=4,
+            nLz=4,
+            nI3=4,
+            mm_npt=16,
+            progressbar=False,
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_errors(
+    staeckel_inverse_interp, staeckel_inverse_explicit
+):
+    # every guarded misuse raises informatively
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import (
+        IsochronePotential,
+        MiyamotoNagaiPotential,
+        MWPotential2014,
+        OblateStaeckelWrapperPotential,
+    )
+
+    pot = _staeckel_inverse_potential()
+    E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    with pytest.raises(OSError, match="Must specify pot="):
+        actionAngleStaeckelInverse()
+    with pytest.raises(OSError, match="supplies its focal length"):
+        actionAngleStaeckelInverse(pot=MWPotential2014, Es=[E], Lzs=[Lz], I3s=[I3])
+    # a potential that supplies its focal length rejects a delta= that
+    # disagrees with it and a u0=, and accepts a delta= that agrees
+    with pytest.raises(TypeError, match="disagrees"):
+        actionAngleStaeckelInverse(pot=pot, delta=1.4, Es=[E], Lzs=[Lz], I3s=[I3])
+    with pytest.raises(TypeError, match="disagrees"):
+        actionAngleStaeckelInverse(
+            pot=OblateStaeckelWrapperPotential(pot=pot, delta=1.3),
+            delta=1.4,
+            Es=[E],
+            Lzs=[Lz],
+            I3s=[I3],
+        )
+    with pytest.raises(TypeError, match="u0= cannot be given"):
+        actionAngleStaeckelInverse(
+            pot=pot, delta=1.3, u0=1.0, Es=[E], Lzs=[Lz], I3s=[I3]
+        )
+    assert actionAngleStaeckelInverse(
+        pot=pot, delta=1.3, Es=[E], Lzs=[Lz], I3s=[I3]
+    ).JR(E, Lz, I3) == actionAngleStaeckelInverse(
+        pot=pot, Es=[E], Lzs=[Lz], I3s=[I3]
+    ).JR(E, Lz, I3), (
+        "A delta= that agrees with the potential's own focal length changes the torus"
+    )
+    with pytest.raises(TypeError, match="u0= requires delta="):
+        actionAngleStaeckelInverse(pot=pot, u0=1.0, Es=[E], Lzs=[Lz], I3s=[I3])
+    with pytest.raises(TypeError, match="IsochronePotential"):
+        actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], auxiliary=pot)
+    with pytest.raises(ValueError, match="same length"):
+        actionAngleStaeckelInverse(pot=pot, Es=[E, E], Lzs=[Lz], I3s=[I3])
+    with pytest.raises(ValueError, match="L_z = 0"):
+        actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[0.0], I3s=[I3])
+    with pytest.raises(ValueError, match="even"):
+        actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], mm_nta=127)
+    with pytest.raises(ValueError, match="mm_nta must exceed"):
+        actionAngleStaeckelInverse(
+            pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], mm_nta=64, mm_npt=20
+        )
+    # an Rinf that exceeds Rmax but not the apocentre of the planar orbit
+    # without angular momentum at the circular energy of the grid's largest
+    # L_z, which the energy variable's bottom edge needs inside Rinf
+    with pytest.raises(ValueError, match="Rinf is too small"):
+        actionAngleStaeckelInverse(
+            pot=MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.3),
+            delta=0.4,
+            setup_interp=True,
+            Rmin=0.8,
+            Rmax=1.5,
+            Rinf=2.5,
+            nE=4,
+            nLz=4,
+            nI3=4,
+            progressbar=False,
+        )
+    with pytest.raises(ValueError, match="mm_npt must be at least 2"):
+        actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=1)
+    with pytest.raises(ValueError, match=">= 4"):
+        actionAngleStaeckelInverse(pot=pot, setup_interp=True, nE=3)
+    with pytest.raises(ValueError, match="below the circular orbit's"):
+        actionAngleStaeckelInverse(pot=pot, Es=[-10.0], Lzs=[Lz], I3s=[I3])
+    with pytest.raises(ValueError, match="unbound"):
+        actionAngleStaeckelInverse(pot=pot, Es=[0.1], Lzs=[Lz], I3s=[I3])
+    with pytest.raises(ValueError, match="above the shell orbit's"):
+        actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3 + 10.0])
+    with pytest.raises(ValueError, match="below the planar orbit's"):
+        actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3 - 10.0])
+    with pytest.raises(ValueError, match="Rinf"):
+        actionAngleStaeckelInverse(
+            pot=pot, setup_interp=True, Rmin=0.7, Rmax=1.6, Rinf=1.0
+        )
+    aAI = staeckel_inverse_interp
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI.Freqs(0.05, 5.0, 0.05)  # L_z outside the grid
+    with pytest.raises(ValueError, match="above the covered"):
+        aAI(50.0, 0.93, 0.1, 0.3, 1.0, 2.0)  # J_R outside the family
+    with pytest.raises(ValueError, match="above the covered"):
+        aAI(0.0, 0.93, 50.0, 0.3, 1.0, 2.0)  # J_z outside the family, on the shell face
+    with pytest.raises(ValueError, match="non-negative"):
+        aAI(-0.1, 0.93, 0.1, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match="L_z = 0"):
+        aAI(0.1, 0.0, 0.1, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI.JR(E, 5.0, I3)
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI.JR(-10.0, 0.93, I3)  # below the circular orbit's energy
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI.Jz(E, 0.93, I3 + 10.0)  # above the shell orbit's third integral
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI.Freqs(0.0, 5.0, 0.0)  # a circular request outside the grid's L_z range
+    aAD = staeckel_inverse_explicit
+    with pytest.raises(ValueError, match="non-negative"):
+        aAD(-0.1, 0.4, 0.2, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match="L_z = 0"):
+        aAD(0.1, 0.0, 0.1, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match="not one of the set-up tori"):
+        aAD.Freqs(0.123, 0.4, 0.2)
+    with pytest.raises(ValueError, match="not one of the set-up tori"):
+        aAD(0.123, 0.4, 0.2, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match="not one of the set-up tori"):
+        aAD.JR(E + 0.1, Lz, I3)
+    with pytest.raises(ValueError, match="not one of the set-up tori"):
+        aAD(0.0, 0.4, 0.0, 0.3, 1.0, 2.0)  # a circular request that is not a node
+    return None
+
+
+def test_actionAngleStaeckelInverse_circular(staeckel_inverse_interp):
+    # The circular orbits are the bottom face of the family's grid, with
+    # the epicycle limit's exact partials, so both actions reach zero
+    # continuously; the circular orbit itself evaluates in closed form at
+    # the circular radius in the plane, at the requested azimuthal angle,
+    # with the epicycle, circular, and vertical frequencies, in a grid or
+    # as an explicit torus
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import epifreq, evaluatePotentials, omegac, rl, verticalfreq
+
+    pot = _staeckel_inverse_potential()
+    aAI = staeckel_inverse_interp
+    angler = numpy.linspace(0.05, 6.2, 41)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+
+    def invariants(aAI, Lz):
+        Rc = rl(pot, numpy.fabs(Lz), use_physical=False)
+        R, vR, vT, z, vz, phi = aAI(0.0, Lz, 0.0, angler, anglephi, anglez)
+        return max(
+            numpy.amax(numpy.fabs(R / Rc - 1.0)),
+            numpy.amax(numpy.fabs(vR)),
+            numpy.amax(numpy.fabs(vz)),
+            numpy.amax(numpy.fabs(z)),
+            numpy.amax(numpy.fabs(R * vT - Lz)),
+            numpy.amax(
+                numpy.fabs((phi - anglephi + numpy.pi) % (2.0 * numpy.pi) - numpy.pi)
+            ),
+        )
+
+    for Lz in (0.93, -0.93, 1.3):
+        Rc = rl(pot, numpy.fabs(Lz), use_physical=False)
+        Ec = evaluatePotentials(pot, Rc, 0.0) + Lz**2 / (2.0 * Rc**2)
+        Ipl = Lz**2 / (2.0 * _STAECKEL_INVERSE_DELTA**2) - Ec
+        assert aAI.JR(Ec, Lz, Ipl) == 0.0 and aAI.Jz(Ec, Lz, Ipl) == 0.0, (
+            "The circular orbit's actions are not zero"
+        )
+        Om = aAI.Freqs(0.0, Lz, 0.0)
+        assert numpy.fabs(Om[0] / epifreq(pot, Rc, use_physical=False) - 1.0) < 1e-10, (
+            "The circular orbit's radial frequency is not the epicycle frequency"
+        )
+        assert (
+            numpy.fabs(
+                Om[1] / (numpy.sign(Lz) * omegac(pot, Rc, use_physical=False)) - 1.0
+            )
+            < 1e-10
+        ), "The circular orbit's azimuthal frequency is not the circular frequency"
+        assert (
+            numpy.fabs(Om[2] / verticalfreq(pot, Rc, use_physical=False) - 1.0) < 1e-10
+        ), "The circular orbit's vertical frequency is not the vertical frequency"
+        assert invariants(aAI, Lz) < 1e-11, (
+            "The circular orbit is not at the circular radius in the plane with no radial or vertical motion"
+        )
+    # continuity: the map at tiny actions approaches the circular orbit as
+    # the librations' amplitudes
+    Lz = 0.93
+    Rc = rl(pot, Lz, use_physical=False)
+    circ = numpy.array(aAI(0.0, Lz, 0.0, angler, anglephi, anglez))
+    for jr, jz in ((1e-6, 1e-6), (1e-8, 1e-8)):
+        near = numpy.array(aAI(jr, Lz, jz, angler, anglephi, anglez))
+        amp = numpy.sqrt(2.0 * jr / epifreq(pot, Rc, use_physical=False)) + numpy.sqrt(
+            2.0 * jz / verticalfreq(pot, Rc, use_physical=False)
+        )
+        assert numpy.amax(numpy.fabs(near - circ)) < 5.0 * amp, (
+            "The map does not approach the circular orbit as the librations' amplitudes"
+        )
+    # the first cell above the edge round-trips through the forward
+    # transformation at the family's accuracy
+    aAS = _staeckel_inverse_forward()
+    for jr, jz in ((0.002, 0.003), (0.008, 0.006)):
+        dJ, dth, dOm, dH = _staeckel_inverse_roundtrip(
+            aAI, jr, Lz, jz, angler, anglephi, anglez, aAS=aAS
+        )
+        assert dJ < 1e-4 and dth < 1e-3 and dOm < 1e-4, (
+            "The family is inaccurate just above the circular edge: %g %g %g"
+            % (dJ, dth, dOm)
+        )
+    # discrete families: a circular torus among librating ones, and alone
+    Ec = evaluatePotentials(pot, Rc, 0.0) + Lz**2 / (2.0 * Rc**2)
+    Ipl = Lz**2 / (2.0 * _STAECKEL_INVERSE_DELTA**2) - Ec
+    E1, Lz1, I31 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    for Es, Lzs, I3s in (([Ec, E1], [Lz, Lz1], [Ipl, I31]), ([Ec], [Lz], [Ipl])):
+        aAD = actionAngleStaeckelInverse(pot=pot, Es=Es, Lzs=Lzs, I3s=I3s)
+        assert aAD.JR(Ec, Lz, Ipl) == 0.0 and aAD.Jz(Ec, Lz, Ipl) == 0.0
+        assert invariants(aAD, Lz) < 1e-11, (
+            "A discrete family's circular torus is not the circular orbit"
+        )
+        assert (
+            numpy.fabs(
+                aAD.Freqs(0.0, Lz, 0.0)[0] / epifreq(pot, Rc, use_physical=False) - 1.0
+            )
+            < 1e-10
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_auxiliary(staeckel_inverse_explicit):
+    # the fitted auxiliary is exposed; a given one is used instead of the
+    # fit and gives the same tori to the forward transformation's floor
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import IsochronePotential
+
+    pot = _staeckel_inverse_potential()
+    aAF = staeckel_inverse_explicit
+    assert isinstance(aAF.auxiliary, IsochronePotential), (
+        "The fitted auxiliary is not exposed as an IsochronePotential"
+    )
+    ip = IsochronePotential(amp=4.0, b=0.5)
+    aAG = actionAngleStaeckelInverse(
+        pot=pot, Es=aAF._Es, Lzs=aAF._Lzs, I3s=aAF._I3s, auxiliary=ip
+    )
+    assert aAG.auxiliary is ip, "The given auxiliary is not the one used"
+    assert numpy.fabs(aAG.auxiliary._amp - aAF.auxiliary._amp) > 1e-3, (
+        "The given auxiliary coincides with the fitted one, so the test is void"
+    )
+    aAS = _staeckel_inverse_forward()
+    angler = numpy.linspace(0.0, 2.0 * numpy.pi, 17, endpoint=False)
+    for E, Lz, I3 in zip(aAF._Es, aAF._Lzs, aAF._I3s):
+        for aAI in (aAF, aAG):
+            dJ, dth, dOm, dH = _staeckel_inverse_roundtrip(
+                aAI, aAI.JR(E, Lz, I3), Lz, aAI.Jz(E, Lz, I3), angler, 0.3, 1.1, aAS=aAS
+            )
+            assert dJ < 1e-9 and dth < 1e-7 and dOm < 1e-8 and dH < 1e-10, (
+                "A torus does not round-trip through the forward transformation with the %s auxiliary: %g %g %g %g"
+                % ("given" if aAI is aAG else "fitted", dJ, dth, dOm, dH)
+            )
+    return None
+
+
+def test_actionAngleStaeckelInverse_potentials():
+    # The potential's Staeckel form is taken from the potential itself, from
+    # an OblateStaeckelWrapperPotential, or from delta= for a general
+    # axisymmetric potential (which is then wrapped): the first two give the
+    # same tori for a Kuzmin-Kutuzov potential, the last two the same tori
+    # for a wrapped general potential; a retrograde torus is the prograde
+    # one mirrored
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014, OblateStaeckelWrapperPotential
+
+    pot = _staeckel_inverse_potential()
+    E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    angler = numpy.linspace(0.05, 6.2, 11)
+    aAK = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3])
+    aAW = actionAngleStaeckelInverse(
+        pot=OblateStaeckelWrapperPotential(pot=pot, delta=1.3),
+        Es=[E],
+        Lzs=[Lz],
+        I3s=[I3],
+    )
+    jr, jz = aAK.JR(E, Lz, I3), aAK.Jz(E, Lz, I3)
+    assert (
+        numpy.fabs(aAW.JR(E, Lz, I3) - jr) < 1e-12
+        and numpy.fabs(aAW.Jz(E, Lz, I3) - jz) < 1e-12
+    ), (
+        "A wrapped Staeckel potential does not give the same tori as the potential itself"
+    )
+    xK = numpy.array(aAK(jr, Lz, jz, angler, 1.0, 2.0))
+    xW = numpy.array(aAW(jr, Lz, jz, angler, 1.0, 2.0))
+    assert numpy.amax(numpy.fabs(xK - xW)) < 1e-10, (
+        "A wrapped Staeckel potential does not evaluate to the same points as the potential itself"
+    )
+    # retrograde: the mirror image, with the sign of the azimuthal frequency
+    aAR = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[-Lz], I3s=[I3])
+    assert (
+        numpy.fabs(aAR.JR(E, -Lz, I3) - jr) < 1e-12
+        and numpy.fabs(aAR.Jz(E, -Lz, I3) - jz) < 1e-12
+    )
+    OmP, OmR = numpy.array(aAK.Freqs(jr, Lz, jz)), numpy.array(aAR.Freqs(jr, -Lz, jz))
+    assert numpy.amax(numpy.fabs(OmR - OmP * [1.0, -1.0, 1.0])) < 1e-12, (
+        "The retrograde torus's frequencies are not the prograde one's mirrored"
+    )
+    dJ, dth, dOm, dH = _staeckel_inverse_roundtrip(aAR, jr, -Lz, jz, angler, 1.0, 2.0)
+    assert dJ < 1e-9 and dth < 1e-7 and dOm < 1e-8 and dH < 1e-10, (
+        "The retrograde torus does not round-trip through the forward transformation"
+    )
+    # a general potential in the Staeckel approximation: delta= wraps it
+    swp = OblateStaeckelWrapperPotential(pot=MWPotential2014, delta=0.45)
+    E, Lz, I3 = _staeckel_inverse_labels(
+        [1.0, 0.1, 1.05, 0.1, 0.1, 0.0], pot=swp, delta=0.45
+    )
+    aAG = actionAngleStaeckelInverse(
+        pot=MWPotential2014, delta=0.45, Es=[E], Lzs=[Lz], I3s=[I3]
+    )
+    aAWG = actionAngleStaeckelInverse(pot=swp, Es=[E], Lzs=[Lz], I3s=[I3])
+    jr, jz = aAG.JR(E, Lz, I3), aAG.Jz(E, Lz, I3)
+    assert (
+        numpy.fabs(aAWG.JR(E, Lz, I3) - jr) < 1e-12
+        and numpy.fabs(aAWG.Jz(E, Lz, I3) - jz) < 1e-12
+    ), "delta= does not give the same tori as the explicitly wrapped potential"
+    # the torus lives in the wrapped model: the forward transformation of
+    # that model recovers it
+    R, vR, vT, z, vz, phi = aAG(jr, Lz, jz, angler, 1.0, 2.0)
+    f = actionAngleStaeckel(pot=swp, delta=0.45, c=False, order=200).actionsFreqsAngles(
+        R, vR, vT, z, vz, phi
+    )
+    assert (
+        numpy.amax(numpy.fabs(f[0] - jr)) < 1e-8
+        and numpy.amax(numpy.fabs(f[2] - jz)) < 1e-8
+    ), (
+        "The torus in the Staeckel approximation of a general potential is not that model's"
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_maxiter():
+    # maxiter governs the angle solve: with none, the solve falls back on
+    # safeguarded root-finding and still returns the torus, for explicit
+    # tori and for an interpolated family alike
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    pot = _staeckel_inverse_potential()
+    angler = numpy.linspace(0.05, 6.2, 11)
+    E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    aAN = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3])
+    aAF = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], maxiter=0)
+    jr, jz = aAN.JR(E, Lz, I3), aAN.Jz(E, Lz, I3)
+    nt = numpy.array(aAN(jr, Lz, jz, angler, 1.0, 2.0))
+    fb = numpy.array(aAF(jr, Lz, jz, angler, 1.0, 2.0))
+    assert numpy.amax(numpy.fabs(fb - nt)) < 1e-9, (
+        "The safeguarded fallback of the angle solve does not agree with Newton for an explicit torus: %g"
+        % numpy.amax(numpy.fabs(fb - nt))
+    )
+    kw = dict(
+        pot=pot,
+        setup_interp=True,
+        Rmin=0.8,
+        Rmax=1.4,
+        Rinf=3.0,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=32,
+    )
+    aAN = actionAngleStaeckelInverse(**kw)
+    aAF = actionAngleStaeckelInverse(maxiter=0, **kw)
+    nt = numpy.array(aAN(0.05, 1.0, 0.04, angler, 1.0, 2.0))
+    fb = numpy.array(aAF(0.05, 1.0, 0.04, angler, 1.0, 2.0))
+    assert numpy.amax(numpy.fabs(fb - nt)) < 1e-9, (
+        "The safeguarded fallback of the angle solve does not agree with Newton: %g"
+        % numpy.amax(numpy.fabs(fb - nt))
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_perfect_ellipsoid():
+    # The oblate perfect ellipsoid is a Staeckel potential too, with focal
+    # length a sqrt(1 - c^2) for semi-axes a and c a, which it supplies
+    # itself, and galpy evaluates it by Gaussian quadrature of the
+    # ellipsoidal integrals: explicit tori in it round-trip through the
+    # forward transformation, judged in that potential, and keep their
+    # energy along the reconstructed torus
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import PerfectEllipsoidPotential
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=1.0, c=0.6, normalize=1.0)
+    delta = 0.8
+    aAS = actionAngleStaeckel(pot=pot, delta=delta, c=False, order=200)
+    angler = numpy.linspace(0.05, 6.2, 41)
+    anglephi, anglez = 0.3 + 1.7 * angler, 0.7 + 2.3 * angler
+    for ic in ([1.0, 0.3, 1.1, 0.2, 0.25, 0.0], [1.2, 0.5, 0.8, 0.3, 0.4, 0.0]):
+        E, Lz, I3 = _staeckel_inverse_labels(ic, pot=pot, delta=delta)
+        aA = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3])
+        jr, jz = aA.JR(E, Lz, I3), aA.Jz(E, Lz, I3)
+        dJ, dth, dOm, dH = _staeckel_inverse_roundtrip(
+            aA, jr, Lz, jz, angler, anglephi, anglez, aAS=aAS, pot=pot
+        )
+        assert dJ < 1e-10 and dth < 1e-9 and dOm < 1e-9 and dH < 1e-9, (
+            "A torus in the perfect ellipsoid does not round-trip through the "
+            f"forward transformation: {dJ}, {dth}, {dOm}, {dH}"
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_perfect_ellipsoid_family():
+    # A small family in the oblate perfect ellipsoid, whose escape energy
+    # compresses the grid's energies toward the top: tori between its nodes
+    # round-trip through the forward transformation
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import PerfectEllipsoidPotential
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=1.0, c=0.6, normalize=1.0)
+    delta = 0.8
+    aAS = actionAngleStaeckel(pot=pot, delta=delta, c=False, order=200)
+    aAF = actionAngleStaeckelInverse(
+        pot=pot,
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.6,
+        Rinf=4.0,
+        nE=5,
+        nLz=5,
+        nI3=5,
+    )
+    angler = numpy.linspace(0.05, 6.2, 41)
+    anglephi, anglez = 0.3 + 1.7 * angler, 0.7 + 2.3 * angler
+    for ic in (
+        [1.0, 0.3, 1.1, 0.2, 0.25, 0.0],
+        [1.2, 0.5, 0.8, 0.3, 0.4, 0.0],
+        [0.9, 0.2, 1.0, 0.4, 0.1, 0.0],
+    ):
+        E, Lz, I3 = _staeckel_inverse_labels(ic, pot=pot, delta=delta)
+        jr, jz = aAF.JR(E, Lz, I3), aAF.Jz(E, Lz, I3)
+        dJ, dth, dOm, dH = _staeckel_inverse_roundtrip(
+            aAF, jr, Lz, jz, angler, anglephi, anglez, aAS=aAS, pot=pot
+        )
+        assert dJ < 5e-5 and dth < 2e-3 and dOm < 2e-3 and dH < 5e-5, (
+            "A torus between the nodes of a family in the perfect ellipsoid does "
+            f"not round-trip through the forward transformation: {dJ}, {dth}, {dOm}, {dH}"
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_u0_adaptive():
+    # An adaptive reference curve (a callable u0(E, L_z) or u0='planar') gives
+    # every (E, L_z) of a family its own Staeckel model. The curve is
+    # construction-only gauge: on an exact Staeckel potential, whose
+    # approximation is itself whatever the curve, the family reproduces the
+    # one with the fixed curve, and on a general potential, where the charts
+    # genuinely differ across the family, the map stays exactly canonical
+    from galpy.actionAngle import (
+        actionAngleIsochroneInverse,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import (
+        IsochronePotential,
+        LogarithmicHaloPotential,
+        OblateStaeckelWrapperPotential,
+    )
+
+    pot = _staeckel_inverse_potential()
+    grid = dict(
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.6,
+        Rinf=3.5,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=48,
+        progressbar=False,
+    )
+    base = actionAngleStaeckelInverse(pot=pot, **grid)
+    angler = numpy.linspace(0.05, 6.2, 11)
+    E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    for u0 in (lambda E, Lz: 1.0 + 0.2 * numpy.tanh(Lz) + 0.1 * E, "planar"):
+        aAI = actionAngleStaeckelInverse(pot=pot, u0=u0, **grid)
+        for jr, Lzq, jz in ((0.06, 0.93, 0.10), (0.15, 1.21, 0.03), (0.02, 0.8, 0.2)):
+            x = numpy.array(aAI(jr, Lzq, jz, angler, 1.0, 2.0))
+            xb = numpy.array(base(jr, Lzq, jz, angler, 1.0, 2.0))
+            assert numpy.amax(numpy.fabs(x - xb)) < 1e-9, (
+                "An adaptive reference curve changes the family of an exact "
+                "Staeckel potential"
+            )
+            Om = numpy.array(aAI.Freqs(jr, Lzq, jz))
+            Omb = numpy.array(base.Freqs(jr, Lzq, jz))
+            assert numpy.amax(numpy.fabs(Om / Omb - 1.0)) < 1e-10, (
+                "An adaptive reference curve changes the frequencies of an exact "
+                "Staeckel potential"
+            )
+        assert (
+            numpy.fabs(aAI.JR(E, Lz, I3) - base.JR(E, Lz, I3)) < 1e-10
+            and numpy.fabs(aAI.Jz(E, Lz, I3) - base.Jz(E, Lz, I3)) < 1e-10
+        ), "The integrals entry point does not run in the local chart"
+    # the charts of a wrapped potential wrap the raw one: the same family
+    aAW = actionAngleStaeckelInverse(
+        pot=OblateStaeckelWrapperPotential(pot=pot, delta=1.3), u0="planar", **grid
+    )
+    assert (
+        numpy.amax(
+            numpy.fabs(
+                numpy.array(aAW(0.06, 0.93, 0.10, angler, 1.0, 2.0))
+                - numpy.array(aAI(0.06, 0.93, 0.10, angler, 1.0, 2.0))
+            )
+        )
+        < 1e-12
+    ), "The adaptive charts of a wrapped potential differ from the raw potential's"
+    # a general potential on a wide grid: the reference curve moves the
+    # family (the charts differ), and the map is exactly canonical all the
+    # same, the curve being construction-only gauge
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.9)
+    wide = dict(
+        setup_interp=True,
+        Rmin=0.5,
+        Rmax=2.0,
+        Rinf=6.0,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=48,
+        progressbar=False,
+    )
+    aAF = actionAngleStaeckelInverse(pot=lp, delta=0.8, u0="planar", **wide)
+    aAD = actionAngleStaeckelInverse(pot=lp, delta=0.8, **wide)
+    xF = numpy.array(aAF(0.3, 1.9, 0.1, angler, 1.0, 2.0))
+    xD = numpy.array(aAD(0.3, 1.9, 0.1, angler, 1.0, 2.0))
+    assert numpy.amax(numpy.fabs(xF - xD)) > 1e-4, (
+        "The adaptive reference curve did not move the family of a general potential"
+    )
+    floor = _spherical_inverse_symplectic_defect(
+        actionAngleIsochroneInverse(ip=IsochronePotential(amp=4.0, b=0.5)),
+        0.06,
+        0.9,
+        0.1,
+        0.7,
+        1.0,
+        2.0,
+    )
+    defect = _spherical_inverse_symplectic_defect(aAF, 0.3, 1.9, 0.1, 0.7, 1.0, 2.0)
+    assert defect < 20.0 * floor + 1e-9, (
+        "The symplectic defect of a family with an adaptive reference curve is "
+        "above the floor: %g vs %g" % (defect, floor)
+    )
+    # guard: the strings are the rules
+    with pytest.raises(ValueError, match="string values u0= accepts"):
+        actionAngleStaeckelInverse(pot=pot, u0="midplane", **grid)
+    # and a number is one reference curve, shared by all tori
+    with pytest.raises(TypeError, match="one reference curve shared by all tori"):
+        actionAngleStaeckelInverse(
+            pot=lp,
+            delta=0.8,
+            u0=[1.0, 1.2],
+            Es=[-0.5, -0.4],
+            Lzs=[0.5, 0.6],
+            I3s=[0.1, 0.1],
+        )
+    return None
+
+
+def _staeckel_inverse_general_labels(pot, delta, Rinf, Lz, fE, y):
+    # (E, L_z, I_3) of a torus of a general potential's Staeckel models with
+    # focal length delta, at a fraction fE of the way from the circular
+    # orbit's energy to that of the planar orbit with apocentre Rinf and y of
+    # the way from the planar to the shell orbit's third integral, neither of
+    # which depends on the reference curve; from the potential alone
+    from scipy import optimize
+
+    from galpy.potential import evaluatePotentials, rl
+
+    Rc = rl(pot, Lz)
+    Ec = evaluatePotentials(pot, Rc, 0.0) + Lz**2 / 2.0 / Rc**2
+    E = Ec + fE * (evaluatePotentials(pot, Rinf, 0.0) + Lz**2 / 2.0 / Rinf**2 - Ec)
+    Ipl = Lz**2 / 2.0 / delta**2 - E
+    Ish = -optimize.minimize_scalar(
+        lambda u: (
+            -(
+                E * numpy.sinh(u) ** 2
+                - numpy.cosh(u) ** 2
+                * evaluatePotentials(pot, delta * numpy.sinh(u), 0.0)
+                - Lz**2 / 2.0 / delta**2 / numpy.sinh(u) ** 2
+            )
+        ),
+        bounds=(0.1, 4.0),
+        method="bounded",
+        options=dict(xatol=1e-12),
+    ).fun
+    return E, Lz, Ipl + y * (Ish - Ipl)
+
+
+def _staeckel_inverse_rule_frequencies(actions, E, Lz, I3):
+    # dE/dJ along a family of tori that each live in their own Staeckel model:
+    # central differences of actions(E, Lz, I3) -> (J_R, J_z) over neighbouring
+    # tori, inverted; returns (Omega_R, Omega_phi, Omega_z)
+    M = numpy.zeros((3, 3))
+    M[2, 2] = 1.0
+    x0 = numpy.array([E, I3, Lz])
+    for k in range(3):
+        xm, xp = x0.copy(), x0.copy()
+        xm[k] -= 1e-4 * numpy.fabs(x0[k])
+        xp[k] += 1e-4 * numpy.fabs(x0[k])
+        M[:2, k] = (
+            numpy.array(actions(xp[0], xp[2], xp[1]))
+            - numpy.array(actions(xm[0], xm[2], xm[1]))
+        ) / (xp[k] - xm[k])
+    N = numpy.linalg.inv(M)
+    return numpy.array([N[0, 0], N[0, 2], N[0, 1]])
+
+
+def test_actionAngleStaeckelInverse_u0_adaptive_tables():
+    # With an adaptive reference curve every (E, L_z) of a family has its own
+    # Staeckel model, and the variation of the model from node to node is
+    # part of the family's derivative tables: the family then converges
+    # between its nodes to the tori of the models that the curve assigns
+    # (without it the actions converge slowly and the frequencies not at
+    # all), and its frequencies are the derivatives of the energy with
+    # respect to the actions along that family of models, which are not those
+    # of each torus's own model
+    import pickle
+
+    from scipy import optimize
+
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import LogarithmicHaloPotential, evaluatePotentials, rl
+
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    delta, Rinf = 0.8, 4.0
+
+    def u0fit(E, Lz):
+        # the curve of u0='planar', independently: the harmonic mean of the
+        # pericentre and apocentre of the planar orbit of (E, L_z)
+        phieff = lambda R: evaluatePotentials(lp, R, 0.0) + Lz**2 / 2.0 / R**2
+        Rc = rl(lp, Lz)
+        if E <= phieff(Rc) + 1e-12:
+            return numpy.arcsinh(Rc / delta)
+        Rp = optimize.brentq(lambda R: phieff(R) - E, 1e-3 * Rc, Rc, xtol=1e-14)
+        Ra = optimize.brentq(lambda R: phieff(R) - E, Rc, 100.0 * Rc, xtol=1e-14)
+        return numpy.arcsinh(2.0 / (1.0 / Rp + 1.0 / Ra) / delta)
+
+    def explicit(E, Lz, I3):
+        # the torus of (E, L_z, I_3) in the model that the curve assigns to it
+        aAI = actionAngleStaeckelInverse(
+            pot=lp,
+            delta=delta,
+            u0=u0fit(E, Lz),
+            Es=[E],
+            Lzs=[Lz],
+            I3s=[I3],
+            mm_npt=32,
+        )
+        return aAI, aAI.JR(E, Lz, I3), aAI.Jz(E, Lz, I3)
+
+    tests = [
+        _staeckel_inverse_general_labels(lp, delta, Rinf, *q)
+        for q in ((1.05, 0.45, 0.55), (0.9, 0.3, 0.8), (1.2, 0.6, 0.3))
+    ]
+    refs = []
+    for E, Lz, I3 in tests:
+        aAI, jr, jz = explicit(E, Lz, I3)
+        Om = _staeckel_inverse_rule_frequencies(
+            lambda *args: explicit(*args)[1:], E, Lz, I3
+        )
+        assert (
+            numpy.amax(numpy.fabs(Om / numpy.array(aAI.Freqs(jr, Lz, jz)) - 1.0)) > 5e-3
+        ), (
+            "The frequencies along the family of models do not differ from "
+            "those of a torus's own model in a general potential"
+        )
+        refs.append((jr, jz, Om))
+    # (the grid's third integrals spaced in the third integral alone, in
+    # which the three test tori sit between the nodes of both grids)
+    wide = dict(
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.5,
+        Rinf=Rinf,
+        mm_npt=32,
+        axis_weight=0.0,
+        progressbar=False,
+    )
+    fams, errs = [], []
+    for n in (5, 9):
+        fams.append(
+            actionAngleStaeckelInverse(
+                pot=lp, delta=delta, u0="planar", nE=n, nLz=n, nI3=n, **wide
+            )
+        )
+        errs.append(
+            [
+                (
+                    numpy.fabs(fams[-1].Jz(E, Lz, I3) - jz) / (jr + jz + Lz),
+                    numpy.amax(
+                        numpy.fabs(numpy.array(fams[-1].Freqs(jr, Lz, jz)) / Om - 1.0)
+                    ),
+                )
+                for (E, Lz, I3), (jr, jz, Om) in zip(tests, refs)
+            ]
+        )
+    errs = numpy.array(errs)
+    assert numpy.all(errs[1, :, 0] < errs[0, :, 0] / 5.0) and numpy.all(
+        errs[1, :, 0] < 2e-6
+    ), "The actions of a family with u0='planar' do not converge between nodes"
+    assert numpy.all(errs[1, :, 1] < errs[0, :, 1] / 5.0) and numpy.all(
+        errs[1, :, 1] < 1e-4
+    ), (
+        "The frequencies of a family with u0='planar' do not converge between "
+        "nodes to dE/dJ along the family of models"
+    )
+    # a callable that is the same curve gives the same family, its own
+    # derivatives taken by differences
+    famc = actionAngleStaeckelInverse(
+        pot=lp, delta=delta, u0=u0fit, nE=5, nLz=5, nI3=5, **wide
+    )
+    angler = numpy.linspace(0.05, 6.2, 11)
+    for (E, Lz, I3), (jr, jz, Om) in zip(tests, refs):
+        assert (
+            numpy.amax(
+                numpy.fabs(
+                    numpy.array(famc.Freqs(jr, Lz, jz))
+                    / numpy.array(fams[0].Freqs(jr, Lz, jz))
+                    - 1.0
+                )
+            )
+            < 1e-9
+        ), "A callable u0 that is the curve of u0='planar' changes the frequencies"
+        assert (
+            numpy.amax(
+                numpy.fabs(
+                    numpy.array(famc(jr, Lz, jz, angler, 1.0, angler[::-1]))
+                    - numpy.array(fams[0](jr, Lz, jz, angler, 1.0, angler[::-1]))
+                )
+            )
+            < 1e-9
+        ), "A callable u0 that is the curve of u0='planar' changes the family"
+    # the family pickles and evaluates identically afterwards
+    pts = [
+        numpy.array([refs[0][0], refs[2][0]]),
+        numpy.array([tests[0][1], tests[2][1]]),
+        numpy.array([refs[0][1], refs[2][1]]),
+        numpy.array([0.3, 2.0]),
+        numpy.array([1.0, 4.0]),
+        numpy.array([2.0, 5.5]),
+    ]
+    again = pickle.loads(pickle.dumps(fams[0]))
+    assert numpy.all(
+        numpy.array(fams[0].xvFreqs(*pts)) == numpy.array(again.xvFreqs(*pts))
+    ), "A pickled family with u0='planar' does not evaluate identically"
+    return None
+
+
+def test_actionAngleStaeckelInverse_u0_rules():
+    # A rule for the reference curve that follows each torus along the third
+    # integral: u0='torus' places it at the harmonic mean of the radii at
+    # which the torus's own inner and outer turning spheroids cross the
+    # midplane ('planar' and 'shell' are that rule on the planar and on the
+    # shell orbit of the torus's (E, L_z)), and a callable may take I_3 as a
+    # third argument. The u libration does not depend on the reference curve,
+    # so the rule is explicit in a torus's labels
+    import pickle
+
+    from scipy import optimize
+
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential, evaluatePotentials
+
+    angler = numpy.linspace(0.05, 6.2, 11)
+    # an exact Staeckel potential is its own approximation whatever the
+    # curve: no rule changes its family
+    pot = _staeckel_inverse_potential()
+    grid = dict(
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.6,
+        Rinf=3.5,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=48,
+        progressbar=False,
+    )
+    base = actionAngleStaeckelInverse(pot=pot, **grid)
+    xb = numpy.array(base(0.06, 0.93, 0.10, angler, 1.0, 2.0))
+    Omb = numpy.array(base.Freqs(0.06, 0.93, 0.10))
+    for u0 in (
+        "torus",
+        "shell",
+        lambda E, Lz, I3: 1.0 + 0.1 * numpy.tanh(E) + 0.2 * numpy.tanh(Lz + I3),
+        lambda *args: 1.0 + 0.1 * numpy.tanh(args[0]) + 0.2 * numpy.tanh(args[2]),
+    ):
+        aAI = actionAngleStaeckelInverse(pot=pot, u0=u0, **grid)
+        assert (
+            numpy.amax(
+                numpy.fabs(numpy.array(aAI(0.06, 0.93, 0.10, angler, 1.0, 2.0)) - xb)
+            )
+            < 1e-9
+        ), "A rule for the reference curve changes the family of a Staeckel potential"
+        assert (
+            numpy.amax(numpy.fabs(numpy.array(aAI.Freqs(0.06, 0.93, 0.10)) / Omb - 1.0))
+            < 1e-9
+        ), "A rule for the reference curve changes a Staeckel potential's frequencies"
+    # a general potential, in which the models genuinely differ
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    delta, Rinf = 0.8, 4.0
+
+    def turning(E, Lz, I3):
+        # the u libration of (E, L_z, I_3), from the potential's midplane: the
+        # shell u (where p_u^2 is largest) and the two turning points
+        W = lambda u: (
+            2.0
+            * delta**2
+            * (
+                E * numpy.sinh(u) ** 2
+                - numpy.cosh(u) ** 2
+                * evaluatePotentials(lp, delta * numpy.sinh(u), 0.0)
+                - I3
+            )
+            - Lz**2 / numpy.sinh(u) ** 2
+        )
+        ush = optimize.minimize_scalar(
+            lambda u: -W(u),
+            bounds=(0.1, 4.0),
+            method="bounded",
+            options=dict(xatol=1e-12),
+        ).x
+        if W(ush) <= 1e-9:
+            return ush, ush, ush
+        return (
+            ush,
+            optimize.brentq(W, 0.05, ush, xtol=1e-14),
+            optimize.brentq(W, ush, 6.0, xtol=1e-14),
+        )
+
+    def u0torus(E, Lz, I3):
+        _, um, up = turning(E, Lz, I3)
+        Rm, Rp = delta * numpy.sinh(um), delta * numpy.sinh(up)
+        return numpy.arcsinh(2.0 / (1.0 / Rm + 1.0 / Rp) / delta)
+
+    def actions(E, Lz, I3):
+        # (J_R, J_z) of (E, L_z, I_3) in the model that the rule assigns to it
+        aAI = actionAngleStaeckelInverse(
+            pot=lp,
+            delta=delta,
+            u0=u0torus(E, Lz, I3),
+            Es=[E],
+            Lzs=[Lz],
+            I3s=[I3],
+            mm_npt=32,
+        )
+        return aAI.JR(E, Lz, I3), aAI.Jz(E, Lz, I3)
+
+    tests = [
+        _staeckel_inverse_general_labels(lp, delta, Rinf, *q)
+        for q in ((1.05, 0.45, 0.55), (0.9, 0.3, 0.97), (1.2, 0.6, 0.3))
+    ]
+    refs = [
+        (*actions(*t), _staeckel_inverse_rule_frequencies(actions, *t)) for t in tests
+    ]
+    wide = dict(
+        setup_interp=True, Rmin=0.7, Rmax=1.5, Rinf=Rinf, mm_npt=32, progressbar=False
+    )
+    fams, errs = [], []
+    for n in (5, 9):
+        fams.append(
+            actionAngleStaeckelInverse(
+                pot=lp, delta=delta, u0="torus", nE=n, nLz=n, nI3=n, **wide
+            )
+        )
+        errs.append(
+            [
+                (
+                    numpy.fabs(fams[-1].Jz(E, Lz, I3) - jz) / (jr + jz + Lz),
+                    numpy.amax(
+                        numpy.fabs(numpy.array(fams[-1].Freqs(jr, Lz, jz)) / Om - 1.0)
+                    ),
+                )
+                for (E, Lz, I3), (jr, jz, Om) in zip(tests, refs)
+            ]
+        )
+    errs = numpy.array(errs)
+    assert numpy.all(errs[1, :, 0] < errs[0, :, 0] / 5.0) and numpy.all(
+        errs[1, :, 0] < 2e-6
+    ), "The actions of a family with u0='torus' do not converge between nodes"
+    assert numpy.all(errs[1, :, 1] < errs[0, :, 1] / 3.0) and numpy.all(
+        errs[1, :, 1] < 1e-4
+    ), (
+        "The frequencies of a family with u0='torus' do not converge between "
+        "nodes to dE/dJ along the family of models"
+    )
+    # callables that are the built-in rules give the same families, with
+    # their derivatives taken by differences, up to the shell face (a third
+    # parameter with a default does not make a callable one of I_3)
+    for rule, same in (
+        ("torus", u0torus),
+        ("shell", lambda E, Lz, d=delta: turning(E, Lz, Lz**2 / 2.0 / d**2 - E)[0]),
+    ):
+        fam = (
+            fams[0]
+            if rule == "torus"
+            else actionAngleStaeckelInverse(
+                pot=lp, delta=delta, u0=rule, nE=5, nLz=5, nI3=5, **wide
+            )
+        )
+        famc = actionAngleStaeckelInverse(
+            pot=lp, delta=delta, u0=same, nE=5, nLz=5, nI3=5, **wide
+        )
+        for (E, Lz, I3), (jr, jz, Om) in zip(tests, refs):
+            x = numpy.array(fam(jr, Lz, jz, angler, 1.0, angler[::-1]))
+            xc = numpy.array(famc(jr, Lz, jz, angler, 1.0, angler[::-1]))
+            dOm = numpy.array(famc.Freqs(jr, Lz, jz)) / fam.Freqs(jr, Lz, jz) - 1.0
+            assert (
+                numpy.amax(numpy.fabs(x[:5] - xc[:5])) < 3e-6
+                and numpy.amax(numpy.fabs(dOm)) < 2e-5
+            ), f"A callable u0 that is the rule u0='{rule}' changes the family"
+    # a family localized on a target places each target point's chart with
+    # the point's own third integral, and holds the target's torus
+    (E, Lz, I3), (jr, jz, Om) = tests[0], refs[0]
+    box = actionAngleStaeckelInverse(
+        pot=lp,
+        delta=delta,
+        u0="torus",
+        target=Orbit(numpy.array(fams[1](jr, Lz, jz, angler, 1.0, angler[::-1])).T),
+        nE=4,
+        nLz=4,
+        nI3=4,
+        **wide,
+    )
+    assert (
+        numpy.amax(numpy.fabs(numpy.array(box.Freqs(jr, Lz, jz)) / Om - 1.0)) < 1e-4
+    ), "A target family with u0='torus' does not hold its target's torus"
+    # the family pickles and evaluates identically afterwards
+    pts = [numpy.array([r[k] for r in (refs[0], refs[2])]) for k in (0, 1)]
+    pts = [pts[0], numpy.array([tests[0][1], tests[2][1]]), pts[1]]
+    pts += [numpy.array(a) for a in ([0.3, 2.0], [1.0, 4.0], [2.0, 5.5])]
+    again = pickle.loads(pickle.dumps(fams[0]))
+    assert numpy.all(
+        numpy.array(fams[0].xvFreqs(*pts)) == numpy.array(again.xvFreqs(*pts))
+    ), "A pickled family with u0='torus' does not evaluate identically"
+    return None
+
+
+def test_actionAngleStaeckelInverse_u0_rules_explicit():
+    # Explicit tori accept a rule for the reference curve: such a torus is
+    # the torus that the rule's family has at its integrals, with that
+    # family's frequencies (dE/dJ along the rule) and angles, so that a
+    # family converges between its nodes to the explicit tori of its rule
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    angler = numpy.linspace(0.05, 6.2, 11)
+    # an exact Staeckel potential: no rule changes an explicit torus
+    pot = _staeckel_inverse_potential()
+    E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    one = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=48)
+    jr, jz = one.JR(E, Lz, I3), one.Jz(E, Lz, I3)
+    for u0 in (
+        "torus",
+        "planar",
+        "shell",
+        lambda E, Lz, I3: 1.0 + 0.1 * numpy.tanh(I3),
+    ):
+        aAI = actionAngleStaeckelInverse(
+            pot=pot, u0=u0, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=48
+        )
+        assert (
+            numpy.amax(
+                numpy.fabs(
+                    numpy.array(aAI(jr, Lz, jz, angler, 1.0, 2.0))
+                    - numpy.array(one(jr, Lz, jz, angler, 1.0, 2.0))
+                )
+            )
+            < 1e-9
+            and numpy.amax(
+                numpy.fabs(
+                    numpy.array(aAI.Freqs(jr, Lz, jz)) / one.Freqs(jr, Lz, jz) - 1.0
+                )
+            )
+            < 1e-9
+        ), "A rule for the reference curve changes a torus of a Staeckel potential"
+    # a general potential
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    delta, Rinf = 0.8, 4.0
+
+    def explicit(E, Lz, I3, u0="torus"):
+        aAI = actionAngleStaeckelInverse(
+            pot=lp, delta=delta, u0=u0, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=32
+        )
+        return aAI, aAI.JR(E, Lz, I3), aAI.Jz(E, Lz, I3)
+
+    # on the planar orbit 'torus' is 'planar'; for an inclined torus the three
+    # built-in rules give three different models (the radial action is the
+    # same in all: U(u) does not depend on the reference curve)
+    E, Lz, I3 = _staeckel_inverse_general_labels(lp, delta, Rinf, 1.05, 0.45, 0.0)
+    aT, jr, _ = explicit(E, Lz, I3)
+    aF = explicit(E, Lz, I3, u0="planar")[0]
+    assert (
+        numpy.amax(
+            numpy.fabs(
+                numpy.array(aT(jr, Lz, 0.0, angler, 1.0, 2.0))
+                - numpy.array(aF(jr, Lz, 0.0, angler, 1.0, 2.0))
+            )
+        )
+        < 1e-12
+    ), "u0='torus' is not u0='planar' for a planar orbit"
+    tests = [
+        _staeckel_inverse_general_labels(lp, delta, Rinf, *q)
+        for q in ((1.05, 0.45, 0.55), (0.9, 0.3, 0.8), (1.2, 0.6, 0.3))
+    ]
+    (_, jrT, jzT), (_, jrF, jzF), (_, jrS, jzS) = (
+        explicit(*tests[1], u0=u0) for u0 in ("torus", "planar", "shell")
+    )
+    assert numpy.fabs(jrT - jrF) < 1e-13 and numpy.fabs(jrT - jrS) < 1e-13, (
+        "The radial action depends on the reference curve"
+    )
+    assert jzF < jzT - 1e-4 and jzT < jzS - 1e-4, (
+        "The built-in rules do not give an inclined torus different models"
+    )
+    fam = actionAngleStaeckelInverse(
+        pot=lp,
+        delta=delta,
+        u0="torus",
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.5,
+        Rinf=Rinf,
+        nE=9,
+        nLz=9,
+        nI3=9,
+        mm_npt=32,
+        progressbar=False,
+    )
+    for E, Lz, I3 in tests:
+        aAI, jr, jz = explicit(E, Lz, I3)
+        Om = numpy.array(aAI.Freqs(jr, Lz, jz))
+        # the frequencies are dE/dJ along the rule
+        Omfd = _staeckel_inverse_rule_frequencies(
+            lambda *args: explicit(*args)[1:], E, Lz, I3
+        )
+        assert numpy.amax(numpy.fabs(Om / Omfd - 1.0)) < 1e-7, (
+            "The frequencies of a torus set up with a rule are not dE/dJ along the rule"
+        )
+        # the mirror torus
+        aAm = explicit(E, -Lz, I3)[0]
+        assert (
+            numpy.amax(
+                numpy.fabs(numpy.array(aAm.Freqs(jr, -Lz, jz)) / Om - [1.0, -1.0, 1.0])
+            )
+            < 1e-12
+        ), "The frequencies of a torus set up with a rule do not mirror with L_z"
+        # the family of the same rule holds this torus between its nodes
+        assert (
+            numpy.amax(numpy.fabs(numpy.array(fam.Freqs(jr, Lz, jz)) / Om - 1.0)) < 1e-4
+            and numpy.amax(
+                numpy.fabs(
+                    numpy.array(fam(jr, Lz, jz, angler, 1.0, angler[::-1]))
+                    - numpy.array(aAI(jr, Lz, jz, angler, 1.0, angler[::-1]))
+                )[:5]
+            )
+            < 3e-4
+        ), "A family with u0='torus' does not converge to the rule's explicit tori"
+    # the second-order tables of a torus set up with a rule are not available
+    # (they would need the model's second derivatives along the rule)
+    with pytest.raises(NotImplementedError, match="second-order tables"):
+        aAI._quadratic_node(0)
+    return None
+
+
+def test_actionAngleStaeckelInverse_u0_rules_points():
+    # With a rule for the reference curve, the map of the u libration
+    # depends on the curve too, although the libration itself does not:
+    # the curve changes J_z, and with it the auxiliary torus onto which the
+    # u libration is lifted, whose angular momentum is J_z + |L_z|. With
+    # that part of the derivative tables, the points of a family converge
+    # between its nodes to those of the tori that the rule sets up
+    # explicitly, at the same actions and angles (without it they stall)
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    kw = dict(pot=lp, delta=0.8, u0="torus", mm_npt=32, progressbar=False)
+    angles = numpy.random.default_rng(5).uniform(0.0, 2.0 * numpy.pi, (3, 12))
+    refs = []
+    for Lz, fE, y in ((1.05, 0.45, 0.55), (0.95, 0.3, 0.8), (1.15, 0.6, 0.3)):
+        E, Lz, I3 = _staeckel_inverse_general_labels(lp, 0.8, 2.8, Lz, fE, y)
+        ex = actionAngleStaeckelInverse(Es=[E], Lzs=[Lz], I3s=[I3], **kw)
+        acts = (ex.JR(E, Lz, I3), Lz, ex.Jz(E, Lz, I3))
+        refs.append((acts, numpy.array(ex(*acts, *angles))[:5]))
+    errs = []
+    for n in (5, 9):
+        fam = actionAngleStaeckelInverse(
+            setup_interp=True, Rmin=0.8, Rmax=1.3, Rinf=2.8, nE=n, nLz=n, nI3=n, **kw
+        )
+        errs.append(
+            [
+                numpy.amax(numpy.fabs(numpy.array(fam(*acts, *angles))[:5] - x))
+                for acts, x in refs
+            ]
+        )
+    errs = numpy.array(errs)
+    assert numpy.all(errs[1] < errs[0] / 5.0) and numpy.all(errs[1] < 2e-5), (
+        "The points of a family with a rule for u0 do not converge between its "
+        "nodes to those of the tori that the rule sets up explicitly"
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_delta_callable_tables():
+    # A callable delta(E, Lz, y) lets the focal length follow the tori of a
+    # family: it is a fourth table, and the derivative tables carry the
+    # variation of the model along it (the frequencies are dE/dJ along it)
+    import pickle
+
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import LogarithmicHaloPotential, evaluatePotentials, rl
+
+    pot = _staeckel_inverse_potential()
+    grid = dict(setup_interp=True, Rmin=0.7, Rmax=1.6, Rinf=3.5, progressbar=False)
+    grid.update(nE=4, nLz=4, nI3=4, mm_npt=32)
+    calls = []
+
+    def exact(E, Lz, y):
+        calls.append(numpy.shape(E) + numpy.shape(Lz) + numpy.shape(y))
+        return _STAECKEL_INVERSE_DELTA
+
+    base = actionAngleStaeckelInverse(pot=pot, **grid)
+    const = actionAngleStaeckelInverse(pot=pot, delta=exact, **grid)
+    assert all(c == (4, 4, 4) * 3 for c in calls), (
+        "A callable delta= is not called with the arrays of all the grid's nodes"
+    )
+    tori = [(0.06, 0.93, 0.10), (0.15, 1.21, 0.03), (0.05, 1.0, 0.0), (0.0, 1.0, 0.05)]
+    for jr, Lz, jz in tori:
+        assert (
+            numpy.amax(
+                numpy.fabs(
+                    numpy.array(const.Freqs(jr, Lz, jz)) / base.Freqs(jr, Lz, jz) - 1.0
+                )
+            )
+            < 1e-9
+        ), "A rule that returns a Staeckel potential's focal length changes its family"
+    acts = numpy.array(tori[:2]).T
+    assert numpy.all(const.in_domain(*acts)) and not numpy.any(
+        const.in_domain(5.0 + acts[0], acts[1], acts[2])
+    ), "The domain of a family with a callable delta= is not found"
+    assert numpy.all(
+        numpy.array(pickle.loads(pickle.dumps(const)).Freqs(*acts))
+        == numpy.array(const.Freqs(*acts))
+    ), "A pickled family with a callable delta= does not evaluate identically"
+    # a general potential: with y the fraction of the way from the planar
+    # to the shell orbit's I_3 (axis_weight = 0) and a rule that depends on
+    # it, and with the default y and a rule that does not, so that the same
+    # tori can be set up explicitly, each in its own model
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    Rinf = 4.0
+    wide = dict(setup_interp=True, Rmin=0.7, Rmax=1.5, Rinf=Rinf, progressbar=False)
+
+    def edges(Lz):
+        Rc = rl(lp, Lz)
+        Ec = evaluatePotentials(lp, Rc, 0.0) + Lz**2 / 2.0 / Rc**2
+        return Ec, evaluatePotentials(lp, Rinf, 0.0) + Lz**2 / 2.0 / Rinf**2 - Ec
+
+    for rule, axis_weight in (
+        (lambda E, Lz, f: 0.8 * (1.0 - 0.25 * f + 0.1 * (Lz - 1.0)), 0.0),
+        (lambda E, Lz, f: 0.8 * (1.0 + 0.1 * (Lz - 1.0) + 0.3 * E), 0.25),
+    ):
+        knobs = dict(axis_weight=axis_weight, mm_npt=32)
+
+        def actions(E, Lz, y):
+            # (J_R, J_z) of the torus (E, L_z, y), set up in its own model
+            Ec, dE = edges(Lz)
+            delta = rule(E, Lz, y)
+            lab = _staeckel_inverse_general_labels(
+                lp, delta, Rinf, Lz, (E - Ec) / dE, y
+            )
+            kw = dict(Es=[lab[0]], Lzs=[Lz], I3s=[lab[2]], mm_npt=32, progressbar=False)
+            aAI = actionAngleStaeckelInverse(pot=lp, delta=delta, u0="torus", **kw)
+            return aAI.JR(*lab), aAI.Jz(*lab)
+
+        refs = []
+        for Lz, fE, y in ((1.05, 0.45, 0.55), (0.9, 0.3, 0.8)):
+            E = edges(Lz)[0] + fE * edges(Lz)[1]
+            jr, jz = actions(E, Lz, y)
+            refs.append(
+                (jr, Lz, jz, _staeckel_inverse_rule_frequencies(actions, E, Lz, y))
+            )
+        errs = numpy.array(
+            [
+                [
+                    numpy.amax(
+                        numpy.fabs(numpy.array(fam.Freqs(jr, Lz, jz)) / Om - 1.0)
+                    )
+                    for jr, Lz, jz, Om in refs
+                ]
+                for fam in (
+                    actionAngleStaeckelInverse(
+                        pot=lp, delta=rule, nE=n, nLz=n, nI3=n, **wide, **knobs
+                    )
+                    for n in (4, 7)
+                )
+            ]
+        )
+        assert numpy.all(errs[1] < errs[0] / 5.0) and numpy.all(errs[1] < 3e-4), (
+            "The frequencies of a family whose focal length follows its tori "
+            "do not converge between nodes to dE/dJ along the family of models"
+        )
+    for err, match, kw in (
+        (
+            TypeError,
+            "requires setup_interp=True; explicit tori .* delta=family.delta",
+            dict(delta="fit", Es=[-1.5], Lzs=[1.0], I3s=[1.0]),
+        ),
+        (TypeError, "built-in rule for the reference curve", dict(u0=1.0, **wide)),
+        (
+            ValueError,
+            "positive focal length",
+            dict(delta=lambda E, L, y: 0.5 - y, **wide),
+        ),
+    ):
+        with pytest.raises(err, match=match):
+            actionAngleStaeckelInverse(**{**dict(pot=lp, delta=rule), **kw})
+    with pytest.raises(NotImplementedError, match="do not label the tori"):
+        const.JR(-1.5, 1.0, 1.0)
+    return None
+
+
+def test_actionAngleStaeckelInverse_delta_callable_points():
+    # The points of a family whose focal length follows its tori: the angles
+    # compensate the dilation of the prolate spheroidal coordinates from
+    # torus to torus, -(R p_R + z p_z) dln(delta)/dJ, which couples the two
+    # librations, so that the map stays exactly canonical
+    import pickle
+
+    from galpy.actionAngle import (
+        actionAngleIsochroneInverse,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import IsochronePotential, LogarithmicHaloPotential
+
+    iso = actionAngleIsochroneInverse(ip=IsochronePotential(amp=4.0, b=0.5))
+    floor = _spherical_inverse_symplectic_defect(iso, 0.06, 0.9, 0.1, 0.7, 1.0, 2.0)
+    # an exact Staeckel potential: a rule that returns its focal length
+    # changes nothing; one that varies (also at the circular energy and
+    # along the third integral) builds the tori of Staeckel approximations
+    # of it, a different family (except in the plane, where every Staeckel
+    # approximation is exact), and the map is canonical all the same
+    pot = _staeckel_inverse_potential()
+    grid = dict(setup_interp=True, Rmin=0.7, Rmax=1.6, Rinf=3.5, progressbar=False)
+    grid.update(nE=4, nLz=4, nI3=4, mm_npt=32)
+
+    def rule(E, Lz, f):
+        return _STAECKEL_INVERSE_DELTA * (
+            1.0 + 0.15 * numpy.sin(2.0 * Lz) + 0.2 * (f - 0.5) + 0.05 * E * f
+        )
+
+    base = actionAngleStaeckelInverse(pot=pot, **grid)
+    const = actionAngleStaeckelInverse(
+        pot=pot, delta=lambda E, Lz, f: _STAECKEL_INVERSE_DELTA, **grid
+    )
+    vary = actionAngleStaeckelInverse(pot=pot, delta=rule, **grid)
+    angler = numpy.linspace(0.05, 6.2, 11)
+    tori = [(0.06, 0.93, 0.10), (0.15, 1.21, 0.03), (0.02, 0.8, 0.2)]
+    # (the last two on the faces on which one libration is degenerate)
+    for jr, Lz, jz in tori + [(0.05, 1.0, 0.0), (0.0, 1.0, 0.05)]:
+        xb = numpy.array(base(jr, Lz, jz, angler, 1.0, 2.0))
+        assert (
+            numpy.amax(
+                numpy.fabs(numpy.array(const(jr, Lz, jz, angler, 1.0, 2.0)) - xb)
+            )
+            < 1e-9
+        ), "A rule that returns a Staeckel potential's focal length changes its family"
+        assert (
+            numpy.amax(numpy.fabs(numpy.array(vary(jr, Lz, jz, angler, 1.0, 2.0)) - xb))
+            > 1e-3
+        ) == (jz > 0.0), (
+            "A focal length that follows the tori does not change the tori out "
+            "of the plane, and only those"
+        )
+    for jr, Lz, jz in tori:
+        defect = _spherical_inverse_symplectic_defect(vary, jr, Lz, jz, 0.7, 1.0, 2.0)
+        assert defect < 20.0 * floor + 1e-9, (
+            "The symplectic defect of a family whose focal length follows its "
+            "tori is above the floor: %g vs %g" % (defect, floor)
+        )
+    # many tori at once, a pickled family, and the angle solve's fallback
+    # (which a Newton iteration that is cut short leaves to it)
+    acts = numpy.array(tori).T
+    angs = numpy.array([[0.3, 2.0, 4.1], [1.0, 4.0, 0.2], [2.0, 5.5, 3.3]])
+    many = numpy.array(vary.xvFreqs(*acts, *angs))
+    one = numpy.array(
+        [
+            [numpy.ravel(q)[0] for q in vary.xvFreqs(*acts[:, k], *angs[:, k : k + 1])]
+            for k in range(3)
+        ]
+    ).T
+    assert numpy.amax(numpy.fabs(many - one)) < 1e-10, (
+        "Tori of a family whose focal length follows them do not evaluate "
+        "together as they do one by one"
+    )
+    assert numpy.all(
+        numpy.array(pickle.loads(pickle.dumps(vary)).xvFreqs(*acts, *angs)) == many
+    ), "A pickled family with a callable delta= does not evaluate identically"
+    short = actionAngleStaeckelInverse(pot=pot, delta=rule, maxiter=2, **grid)
+    assert (
+        numpy.amax(
+            numpy.fabs(
+                numpy.array(short(*tori[0], angler[:3], 1.0, 2.0))
+                - numpy.array(vary(*tori[0], angler[:3], 1.0, 2.0))
+            )
+        )
+        < 1e-8
+    ), "The angle solve's fallback does not agree with its Newton iteration"
+    # a general potential: the points between the nodes of a coarse family
+    # are those of a finer one (without the variation of the model along the
+    # focal length in the maps' derivative tables they differ by 0.08)
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    wide = dict(setup_interp=True, Rmin=0.8, Rmax=1.3, Rinf=2.8, progressbar=False)
+    acts = numpy.array([[0.05, 1.0, 0.04], [0.12, 0.95, 0.08], [0.03, 1.15, 0.15]]).T
+    coarse, fine = (
+        numpy.array(
+            actionAngleStaeckelInverse(
+                pot=lp,
+                delta=lambda E, Lz, f: 0.8 * (1.0 - 0.25 * f + 0.1 * Lz + 0.3 * E),
+                nE=n,
+                nLz=n,
+                nI3=n,
+                mm_npt=32,
+                **wide,
+            )(*acts, *angs)
+        )
+        for n in (4, 7)
+    )
+    assert numpy.amax(numpy.fabs(coarse - fine)[:5]) < 5e-3, (
+        "The points of a family whose focal length follows its tori do not "
+        "converge between its nodes"
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_delta_fit():
+    # delta='fit' gives every torus of a family the focal length that
+    # minimizes the spread of the true Hamiltonian over the torus of its
+    # Staeckel approximation, fitted smoothly over the family; the delta
+    # method returns a family's focal lengths and is itself a rule
+    import pickle
+
+    from galpy.actionAngle import (
+        actionAngleIsochroneInverse,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import (
+        IsochronePotential,
+        LogarithmicHaloPotential,
+        evaluatePotentials,
+    )
+
+    # an exact Staeckel potential: the fit finds its focal length, at which
+    # the spread vanishes, and with it the potential's own family
+    pot = _staeckel_inverse_potential()
+    grid = dict(setup_interp=True, Rmin=0.7, Rmax=1.6, Rinf=3.5, progressbar=False)
+    grid.update(nE=4, nLz=4, nI3=4, mm_npt=32)
+    base = actionAngleStaeckelInverse(pot=pot, **grid)
+    fit = actionAngleStaeckelInverse(pot=pot, delta="fit", delta_deg=(1, 1, 1), **grid)
+    E, Lz, y = (
+        numpy.array([-1.6, -1.3]),
+        numpy.array([0.8, 1.2]),
+        numpy.array([0.2, 0.7]),
+    )
+    assert (
+        numpy.amax(numpy.fabs(fit.delta(E, Lz, y) / _STAECKEL_INVERSE_DELTA - 1.0))
+        < 1e-4
+    ), "delta='fit' does not find the focal length of a Staeckel potential"
+    assert base.delta(E[0], Lz[0], y[0]) == _STAECKEL_INVERSE_DELTA, (
+        "The delta method does not return the focal length of a family that has one"
+    )
+    angs = numpy.array([[0.3, 2.0, 4.1], [1.0, 4.0, 0.2], [2.0, 5.5, 3.3]])
+    acts = numpy.array([[0.06, 0.93, 0.10], [0.15, 1.21, 0.03], [0.02, 0.8, 0.2]]).T
+    assert (
+        numpy.amax(
+            numpy.fabs(
+                numpy.array(fit.xvFreqs(*acts, *angs))
+                - numpy.array(base.xvFreqs(*acts, *angs))
+            )
+        )
+        < 1e-4
+    ), "delta='fit' does not find the family of a Staeckel potential"
+    # a family with a callable: the method returns the family's own table
+    rule = lambda E, Lz, f: 1.3 * (1.0 + 0.2 * (f - 0.5) + 0.05 * E * f)  # noqa: E731
+    vary = actionAngleStaeckelInverse(pot=pot, delta=rule, **grid)
+    assert numpy.all(vary.delta(E, Lz, y) == rule(E, Lz, y)), (
+        "The delta method does not return the focal lengths of a family with "
+        "a callable delta="
+    )
+    # the callable is not pickled with the family
+    with pytest.raises(RuntimeError, match="was not pickled"):
+        pickle.loads(pickle.dumps(vary)).delta(E, Lz, y)
+    # a general potential: the fitted family is canonical, the true energy
+    # varies less over its tori than over those of single focal lengths,
+    # and its delta method gives another family the same focal lengths
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    wide = dict(setup_interp=True, Rmin=0.7, Rmax=1.5, Rinf=4.0, progressbar=False)
+    wide.update(nE=4, nLz=4, nI3=4, mm_npt=32)
+    fit = actionAngleStaeckelInverse(pot=lp, delta="fit", delta_deg=(1, 1, 1), **wide)
+    iso = actionAngleIsochroneInverse(ip=IsochronePotential(amp=4.0, b=0.5))
+    floor = _spherical_inverse_symplectic_defect(iso, 0.06, 0.9, 0.1, 0.7, 1.0, 2.0)
+    defect = _spherical_inverse_symplectic_defect(fit, 0.08, 1.05, 0.06, 0.7, 1.0, 2.0)
+    assert defect < 20.0 * floor + 1e-9, (
+        "The symplectic defect of a family with delta='fit' is above the "
+        "floor: %g vs %g" % (defect, floor)
+    )
+    th = 2.0 * numpy.pi * (numpy.arange(12) + 0.5) / 12.0
+    thR, thz = (t.ravel() for t in numpy.meshgrid(th, th))
+
+    def spread(fam, jr, Lz, jz):
+        R, vR, vT, z, vz, _ = fam(jr, Lz, jz, thR, 0.0 * thR, thz)
+        return numpy.std(0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(lp, R, z))
+
+    single = [
+        actionAngleStaeckelInverse(pot=lp, delta=d, u0="torus", **wide)
+        for d in (0.5, 0.8, 1.2)
+    ]
+    acts = numpy.array([[0.08, 1.05, 0.06], [0.03, 0.9, 0.12], [0.15, 1.2, 0.02]])
+    for tor in acts:
+        assert spread(fit, *tor) < 0.8 * min(spread(fam, *tor) for fam in single), (
+            "The true energy does not vary less over a torus of a family with "
+            "delta='fit' than over those of single focal lengths"
+        )
+    again = actionAngleStaeckelInverse(pot=lp, delta=fit.delta, **wide)
+    out = numpy.array(fit.xvFreqs(*acts.T, *angs))
+    assert numpy.amax(numpy.fabs(numpy.array(again.xvFreqs(*acts.T, *angs)) - out)) < (
+        1e-9
+    ), "A family given another's delta method does not have its focal lengths"
+    # the fitted focal length is as smooth as the polynomial and gives the
+    # tables nothing more to resolve: between its nodes the family's
+    # points are those of a finer family with the same focal lengths to
+    # 3e-4 (single focal lengths from 0.5 to 1.2 in this box: 5e-4 to 1e-3)
+    finer = actionAngleStaeckelInverse(
+        pot=lp, delta=fit.delta, **{**wide, "nE": 7, "nLz": 7, "nI3": 7}
+    )
+    err = numpy.amax(numpy.fabs(numpy.array(finer.xvFreqs(*acts.T, *angs)) - out)[:5])
+    assert err < 5e-4, (
+        "The points of a family with delta='fit' do not converge between its "
+        "nodes: %g" % err
+    )
+    assert numpy.all(
+        numpy.array(pickle.loads(pickle.dumps(fit)).xvFreqs(*acts.T, *angs)) == out
+    ), "A pickled family with delta='fit' does not evaluate identically"
+    with pytest.raises(ValueError, match="only string value delta= accepts"):
+        actionAngleStaeckelInverse(pot=lp, delta="best", **wide)
+    return None
+
+
+def test_actionAngleStaeckelInverse_delta_explicit():
+    # Explicit tori accept a rule for the focal length, a callable or the
+    # delta method of a family: such a torus is the torus that the rule's
+    # family has at its actions, with that family's angles (which carry the
+    # variation of the focal length from torus to torus) and frequencies,
+    # also where the family's grid does not reach
+    import pickle
+
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    wide = dict(setup_interp=True, Rmin=0.7, Rmax=1.5, Rinf=4.0, progressbar=False)
+    wide.update(nE=4, nLz=4, nI3=4, mm_npt=32)
+    fit = actionAngleStaeckelInverse(pot=lp, delta="fit", delta_deg=(1, 1, 1), **wide)
+    rule = lambda E, Lz, f: 0.8 * (1.0 + 0.2 * (f - 0.5) + 0.05 * E * f + 0.1 * Lz)  # noqa: E731
+    vary = actionAngleStaeckelInverse(pot=lp, delta=rule, u0="torus", **wide)
+    angs = numpy.array(
+        [[0.3, 2.0, 4.1, 5.5], [1.0, 4.0, 0.2, 3.0], [2.0, 5.5, 3.3, 1.0]]
+    )
+    wrap = lambda d: (d + numpy.pi) % (2.0 * numpy.pi) - numpy.pi  # noqa: E731
+
+    def explicit(fam, delta, J, **kw):
+        J = numpy.atleast_2d(J)
+        if "Es" not in kw:
+            kw.update(jrs=J[:, 0], jzs=J[:, 2])
+        kw.update(mm_npt=32, auxiliary=fam.auxiliary, progressbar=False)
+        return actionAngleStaeckelInverse(pot=lp, delta=delta, Lzs=J[:, 1], **kw)
+
+    def points(aA, J):
+        # (the frequencies of one torus are floats)
+        return numpy.array([o + 0.0 * angs[0] for o in aA.xvFreqs(*J, *angs)])
+
+    # at the nodes of a family (one of them a shell and one a planar orbit),
+    # where the family is not interpolated, the explicit tori of its rule
+    # are the family's, set up from their actions or from their integrals
+    for fam, delta in ((fit, fit.delta), (vary, rule), (vary, vary.delta)):
+        nodes = ((1, 1, 1), (2, 2, 0), (3, 1, 2), (2, 3, 1), (2, 0, 3))
+        J = numpy.array(
+            [
+                [fam._A_tab[n][0], fam._Lzgrid[n[2]], fam._A_tab[n][1]]
+                for n in nodes[: 5 if delta is not vary.delta else 1]
+            ]
+        )
+        aAI = explicit(fam, delta, J)
+        # (from the integrals: the tori with both librations, whose third
+        # integral does not have to be that of a face to round-off)
+        aAE = explicit(fam, delta, J[:3], Es=aAI._Es[:3], I3s=aAI._I3s[:3])
+        for k, (jr, Lz, jz, E, I3) in enumerate(zip(*J.T, aAI._Es, aAI._I3s)):
+            ref = points(fam, (jr, Lz, jz))
+            for aA in (aAI, aAE)[: 1 + (k < len(aAE._Es))]:
+                dev = numpy.fabs(points(aA, (jr, Lz, jz)) - ref)
+                dev[5] = numpy.fabs(wrap(dev[5]))
+                assert numpy.amax(dev) < 1e-9, (
+                    "An explicit torus with a family's rule for the focal length "
+                    "is not the family's torus at a node: %g" % numpy.amax(dev)
+                )
+                assert (
+                    numpy.fabs(aA.JR(E, Lz, I3) - jr) < 1e-10
+                    and numpy.fabs(aA.Jz(E, Lz, I3) - jz) < 1e-10
+                ), "A torus set up with a rule does not have the requested actions"
+        assert numpy.all(
+            aAI.delta(aAI._Es, J[:, 1], 0.3) == delta(aAI._Es, J[:, 1], 0.3)
+        )
+    # where the family's grid does not reach (small |L_z|, of either sign),
+    # the forward transformation in the rule's models returns the actions,
+    # the frequencies and the angles of the explicit tori (the first torus
+    # lies on the grid: to 1e-9): that of the family, and that of the
+    # explicit tori themselves, with the rule of a family or a callable, in
+    # C and in Python (to the same accuracy: the reference curve of each
+    # point's model is that of the focal length that the iteration ends
+    # at); a pickled instance evaluates identically, and is not inverted
+    # without its rule
+    J = numpy.array([(0.08, 1.05, 0.06), (0.2, 0.3, 0.6), (0.05, -0.3, 0.8)])
+    aAI, aAU = explicit(fit, fit.delta, J), explicit(vary, rule, J)
+    again = pickle.loads(pickle.dumps(aAI))
+    for aA, inverse, tol, c in (
+        (aA, inverse, tol, c)
+        for aA, inverse, tol in ((aAI, fit, 1e-8), (aAI, aAI, 1e-8), (aAU, aAU, 1e-6))
+        for c in (True, False)
+    ):
+        aAF = actionAngleStaeckel.from_inverse(inverse, c=c)
+        for k, (jr, Lz, jz) in enumerate(J):
+            pts = points(aA, (jr, Lz, jz))
+            assert numpy.all(points(again, (jr, Lz, jz)) == pts) or aA is aAU, (
+                "A pickled set of explicit tori with a rule does not evaluate "
+                "identically"
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", galpyWarning)
+                out = numpy.array(aAF.actionsFreqsAngles(*pts[:6]))
+                assert numpy.allclose(
+                    numpy.array(aAF.actionsFreqs(*pts[:5])), out[:6], atol=1e-10
+                ) and numpy.allclose(numpy.array(aAF(*pts[:5])), out[:3], atol=1e-10)
+            dev = numpy.fabs(
+                out - numpy.array([jr, Lz, jz, *pts[6:, 0], 0.0, 0.0, 0.0])[:, None]
+            )
+            dev[6:] = numpy.fabs(wrap(out[6:] - angs))
+            assert numpy.amax(dev) < (1e-9 if k == 0 else tol), (
+                "The forward transformation in the rule's models does not return "
+                "the actions and angles of an explicit torus of the rule (c=%s): %g"
+                % (c, numpy.amax(dev))
+            )
+    with pytest.raises(RuntimeError, match="was not pickled"):
+        again.delta(0.5, 1.0, 0.5)
+    with pytest.raises(RuntimeError, match="was not pickled with them"):
+        actionAngleStaeckel.from_inverse(again)
+
+    # the map of the explicit tori of a rule is canonical (to the central
+    # differences across neighbouring tori); it is not without the terms of
+    # the rule, on the same tori with their focal lengths as numbers
+    def xv(jr, Lz, jz, *angles, terms=True):
+        aA = explicit(fit, fit.delta, (jr, Lz, jz))
+        if not terms:
+            aA = explicit(fit, float(aA._deltas[0]), (jr, Lz, jz), u0="torus")
+        return aA(jr, Lz, jz, *([a] for a in angles))
+
+    args = (0.1, 0.9, 0.3, 0.7, 1.0, 2.0)
+    defect = _spherical_inverse_symplectic_defect(xv, *args, h=1e-4)
+    assert defect < 1e-6, (
+        "The map of explicit tori with a rule for the focal length is not "
+        "canonical: %g" % defect
+    )
+    assert (
+        _spherical_inverse_symplectic_defect(
+            lambda *a: xv(*a, terms=False), *args, h=1e-4
+        )
+        > 1e-2
+    ), "Tori of different focal lengths are canonical without the rule's terms"
+    # the circular orbit; actions that the rule's model has no torus for;
+    # and a rule without a focal length that is its own at the torus
+    aAC = explicit(fit, fit.delta, (0.0, 0.9, 0.0))
+    assert numpy.fabs(aAC(0.0, 0.9, 0.0, 1.0, 2.0, 3.0)[0] - lp.rl(0.9)) < 1e-10, (
+        "The circular orbit set up with a rule is not at the circular radius"
+    )
+    # actions for which the model of the focal length that the iteration
+    # starts from has no torus (at this small |L_z| the u libration splits
+    # for delta > 0.6 and the actions jump over these), while that of the
+    # rule's own focal length at the torus does: found from the rule at the
+    # shell orbit, and from a focal length between the rule's extremes;
+    # none when no start has a torus
+    near = (0.05, 0.15, 0.8)
+    for own in (
+        lambda E, L, f: 0.9 - 0.42 * f + 0.0 * E,
+        lambda E, L, f: 0.9 - 0.45 * numpy.exp(-(((f - 0.85) / 0.15) ** 2)) + 0.0 * E,
+    ):
+        aAN = explicit(fit, own, near)
+        assert (
+            numpy.fabs(aAN.JR(aAN._Es[0], 0.15, aAN._I3s[0]) - 0.05) < 1e-10
+            and numpy.fabs(aAN.Jz(aAN._Es[0], 0.15, aAN._I3s[0]) - 0.8) < 1e-10
+            and aAN.delta(0.0, 0.15, 0.5) > 0.65
+            and aAN._deltas[0] < 0.6
+        ), "A torus that only the rule's own model holds is not set up"
+    with pytest.raises(ValueError, match="No torus with the actions .* rule delta="):
+        explicit(fit, lambda E, L, f: 0.7 + 0.0 * f, near)
+    with pytest.raises(ValueError, match="positive focal lengths"):
+        explicit(fit, lambda E, L, f: 0.5 - f, near)
+    with pytest.raises(RuntimeError, match="did not converge"):
+        explicit(
+            fit,
+            lambda E, L, f: numpy.where(f < 0.4, 0.9, 0.5),
+            (0.0, 0.9, 0.0),
+            Es=[0.84],
+            I3s=[0.9],
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_delta_explicit_many():
+    # The focal lengths of explicit tori that are set up from their actions
+    # with a rule are found for all of the tori at once: the tori are those
+    # that are found one at a time, for every rule for the reference curve
+    # (also for the torus on the shell face and the rule u0='shell', which
+    # are found one by one), and a rule that is not positive is refused for
+    # a torus on the shell face as it is for any other
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    rule = lambda E, Lz, f: 0.8 * (1.0 + 0.2 * (f - 0.5) + 0.05 * E * f + 0.1 * Lz)  # noqa: E731
+    jr = numpy.array([0.0, 0.03, 0.25, 0.1, 0.3])
+    Lz = numpy.array([0.9, 1.1, -0.6, 0.8, 1.2])
+    jz = numpy.array([0.1, 0.2, 0.05, 0.3, 0.02])
+    angs = numpy.array([0.3, 2.0, 4.1])
+
+    def setup(sel, u0, delta=rule):
+        return actionAngleStaeckelInverse(
+            pot=lp,
+            delta=delta,
+            u0=u0,
+            jrs=jr[sel],
+            Lzs=Lz[sel],
+            jzs=jz[sel],
+            mm_npt=32,
+            progressbar=False,
+        )
+
+    for u0 in ("torus", "planar", "shell"):
+        many = setup(slice(None), u0)
+        for ii in range(len(jr)):
+            one = setup([ii], u0)
+            assert numpy.fabs(one._deltas[0] / many._deltas[ii] - 1.0) < 1e-9, (
+                f"The focal length of a torus under a rule with u0={u0} differs "
+                "between many tori and one"
+            )
+            assert numpy.all(
+                numpy.fabs(
+                    numpy.array(many(jr[ii], Lz[ii], jz[ii], *angs))
+                    - numpy.array(one(jr[ii], Lz[ii], jz[ii], *angs))
+                )
+                < 1e-8
+            ), f"A torus under a rule with u0={u0} differs between many tori and one"
+    with pytest.raises(ValueError, match="positive focal lengths"):
+        setup([0], "torus", delta=lambda E, L, f: 0.5 - f)
+    return None
+
+
+def test_actionAngleStaeckelInverse_delta_target():
+    # target= with a focal length that follows the tori: the box of the
+    # target is found in the rule's models, and a localized family that is
+    # given another family's delta method has that family's tori
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    lp = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    o = Orbit([1.05, 0.12, 1.05, 0.12, 0.06, 0.0])
+    ts = numpy.linspace(0.0, 30.0, 61)
+    o.integrate(ts, lp)
+    acts = [float(numpy.ravel(q)[0]) for q in actionAngleStaeckel(pot=lp, delta=0.8)(o)]
+    kw = dict(pot=lp, setup_interp=True, Rmin=0.7, Rmax=1.5, Rinf=4.0, mm_npt=32)
+    kw.update(progressbar=False, delta_deg=(1, 1, 1))
+    wide = actionAngleStaeckelInverse(delta="fit", nE=7, nLz=7, nI3=7, **kw)
+    calls = []
+
+    def rule(E, Lz, f):
+        calls.append(numpy.shape(E))
+        return wide.delta(E, Lz, f)
+
+    small = dict(target=o(ts), nE=4, nLz=4, nI3=4, **kw)
+    loc = actionAngleStaeckelInverse(delta=rule, **small)
+    assert calls[0] == (61,) and all(c == (4, 4, 4) for c in calls[1:]), (
+        "A callable delta= is not called with the arrays of a target's points "
+        "and of the grid's nodes"
+    )
+    fit = actionAngleStaeckelInverse(delta="fit", **small)
+    angs = numpy.array([[0.3, 2.0, 4.1], [1.0, 4.0, 0.2], [2.0, 5.5, 3.3]])
+    acts = [a + 0.0 * angs[0] for a in acts]
+    assert numpy.all(loc.in_domain(*acts)) and numpy.all(fit.in_domain(*acts)), (
+        "A localized family whose focal length follows its tori does not "
+        "hold its target"
+    )
+    ref = numpy.array(wide.xvFreqs(*acts, *angs))
+    dloc, dfit = (
+        numpy.amax(numpy.fabs(numpy.array(fam.xvFreqs(*acts, *angs)) - ref)[:5])
+        for fam in (loc, fit)
+    )
+    assert dloc < 1e-5, (
+        "A localized family given another family's delta method does not have "
+        "that family's tori: %g" % dloc
+    )
+    assert dloc < dfit < 1e-3, (
+        "A localized family with delta='fit' is not fitted on its own box: %g" % dfit
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_target():
+    # target= localizes the family's grid on the tori of a set of phase-space
+    # points, through the same label relations the node lattice uses: the
+    # same number of nodes then reproduces the target far better than the
+    # default box does, and tori outside the box are refused
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.orbit import Orbit
+
+    pot = _staeckel_inverse_potential()
+    aAS = _staeckel_inverse_forward()
+    o = Orbit([1.05, 0.12, 1.05, 0.12, 0.06, 0.0])
+    ts = numpy.linspace(0.0, 12.0, 8)
+    o.integrate(ts, pot)
+    kw = dict(
+        pot=pot,
+        setup_interp=True,
+        Rmin=0.75,
+        Rmax=1.25,
+        Rinf=3.0,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=48,
+        progressbar=False,
+    )
+    wide = actionAngleStaeckelInverse(**kw)
+    loc = actionAngleStaeckelInverse(target=o(ts), **kw)
+    rows = numpy.array([o(ts).R(), o(ts).vR(), o(ts).vT(), o(ts).z(), o(ts).vz()]).T
+    labels = [aAS.actionsFreqsAngles(*row, 0.0) for row in rows]
+
+    def miss(aAI, row, lab):
+        jr, lz, jz = (float(lab[k][0]) for k in (0, 1, 2))
+        ar, ap, az = (numpy.atleast_1d(float(lab[k][0])) for k in (6, 7, 8))
+        out = aAI(jr, lz, jz, ar, ap, az)
+        return numpy.hypot(float(out[0][0]) - row[0], float(out[3][0]) - row[3])
+
+    dxw = max(miss(wide, row, lab) for row, lab in zip(rows, labels))
+    dxl = max(miss(loc, row, lab) for row, lab in zip(rows, labels))
+    assert dxl < 1e-6, "The localized grid does not reproduce its target: %g" % dxl
+    assert dxl < dxw / 100.0, (
+        "The localized grid is not much better than the default box on its target: "
+        "%g vs %g" % (dxl, dxw)
+    )
+    # the box excludes the degenerate faces and the circular orbit, which
+    # the target's tori are nowhere near, and energies outside it
+    jr, lz, jz = (float(labels[0][k][0]) for k in (0, 1, 2))
+    with pytest.raises(ValueError, match="does not reach"):
+        loc(0.0, lz, jz, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match="does not reach"):
+        loc(jr, lz, 0.0, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match="circular face"):
+        loc(0.0, lz, 0.0, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match="circular face"):
+        loc.Freqs(0.0, lz, 0.0)
+    # out-of-range errors point at target_pad, not at Rinf
+    hint = r"\(the grid is localized on a target: increase target_pad"
+    with pytest.raises(ValueError, match="outside the interpolation grid.*" + hint):
+        loc(jr, 0.5, jz, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match=r"above the covered [\d.]+ " + hint):
+        loc(10.0 * jr, lz, jz, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match=f"at \\|L_z\\| = {lz} " + hint):
+        loc(0.3 * jr, lz, jz, 0.3, 1.0, 2.0)
+    E, Lz, I3 = _staeckel_inverse_labels([1.05, 0.12, 1.05, 0.12, 0.06, 0.0])
+    with pytest.raises(ValueError, match="outside the interpolation grid.*" + hint):
+        loc.JR(E + 0.1, Lz, I3)
+    with pytest.raises(ValueError, match="outside the interpolation grid.*" + hint):
+        loc.JR(E, Lz, I3 + 0.5)
+    with pytest.raises(ValueError, match="circular face"):
+        loc.JR(wide._circular(Lz)["Ec"], Lz, I3)
+    assert (
+        numpy.fabs(loc.JR(E, Lz, I3) - jr) < 1e-7
+        and numpy.fabs(loc.Jz(E, Lz, I3) - jz) < 1e-7
+    ), "The localized family's actions from the integrals are off"
+    # a single point: the box has the minimum width and still holds it; an
+    # Orbit and its own rows are the same target, with a phi column ignored
+    one = actionAngleStaeckelInverse(target=rows[0], **kw)
+    assert miss(one, rows[0], labels[0]) < 1e-6, (
+        "The grid localized on a single point does not reproduce it"
+    )
+    # a circular orbit as the target: its box reaches the circular face
+    from galpy.potential import vcirc
+
+    circ = actionAngleStaeckelInverse(
+        target=[1.0, 0.0, vcirc(pot, 1.0), 0.0, 0.0], **kw
+    )
+    assert numpy.all(numpy.isfinite(circ.Freqs(0.0, vcirc(pot, 1.0), 0.0))), (
+        "The grid localized on a circular orbit does not reach the circular face"
+    )
+    six = actionAngleStaeckelInverse(
+        target=numpy.hstack((rows, 0.3 * numpy.ones((len(rows), 1)))), **kw
+    )
+    assert numpy.array_equal(
+        numpy.array(six(jr, lz, jz, 0.3, 1.0, 2.0)),
+        numpy.array(loc(jr, lz, jz, 0.3, 1.0, 2.0)),
+    ), "Rows with a phi column are not the same target as the Orbit"
+    # a padding so generous that the box reaches every face: the faces are
+    # then in the family, like the default box's (a target of two distinct
+    # tori, since a single torus has no spread for the padding to scale)
+    o2 = Orbit([0.9, -0.1, 1.15, -0.05, 0.1, 0.0])
+    o2.integrate(ts, pot)
+    rows2 = numpy.array(
+        [o2(ts).R(), o2(ts).vR(), o2(ts).vT(), o2(ts).z(), o2(ts).vz()]
+    ).T
+    big = actionAngleStaeckelInverse(
+        target=numpy.vstack((rows, rows2)), target_pad=5.0, **kw
+    )
+    with pytest.raises(ValueError, match="beyond Rinf"):
+        actionAngleStaeckelInverse(
+            target=numpy.vstack((rows, rows2)), target_pad=50.0, **kw
+        )
+    # a padding under which the circular orbits of the box stay inside Rinf
+    # but the bottom of its energies does not: the message names the padding
+    with pytest.raises(ValueError, match="Rinf is too small.*or reduce target_pad"):
+        actionAngleStaeckelInverse(
+            target=numpy.vstack((rows, rows2)), target_pad=12.0, **kw
+        )
+    assert numpy.all(numpy.isfinite(big(0.0, lz, 0.0, 0.3, 1.0, 2.0)[0])) and (
+        numpy.all(numpy.isfinite(big(0.0, lz, jz, 0.3, 1.0, 2.0)[0]))
+    ), "A generously padded target box does not reach the faces"
+    with pytest.raises(
+        ValueError, match=r"above the covered actions \[0, [\d.]+\] " + hint
+    ):
+        big(0.0, lz, 50.0, 0.3, 1.0, 2.0)
+    # composes with an adaptive reference curve
+    fit = actionAngleStaeckelInverse(target=o(ts), u0="planar", **kw)
+    assert max(miss(fit, row, lab) for row, lab in zip(rows, labels)) < 1e-6, (
+        "The localized family with an adaptive reference curve misses its target"
+    )
+    # guards: the target shapes the interpolation grid, must be coverable,
+    # and must parse
+    with pytest.raises(TypeError, match="requires setup_interp"):
+        actionAngleStaeckelInverse(
+            pot=pot, target=rows[0], Es=[E], Lzs=[Lz], I3s=[I3], progressbar=False
+        )
+    with pytest.raises(ValueError, match="increase Rinf"):
+        actionAngleStaeckelInverse(
+            target=[1.0, 0.9, 1.0, 0.3, 0.9], **{**kw, "Rinf": 1.3}
+        )
+    with pytest.raises(ValueError, match="rows must be"):
+        actionAngleStaeckelInverse(target=[1.0, 0.1, 1.0, 0.1], **kw)
+    with pytest.raises(ValueError, match="rows must be"):
+        actionAngleStaeckelInverse(target=numpy.ones((2, 2, 5)), **kw)
+    with pytest.raises(ValueError, match="R > 0"):
+        actionAngleStaeckelInverse(target=[-1.0, 0.1, 1.0, 0.1, 0.05], **kw)
+    with pytest.raises(ValueError, match="R > 0"):
+        actionAngleStaeckelInverse(target=[1.0, 0.1, 0.0, 0.1, 0.05], **kw)
+    return None
+
+
+def test_actionAngleStaeckelInverse_shared_cells():
+    # The interpolant of a family reads many points at once: those that share
+    # cells of the grid together (here more than 1000 in one cell), others on
+    # their own; both as one point at a time does
+    from galpy.util._hermite import HermiteFamily3D
+
+    rng = numpy.random.default_rng(4)
+    grids = [numpy.sort(rng.uniform(0.0, 1.0, n)) for n in (5, 6, 7)]
+    X, Y, Z = numpy.meshgrid(*grids, indexing="ij")
+    c = numpy.linspace(0.5, 3.0, 20)
+    arg = (X + 2.0 * Y - Z)[..., None] * c
+    d = c * numpy.cos(arg)
+    ip = HermiteFamily3D(*grids, numpy.sin(arg), d, 2.0 * d, -d)
+    lo, hi = ([g[k] for g in grids] for k in (0, -1))
+    few = rng.uniform(lo, hi, (40, 3))
+    one = rng.uniform([g[1] for g in grids], [g[2] for g in grids], (1500, 3))
+    many = numpy.concatenate([one, rng.uniform(lo, hi, (2000, 3)), few])
+    for pts, at in ((few, numpy.arange(40)), (many, numpy.arange(1400, 3540, 20))):
+        for ntab in (None, 12, 3):
+            out = ip.batch_all(*pts.T, ntab=ntab)
+            for k in at:
+                ref = [
+                    ip(*pts[k], dx=dx, dy=dy, dz=dz)[0, 0][:ntab]
+                    for dx, dy, dz in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))
+                ]
+                assert numpy.allclose(
+                    [o[k] for o in out], ref, rtol=1e-11, atol=1e-11
+                ), (
+                    "HermiteFamily3D at many points at once differs from one point at a time"
+                )
+    return None
+
+
+def test_actionAngleStaeckelInverse_array_actions(staeckel_inverse_interp):
+    # Arrays of actions broadcast against the angles: many distinct tori are
+    # evaluated in one vectorized pass that reproduces the one-torus path
+    # looped over the same tori to round-off, frequencies included, with tori
+    # on the degenerate faces and the circular orbit mixed in, and whatever
+    # the shape of the arrays
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    aAI = staeckel_inverse_interp
+    rng = numpy.random.default_rng(4)
+    n = 40
+    jr = rng.uniform(0.01, 0.15, n)
+    jz = rng.uniform(0.01, 0.15, n)
+    Lz = rng.uniform(0.85, 1.2, n) * rng.choice([-1.0, 1.0], n)
+    jr[3], jz[7], jr[11] = 0.0, 0.0, 0.0
+    jz[11] = 0.0
+    th = rng.uniform(0.0, 2.0 * numpy.pi, (3, n))
+    out = numpy.array(aAI(jr, Lz, jz, th[0], th[1], th[2]))
+    Om = numpy.array(aAI.Freqs(jr, Lz, jz))
+    for ii in range(n):
+        one = numpy.array(aAI(jr[ii], Lz[ii], jz[ii], th[0, ii], th[1, ii], th[2, ii]))
+        assert numpy.amax(numpy.fabs(out[:, ii] - one[:, 0])) < 1e-11, (
+            "The array evaluation differs from the one-torus path at torus %d: %g"
+            % (ii, numpy.amax(numpy.fabs(out[:, ii] - one[:, 0])))
+        )
+        # the array path finds the energy variable's edges on the raw
+        # potential's midplane, which the Staeckel wrapper reproduces to its
+        # own arithmetic (1e-12), where the one-torus path uses the wrapper
+        assert (
+            numpy.amax(
+                numpy.fabs(Om[:, ii] - numpy.array(aAI.Freqs(jr[ii], Lz[ii], jz[ii])))
+            )
+            < 1e-10
+        ), "The array frequencies differ from the one-torus path"
+    # tiny actions, whose label inversion the one-torus path rescues by a
+    # restart, agree too
+    tiny = numpy.array([1e-12, 1e-8, 1e-8, 0.05])
+    tinyz = numpy.array([1e-12, 1e-8, 0.05, 1e-8])
+    Lt = numpy.ones(4)
+    outt = numpy.array(aAI(tiny, Lt, tinyz, 0.3, 1.0, 2.0))
+    for ii in range(4):
+        one = numpy.array(aAI(tiny[ii], Lt[ii], tinyz[ii], 0.3, 1.0, 2.0))
+        assert numpy.amax(numpy.fabs(outt[:, ii] - one[:, 0])) < 1e-11, (
+            "The array evaluation differs from the one-torus path at a tiny action"
+        )
+    # the arrays' shape is kept, and a scalar action broadcasts
+    out2 = aAI(
+        jr[:6].reshape(2, 3),
+        Lz[:6].reshape(2, 3),
+        0.05,
+        th[0, :6].reshape(2, 3),
+        1.0,
+        2.0,
+    )
+    assert (
+        out2[0].shape == (2, 3)
+        and numpy.amax(
+            numpy.fabs(
+                out2[0]
+                - numpy.array(
+                    aAI(jr[:6], Lz[:6], 0.05, th[0, :6], 1.0, 2.0)[0]
+                ).reshape(2, 3)
+            )
+        )
+        < 1e-12
+    ), "The array evaluation does not keep the arrays' shape"
+    # the broadcasting rules: an array of actions at a scalar angle is that
+    # angle on every torus, actions of shape (n,1) with angles of shape (m,)
+    # are every angle on every torus, and a scalar torus takes angles of any
+    # shape and returns its frequencies as floats
+    ang = numpy.linspace(0.2, 6.0, 5)
+    grid = numpy.array(
+        aAI.xvFreqs(jr[:4, None], Lz[:4, None], jz[:4, None], ang, 2.0 * ang, ang[::-1])
+    )
+    assert grid.shape == (9, 4, 5), "(n,1) actions with (m,) angles are not (n,m)"
+    fixed = numpy.array(
+        aAI.xvFreqs(jr[:4], Lz[:4], jz[:4], ang[1], 2.0 * ang[1], ang[3])
+    )
+    assert fixed.shape == (9, 4), "Arrays of actions at a scalar angle are not (n,)"
+    assert numpy.amax(numpy.fabs(fixed - grid[:, :, 1])) < 1e-11, (
+        "Arrays of actions at a scalar angle differ from the same points of the grid"
+    )
+    for ii in range(4):
+        one = aAI.xvFreqs(jr[ii], Lz[ii], jz[ii], ang, 2.0 * ang, ang[::-1])
+        assert all(isinstance(o, float) for o in one[6:]), (
+            "The frequencies of a single torus are not floats"
+        )
+        assert numpy.amax(numpy.fabs(grid[:6, ii] - numpy.array(one[:6]))) < 1e-11, (
+            "Every angle on every torus differs from the one-torus path"
+        )
+        assert numpy.amax(numpy.fabs(grid[6:, ii, 0] - numpy.array(one[6:]))) < 1e-10
+    two = aAI(jr[1], Lz[1], jz[1], ang[:4].reshape(2, 2), 1.0, 2.0)
+    assert two[0].shape == (2, 2) and numpy.allclose(
+        two[0].ravel(), aAI(jr[1], Lz[1], jz[1], ang[:4], 1.0, 2.0)[0], rtol=1e-13
+    ), "A single torus does not keep the shape of its angles"
+    assert numpy.array(aAI.Freqs(jr[:4, None], Lz[:4, None], jz[:4, None])).shape == (
+        3,
+        4,
+        1,
+    ), "The frequencies of an array of tori do not keep its shape"
+    # a family whose Newton cannot converge: every torus takes the one-torus
+    # path's bracketed fallback, and the answers agree all the same
+    slow = actionAngleStaeckelInverse(
+        pot=_staeckel_inverse_potential(),
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.6,
+        Rinf=3.5,
+        nE=4,
+        nLz=4,
+        nI3=4,
+        mm_npt=48,
+        maxiter=1,
+        progressbar=False,
+    )
+    outs = numpy.array(slow(jr[:5], Lz[:5], jz[:5], th[0, :5], th[1, :5], th[2, :5]))
+    for ii in range(5):
+        one = numpy.array(slow(jr[ii], Lz[ii], jz[ii], th[0, ii], th[1, ii], th[2, ii]))
+        assert numpy.amax(numpy.fabs(outs[:, ii] - one[:, 0])) < 1e-9, (
+            "The array evaluation's fallback differs from the one-torus path"
+        )
+    # explicit tori: the arrays are evaluated torus by torus
+    E, Lzb, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    aAE = actionAngleStaeckelInverse(
+        pot=_staeckel_inverse_potential(),
+        Es=[E],
+        Lzs=[Lzb],
+        I3s=[I3],
+        progressbar=False,
+    )
+    jrb, jzb = aAE.JR(E, Lzb, I3), aAE.Jz(E, Lzb, I3)
+    outE = numpy.array(
+        aAE([jrb, jrb], [Lzb, Lzb], [jzb, jzb], [0.3, 1.1], [1.0, 2.0], [2.0, 0.5])
+    )
+    for ii, (ar, ap, az) in enumerate(((0.3, 1.0, 2.0), (1.1, 2.0, 0.5))):
+        one = numpy.array(aAE(jrb, Lzb, jzb, ar, ap, az))
+        assert numpy.amax(numpy.fabs(outE[:, ii] - one[:, 0])) < 1e-12
+    assert (
+        numpy.amax(
+            numpy.fabs(
+                numpy.array(aAE.Freqs([jrb, jrb], [Lzb, Lzb], [jzb, jzb]))[:, 0]
+                - numpy.array(aAE.Freqs(jrb, Lzb, jzb))
+            )
+        )
+        < 1e-12
+    )
+    # guards, as for one torus
+    with pytest.raises(ValueError, match="non-negative"):
+        aAI(numpy.array([0.05, -0.1]), 0.9, 0.05, 1.0, 1.0, 1.0)
+    with pytest.raises(ValueError, match="L_z = 0"):
+        aAI(0.05, numpy.array([0.9, 0.0]), 0.05, 1.0, 1.0, 1.0)
+    with pytest.raises(ValueError, match="outside the interpolation grid"):
+        aAI(0.05, numpy.array([0.9, 5.0]), 0.05, 1.0, 1.0, 1.0)
+    # a torus beyond the family's actions: the batched label inversion hands
+    # it to the one-torus inversion, which says so
+    with pytest.raises(ValueError, match="could not be matched"):
+        aAI(numpy.array([0.05, 0.47]), 0.9, numpy.array([0.05, 0.34]), 1.0, 1.0, 1.0)
+    return None
+
+
+def test_actionAngleStaeckelInverse_degenerate_tori():
+    # A planar orbit (J_z = 0) and a shell orbit (J_R = 0) are tori with one
+    # degenerate libration: they are set up from their labels (the planar
+    # orbit's third integral is that of any point in the plane, the shell
+    # orbit's the one at which the u libration closes, taken from the
+    # instance's own edge relation), evaluate in the plane and on the shell
+    # with the other action the forward transformation's, and a torus that
+    # reaches high latitudes brackets its v turning point beyond the
+    # default scan
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import evaluatePotentials
+
+    pot = _staeckel_inverse_potential()
+    aAS = _staeckel_inverse_forward()
+    angler = numpy.linspace(0.05, 6.2, 21)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+    # planar
+    E, Lz, I3 = _staeckel_inverse_labels([1.1, 0.4, 0.9, 0.0, 0.0, 0.0])
+    aAP = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3])
+    assert aAP.Jz(E, Lz, I3) == 0.0, "The planar orbit's vertical action is not zero"
+    jr = aAP.JR(E, Lz, I3)
+    R, vR, vT, z, vz, phi = aAP(jr, Lz, 0.0, angler, anglephi, anglez)
+    assert numpy.amax(numpy.fabs(z)) < 1e-15 and numpy.amax(numpy.fabs(vz)) < 1e-15, (
+        "The planar orbit does not stay in the plane"
+    )
+    H = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(pot, R, z)
+    assert numpy.ptp(H) / numpy.fabs(E) < 1e-12, "The planar orbit is not at one energy"
+    f = aAS(R, vR, vT, z, vz, phi)
+    assert (
+        numpy.amax(numpy.fabs(f[0] - jr)) < 1e-9
+        and numpy.amax(numpy.fabs(f[2])) < 1e-12
+    ), "The planar orbit's radial action is not the forward transformation's"
+    # shell
+    E, Lz, _ = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    Ish = aAP._I3_shell(E, Lz, aAP._ushell(E, Lz))
+    aASh = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[Ish])
+    assert aASh.JR(E, Lz, Ish) == 0.0, "The shell orbit's radial action is not zero"
+    jz = aASh.Jz(E, Lz, Ish)
+    R, vR, vT, z, vz, phi = aASh(0.0, Lz, jz, angler, anglephi, anglez)
+    H = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(pot, R, z)
+    assert numpy.ptp(H) / numpy.fabs(E) < 1e-12, "The shell orbit is not at one energy"
+    f = aAS(R, vR, vT, z, vz, phi)
+    assert (
+        numpy.amax(numpy.fabs(f[0])) < 1e-7 and numpy.amax(numpy.fabs(f[2] - jz)) < 1e-7
+    ), (
+        "The shell orbit's actions are not the forward transformation's: {:g} {:g}".format(
+            numpy.amax(numpy.fabs(f[0])),
+            numpy.amax(numpy.fabs(f[2] - jz)),
+        )
+    )
+    assert numpy.all(numpy.fabs(numpy.array(aASh.Freqs(0.0, Lz, jz))) > 0.0), (
+        "The shell orbit's frequencies are not all finite and non-zero"
+    )
+    # high latitudes
+    E, Lz, I3 = _staeckel_inverse_labels([1.0, 0.1, 0.3, 0.0, 1.2, 0.0])
+    aAH = actionAngleStaeckelInverse(pot=pot, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=64)
+    dJ, dth, dOm, dH = _staeckel_inverse_roundtrip(
+        aAH, aAH.JR(E, Lz, I3), Lz, aAH.Jz(E, Lz, I3), angler, anglephi, anglez, aAS=aAS
+    )
+    assert dJ < 1e-7 and dth < 1e-6 and dOm < 1e-7 and dH < 1e-8, (
+        "The high-latitude torus does not round-trip through the forward transformation: %g %g %g %g"
+        % (dJ, dth, dOm, dH)
+    )
+    return None
+
+
+def test_actionAngleSphericalInverse_auxiliary_circular():
+    # A family of one circular torus samples the rotation curve at a single
+    # radius; every isochrone scale radius fits it, and the fit must return a
+    # finite auxiliary (the isochrone with that radius as its scale radius and
+    # the target's circular speed there) rather than NaN
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.potential import HernquistPotential, evaluatePotentials, vcirc
+
+    hp = HernquistPotential(amp=2.0, a=1.0)
+    R = 1.3
+    Ec = 0.5 * vcirc(hp, R) ** 2.0 + evaluatePotentials(hp, R, 0.0)
+    aAI = actionAngleSphericalInverse(
+        pot=hp, Es=[Ec], Ls=[R * vcirc(hp, R)], mm_npt=24, progressbar=False
+    )
+    aux = aAI.auxiliary
+    assert numpy.isfinite(aux._amp) and numpy.isfinite(aux.b), (
+        "The auxiliary of a lone circular torus is not finite"
+    )
+    assert numpy.fabs(aux.b - R) < 1e-10, (
+        "The auxiliary of a lone circular torus does not keep its scale radius at that radius"
+    )
+    assert numpy.fabs(vcirc(aux, R) / vcirc(hp, R) - 1.0) < 1e-10, (
+        "The auxiliary of a lone circular torus does not match the target's circular speed there"
+    )
+    R, vR, vT, z, vz, phi = aAI(
+        0.0, 0.6 * R * vcirc(hp, R), 0.4 * R * vcirc(hp, R), 0.3, 0.2, 1.1
+    )
+    assert numpy.all(numpy.isfinite([R, vR, vT, z, vz, phi])), (
+        "A lone circular torus does not evaluate"
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_auxiliary_circular():
+    # A family of one planar circular torus samples the rotation curve at a
+    # single radius, which every isochrone scale radius fits: the auxiliary
+    # must be finite (it used to come out as NaN) and the torus evaluates to
+    # the circular orbit
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import evaluatePotentials, rl, vcirc
+
+    pot = _staeckel_inverse_potential()
+    Lz = 0.93
+    Rc = rl(pot, Lz, use_physical=False)
+    Ec = evaluatePotentials(pot, Rc, 0.0) + Lz**2 / (2.0 * Rc**2)
+    Ipl = Lz**2 / (2.0 * _STAECKEL_INVERSE_DELTA**2) - Ec
+    aAI = actionAngleStaeckelInverse(
+        pot=pot, Es=[Ec], Lzs=[Lz], I3s=[Ipl], progressbar=False
+    )
+    aux = aAI.auxiliary
+    assert numpy.isfinite(aux._amp) and numpy.isfinite(aux.b), (
+        "The auxiliary of a lone circular torus is not finite"
+    )
+    assert numpy.fabs(vcirc(aux, Rc) / vcirc(pot, Rc) - 1.0) < 1e-10, (
+        "The auxiliary of a lone circular torus does not match the target's circular speed at its radius"
+    )
+    angler = numpy.linspace(0.05, 6.2, 11)
+    R, vR, vT, z, vz, phi = aAI(0.0, Lz, 0.0, angler, 0.3 + angler, 0.7 + angler)
+    assert numpy.all(numpy.isfinite([R, vR, vT, z, vz, phi])), (
+        "A lone circular torus does not evaluate"
+    )
+    assert (
+        numpy.amax(numpy.fabs(R / Rc - 1.0)) < 1e-10
+        and numpy.amax(numpy.fabs(vR)) < 1e-10
+    ), "A lone circular torus does not sit at the circular radius"
+    return None
+
+
+def test_actionAngleSphericalInverse_E():
+    # The public E(jr, L) is the inverse of Jr(E, L): on an interpolated family
+    # it returns, to round-off, the energy whose radial action at that L is
+    # jr, for scalars and for arrays that broadcast; actions outside the grid
+    # raise; an instance set up with explicit tori returns their energies and
+    # refuses other actions
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.potential import HernquistPotential, evaluatePotentials, vcirc
+
+    hp = HernquistPotential(amp=2.0, a=1.0)
+    Rmin, Rmax, Rinf = 0.5, 2.0, 10.0
+    aAI = actionAngleSphericalInverse(
+        pot=hp,
+        setup_interp=True,
+        Rmin=Rmin,
+        Rmax=Rmax,
+        Rinf=Rinf,
+        nE=8,
+        nL=8,
+        mm_npt=32,
+        progressbar=False,
+    )
+    Einf = evaluatePotentials(hp, Rinf, 0.0)
+    Rs = numpy.array([0.6, 1.0, 1.7])
+    Ls = Rs * vcirc(hp, Rs)
+    for L, R in zip(Ls, Rs):
+        Ec = 0.5 * vcirc(hp, R) ** 2.0 + evaluatePotentials(hp, R, 0.0)
+        Es = Ec + (Einf - Ec) * numpy.array([0.05, 0.3, 0.7, 0.95])
+        jrs = numpy.array([aAI.Jr(E, L) for E in Es])
+        Eback = aAI.E(jrs, L)
+        assert Eback.shape == jrs.shape, "E(jr, L) does not keep the shape of jr"
+        assert numpy.all(numpy.fabs(Eback - Es) < 1e-10 * (1.0 + numpy.fabs(Es))), (
+            "E(Jr(E, L), L) does not return E"
+        )
+        Es1 = aAI.E(float(jrs[1]), L)
+        assert isinstance(Es1, float) and numpy.fabs(Es1 - Es[1]) < 1e-10, (
+            "E(jr, L) for scalars does not return the float energy"
+        )
+    # broadcasting: (n, 1) actions against (m,) angular momenta
+    jr_grid = numpy.array([[0.02], [0.05]])
+    Eb = aAI.E(jr_grid, Ls)
+    assert Eb.shape == (2, 3), "E(jr, L) does not broadcast jr against L"
+    for i in range(2):
+        for j in range(3):
+            assert numpy.fabs(aAI.Jr(Eb[i, j], Ls[j]) - jr_grid[i, 0]) < 1e-10, (
+                "E(jr, L) with broadcast inputs is not the inverse of Jr(E, L)"
+            )
+    with pytest.raises(ValueError):
+        aAI.E(10.0, Ls[0])
+    # explicit tori
+    Es_exp, Ls_exp = [-0.35, -0.3], [0.5, 0.6]
+    aAIe = actionAngleSphericalInverse(
+        pot=hp, Es=Es_exp, Ls=Ls_exp, mm_npt=32, progressbar=False
+    )
+    jr1 = aAIe.Jr(Es_exp[1], Ls_exp[1])
+    assert aAIe.E(jr1, Ls_exp[1]) == Es_exp[1], (
+        "E(jr, L) of an explicit torus is not its energy"
+    )
+    assert numpy.all(
+        aAIe.E(numpy.array([aAIe.Jr(Es_exp[0], Ls_exp[0]), jr1]), numpy.array(Ls_exp))
+        == numpy.array(Es_exp)
+    ), "E(jr, L) of explicit tori does not return their energies for arrays"
+    with pytest.raises(ValueError):
+        aAIe.E(jr1 * 1.1, Ls_exp[1])
+    return None
+
+
+def test_actionAngleVerticalInverse_E():
+    # The public E(j) is the inverse of J(E): on a momentum-matched family it
+    # is the family's Hermite E(J), exact at the nodes with the frequency as
+    # its slope between them, for scalars and arrays; actions outside the
+    # family raise; a torus-mapping instance returns the energies of its
+    # set-up tori and refuses other actions
+    from galpy.actionAngle import actionAngleVerticalInverse
+    from galpy.potential import MWPotential2014, toVerticalPotential
+
+    pot = toVerticalPotential(MWPotential2014, 1.0)
+    Es = numpy.linspace(0.0, 0.08, 9)[1:]
+    aAV = actionAngleVerticalInverse(pot=pot, Es=Es, setup_interp=True)
+    js = numpy.array([aAV.J(E) for E in Es])
+    assert numpy.all(numpy.fabs(aAV.E(js) - Es) < 1e-12), (
+        "E(J(E)) does not return E at the nodes"
+    )
+    assert isinstance(aAV.E(float(js[2])), float), (
+        "E(j) for a scalar does not return a float"
+    )
+    jmid = 0.5 * (js[2] + js[3])
+    h = 1e-5 * jmid
+    dEdj = (aAV.E(jmid + h) - aAV.E(jmid - h)) / (2.0 * h)
+    assert numpy.fabs(dEdj / aAV.Freqs(jmid) - 1.0) < 1e-6, (
+        "The slope of E(j) between the nodes is not the family's frequency"
+    )
+    with pytest.raises(ValueError):
+        aAV.E(2.0 * js[-1])
+    aAVtm = actionAngleVerticalInverse(pot=pot, Es=Es[:3], momentum_matched=False)
+    jtm = aAVtm.J(Es[1])
+    assert aAVtm.E(jtm) == Es[1], (
+        "E(j) of a torus-mapping instance is not the set-up energy"
+    )
+    with pytest.raises(ValueError):
+        aAVtm.E(1.5 * jtm)
+
+
+def test_actionAngleVertical_arrays_and_small_tori():
+    # The vectorized forward transformation: arrays of points in one call give
+    # the same actions, frequencies and angles as the points one by one, floats
+    # give one-element arrays, bound and unbound points mix with the 9999.99
+    # sentinel, a point at its turning point or at the midplane is fine, and
+    # the smallest tori of a vertical potential measured from the midplane,
+    # whose energy above the minimum is within the potential's round-off, have
+    # the harmonic frequency with the anharmonic correction linear in the
+    # action down to actions of 1e-13
+    from galpy.actionAngle import actionAngleVertical
+    from galpy.potential import MWPotential2014, toVerticalPotential, verticalfreq
+
+    pot = toVerticalPotential(MWPotential2014, 1.0)
+    aAV = actionAngleVertical(pot=pot)
+    x = numpy.array([0.05, -0.2, 0.3, 0.0, 0.01, -0.15, 0.1])
+    vx = numpy.array([0.1, 0.3, 0.0, 0.5, 0.02, -0.25, 10.0])
+    J, Om, ang = aAV.actionsFreqsAngles(x, vx)
+    assert J.shape == x.shape and Om.shape == x.shape and ang.shape == x.shape
+    for ii in range(len(x) - 1):
+        Ji, Omi, angi = aAV.actionsFreqsAngles(float(x[ii]), float(vx[ii]))
+        assert Ji.shape == (1,), "A float input does not give a one-element array"
+        assert numpy.fabs(Ji[0] - J[ii]) < 1e-14 * (1.0 + J[ii]), (
+            "Array and single-point actions differ"
+        )
+        assert numpy.fabs(Omi[0] - Om[ii]) < 1e-13 * Om[ii], (
+            "Array and single-point frequencies differ"
+        )
+        assert numpy.fabs(angi[0] - ang[ii]) < 1e-12, (
+            "Array and single-point angles differ"
+        )
+        assert numpy.fabs(aAV(float(x[ii]), float(vx[ii]))[0] - J[ii]) < 1e-14 * (
+            1.0 + J[ii]
+        )
+        Jf, Omf = aAV.actionsFreqs(float(x[ii]), float(vx[ii]))
+        assert (
+            numpy.fabs(Jf[0] - J[ii]) < 1e-14 * (1.0 + J[ii])
+            and numpy.fabs(Omf[0] - Om[ii]) < 1e-13 * Om[ii]
+        )
+    assert J[-1] == 9999.99 and Om[-1] == 9999.99, (
+        "An unbound point does not return the sentinel"
+    )
+    assert numpy.all(J[:-1] < 9999.0), "A bound point returns the sentinel"
+    # at the turning point the angle is pi/2, at the midplane with vx > 0 it is 0
+    assert numpy.fabs(ang[2] - 0.5 * numpy.pi) < 1e-10, (
+        "The angle at the turning point is not pi/2"
+    )
+    assert numpy.fabs(ang[3]) < 1e-12, "The angle at the midplane is not 0"
+    # the harmonic limit: (Omega / nu0 - 1) / vz^2 tends to a constant
+    nu0 = verticalfreq(MWPotential2014, 1.0)
+    vzs = numpy.array([1e-3, 1e-4, 1e-5, 1e-6])
+    Js, Oms, angs = aAV.actionsFreqsAngles(0.3 * vzs / nu0, 0.95 * vzs)
+    coeff = (Oms / nu0 - 1.0) / vzs**2.0
+    assert numpy.all(numpy.fabs(coeff / coeff[0] - 1.0) < 1e-3), (
+        "The frequencies of the smallest tori do not follow the anharmonic correction: round-off"
+    )
+    assert numpy.all(numpy.fabs(Js / (vzs**2.0 / 2.0 / nu0) / 0.9925 - 1.0) < 1e-3), (
+        "The actions of the smallest tori are not the harmonic ones"
+    )
+    assert numpy.all(numpy.fabs(angs - angs[0]) < 1e-5), (
+        "The angles of the smallest tori are not self-similar"
+    )
+    # every point at its turning point
+    Jt, Omt, angt = aAV.actionsFreqsAngles(
+        numpy.array([0.1, -0.2]), numpy.array([0.0, 0.0])
+    )
+    assert numpy.all(numpy.fabs(angt - numpy.array([0.5, 1.5]) * numpy.pi) < 1e-10), (
+        "Points at their turning points do not have angle pi/2 (above) and 3 pi/2 (below the midplane)"
+    )
+    assert numpy.fabs(Jt[0] - aAV(0.1, 0.0)[0]) < 1e-14, (
+        "A point at its turning point differs between array and float calls"
+    )
+    # the single-point turning-point method agrees with the vectorized one
+    xm = aAV.calcxmax(0.05, 0.1)
+    assert numpy.fabs(xm - aAV._points(0.05, 0.1)[3][0]) < 1e-12, (
+        "calcxmax disagrees with the vectorized turning point"
+    )
+    assert aAV.calcxmax(0.3, 0.0) == 0.3, "calcxmax at the turning point is not |x|"
+    assert numpy.fabs(aAV.calcxmax(0.0, 0.5) - aAV._points(0.0, 0.5)[3][0]) < 1e-12, (
+        "calcxmax from the midplane disagrees"
+    )
+    return None
+
+
+def test_actionAngleVerticalInverse_small_tori():
+    # The smallest tori of a vertical potential measured from the midplane:
+    # the construction samples the momentum through the forward
+    # transformation's radicand, which uses the force where the potential's
+    # own round-off would spoil E - Phi, so the tori build without the
+    # convergence warning, round-trip through the forward transformation, and
+    # the bottom torus has the harmonic frequency
+    import warnings
+
+    from galpy.actionAngle import actionAngleVertical, actionAngleVerticalInverse
+    from galpy.potential import (
+        MWPotential2014,
+        evaluatelinearPotentials,
+        toVerticalPotential,
+        verticalfreq,
+    )
+
+    pot = toVerticalPotential(MWPotential2014, 1.0)
+    Phi0 = evaluatelinearPotentials(pot, 0.0, use_physical=False)
+    Es = Phi0 + numpy.concatenate([[0.0], numpy.geomspace(1e-9, 1e-3, 13)])
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        aAVI = actionAngleVerticalInverse(pot=pot, Es=Es, setup_interp=True)
+    assert not any("converged" in str(x.message) for x in w), (
+        "The smallest tori trigger the convergence warning: round-off in E - Phi"
+    )
+    nu0 = verticalfreq(MWPotential2014, 1.0)
+    assert numpy.fabs(aAVI.Freqs(0.0) / nu0 - 1.0) < 1e-9, (
+        "The bottom torus does not have the harmonic frequency"
+    )
+    aAV = actionAngleVertical(pot=pot)
+    angles = numpy.linspace(0.1, 6.1, 25)
+    for E in Es[1:6]:
+        J = aAVI.J(E)
+        x, v = aAVI(J, angles)
+        Jf, Of, af = aAV.actionsFreqsAngles(x, v)
+        assert numpy.all(numpy.fabs(Jf / J - 1.0) < 1e-8), (
+            "The smallest tori do not round-trip in the action"
+        )
+        d = (af - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(d) < 1e-7), (
+            "The smallest tori do not round-trip in the angle"
+        )
+        assert numpy.all(numpy.fabs(Of / aAVI.Freqs(J) - 1.0) < 1e-8), (
+            "The smallest tori do not round-trip in the frequency"
+        )
+    return None
+
+
+def test_actionAngleSphericalInverse_Lspacing():
+    # The angular-momentum grid's spacing: 'log' (the default), 'sqrt' and
+    # 'linear' all build and evaluate; a grid that reaches a small Rmin has a
+    # linear innermost cell that spans a large factor in L and holds its
+    # most eccentric tori, where the 'log' spacing is far more accurate, as
+    # the family's own J_r(E, L) against the exact action of a torus set up
+    # on its own shows; an unknown spacing raises
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.potential import HernquistPotential, evaluatePotentials, vcirc
+
+    hp = HernquistPotential(amp=2.0, a=1.0)
+    Rmin, Rmax, Rinf = 0.1, 5.0, 20.0
+    kw = dict(
+        pot=hp,
+        setup_interp=True,
+        Rmin=Rmin,
+        Rmax=Rmax,
+        Rinf=Rinf,
+        nE=8,
+        nL=8,
+        mm_npt=160,
+        progressbar=False,
+    )
+    fams = {
+        sp: actionAngleSphericalInverse(Lspacing=sp, **kw)
+        for sp in ("linear", "sqrt", "log")
+    }
+    Lmin = Rmin * vcirc(hp, Rmin)
+    Ltest = numpy.sqrt(
+        Lmin * (Lmin + (Rmax * vcirc(hp, Rmax) - Lmin) / 7.0)
+    )  # inside the linear grid's first cell
+    Rc = 0.25
+    Ec = 0.5 * vcirc(hp, Rc) ** 2.0 + evaluatePotentials(hp, Rc, 0.0)
+    E = Ec + 0.5 * (evaluatePotentials(hp, Rinf, 0.0) - Ec)
+    jr_exact = actionAngleSphericalInverse(
+        pot=hp, Es=[E], Ls=[Ltest], mm_npt=160, progressbar=False
+    ).Jr(E, Ltest)
+    err = {sp: numpy.fabs(f.Jr(E, Ltest) / jr_exact - 1.0) for sp, f in fams.items()}
+    assert err["log"] < 1e-2 * err["linear"], (
+        "The 'log' spacing does not improve the innermost cell's action over the 'linear' one"
+    )
+    assert err["sqrt"] < err["linear"], (
+        "The 'sqrt' spacing does not improve the innermost cell's action"
+    )
+    for f in fams.values():
+        R, vR, vT, z, vz, phi = f(0.05, 0.6 * Ltest, 0.4 * Ltest, 0.3, 0.2, 1.1)
+        assert numpy.all(numpy.isfinite([R, vR, vT, z, vz, phi])), (
+            "A spaced family does not evaluate"
+        )
+    # the default is the 'log' spacing: the family built without Lspacing= is
+    # the 'log' one, and not the 'linear' one
+    default = actionAngleSphericalInverse(**kw)
+    point = (0.05, 0.6 * Ltest, 0.4 * Ltest, 0.3, 0.2, 1.1)
+    assert default.Jr(E, Ltest) == fams["log"].Jr(E, Ltest) and numpy.all(
+        numpy.array(default(*point)) == numpy.array(fams["log"](*point))
+    ), "The default spacing of the angular-momentum grid is not 'log'"
+    assert default.Jr(E, Ltest) != fams["linear"].Jr(E, Ltest), (
+        "The default spacing of the angular-momentum grid is still 'linear'"
+    )
+    with pytest.raises(ValueError):
+        actionAngleSphericalInverse(
+            pot=hp,
+            setup_interp=True,
+            Rmin=0.5,
+            Rmax=2.0,
+            Rinf=10.0,
+            nE=6,
+            nL=6,
+            Lspacing="quadratic",
+            progressbar=False,
+        )
+    return None
+
+
+@pytest.fixture(scope="module")
+def spherical_inverse_eccentric():
+    # an (E, L) grid in the logarithmic halo that reaches eccentric tori
+    # (apocentres up to fifty times the pericentre), set up with more
+    # harmonics than any of its tori keeps
+    from galpy.actionAngle import actionAngleSphericalInverse
+
+    return actionAngleSphericalInverse(
+        pot=_spherical_inverse_potential(),
+        setup_interp=True,
+        Rmin=0.2,
+        Rmax=1.0,
+        Rinf=4.0,
+        nE=8,
+        nL=8,
+        mm_npt=64,
+        progressbar=False,
+    )
+
+
+def _spherical_inverse_eccentric_jr(aAI, u, L):
+    # the radial action at the grid coordinates (u, L) of the eccentric grid
+    return aAI.Jr(_spherical_inverse_E_of_u(u, L, Rinf=4.0), L)
+
+
+def _spherical_inverse_eccentric_points(aAI):
+    # one point inside each of the 7 x 7 cells of the eccentric grid (uniform
+    # in u, logarithmic in L), with random inclinations and angles
+    us, Ls = numpy.linspace(0.0, 1.0, 8), numpy.geomspace(0.2, 1.0, 8)
+    a, b = numpy.divmod(numpy.arange(49), 7)
+    u = us[a] + 0.37 * (us[a + 1] - us[a])
+    L = Ls[b] + 0.61 * (Ls[b + 1] - Ls[b])
+    jr = numpy.array(
+        [_spherical_inverse_eccentric_jr(aAI, tu, tL) for tu, tL in zip(u, L)]
+    )
+    rng = numpy.random.default_rng(7)
+    jphi = rng.uniform(-1.0, 1.0, 49) * L
+    return (jr, jphi, L - numpy.fabs(jphi), *rng.uniform(0.0, 2.0 * numpy.pi, (3, 49)))
+
+
+def test_actionAngleSphericalInverse_adaptive_harmonics(spherical_inverse_eccentric):
+    # Every torus of an interpolated family keeps the harmonics of its map
+    # down to its round-off floor (those up to the last whose coefficient
+    # exceeds 1e-11 and as many more as three further decades take at the
+    # rate of the coefficients' fall), and every point is evaluated with the
+    # harmonics of its cell: the largest number that the four tori at its
+    # corners keep, rounded up to 16, 32, ... or mm_npt. On a grid whose
+    # cells use 16, 32 and all 64 harmonics: (a) an array of points spread
+    # over all cells, shuffled and as a 2D array, agrees with the points
+    # evaluated one at a time; (b) the points round-trip through the forward
+    # transformation within the grid's interpolation error; (c) the map is
+    # canonical in a cell of each kind; (d) it is continuous across the
+    # edges between cells that use different numbers; (e) the grid's own
+    # tori are as accurate as with all harmonics
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    aAI = spherical_inverse_eccentric
+    us, Ls = numpy.linspace(0.0, 1.0, 8), numpy.geomspace(0.2, 1.0, 8)
+    # (a) the same points one at a time, in another order, and as a 2D array
+    pts = _spherical_inverse_eccentric_points(aAI)
+    out = numpy.array(aAI.xvFreqs(*pts))
+    one = numpy.array(
+        [
+            [numpy.ravel(o)[0] for o in aAI.xvFreqs(*(t[k] for t in pts))]
+            for k in range(49)
+        ]
+    ).T
+    perm = numpy.random.default_rng(8).permutation(49)
+    shuffled = numpy.empty((9, 49))
+    shuffled[:, perm] = aAI.xvFreqs(*(t[perm] for t in pts))
+    grid = numpy.array(aAI.xvFreqs(*(t.reshape(7, 7) for t in pts)))
+    assert grid.shape == (9, 7, 7), "A 2D array of points does not keep its shape"
+    for other, what in (
+        (one, "one at a time"),
+        (shuffled, "in another order"),
+        (grid.reshape(9, 49), "as a 2D array"),
+    ):
+        assert numpy.all(numpy.fabs(out - other) < 1e-11 * (1.0 + numpy.fabs(out))), (
+            "Points grouped by their numbers of harmonics differ from the same "
+            "points evaluated %s" % what
+        )
+    # (b) the round trip in a cell with 16 harmonics, one with 32 and one with
+    # 64: within the tolerance of the between-node test of the small grid
+    # where this grid's interpolation error allows, and within twice the
+    # error of the same family evaluated with all harmonics in the eccentric
+    # cell (7e-4 in the angles, 1.5e-4 in the frequencies)
+    angler = numpy.linspace(0.05, 6.2, 21)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+    cells = ((1, 3), (3, 4), (6, 5))
+    for (a, b), tols in zip(
+        cells, ((1e-4,) * 4, (1e-4,) * 4, (1e-4, 1.5e-3, 3e-4, 1e-4))
+    ):
+        L = Ls[b] + 0.61 * (Ls[b + 1] - Ls[b])
+        jr = _spherical_inverse_eccentric_jr(aAI, us[a] + 0.37 * (us[a + 1] - us[a]), L)
+        errs = _spherical_inverse_roundtrip(
+            aAI, jr, 0.6 * L, 0.4 * L, angler, anglephi, anglez
+        )
+        assert all(err < tol for err, tol in zip(errs, tols)), (
+            "The round trip (actions, angles, frequencies, energy) in the cell "
+            "(%i, %i) is not within the grid's interpolation error: %s" % (a, b, errs)
+        )
+    # (c) the symplectic defect at the finite-difference floor, with the
+    # bound of the small grid's test (the defect is 3e-10 to 2e-9 at these
+    # points, also when all harmonics are read), in a cell with 16
+    # harmonics, one with 32, and one whose tori keep different numbers
+    # (34 and 35 against 43 and 45), all away from the circular edge and
+    # from the cells' edges, where the finite differences themselves fail
+    floor = _spherical_inverse_symplectic_defect(
+        actionAngleIsochroneInverse(ip=IsochronePotential(amp=1.0, b=0.5)),
+        0.2,
+        0.6,
+        0.3,
+        0.7,
+        1.0,
+        2.0,
+    )
+    for a, b in ((1, 3), (3, 4), (5, 0)):
+        L = Ls[b] + 0.61 * (Ls[b + 1] - Ls[b])
+        jr = _spherical_inverse_eccentric_jr(aAI, us[a] + 0.37 * (us[a + 1] - us[a]), L)
+        defect = _spherical_inverse_symplectic_defect(
+            aAI, jr, 0.6 * L, 0.4 * L, 0.7, 1.0, 2.0
+        )
+        assert defect < 20.0 * floor + 1e-9, (
+            "The symplectic defect in the cell (%i, %i) is above the "
+            "finite-difference floor: %g vs %g" % (a, b, defect, floor)
+        )
+    # (d) points at a distance d either side of an edge between cells that
+    # use different numbers of harmonics differ in proportion to d (the map
+    # changes by up to 13 d there): across two edges in u and one in L
+    edges = (
+        ((1, 2), (2, 2), lambda s: (us[2] + s, 0.5 * (Ls[2] + Ls[3]))),
+        ((3, 0), (4, 0), lambda s: (us[4] + s, 0.5 * (Ls[0] + Ls[1]))),
+        ((4, 4), (4, 5), lambda s: (0.5 * (us[4] + us[5]), Ls[5] + s)),
+    )
+    for lo, hi, at in edges:
+        for d in (1e-6, 1e-9):
+            sides = []
+            for s in (-d, d):
+                u, L = at(s)
+                sides.append(
+                    numpy.ravel(
+                        aAI(
+                            _spherical_inverse_eccentric_jr(aAI, u, L),
+                            0.6 * L,
+                            0.4 * L,
+                            1.3,
+                            0.7,
+                            2.1,
+                        )
+                    )
+                )
+            assert numpy.amax(numpy.fabs(sides[1] - sides[0])) < 30.0 * d, (
+                "The map jumps across the edge between the cells %s and %s: %g "
+                "at distance %g"
+                % (lo, hi, numpy.amax(numpy.fabs(sides[1] - sides[0])), d)
+            )
+    # (e) what a torus of the grid drops is round-off: along every librating
+    # torus of the grid, the energy of the returned points is the torus's to
+    # 1e-10 of the squared speed (1.5e-11 at most and 1.5e-13 in the median;
+    # keeping only the harmonics above 1e-11 leaves 5e-10 and 1e-11)
+    from galpy.potential import evaluatePotentials
+
+    u, L = (x.ravel() for x in numpy.meshgrid(us[1:], Ls, indexing="ij"))
+    E = _spherical_inverse_E_of_u(u, L, Rinf=4.0)
+    jr = numpy.array([aAI.Jr(tE, tL) for tE, tL in zip(E, L)])
+    R, vR, vT, z, vz, _ = aAI(
+        jr,
+        0.6 * L,
+        0.4 * L,
+        *numpy.random.default_rng(4).uniform(0.0, 6.28, (3, 12, 56)),
+    )
+    v2 = vR**2 + vT**2 + vz**2
+    dE = numpy.fabs(
+        evaluatePotentials(
+            _spherical_inverse_potential(), numpy.sqrt(R**2 + z**2), 0.0 * R
+        )
+        + 0.5 * v2
+        - E
+    )
+    assert numpy.all(dE < 1e-10 * v2), (
+        "The grid's own tori do not conserve the energy to round-off: %g"
+        % numpy.amax(dE / v2)
+    )
+    return None
+
+
+def test_actionAngleSphericalInverse_harmonics_beyond_need(spherical_inverse_eccentric):
+    # A torus's harmonics beyond those that it keeps are zero, in the
+    # coefficients and in their slopes, which are solved for in the kept
+    # harmonics alone: the same grid set up with half as many harmonics
+    # again, still more than any torus keeps, is the same family, with the
+    # same numbers of harmonics torus by torus (they are decided by
+    # coefficients well above the round-off floor) and the same points to
+    # the round-off of the two set-ups (8e-11; solving the slopes in all
+    # mm_npt harmonics instead makes the two differ by 2e-9)
+    from galpy.actionAngle import actionAngleSphericalInverse
+
+    aAI = spherical_inverse_eccentric
+    more = actionAngleSphericalInverse(
+        pot=_spherical_inverse_potential(),
+        setup_interp=True,
+        Rmin=0.2,
+        Rmax=1.0,
+        Rinf=4.0,
+        nE=8,
+        nL=8,
+        mm_npt=96,
+        progressbar=False,
+    )
+    pts = _spherical_inverse_eccentric_points(aAI)
+    out, out_more = numpy.array(aAI.xvFreqs(*pts)), numpy.array(more.xvFreqs(*pts))
+    assert numpy.all(numpy.fabs(out - out_more) < 1e-9 * (1.0 + numpy.fabs(out))), (
+        "The family depends on the number of harmonics beyond those its tori keep: %g"
+        % (numpy.amax(numpy.fabs(out - out_more) / (1.0 + numpy.fabs(out))))
+    )
+    return None
+
+
+def test_actionAngleSphericalInverse_frequencies_isochrone():
+    # The frequencies of a torus are a quadrature in the anomaly between its
+    # turning points, which are solved to round-off: for an isochrone
+    # target, whose radial action and frequencies are closed forms, explicit
+    # tori from nearly circular to eccentric return the radial action to
+    # 1e-13 (3e-15) and the frequencies to 5e-12 (8e-13; turning points
+    # solved to an absolute 1e-12 leave 1e-10 in the frequencies)
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.potential import IsochronePotential
+
+    GM, b = 1.3, 0.8
+    Ls = numpy.array([0.05, 0.2, 0.2, 0.5, 0.5, 1.0, 1.0, 2.0])
+    sq = numpy.sqrt(Ls**2 + 4.0 * GM * b)
+    # fractions of the circular orbit's energy -2 GM^2 / (L + sq)^2
+    Es = (
+        -2.0
+        * GM**2
+        / (Ls + sq) ** 2
+        * numpy.array([0.9, 0.95, 0.5, 0.8, 0.3, 0.99, 0.6, 0.4])
+    )
+    aAI = actionAngleSphericalInverse(
+        pot=IsochronePotential(amp=GM, b=b), Es=Es, Ls=Ls, mm_npt=64, progressbar=False
+    )
+    jr = numpy.array([aAI.Jr(E, L) for E, L in zip(Es, Ls)])
+    OmR, Omphi, Omz = aAI.Freqs(jr, 0.7 * Ls, 0.3 * Ls)
+    OmR_true = (-2.0 * Es) ** 1.5 / GM
+    Ompsi_true = 0.5 * OmR_true * (1.0 + Ls / sq)
+    assert numpy.all(
+        numpy.fabs(jr / (GM / numpy.sqrt(-2.0 * Es) - 0.5 * (Ls + sq)) - 1.0) < 1e-13
+    ), "The radial actions of isochrone tori are not the closed form's"
+    for Om, Om_true, what in (
+        (OmR, OmR_true, "radial"),
+        (Omphi, Ompsi_true, "azimuthal"),
+        (Omz, Ompsi_true, "vertical"),
+    ):
+        assert numpy.all(numpy.fabs(Om / Om_true - 1.0) < 5e-12), (
+            "The %s frequencies of isochrone tori are not the closed form's: %g"
+            % (what, numpy.amax(numpy.fabs(Om / Om_true - 1.0)))
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_Lzspacing():
+    # The Staeckel family takes the same angular-momentum spacing option as the
+    # spherical one: a family spaced in the logarithm (the default), in the
+    # square root of L_z or in L_z itself builds and evaluates, the family
+    # built without Lzspacing= is the 'log' one, and an unknown spacing raises
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    kw = dict(
+        pot=_staeckel_inverse_potential(),
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.6,
+        Rinf=3.5,
+        nE=4,
+        nLz=4,
+        nI3=4,
+        mm_npt=48,
+    )
+    out = {}
+    for sp in ("log", "sqrt", "linear"):
+        aAS = actionAngleStaeckelInverse(Lzspacing=sp, **kw)
+        out[sp] = numpy.array(aAS.Freqs(0.02, 0.9, 0.02))
+        assert numpy.all(numpy.isfinite(out[sp])), (
+            f"A Staeckel family with Lzspacing={sp!r} does not evaluate"
+        )
+    default = numpy.array(actionAngleStaeckelInverse(**kw).Freqs(0.02, 0.9, 0.02))
+    assert numpy.all(default == out["log"]), (
+        "The default spacing of the angular-momentum grid is not 'log'"
+    )
+    assert numpy.any(default != out["linear"]), (
+        "The default spacing of the angular-momentum grid is still 'linear'"
+    )
+    with pytest.raises(ValueError):
+        actionAngleStaeckelInverse(Lzspacing="cubic", **kw)
+    return None
+
+
+def _staeckel_inverse_node_actions(aAI, n):
+    # (J_R, L_z, J_z) of the nodes of a family's n^3 grid, as (n, n, n, 3)
+    # along (E, I_3, L_z)
+    return numpy.array(
+        [
+            [aAI.JR(E, Lz, I3), Lz, aAI.Jz(E, Lz, I3)]
+            for E, Lz, I3 in zip(aAI._Es, aAI._Lzs, aAI._I3s)
+        ]
+    ).reshape(n, n, n, 3)
+
+
+def _staeckel_inverse_between(J, axes=(0, 1, 2)):
+    # the mean actions of the nodes that are neighbours along the given axes
+    # of the grid: along all three, a torus inside each cell
+    for axis in axes:
+        m = J.shape[axis]
+        J = 0.5 * (J.take(range(m - 1), axis) + J.take(range(1, m), axis))
+    return J
+
+
+def test_actionAngleStaeckelInverse_adaptive_harmonics(staeckel_inverse_interp):
+    # Every torus of an interpolated family keeps the coefficients of each of
+    # its two maps down to the map's round-off floor, and every point is
+    # evaluated with the harmonics of its cell: in each map the largest
+    # number that the eight tori at the cell's corners keep, rounded up to
+    # the harmonics 16, 32, ... or mm_npt, the points of a call being grouped
+    # by the two numbers. On the small grid, whose cells read (16, 8), (16,
+    # 16), (16, 24), (32, 16) and (32, 24) coefficients of the (u, v) maps:
+    # (a) an array of points spread over all cells agrees with the same
+    # points in another order, as a 2D array, in a call of few points (whose
+    # groups are evaluated together) and one at a time (with all harmonics);
+    # (b) a torus inside a cell of each group round-trips through the
+    # forward transformation within the tolerances of the between-node test;
+    # (c) the grid's own tori are as accurate as with all harmonics; (d) the
+    # map is continuous across faces between cells of different groups
+    from galpy.potential import evaluatePotentials
+
+    aAI = staeckel_inverse_interp
+    nodes = _staeckel_inverse_node_actions(aAI, 8)
+    cells = _staeckel_inverse_between(nodes)
+    # (a) four points on a torus inside each of the 7^3 cells: 184 to 516
+    # points per group; they differ by 3e-13 at most from one at a time
+    rng = numpy.random.default_rng(7)
+    pts = [numpy.repeat(q, 4) for q in cells.reshape(-1, 3).T]
+    pts += list(rng.uniform(0.0, 2.0 * numpy.pi, (3, 1372)))
+    out = numpy.array(aAI.xvFreqs(*pts))
+    perm, sub = rng.permutation(1372), slice(None, None, 29)
+    shuffled = numpy.empty((9, 1372))
+    shuffled[:, perm] = aAI.xvFreqs(*(t[perm] for t in pts))
+    grid = numpy.array(aAI.xvFreqs(*(t.reshape(343, 4) for t in pts)))
+    assert grid.shape == (9, 343, 4), "A 2D array of points does not keep its shape"
+    few = numpy.array(aAI.xvFreqs(*(t[sub] for t in pts)))
+    one = numpy.array(
+        [
+            [numpy.ravel(o)[0] for o in aAI.xvFreqs(*(t[k] for t in pts))]
+            for k in range(0, 1372, 29)
+        ]
+    ).T
+    for ref, other, what in (
+        (out, shuffled, "in another order"),
+        (out, grid.reshape(9, 1372), "as a 2D array"),
+        (out[:, sub], few, "in a call of few points"),
+        (out[:, sub], one, "one at a time"),
+    ):
+        assert numpy.all(numpy.fabs(ref - other) < 1e-11 * (1.0 + numpy.fabs(ref))), (
+            "Points grouped by their numbers of harmonics differ from the same "
+            "points evaluated %s" % what
+        )
+    assert numpy.all(numpy.array(aAI.Freqs(*pts[:3])) == out[6:]), (
+        "Freqs and xvFreqs disagree for arrays of tori"
+    )
+    # (b) the round trip in a cell of each of the five groups, and in a cell
+    # on the edge where the circular face meets the shell face, at the
+    # grid's interpolation error there (1.8e-4 in the angles; 2.4e-4 if the
+    # nodes on that edge, all of whose tables vanish, kept no harmonics)
+    angler = numpy.linspace(0.05, 6.2, 21)
+    anglephi = (0.3 + 1.7 * angler) % (2.0 * numpy.pi)
+    anglez = (0.7 + 2.3 * angler) % (2.0 * numpy.pi)
+    for cell in ((1, 0, 3), (2, 3, 3), (3, 4, 4), (5, 1, 5), (5, 2, 5), (0, 6, 3)):
+        jr, Lz, jz = cells[cell]
+        errs = _staeckel_inverse_roundtrip(aAI, jr, Lz, jz, angler, anglephi, anglez)
+        tols = (1e-5, 2.1e-4 if cell[0] == 0 else 1e-4, 1e-4, 1e-5)
+        assert all(err < tol for err, tol in zip(errs, tols)), (
+            "The round trip (actions, angles, frequencies, energy) in the cell %s "
+            "is not within the grid's interpolation error: %s" % (cell, errs)
+        )
+    # (c) what a torus of the grid drops is round-off: along every torus of
+    # the grid with both librations, the energy of the returned points is
+    # the torus's, relative to the squared speed, to 5e-14 in the median
+    # (2e-13 when all harmonics are read) and to 4e-7 at most, on the tori
+    # whose v map this grid's mm_npt does not resolve, which keep all of it
+    jr, Lz, jz = nodes[1:, 1:-1].reshape(-1, 3).T
+    R, vR, vT, z, vz, _ = aAI(
+        jr, Lz, jz, *numpy.random.default_rng(4).uniform(0.0, 6.28, (3, 12, 336))
+    )
+    v2 = vR**2 + vT**2 + vz**2
+    dE = numpy.amax(
+        numpy.fabs(
+            evaluatePotentials(_staeckel_inverse_potential(), R, z)
+            + 0.5 * v2
+            - aAI._Es.reshape(8, 8, 8)[1:, 1:-1].ravel()
+        )
+        / v2,
+        axis=0,
+    )
+    assert numpy.median(dE) < 1e-12 and numpy.all(dE < 1e-6), (
+        "The grid's own tori do not conserve the energy as with all harmonics: "
+        "median %g, maximum %g" % (numpy.median(dE), numpy.amax(dE))
+    )
+    # (d) points at a distance d either side of a face between cells of
+    # different groups differ in proportion to d (by 2.2 d at most on this
+    # grid): across three nodes of L_z at the mean actions of the face's
+    # four nodes, where the number of the v map, of the u map and of both
+    # changes
+    faces = _staeckel_inverse_between(nodes, axes=(0, 1))
+    for face in ((2, 0, 5), (3, 0, 2), (5, 2, 6)):
+        jr, Lz, jz = faces[face]
+        for d in (1e-6, 1e-9):
+            lo, hi = (numpy.ravel(aAI(jr, Lz + s, jz, 1.3, 0.7, 2.1)) for s in (-d, d))
+            assert numpy.amax(numpy.fabs(hi - lo)) < 10.0 * d, (
+                "The map jumps across the face %s between cells of different "
+                "groups: %g at distance %g" % (face, numpy.amax(numpy.fabs(hi - lo)), d)
+            )
+    return None
+
+
+def test_actionAngleStaeckelInverse_harmonics_beyond_need():
+    # A torus's coefficients beyond those that it keeps are zero, in both
+    # maps and in their slopes, which are solved for in the kept harmonics
+    # alone: a grid whose tori all keep fewer coefficients than mm_npt=72
+    # allows (18 of 72 in the u map and 31 of 36 in the v map at most), set
+    # up with mm_npt=96 instead, is the same family, with the same points at
+    # a torus inside each cell to the round-off of the two set-ups (1e-11)
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    fams = [
+        actionAngleStaeckelInverse(
+            pot=_staeckel_inverse_potential(),
+            setup_interp=True,
+            Rmin=0.9,
+            Rmax=1.2,
+            Rinf=2.2,
+            nE=4,
+            nLz=4,
+            nI3=4,
+            mm_npt=mm_npt,
+            progressbar=False,
+        )
+        for mm_npt in (72, 96)
+    ]
+    cells = _staeckel_inverse_between(_staeckel_inverse_node_actions(fams[0], 4))
+    pts = [q[:, None] for q in cells.reshape(-1, 3).T]
+    pts += list(numpy.random.default_rng(7).uniform(0.0, 2.0 * numpy.pi, (3, 27, 8)))
+    out, more = (numpy.array(aAI.xvFreqs(*pts)) for aAI in fams)
+    assert numpy.all(numpy.fabs(out - more) < 1e-10 * (1.0 + numpy.fabs(out))), (
+        "The family depends on the number of harmonics beyond those its tori keep: %g"
+        % (numpy.amax(numpy.fabs(out - more) / (1.0 + numpy.fabs(out))))
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_split_tori():
+    # In the Staeckel approximation of a cusped potential the foci attract
+    # (V(0) > U(0)), and near the axis the momentum function of the v
+    # libration can be positive again beyond the turning point of the
+    # libration about the midplane, on a torus of its own with the same
+    # integrals: the torus of given integrals is the one about the midplane
+    # (its actions continue those of the tori below it in I_3, up to the
+    # shell orbit), and where no torus continues those about the midplane
+    # an interpolation grid fails with a message that says so
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import NFWPotential, TriaxialNFWPotential
+
+    halo = TriaxialNFWPotential(normalize=1.0, a=1.0, b=1.0, c=0.8)
+    E, Lz = -4.952347997451089, 0.0045331251128010955
+    Ipl, Ish = 4.952454913285056, 5.017135158552722
+    jzs = []
+    for y in (0.999, 1.0):
+        I3 = Ipl + y * (Ish - Ipl)
+        aAI = actionAngleStaeckelInverse(
+            pot=halo, delta=0.31, Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=32
+        )
+        jzs.append(aAI.Jz(E, Lz, I3))
+        assert numpy.all(
+            numpy.isfinite(aAI(aAI.JR(E, Lz, I3), Lz, jzs[-1], 0.5, 1.0, 2.0))
+        ), "A torus about the midplane of a cusped halo does not evaluate"
+    assert numpy.fabs(jzs[1] / jzs[0] - 1.0) < 1e-2, (
+        "The shell orbit of a cusped halo is not the limit of the tori about "
+        "the midplane"
+    )
+    with pytest.raises(ValueError, match="does not fall monotonically"):
+        actionAngleStaeckelInverse(
+            pot=NFWPotential(normalize=1.0, a=1.0),
+            delta=0.31,
+            setup_interp=True,
+            Rmin=0.05,
+            Rmax=3.0,
+            Rinf=8.0,
+            nE=6,
+            nLz=6,
+            nI3=6,
+            mm_npt=32,
+            progressbar=False,
+        )
+    # likewise the u libration: at small |L_z| in MWPotential2014, whose
+    # bulge is cusped, its momentum function has a second maximum close to
+    # the centre at some energies, and a grid that reaches those tori fails
+    from galpy.potential import MWPotential2014
+
+    with pytest.raises(ValueError, match="more than one maximum"):
+        actionAngleStaeckelInverse(
+            pot=MWPotential2014,
+            delta=0.3,
+            setup_interp=True,
+            Rmin=0.04,
+            Rmax=2.0,
+            Rinf=5.0,
+            nE=16,
+            nLz=4,
+            nI3=4,
+            mm_npt=32,
+            progressbar=False,
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_polar_torus():
+    # A torus that passes within a degree of the axis: its v turning point
+    # lies beyond the scan that brackets the first root below the midplane,
+    # from whose end the bracket is extended toward the axis; its actions
+    # are the forward transformation's
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    ic = [0.05, 0.6, 0.4, 2.5, 0.0, 0.0]
+    E, Lz, I3 = _staeckel_inverse_labels(ic)
+    aAI = actionAngleStaeckelInverse(
+        pot=_staeckel_inverse_potential(), Es=[E], Lzs=[Lz], I3s=[I3], mm_npt=64
+    )
+    jr, jz = aAI.JR(E, Lz, I3), aAI.Jz(E, Lz, I3)
+    jrf, _, jzf = _staeckel_inverse_forward()(*ic[:5])
+    assert (
+        numpy.fabs(jr / jrf[0] - 1.0) < 1e-8 and numpy.fabs(jz / jzf[0] - 1.0) < 1e-8
+    ), "The actions of a nearly polar torus are not the forward transformation's"
+    R, _, _, z, _, _ = aAI(jr, Lz, jz, 1.0, 1.0, numpy.linspace(0.0, 6.28, 201))
+    assert numpy.all(numpy.isfinite(R)) and numpy.amin(R / numpy.hypot(R, z)) < 0.1, (
+        "A nearly polar torus does not come close to the axis"
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_in_domain(
+    staeckel_inverse_interp, staeckel_inverse_explicit
+):
+    # in_domain tells which tori an instance evaluates: for a family those
+    # with |L_z| inside the grid and (J_R, J_z) covered there, the circular
+    # orbits and the tori on the degenerate faces included; for explicit
+    # tori those tori. An array evaluation with tori outside raises once,
+    # counting them all
+    aAI = staeckel_inverse_interp
+    pot = _staeckel_inverse_potential()
+    rng = numpy.random.default_rng(4)
+    n = 60
+    jr, jz = 10.0 ** rng.uniform(-3, 0.3, (2, n))
+    Lz = rng.uniform(0.6, 2.2, n) * rng.choice([-1.0, 1.0], n)
+    inside = aAI.in_domain(jr, Lz, jz)
+    assert inside.shape == (n,) and 5 < numpy.sum(inside) < n - 5, (
+        "The test tori are not on both sides of the family's edge"
+    )
+    out = numpy.array(aAI(jr[inside], Lz[inside], jz[inside], 0.3, 1.0, 2.0))
+    assert numpy.all(numpy.isfinite(out)), (
+        "A torus that in_domain places inside the family does not evaluate"
+    )
+    for ii in numpy.flatnonzero(~inside):
+        with pytest.raises(ValueError, match="outside the interpol|not be matched"):
+            aAI(jr[ii], Lz[ii], jz[ii], 0.3, 1.0, 2.0)
+    assert aAI.in_domain(jr[:, None], Lz[0], jz[None, :4]).shape == (n, 4), (
+        "in_domain does not broadcast its actions"
+    )
+    # the grid spans the circular angular momenta of Rmin = 0.7 and Rmax = 1.6
+    offgrid = (numpy.fabs(Lz) < 0.7 * pot.vcirc(0.7)) | (
+        numpy.fabs(Lz) > 1.6 * pot.vcirc(1.6)
+    )
+    msg = (
+        f"{numpy.sum(~inside)} of the {n} tori lie outside the interpolated "
+        f"family: {numpy.sum(offgrid)} with .* and "
+        f"{numpy.sum(~inside & ~offgrid)} whose .* could not be matched"
+    )
+    with pytest.raises(ValueError, match=msg):
+        aAI(jr, Lz, jz, 0.3, 1.0, 2.0)
+    with pytest.raises(ValueError, match=msg):
+        aAI.Freqs(jr, Lz, jz)
+    # single tori: inside, the circular orbit, the degenerate faces, and
+    # what an evaluation rejects
+    for actions, expected in (
+        ((0.05, 0.9, 0.05), True),
+        ((0.0, 0.9, 0.0), True),
+        ((0.05, -0.9, 0.0), True),
+        ((0.0, 0.9, 0.05), True),
+        ((0.0, 5.0, 0.0), False),
+        ((50.0, 0.9, 0.0), False),
+        ((0.05, 5.0, 0.05), False),
+        ((-0.05, 0.9, 0.05), False),
+        ((0.05, 0.0, 0.05), False),
+    ):
+        assert aAI.in_domain(*actions) is expected, (
+            f"in_domain{actions} of a family is not {expected}"
+        )
+    # explicit tori
+    aAE = staeckel_inverse_explicit
+    labels = [
+        _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS[k])
+        for k in ("benign", "eccentric")
+    ]
+    jrs = numpy.array([aAE.JR(*l) for l in labels])
+    jzs = numpy.array([aAE.Jz(*l) for l in labels])
+    Lzs = numpy.array([l[1] for l in labels])
+    assert numpy.all(aAE.in_domain(jrs, Lzs, jzs)), (
+        "in_domain does not hold the explicit tori of an instance"
+    )
+    assert not numpy.any(aAE.in_domain(1.1 * jrs, Lzs, jzs)), (
+        "in_domain holds tori that an instance of explicit tori does not have"
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_label_inversion(staeckel_inverse_interp):
+    # The actions of a family at integrals inside its grid are inside it by
+    # construction, also where an action rises steeply out of a face, as J_z
+    # does out of the planar face for eccentric tori: the label inversion's
+    # Newton steps are halved until they reduce the residual, so that it
+    # finds every such torus, one at a time and in an array
+    from galpy.potential import evaluatePotentials
+
+    aAI = staeckel_inverse_interp
+    pot = _staeckel_inverse_potential()
+    actions = []
+    for Lz in 0.7 * pot.vcirc(0.7) * numpy.array([1.01, 1.3, 1.8]):
+        for R0 in (2.2, 2.8, 3.4):
+            # the energy of the planar orbit without angular momentum that
+            # reaches R0, and third integrals close above the planar orbit's
+            E = evaluatePotentials(pot, R0, 0.0)
+            Ipl = Lz**2 / 2.0 / _STAECKEL_INVERSE_DELTA**2 - E
+            for dI in (1e-4, 1e-3, 1e-2, 5e-2):
+                jr, jz = aAI.JR(E, Lz, Ipl + dI), aAI.Jz(E, Lz, Ipl + dI)
+                actions.append((jr, Lz, jz))
+                assert aAI.in_domain(jr, Lz, jz), (
+                    "The actions of a family at integrals inside its grid are "
+                    "not inside its domain"
+                )
+                assert numpy.all(numpy.isfinite(aAI(jr, Lz, jz, 0.1, 0.2, 0.3)))
+    jr, Lz, jz = numpy.array(actions).T
+    assert numpy.all(aAI.in_domain(jr, Lz, jz)) and numpy.all(
+        numpy.isfinite(aAI(jr, Lz, jz, 0.1, 0.2, 0.3))
+    ), "An array of tori inside a family's grid is not located"
+    return None
+
+
+_STAECKEL_INVERSE_AXIS = dict(
+    setup_interp=True, Rmin=0.1, Rmax=1.5, Rinf=4.0, nE=12, nLz=5, nI3=9, mm_npt=96
+)
+
+
+def _staeckel_inverse_axis_potential():
+    # a Kuzmin-Kutuzov potential whose focal length is comparable to its
+    # tori, so that tori of small |L_z| come in both kinds: stopped off the
+    # axis by the centrifugal barrier in u (those that would pass between
+    # the foci without angular momentum) or in v (those that would loop
+    # around them)
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+
+    return KuzminKutuzovStaeckelPotential(normalize=1.0, ac=2.0, Delta=0.5)
+
+
+@pytest.fixture(scope="module")
+def staeckel_inverse_axis():
+    # a small interpolation grid that reaches tori close to the axis
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    return actionAngleStaeckelInverse(
+        pot=_staeckel_inverse_axis_potential(),
+        progressbar=False,
+        **_STAECKEL_INVERSE_AXIS,
+    )
+
+
+def _staeckel_inverse_axis_errors(aAI, Lz):
+    # the spread of the energy over tori of small |L_z| relative to their
+    # mean kinetic energy, and the error of their actions (the forward
+    # transformation's at the returned points) relative to their total
+    # action, for tori of decreasing |L_z| / L of both kinds
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import evaluatePotentials
+
+    pot = _staeckel_inverse_axis_potential()
+    aAF = actionAngleStaeckel(pot=pot, delta=0.5, c=True)
+    th = numpy.linspace(0.1, 2.0 * numpy.pi + 0.1, 12, endpoint=False)
+    thR, thz = (t.ravel() for t in numpy.meshgrid(th, th + 0.05, indexing="ij"))
+    spread, dJ = [], []
+    for L in (0.15, 0.3, 0.6, 1.0):
+        for jr in (0.05, 0.3):
+            jz = L - Lz
+            R, vR, vT, z, vz, _ = aAI(jr, Lz, jz, thR, 0.0, thz)
+            assert numpy.all(R > 0.0), "A torus of small |L_z| reaches R <= 0"
+            K = 0.5 * (vR**2 + vT**2 + vz**2)
+            spread.append(numpy.std(K + evaluatePotentials(pot, R, z)) / numpy.mean(K))
+            jrf, _, jzf = aAF(R, vR, vT, z, vz)
+            dJ.append(numpy.amax(numpy.hypot(jrf - jr, jzf - jz)) / (jr + L))
+    return numpy.array(spread), numpy.array(dJ)
+
+
+def test_actionAngleStaeckelInverse_near_axis(staeckel_inverse_axis):
+    # At small |L_z| the centrifugal barrier stops either the u or the v
+    # libration just off the axis, on either side of the third integral of
+    # the L_z = 0 orbits through the foci, around which the turning points
+    # and every other table of a torus change over a range of the third
+    # integral proportional to |L_z|. A grid spaced in the third integral
+    # itself does not resolve that; the grid's third-integral variable
+    # blends in the logarithm of the turning points' distances to the axis
+    # (axis_weight), in which the tables are smooth, and the half-widths
+    # are stored in variables that keep the inner turning points off the
+    # axis: the tori of small |L_z| / L of an exact Staeckel potential are
+    # then accurate, as they are not with a weight of zero
+    import pickle
+
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    aAI = staeckel_inverse_axis
+    pot = _staeckel_inverse_axis_potential()
+    Lz = 1.3 * 0.1 * pot.vcirc(0.1)
+    spread, dJ = _staeckel_inverse_axis_errors(aAI, Lz)
+    assert numpy.amax(spread) < 1e-2, (
+        "The energy varies over a family's tori of small |L_z| in a Staeckel potential"
+    )
+    assert numpy.amax(dJ) < 1.5e-2, (
+        "A family's tori of small |L_z| do not have the requested actions"
+    )
+    aA0 = actionAngleStaeckelInverse(
+        pot=pot, progressbar=False, axis_weight=0.0, **_STAECKEL_INVERSE_AXIS
+    )
+    spread0, dJ0 = _staeckel_inverse_axis_errors(aA0, Lz)
+    assert numpy.amax(spread0) > 10.0 * numpy.amax(spread), (
+        "The third-integral variable's weight of the axis does not make the "
+        "tori of small |L_z| more accurate"
+    )
+    assert numpy.amax(dJ0) > 10.0 * numpy.amax(dJ), (
+        "The third-integral variable's weight of the axis does not make the "
+        "actions of the tori of small |L_z| more accurate"
+    )
+    # the family's actions at given integrals, whose third integral is
+    # located in the same variable: those of the torus through a point
+    jr, jz = 0.3, 0.6 - Lz
+    R, vR, vT, z, vz, phi = aAI(jr, Lz, jz, 1.0, 2.0, 3.0)
+    E, _, I3 = _staeckel_inverse_labels(
+        [R[0], vR[0], vT[0], z[0], vz[0], phi[0]], pot=pot, delta=0.5
+    )
+    for fam in (aAI, aA0):
+        assert numpy.fabs(fam.JR(E, Lz, I3) - jr) < 2e-2 * (jr + jz), (
+            "JR at the integrals of a torus of small |L_z| is not its radial action"
+        )
+        assert numpy.fabs(fam.Jz(E, Lz, I3) - jz) < 2e-2 * (jr + jz), (
+            "Jz at the integrals of a torus of small |L_z| is not its vertical action"
+        )
+    # the family pickles, with its grid's third-integral variable, and
+    # evaluates identically afterwards
+    again = pickle.loads(pickle.dumps(aAI))
+    pts = (jr, Lz, jz, 1.0, 2.0, 3.0)
+    assert numpy.all(numpy.array(aAI(*pts)) == numpy.array(again(*pts))), (
+        "A pickled family does not evaluate identically"
+    )
+    assert again.JR(E, Lz, I3) == aAI.JR(E, Lz, I3), (
+        "A pickled family does not locate a third integral identically"
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_pickle_format(
+    staeckel_inverse_interp, staeckel_inverse_explicit
+):
+    # An interpolated family is pickled with the format of its tables and
+    # evaluates identically after a round trip; a pickled family without the
+    # format (as before the formats were numbered) or with an older one,
+    # whose tables would be decoded wrongly, is refused with a message that
+    # says to rebuild it; explicit tori carry no family tables
+    import pickle
+
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    aAI = staeckel_inverse_interp
+    pts = (0.05, 0.9, 0.05, 0.3, 1.0, 2.0)
+    again = pickle.loads(pickle.dumps(aAI))
+    assert numpy.all(numpy.array(aAI(*pts)) == numpy.array(again(*pts))), (
+        "A pickled family does not evaluate identically"
+    )
+    for change in (
+        lambda st: st.pop("_family_format"),
+        lambda st: st.update(_family_format=1),
+    ):
+        state = dict(aAI.__dict__)
+        change(state)
+        with pytest.raises(RuntimeError, match="rebuild the family"):
+            actionAngleStaeckelInverse.__new__(actionAngleStaeckelInverse).__setstate__(
+                state
+            )
+    aAE = pickle.loads(pickle.dumps(staeckel_inverse_explicit))
+    E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    assert aAE.JR(E, Lz, I3) == staeckel_inverse_explicit.JR(E, Lz, I3), (
+        "Pickled explicit tori do not return their actions identically"
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_from_actions():
+    # Explicit tori are set up from their actions with jrs=, Lzs=, jzs=: the
+    # integrals are solved for, on the faces (a shell, a planar and a
+    # circular orbit) as elsewhere, and in the Staeckel model that a rule
+    # for the reference curve gives the torus; the tori have the requested
+    # actions (the forward transformation's at their points in a Staeckel
+    # potential), and actions that no torus has are refused
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    pot = _staeckel_inverse_potential()
+    aAF = _staeckel_inverse_forward()
+    J = numpy.array(
+        [
+            (0.05, 0.9, 0.05),
+            (0.3, -0.6, 0.2),
+            (0.0, 0.9, 0.1),
+            (0.2, 1.1, 0.0),
+            (0.0, 0.8, 0.0),
+            (1.5, 0.3, 0.02),
+        ]
+    )
+    aAI = actionAngleStaeckelInverse(pot=pot, jrs=J[:, 0], Lzs=J[:, 1], jzs=J[:, 2])
+    assert numpy.all(aAI.in_domain(*J.T)), (
+        "Tori set up from their actions are not the instance's tori"
+    )
+    for jr, Lz, jz in J:
+        R, vR, vT, z, vz, _ = aAI(jr, Lz, jz, [0.3, 2.0, 4.5], 1.0, [1.0, 3.0, 5.5])
+        jrf, Lzf, jzf = aAF(R, vR, vT, z, vz)
+        assert (
+            numpy.amax(numpy.fabs(jrf - jr)) < 1e-8
+            and numpy.amax(numpy.fabs(jzf - jz)) < 1e-8
+            and numpy.amax(numpy.fabs(Lzf - Lz)) < 1e-10
+        ), "A torus set up from its actions does not have them"
+    # a general potential, with a fixed reference curve and with one that
+    # follows the torus: the tori are those of the requested actions
+    for kw in ({}, {"u0": "torus"}):
+        aAM = actionAngleStaeckelInverse(
+            pot=MWPotential2014,
+            delta=0.45,
+            jrs=[0.05, 0.4],
+            Lzs=[1.0, 0.3],
+            jzs=[0.02, 0.3],
+            **kw,
+        )
+        assert numpy.all(aAM.in_domain([0.05, 0.4], [1.0, 0.3], [0.02, 0.3]))
+        assert numpy.all(
+            numpy.isfinite(aAM([0.05, 0.4], [1.0, 0.3], [0.02, 0.3], 1.0, 2.0, 3.0))
+        )
+    # guards
+    with pytest.raises(ValueError, match="both jrs= and jzs="):
+        actionAngleStaeckelInverse(pot=pot, jrs=[0.1], Lzs=[0.9])
+    with pytest.raises(ValueError, match="same length"):
+        actionAngleStaeckelInverse(pot=pot, jrs=[0.1, 0.2], Lzs=[0.9], jzs=[0.1])
+    with pytest.raises(ValueError, match="non-negative"):
+        actionAngleStaeckelInverse(pot=pot, jrs=[-0.1], Lzs=[0.9], jzs=[0.1])
+    # a torus that reaches beyond every radius at which a bound libration
+    # is looked for
+    with pytest.raises(ValueError, match="No torus with the actions"):
+        actionAngleStaeckelInverse(pot=pot, jrs=[1e9], Lzs=[0.9], jzs=[0.1])
+    # actions that are tiny but not zero are those of the face that they
+    # are next to: the shell, the planar and the circular orbit
+    tiny = actionAngleStaeckelInverse(
+        pot=pot, jrs=[1e-13, 0.2, 1e-13], Lzs=[0.9, 1.1, 0.8], jzs=[0.1, 1e-13, 1e-13]
+    )
+    for (jr, Lz, jz), face in zip(
+        ((1e-13, 0.9, 0.1), (0.2, 1.1, 1e-13), (1e-13, 0.8, 1e-13)),
+        ((0.0, 0.9, 0.1), (0.2, 1.1, 0.0), (0.0, 0.8, 0.0)),
+    ):
+        assert (
+            numpy.amax(
+                numpy.fabs(
+                    numpy.array(tiny(jr, Lz, jz, 1.0, 2.0, 3.0))
+                    - numpy.array(aAI(*face, 1.0, 2.0, 3.0))
+                )
+            )
+            < 1e-9
+        ), "A torus of a tiny action is not the torus of the face next to it"
+    # in the Staeckel approximation of a cusped potential the u libration
+    # splits in two at small |L_z|: the torus is the one around the shell
+    # orbit, whose actions jump where it merges with the inner one, and
+    # actions inside the jump are no torus's
+    kw = dict(pot=MWPotential2014, delta=0.3, u0="torus", mm_npt=64)
+    with pytest.raises(ValueError, match="No torus with the actions"):
+        actionAngleStaeckelInverse(jrs=[0.11032], Lzs=[0.00614], jzs=[0.24778], **kw)
+    outer = actionAngleStaeckelInverse(jrs=[0.1068], Lzs=[0.00614], jzs=[0.36], **kw)
+    R, _, _, z, _, _ = outer(
+        0.1068, 0.00614, 0.36, numpy.linspace(0.0, 6.0, 13), 1.0, 2.0
+    )
+    assert numpy.all(numpy.isfinite(R)) and numpy.amin(numpy.hypot(R, z)) > 0.09, (
+        "The torus around the shell orbit of a split u libration reaches inside "
+        "the barrier"
+    )
+    # and likewise when the torus is set up from its integrals
+    E, Lz, I3 = -1.36267, 0.00614, 3.37947
+    ints = actionAngleStaeckelInverse(Es=[E], Lzs=[Lz], I3s=[I3], **kw)
+    R, _, _, z, _, _ = ints(
+        ints.JR(E, Lz, I3),
+        Lz,
+        ints.Jz(E, Lz, I3),
+        numpy.linspace(0.0, 6.0, 13),
+        1.0,
+        2.0,
+    )
+    assert numpy.all(numpy.isfinite(R)) and numpy.amin(numpy.hypot(R, z)) > 0.09, (
+        "The torus around the shell orbit of a split u libration, set up from "
+        "its integrals, reaches inside the barrier"
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_setup_not_kept():
+    # What the set-up computes along the way (the samples of every torus on
+    # mm_nta anomalies and their lifts onto the auxiliary) is not kept: an
+    # instance holds its tables (and a family the interpolants built from
+    # them), whose size is set by mm_npt, so that a pickled family or set of
+    # explicit tori has the same size whatever mm_nta is, a few tens of kB
+    # per torus at most, and evaluates identically
+    import pickle
+
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    pot = _staeckel_inverse_potential()
+    E, Lz, I3 = _staeckel_inverse_labels(_STAECKEL_INVERSE_ICS["benign"])
+    setups = (
+        (dict(setup_interp=True, Rmin=0.8, Rmax=1.4, Rinf=3.0, nE=4, nLz=4, nI3=4), 64),
+        (dict(Es=[E], Lzs=[Lz], I3s=[I3]), 1),
+    )
+    for kwargs, ntori in setups:
+        sizes = []
+        for nta in (384, 1536):
+            aAI = actionAngleStaeckelInverse(pot=pot, mm_npt=48, mm_nta=nta, **kwargs)
+            pickled = pickle.dumps(aAI)
+            sizes.append(len(pickled))
+            jr, jz = aAI.JR(E, Lz, I3), aAI.Jz(E, Lz, I3)
+            pts = (jr, Lz, jz, 0.3, 1.0, 2.0)
+            assert numpy.all(
+                numpy.array(aAI(*pts)) == numpy.array(pickle.loads(pickled)(*pts))
+            ), "A pickled instance does not evaluate identically"
+        assert numpy.fabs(sizes[1] / sizes[0] - 1.0) < 0.01, (
+            "The size of a pickled actionAngleStaeckelInverse instance depends on "
+            "mm_nta: samples of the set-up are kept"
+        )
+        assert sizes[1] < 2**16 + ntori * 2**15, (
+            "A pickled actionAngleStaeckelInverse instance holds more than "
+            "a few tens of kB per torus"
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_interp_shell_face_large_I3():
+    # The grid's shell face is the shell orbits exactly, however large the
+    # third integral (a focal length far below the tori's size makes it
+    # large, and the grid's third-integral variable then rounds at the face):
+    # a node placed a rounding below the face is a torus whose u libration
+    # all but vanishes, and its tables are not finite. The family below was
+    # refused for that reason; its shell tori have a single radius, up to the
+    # square of the ratio of the focal length to that radius
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    aAI = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta=0.006,
+        u0="torus",
+        setup_interp=True,
+        Rmin=0.0031,
+        Rmax=0.0062,
+        Rinf=16.0,
+        nE=4,
+        nLz=4,
+        nI3=4,
+        mm_npt=64,
+        progressbar=False,
+    )
+    angles = numpy.linspace(0.1, 6.0, 5)
+    for jz in (0.1, 1.0):
+        assert aAI.in_domain(0.0, 0.0015, jz), (
+            "A shell torus of the family with a large third integral is not in its domain"
+        )
+        R, vR, vT, z, vz, phi = aAI(
+            numpy.zeros(5),
+            0.0015 * numpy.ones(5),
+            jz * numpy.ones(5),
+            angles,
+            0.7 * angles,
+            1.3 * angles,
+        )
+        r = numpy.sqrt(R**2.0 + z**2.0)
+        assert numpy.all(numpy.isfinite([R, vR, vT, z, vz, phi])), (
+            "A shell torus of a family with a large third integral is not finite"
+        )
+        assert numpy.all(numpy.fabs(r / numpy.mean(r) - 1.0) < 1e-3), (
+            "A shell torus of a family with a focal length far below its size does not have a single radius"
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_from_actions_many():
+    # The solve for the integrals of tori from their actions is vectorized
+    # over the tori: many tori at once have the requested actions, on the
+    # anomaly grid of the solve and on a finer one of their own, and
+    # whatever the rule for the reference curve (in a Staeckel potential
+    # every rule gives the same model, so the forward transformation checks
+    # the built-in rules, which are vectorized, and a callable, which is
+    # evaluated torus by torus); the tori without a solution are counted in
+    # one error
+    import pickle
+
+    from galpy.actionAngle import actionAngleStaeckelInverse
+
+    pot = _staeckel_inverse_potential()
+    aAF = _staeckel_inverse_forward()
+    rng = numpy.random.default_rng(4)
+    n = 12
+    jr, jz = rng.uniform(0.01, 0.5, n), rng.uniform(0.01, 0.3, n)
+    Lz = rng.uniform(0.3, 1.2, n) * rng.choice([-1.0, 1.0], n)
+    for kw in (
+        {},
+        {"mm_npt": 384},
+        {"u0": "torus", "mm_npt": 48},
+        {"u0": "planar"},
+        {"u0": "shell"},
+        {"u0": lambda E, Lz, I3: 1.0 + 0.1 * E + 0.01 * I3},
+    ):
+        aAI = actionAngleStaeckelInverse(pot=pot, jrs=jr, Lzs=Lz, jzs=jz, **kw)
+        R, vR, vT, z, vz, _ = aAI(jr, Lz, jz, 1.0, 2.0, 3.0)
+        jrf, Lzf, jzf = aAF(R, vR, vT, z, vz)
+        assert (
+            numpy.amax(numpy.fabs(jrf - jr)) < 1e-8
+            and numpy.amax(numpy.fabs(jzf - jz)) < 1e-8
+            and numpy.amax(numpy.fabs(Lzf - Lz)) < 1e-10
+        ), f"Tori set up together from their actions do not have them ({kw})"
+        # what the solve tabulates is not kept: a pickle holds the tori's
+        # tables, a few kB per torus
+        assert kw or len(pickle.dumps(aAI)) < 2**16 + n * 2**13
+    with pytest.raises(ValueError, match="of 2 of the 3 tori"):
+        actionAngleStaeckelInverse(
+            pot=pot, jrs=[1e9, 0.1, 2e9], Lzs=[0.9, 0.9, 0.9], jzs=[0.1, 0.1, 0.1]
+        )
+    with pytest.raises(ValueError, match="of 1 of the 1 tori"):
+        actionAngleStaeckelInverse(pot=pot, jrs=[1e9], Lzs=[0.9], jzs=[0.1], mm_npt=48)
+    # the circular orbit, with a rule for the reference curve
+    circ = actionAngleStaeckelInverse(
+        pot=pot, u0="torus", jrs=[0.0], Lzs=[0.8], jzs=[0.0]
+    )
+    assert circ.in_domain(0.0, 0.8, 0.0)
+    return None
+
+
+def test_actionAngleStaeckelInverse_from_actions_sheets():
+    # In the Staeckel approximation of a cusped potential the momentum
+    # function of the u libration has two maxima at small |L_z|, and the
+    # tori form three sheets: one libration across both wells below the
+    # level of the barrier between them, and above it the libration about
+    # the outer maximum and that about the inner one, with the actions
+    # jumping across the barrier's level. A torus is found on whichever
+    # sheet has its actions (about the outer maximum also where the inner
+    # one is the higher of the two), and the tori whose actions lie in a
+    # jump are counted in one error
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    kw = dict(pot=MWPotential2014, delta=0.3, mm_npt=64)
+    th = numpy.linspace(0.0, 2.0 * numpy.pi, 12, endpoint=False)
+    thR, thz = (t.ravel() for t in numpy.meshgrid(th, th))
+
+    def reach(jr, Lz, jz):
+        aAI = actionAngleStaeckelInverse(jrs=[jr], Lzs=[Lz], jzs=[jz], **kw)
+        R, _, _, z, _, _ = aAI(jr, Lz, jz, thR, 0.0, thz)
+        assert numpy.all(numpy.isfinite(R)) and numpy.all(R > 0.0)
+        return numpy.amin(numpy.hypot(R, z)), numpy.amax(R)
+
+    # about the outer maximum, at an energy at which the inner one is higher
+    assert reach(0.015098, 0.002183, 0.232254)[0] > 0.15, (
+        "The torus about the outer maximum of a split u libration reaches "
+        "inside the barrier"
+    )
+    # across both wells
+    assert reach(0.322184, 0.009836, 0.110735)[0] < 0.02, (
+        "The torus across both wells of a split u libration does not reach "
+        "the inner one"
+    )
+    # only the libration about the inner maximum has these actions
+    assert reach(0.009532, 0.008259, 0.182493)[1] < 0.12, (
+        "The torus about the inner maximum of a split u libration reaches "
+        "beyond the barrier"
+    )
+    # in the jump of J_R across the barrier's level, and in the jump of J_z
+    # where the v libration merges with the lobes of its momentum function
+    # next to the axis
+    with pytest.raises(ValueError, match="of 2 of the 3 tori"):
+        actionAngleStaeckelInverse(
+            jrs=[0.041499, 0.3, 0.00131],
+            Lzs=[0.001016, 0.5, 0.00212],
+            jzs=[0.225525, 0.2, 0.114926],
+            **kw,
+        )
+    return None
+
+
+def test_actionAngleStaeckelInverse_tabulated_model():
+    # A tabulated (splined) Staeckel model is its own in the plane: U(u), its
+    # derivative, and the potential in the plane and its radial derivatives
+    # are the model's splines (not the tabulated midplane of the potential
+    # that it approximates), and its tori are those of the exact model to the
+    # splines' accuracy
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import (
+        MWPotential2014,
+        OblateStaeckelWrapperPotential,
+        evaluatePotentials,
+        evaluateR2derivs,
+        evaluateRforces,
+    )
+
+    tab = OblateStaeckelWrapperPotential(pot=MWPotential2014, delta=0.45, ntab=200)
+    kw = dict(jrs=[0.05], Lzs=[1.0], jzs=[0.03], mm_npt=32, progressbar=False)
+    aT = actionAngleStaeckelInverse(pot=tab, **kw)
+    aE = actionAngleStaeckelInverse(pot=MWPotential2014, delta=0.45, **kw)
+    u = numpy.linspace(0.1, 2.0, 7)
+    assert numpy.array_equal(aT._U(u), tab._U(u))
+    assert numpy.array_equal(aT._dU(u), tab._dUdu(u))
+    R = numpy.linspace(0.2, 3.0, 7)
+    for k, (f, sgn) in enumerate(
+        ((evaluatePotentials, 1.0), (evaluateRforces, -1.0), (evaluateR2derivs, 1.0))
+    ):
+        assert numpy.array_equal(
+            aT._phi_plane(R, k), sgn * f(tab, R, 0.0 * R, use_physical=False)
+        )
+    angs = numpy.array([0.3, 2.0, 4.5])
+    numpy.testing.assert_allclose(
+        numpy.array(aT.xvFreqs(0.05, 1.0, 0.03, angs, angs + 1.0, angs + 2.0)[:5]),
+        numpy.array(aE.xvFreqs(0.05, 1.0, 0.03, angs, angs + 1.0, angs + 2.0)[:5]),
+        rtol=0.0,
+        atol=1e-5,
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_fold_warning():
+    # a family whose grid is too coarse for the tori it interpolates between
+    # its nodes, so that their angle maps fold (the Jacobian determinant of
+    # the anomalies -> angles map negative somewhere: some angles have more
+    # than one solution), warns when it is set up; a finer one does not
+    import re
+    import warnings
+
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    kw = dict(
+        pot=MWPotential2014,
+        delta=0.45,
+        u0="torus",
+        setup_interp=True,
+        Rmin=0.125,
+        Rmax=3.0,
+        Rinf=6.0,
+        mm_npt=128,
+        progressbar=False,
+    )
+    with pytest.warns(galpyWarning, match="folded angle maps"):
+        coarse = actionAngleStaeckelInverse(nE=4, nLz=4, nI3=4, **kw)
+    # (at most cells of the 27 cells' centres, spread evenly)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        coarse._check_folds(cells=9)
+    sampled = [
+        int(m.group(1))
+        for x in w
+        if (m := re.search(r"of the (\d+) tori sampled", str(x.message)))
+    ]
+    assert all(k <= 9 for k in sampled)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        actionAngleStaeckelInverse(nE=6, nLz=6, nI3=6, **kw)
+    assert not any("folded angle maps" in str(x.message) for x in w)
+
+
+def test_actionAngleStaeckel_inverse_single_model():
+    # actionAngleStaeckel.from_inverse() of tori in a single Staeckel model is
+    # the transformation of that model
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    jr, Lz, jz = (
+        numpy.array([0.08, 0.02, 0.2]),
+        numpy.array([0.9, 1.2, -0.7]),
+        numpy.array([0.06, 0.15, 0.02]),
+    )
+    kw = dict(pot=MWPotential2014, jrs=jr, Lzs=Lz, jzs=jz, mm_npt=128)
+    aAI = actionAngleStaeckelInverse(delta=0.45, u0=1.2, progressbar=False, **kw)
+    angs = numpy.random.default_rng(1).uniform(0.0, 2.0 * numpy.pi, (3, len(jr)))
+    for c in (True, False):
+        aAS = actionAngleStaeckel.from_inverse(aAI, c=c, order=20)
+        out = numpy.array(aAS.actionsFreqsAngles(*aAI(jr, Lz, jz, *angs)))
+        dang = (out[6:] - angs + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.amax(numpy.fabs(out[:3] - numpy.array([jr, Lz, jz]))) < 1e-8, (
+            f"actionAngleStaeckel.from_inverse() does not return the actions of tori "
+            f"in a single Staeckel model (c={c})"
+        )
+        assert (
+            numpy.amax(numpy.fabs(out[3:6] - numpy.array(aAI.Freqs(jr, Lz, jz)))) < 1e-7
+        ), (
+            f"actionAngleStaeckel.from_inverse() does not return the frequencies of "
+            f"tori in a single Staeckel model (c={c})"
+        )
+        assert numpy.amax(numpy.fabs(dang)) < 1e-6, (
+            f"actionAngleStaeckel.from_inverse() does not return the angles of tori "
+            f"in a single Staeckel model (c={c})"
+        )
+    # the units of the inverse carry over
+    phys = actionAngleStaeckelInverse(delta=0.45, ro=8.0, vo=220.0, **kw)
+    fwd = actionAngleStaeckel.from_inverse(phys)
+    assert fwd._roSet and fwd._voSet and fwd._ro == 8.0 and fwd._vo == 220.0, (
+        "actionAngleStaeckel.from_inverse() does not take over the inverse's units"
+    )
+    with pytest.raises(TypeError, match="cannot be given to from_inverse"):
+        actionAngleStaeckel.from_inverse(aAI, delta=0.4)
+    return None
+
+
+def _inverse_u0_of_ELz(E, Lz):
+    return numpy.arcsinh((0.5 + 0.5 * Lz + 0.1 * E) / 0.45)
+
+
+def _inverse_u0_of_ELzI3(E, Lz, I3):
+    return _inverse_u0_of_ELz(E, Lz) + 0.02 * numpy.tanh(I3)
+
+
+@pytest.mark.parametrize(
+    "u0", ["torus", "planar", "shell", _inverse_u0_of_ELz, _inverse_u0_of_ELzI3]
+)
+def test_actionAngleStaeckel_inverse_u0torus(u0):
+    # actionAngleStaeckel.from_inverse() of tori that each have their own Staeckel
+    # model (every rule for the reference curve: the built-in ones and
+    # callables of two and of three integrals): every point is transformed in
+    # the model of the torus through it, with the energy of that model
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    jr, Lz, jz = (
+        numpy.array([0.08, 0.2, 0.02, 0.05, 0.3]),
+        numpy.array([0.9, -0.7, 1.1, 1.3, 0.6]),
+        numpy.array([0.06, 0.02, 0.1, 0.004, 0.3]),
+    )
+    kw = dict(pot=MWPotential2014, jrs=jr, Lzs=Lz, jzs=jz, mm_npt=256)
+    aAI = actionAngleStaeckelInverse(delta=0.45, u0=u0, progressbar=False, **kw)
+    aAS = actionAngleStaeckel.from_inverse(aAI, order=20)
+    sel = numpy.tile(numpy.arange(len(jr)), 8)
+    angs = numpy.random.default_rng(1).uniform(0.0, 2.0 * numpy.pi, (3, len(sel)))
+    x = aAI(jr[sel], Lz[sel], jz[sel], *angs)
+    out = numpy.array(aAS(*x))
+    # (the most eccentric and inclined torus with the shell orbit's curve,
+    # far from it, is itself resolved to a few 1e-9 at this mm_npt)
+    assert numpy.amax(numpy.fabs(out - numpy.array([jr[sel], Lz[sel], jz[sel]]))) < (
+        1e-8 if u0 == "shell" else 1e-9
+    ), (
+        "actionAngleStaeckel.from_inverse() does not return the actions of tori "
+        "that each have their own Staeckel model"
+    )
+    # the Staeckel approximation in the potential itself does not
+    rough = numpy.array(actionAngleStaeckel(pot=MWPotential2014, delta=0.45)(*x))
+    assert numpy.amax(numpy.fabs(rough[0] - jr[sel])) > 1e-4
+    # the turning points are those of the same model
+    rperi, rap = aAS.EccZmaxRperiRap(*x)[2:]
+    assert numpy.all((rperi < rap) & (rperi > 0.0))
+    # the frequencies and angles are the family's: the model's, corrected
+    # for the dependence of the reference curve on the torus
+    freqs = numpy.array(aAI.Freqs(jr, Lz, jz))[:, sel]
+    for c in (True, False):
+        full = numpy.array(aAS.actionsFreqsAngles(*x, c=c))
+        dang = (full[6:] - angs + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.amax(numpy.fabs(full[3:6] - freqs)) < 1e-7, (
+            f"actionAngleStaeckel.from_inverse() does not return the frequencies of "
+            f"tori that each have their own Staeckel model (c={c})"
+        )
+        assert numpy.amax(numpy.fabs(dang)) < 1e-6, (
+            f"actionAngleStaeckel.from_inverse() does not return the angles of tori "
+            f"that each have their own Staeckel model (c={c})"
+        )
+        assert numpy.allclose(
+            numpy.array(aAS.actionsFreqs(*x, c=c)), full[:6], rtol=0.0, atol=1e-12
+        )
+    # the model's own frequencies are not the family's
+    own = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=True)
+    assert numpy.amax(numpy.fabs(numpy.array(own.actionsFreqs(*x))[3:] - freqs)) > 1e-4
+    # the pure-Python implementation is the same transformation
+    assert numpy.amax(numpy.fabs(numpy.array(aAS(*x, c=False)) - out)) < 1e-8, (
+        "actionAngleStaeckel.from_inverse() in Python does not agree with C for "
+        "tori that each have their own Staeckel model"
+    )
+    assert numpy.allclose(
+        aAS.EccZmaxRperiRap(*x, c=False)[2:], (rperi, rap), rtol=1e-6, atol=0.0
+    )
+    return None
+
+
+def test_actionAngleStaeckel_inverse_deltafit():
+    # actionAngleStaeckel.from_inverse() of a family whose focal length follows
+    # its tori (delta='fit'): every point is transformed in the model of the
+    # torus through it, whose focal length is the family's at that torus's
+    # actions; at the family's grid nodes, where its map is not interpolated,
+    # the actions, frequencies, and angles are those of its tori
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    aAI = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        delta_deg=(1, 1, 1),
+        setup_interp=True,
+        Rmin=0.85,
+        Rmax=1.15,
+        Rinf=2.5,
+        nE=4,
+        nLz=4,
+        nI3=4,
+        mm_npt=128,
+        progressbar=False,
+    )
+    aAS = actionAngleStaeckel.from_inverse(aAI, order=20)
+    nodes = [(i, j, k) for i in (1, 2) for j in (1, 2) for k in (1, 2)] * 3
+    jr, jz = numpy.array([aAI._A_tab[n][:2] for n in nodes]).T
+    Lz = numpy.array([aAI._Lzgrid[n[2]] for n in nodes]) * numpy.tile(
+        [1.0, -1.0], len(nodes) // 2
+    )
+    angs = numpy.random.default_rng(1).uniform(0.0, 2.0 * numpy.pi, (3, len(jr)))
+    x = aAI(jr, Lz, jz, *angs)
+    freqs = numpy.array(aAI.Freqs(jr, Lz, jz))
+    for c in (True, False):
+        out = numpy.array(aAS.actionsFreqsAngles(*x, c=c))
+        dang = (out[6:] - angs + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.amax(numpy.fabs(out[:3] - numpy.array([jr, Lz, jz]))) < 1e-7, (
+            f"actionAngleStaeckel.from_inverse() does not return the actions of a "
+            f"family whose focal length follows its tori (c={c})"
+        )
+        assert numpy.amax(numpy.fabs(out[3:6] - freqs)) < 1e-7, (
+            f"actionAngleStaeckel.from_inverse() does not return the frequencies of "
+            f"a family whose focal length follows its tori (c={c})"
+        )
+        assert numpy.amax(numpy.fabs(dang)) < 1e-7, (
+            f"actionAngleStaeckel.from_inverse() does not return the angles of a "
+            f"family whose focal length follows its tori (c={c})"
+        )
+        assert numpy.allclose(
+            numpy.array(aAS(*x[:5], c=c)), out[:3], rtol=0.0, atol=1e-8
+        )
+        assert numpy.allclose(
+            numpy.array(aAS.actionsFreqs(*x[:5], c=c)), out[:6], rtol=0.0, atol=1e-8
+        )
+    # a single focal length does not give the family's frequencies
+    own = actionAngleStaeckel(pot=MWPotential2014, delta=0.45)
+    assert numpy.amax(numpy.fabs(numpy.array(own.actionsFreqs(*x))[3:] - freqs)) > 1e-3
+    # a point outside the grid's range of energy or of L_z is transformed
+    # like any other, with the focal length of the rule at the edge of that
+    # range, and with a warning (the first point is on the grid)
+    one = numpy.ones(3)
+    far = (one, 0.1 * one, numpy.array([1.0, 1.0, 1.6]), 0.1 * one)
+    far += (numpy.array([0.01, 0.9, 0.01]),)
+    with pytest.warns(galpyWarning, match="2 of the 3 points lie outside"):
+        out = numpy.array(aAS.actionsFreqsAngles(*far, 0.0 * one))
+    with pytest.warns(galpyWarning, match="2 of the 3 points lie outside"):
+        py = numpy.array(aAS.actionsFreqsAngles(*far, 0.0 * one, c=False))
+    assert numpy.all(numpy.isfinite(out)) and numpy.allclose(
+        py, out, rtol=0.0, atol=1e-7
+    ), (
+        "actionAngleStaeckel.from_inverse() does not transform a point off a family's grid"
+    )
+    with pytest.warns(galpyWarning, match="lie outside"):
+        assert numpy.allclose(numpy.array(aAS(*far)), out[:3], atol=1e-8)
+    # the family's delta method is that rule: held at the edge of the range
+    # beyond it, so that another family and explicit tori that are given
+    # it have the models of the forward transformation off the grid
+    Lmin, top = aAI._Lzgrid[0], aAI.delta(5.0, 1.0, 0.3)
+    assert (
+        aAI.delta(-1.0, 0.5 * Lmin, 0.3) == aAI.delta(-1.0, Lmin, 0.3)
+        and aAI.delta(50.0, 1.0, 0.3) == top
+        and numpy.fabs(aAI.delta(-1.19, 1.0, 0.3) - top) > 1e-3
+    ), "The delta method of a fitted family is not held beyond the grid's range"
+    wider = actionAngleStaeckelInverse(
+        pot=MWPotential2014, delta=aAI.delta, setup_interp=True, progressbar=False
+    )
+    two = numpy.array(
+        actionAngleStaeckel.from_inverse(wider, order=20).actionsFreqsAngles(
+            *far, 0.0 * one
+        )
+    )
+    assert numpy.allclose(two, out, rtol=0.0, atol=1e-7), (
+        "actionAngleStaeckel.from_inverse() of a family that was given another's delta "
+        "method does not agree with that of the other off its grid"
+    )
+    tori = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta=aAI.delta,
+        jrs=out[0],
+        Lzs=out[1],
+        jzs=out[2],
+        mm_npt=128,
+        progressbar=False,
+    )
+    back = numpy.array(tori(*out[:3], *out[6:]))[:5]
+    # (the second point, far above the grid's energies, to the accuracy of
+    # the forward transformation there)
+    dev = numpy.amax(numpy.fabs(back - numpy.array(far)), axis=0)
+    assert numpy.all(dev < [1e-8, 2e-6, 1e-8]), (
+        "Explicit tori that were given a family's delta method do not return "
+        "the points off its grid that actionAngleStaeckel.from_inverse() transforms"
+    )
+    # a family with a callable rule: the rule itself where the family has
+    # it, and the family's table of it for a pickled family, which does not
+    import pickle
+
+    kw = dict(pot=MWPotential2014, setup_interp=True, Rmin=0.85, Rmax=1.15, Rinf=2.5)
+    kw.update(nE=4, nLz=4, nI3=4, mm_npt=128, progressbar=False)
+    cbI = actionAngleStaeckelInverse(
+        delta=lambda E, Lz, f: 0.45 * (1.0 + 0.1 * (f - 0.5) + 0.05 * Lz), **kw
+    )
+    jr, jz = numpy.array([cbI._A_tab[n][:2] for n in nodes]).T
+    x = cbI(jr, Lz, jz, *angs)
+    freqs = numpy.array(cbI.Freqs(jr, Lz, jz))
+    for fam in (cbI, pickle.loads(pickle.dumps(cbI))):
+        out = numpy.array(
+            actionAngleStaeckel.from_inverse(fam, order=20).actionsFreqsAngles(*x)
+        )
+        dang = (out[6:] - angs + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.amax(numpy.fabs(out[:3] - numpy.array([jr, Lz, jz]))) < 1e-7, (
+            "actionAngleStaeckel.from_inverse() does not return the actions of a "
+            "family with a callable delta="
+        )
+        assert (
+            numpy.amax(numpy.fabs(out[3:6] - freqs)) < 1e-7
+            and numpy.amax(numpy.fabs(dang)) < 1e-7
+        ), (
+            "actionAngleStaeckel.from_inverse() does not return the frequencies and "
+            "angles of a family with a callable delta="
+        )
+        assert numpy.allclose(
+            numpy.array(
+                actionAngleStaeckel.from_inverse(fam, order=20)(*x[:5], c=False)
+            ),
+            out[:3],
+            rtol=0.0,
+            atol=1e-8,
+        ), (
+            "actionAngleStaeckel.from_inverse() in Python does not return the actions "
+            "of the C code for a family with a callable delta="
+        )
+    return None
+
+
+@pytest.mark.parametrize(
+    "rule", [{}, {"u0": "torus"}, {"delta": "fit", "delta_deg": (1, 1, 1)}]
+)
+def test_actionAngleStaeckel_inverse_polish(rule):
+    # actionAngleStaeckel.from_inverse(, polish=True) of a family returns the
+    # actions and angles that the family's interpolated map sends to each
+    # point, whether the family has one Staeckel model or one per torus
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    kw = dict(pot=MWPotential2014, delta=0.45, setup_interp=True, progressbar=False)
+    kw.update(Rmin=0.7, Rmax=1.5, Rinf=4.0, nE=4, nLz=4, nI3=4, mm_npt=32)
+    aAI = actionAngleStaeckelInverse(**{**kw, **rule})
+    aAS = actionAngleStaeckel.from_inverse(aAI, polish=True)
+    rng = numpy.random.default_rng(2)
+    jr, Lz, jz = (
+        rng.uniform(0.0, 0.2, 400),
+        rng.uniform(0.75, 1.45, 400) * rng.choice([-1.0, 1.0], 400),
+        rng.uniform(0.0, 0.2, 400),
+    )
+    ok = aAI.in_domain(jr, Lz, jz)
+    jr, Lz, jz = jr[ok][:60], Lz[ok][:60], jz[ok][:60]
+    angs = rng.uniform(0.0, 2.0 * numpy.pi, (3, len(jr)))
+    x = numpy.array(aAI(jr, Lz, jz, *angs))
+    out = numpy.array(aAS.actionsFreqsAngles(*x))
+    dang = (out[6:] - angs + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.amax(numpy.fabs(out[:3] - numpy.array([jr, Lz, jz]))) < 1e-10, (
+        "actionAngleStaeckel.from_inverse(, polish=True) does not invert a family's actions"
+    )
+    assert (
+        numpy.amax(numpy.fabs(out[3:6] - numpy.array(aAI.Freqs(jr, Lz, jz)))) < 1e-9
+    ), (
+        "actionAngleStaeckel.from_inverse(, polish=True) does not return a family's frequencies"
+    )
+    assert numpy.amax(numpy.fabs(dang)) < 1e-9, (
+        "actionAngleStaeckel.from_inverse(, polish=True) does not invert a family's angles"
+    )
+    # without the polish, the family's map is inverted to its interpolation
+    # error only
+    rough = numpy.array(actionAngleStaeckel.from_inverse(aAI)(*x[:5]))
+    assert 1e-8 < numpy.amax(numpy.fabs(rough[0] - jr)) < 1e-2
+    # tori without one or both of the librations (the angle of a vanishing
+    # action is arbitrary)
+    fjr, fLz, fjz = (
+        numpy.array([0.05, 0.0, 0.0, 0.03]),
+        numpy.array([1.0, 1.2, 0.9, -1.1]),
+        numpy.array([0.0, 0.04, 0.0, 0.0]),
+    )
+    flat = numpy.array(aAS.actionsFreqsAngles(*aAI(fjr, fLz, fjz, 1.0, 2.0, 3.0)))
+    assert numpy.amax(numpy.fabs(flat[:3] - numpy.array([fjr, fLz, fjz]))) < 1e-10, (
+        "actionAngleStaeckel.from_inverse(, polish=True) does not invert a family's "
+        "tori with a vanishing action"
+    )
+    # the other methods and inputs: actions alone without phi, an Orbit
+    assert numpy.allclose(
+        numpy.array(aAS(*x[:5, :3])), out[:3, :3], rtol=0.0, atol=1e-11
+    )
+    assert numpy.allclose(
+        numpy.array(aAS.actionsFreqs(Orbit(x[:, :3].T))),
+        out[:6, :3],
+        rtol=0.0,
+        atol=1e-11,
+    )
+    # points that no torus of the family passes through
+    with pytest.warns(galpyWarning, match="not on a torus of the inverse"):
+        off = numpy.array(
+            aAS.actionsFreqsAngles(
+                numpy.array([1.0, x[0, 0]]),
+                numpy.array([0.9, x[1, 0]]),
+                numpy.array([1.0, x[2, 0]]),
+                numpy.array([0.0, x[3, 0]]),
+                numpy.array([2.0, x[4, 0]]),
+                numpy.array([0.0, x[5, 0]]),
+            )
+        )
+    assert numpy.all(numpy.isnan(off[[0, 2, 3, 4, 5, 6, 7, 8], 0])) and numpy.all(
+        numpy.isfinite(off[:, 1])
+    ), (
+        "actionAngleStaeckel.from_inverse(, polish=True) does not return nan off the family"
+    )
+    # the polish is of a family's map
+    if not rule:
+        with pytest.raises(ValueError, match="polish= requires"):
+            actionAngleStaeckel(pot=MWPotential2014, delta=0.45, polish=True)
+    return None
+
+
+# actionAngleStaeckel.from_inverse() close to the symmetry axis, where the
+# momentum function of the u libration has two lobes and the iteration for
+# the reference curve of a point's torus does not converge on its own
+def test_actionAngleStaeckel_inverse_nearaxis():
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    fam = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta=0.3,
+        u0="torus",
+        setup_interp=True,
+        nE=4,
+        nLz=4,
+        nI3=4,
+        mm_npt=16,
+        progressbar=False,
+    )
+    # points of explicit tori (mm_npt=2048) of the same delta and u0, with
+    # their actions and angles: the iteration starts in a model in which the
+    # point is unbound, or cycles between two models
+    x = numpy.array(
+        [
+            [1.3267761370656899, -0.2848181700458333, 0.008451579340850553,
+             3.1377831825578557, -0.44892690709616395, 4.988159473847943],
+            [0.021903441859716655, -1.8349049193596925, -1.146280448585597,
+             0.3001546680366327, 0.3538612503538491, 5.419170176063995],
+            [1.853481323788396, 0.04553761502142584, 0.0006463128272536712,
+             -2.433172469481341, -0.28105638136566685, 3.1151682303146635],
+            [0.003737462681295734, -2.115570785838872, -0.26604529254019094,
+             -0.31242862791340587, 0.09782480253575135, 4.856416063842641],
+        ]
+    ).T  # fmt: skip
+    jt = numpy.array(
+        [
+            [1.182418040998694, 0.011213353789957886, 0.4662783034154542,
+             4.688436699052436, 5.075298574657615, 0.9254495061799101],
+            [1.378793945119122, -0.02510748716052455, 0.44298870111665367,
+             6.282911676292473, 4.403371120106943, 1.4750133216604375],
+            [0.8745522399516648, 0.0011979287546395553, 0.4691823389139185,
+             2.4377512621089314, 3.41759195384933, 3.4475543979237586],
+            [0.47000582306714855, -0.0009943343524033699, 0.43787154295535813,
+             6.262769210330358, 3.264869388376143, 4.854572168552439],
+        ]
+    ).T  # fmt: skip
+    for c in (True, False):
+        aAS = actionAngleStaeckel.from_inverse(fam, c=c)
+        out = numpy.array(aAS.actionsFreqsAngles(*x))
+        assert numpy.allclose(out[:3], jt[:3], rtol=0.0, atol=3e-6), (
+            f"actionAngleStaeckel.from_inverse(, c={c}) does not return the actions "
+            "of tori close to the symmetry axis"
+        )
+        assert numpy.allclose(out[6:], jt[3:], rtol=0.0, atol=1e-3), (
+            f"actionAngleStaeckel.from_inverse(, c={c}) does not return the angles "
+            "of tori close to the symmetry axis"
+        )
+        assert numpy.allclose(
+            numpy.array(aAS(*x[:5])), out[:3], rtol=0.0, atol=1e-10
+        ) and numpy.allclose(
+            numpy.array(aAS.actionsFreqs(*x[:5])), out[:6], rtol=0.0, atol=1e-10
+        ), f"actionAngleStaeckel.from_inverse(, c={c}) methods differ close to the axis"
+        # points that no torus passes through: in a gap between the tori
+        # (where the inner turning point jumps between the lobes), unbound
+        gap = [0.09240174859677441, -0.33436781352537776, 0.01642332461550298,
+               -0.858922697831848, 0.9767430270265254, 0.0]  # fmt: skip
+        unbound = [1.0, 3.0, 1.0, 0.1, 0.2, 0.0]
+        pts = numpy.array([gap, unbound, x[:, 0]]).T
+        for method, n in (
+            (aAS.actionsFreqsAngles, 6),
+            (aAS.actionsFreqs, 5),
+            (aAS, 5),
+        ):
+            with pytest.warns(galpyWarning, match="2 of the 3 points are not on"):
+                off = numpy.array(method(*pts[:n]))
+            assert (
+                numpy.all(numpy.isnan(numpy.delete(off, 1, axis=0)[:, :2]))
+                and numpy.all(numpy.isfinite(off[:, 2]))
+                and numpy.allclose(off[1], pts[0] * pts[2])
+            ), f"actionAngleStaeckel.from_inverse(, c={c}) is not nan off the tori"
+        with pytest.warns(galpyWarning, match="1 of the 1 points are not on"):
+            assert numpy.isnan(aAS(*unbound[:5])[0][0])
+    # a focal length that follows the tori as well: C against Python
+    fam = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        u0="torus",
+        setup_interp=True,
+        nE=6,
+        nLz=6,
+        nI3=6,
+        mm_npt=64,
+        progressbar=False,
+    )
+    x = numpy.array(
+        [
+            [0.45228688699702013, -0.13050461587844964, 0.01796834670575424,
+             -2.5741563918786396, 0.04652282147245728],
+            [0.8003757901056533, -0.0290118399962716, 0.0174757261263844,
+             -2.45092834381873, -0.02797011556256042],
+            [0.09240174859677441, -0.33436781352537776, 0.01642332461550298,
+             -0.858922697831848, 0.9767430270265254],
+        ]
+    ).T  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", galpyWarning)
+        out = [
+            numpy.array(actionAngleStaeckel.from_inverse(fam, c=c)(*x))
+            for c in (True, False)
+        ]
+    assert numpy.all(numpy.isfinite(out[0][:, :2])) and numpy.allclose(
+        out[0][:, :2], out[1][:, :2], rtol=0.0, atol=1e-6
+    ), (
+        "actionAngleStaeckel.from_inverse() with delta='fit' differs between C and Python"
+    )
+    return None
+
+
+def test_actionAngleStaeckel_inverse_nearaxis_fit():
+    # For a family whose focal length follows its tori by the fitted rule,
+    # the focal length of the torus through a point is a fixed point of the
+    # rule. Close to the symmetry axis the rule is not defined at every
+    # focal length (the point is on no torus of some), and the iteration
+    # can start at, or step to, one where it is not although the fixed
+    # point exists: these points are solved for by bracketing, and C and
+    # Python agree on them and on the points that are on no torus
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    fam = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        u0="torus",
+        setup_interp=True,
+        nE=5,
+        nLz=5,
+        nI3=5,
+        mm_npt=32,
+        progressbar=False,
+    )
+    # four points whose focal length the iteration does not find (the first
+    # from C, the others from Python), and three that are on no torus of the
+    # family's rule
+    x = numpy.array(
+        [
+            [0.48338706674192317, -0.7225153255750134, -0.03088495958464515, 0.4849125307190425, 0.3466863229537384],
+            [2.263004194937672, 0.3885950256128122, -0.004413752377344823, 1.1396172230949002, -0.12977835378893876],
+            [0.5715959802707503, -0.2807778867586726, 0.004480860692506641, 1.1325103872165077, 0.1059506621009235],
+            [0.34135411290346473, -0.7068648898571247, 0.0347781501349293, -0.8069430106440976, 0.48158637694732803],
+            [0.12838270122596657, 0.09187311237546948, -0.0009217365275638495, 0.5327978161696283, -0.8121233557162888],
+            [0.6357503174271786, -0.01975186792013046, 0.017750945701678594, 1.747728793897359, -0.47981606272293625],
+            [1.545268791580364, 0.004669803341139917, -0.0068426999559747, 0.8500650097427931, 0.38041633315831735],
+        ]
+    ).T  # fmt: skip
+    out = {}
+    for c in (True, False):
+        aAS = actionAngleStaeckel.from_inverse(fam, c=c)
+        with pytest.warns(galpyWarning, match="3 of the 7 points are not on a torus"):
+            out[c] = numpy.array(aAS.actionsFreqsAngles(*x, 0.0 * x[0]))
+        # (the angular momentum is that of the point itself)
+        assert numpy.all(numpy.isfinite(out[c][:, :4])) and numpy.all(
+            numpy.isnan(numpy.delete(out[c][:, 4:], 1, axis=0))
+        ), (
+            f"actionAngleStaeckel.from_inverse(, c={c}) with a fitted focal length "
+            "does not find the tori of points close to the symmetry axis, or "
+            "returns values for points that are on none"
+        )
+    assert numpy.allclose(out[True][:3, :4], out[False][:3, :4], rtol=0.0, atol=1e-6), (
+        "actionAngleStaeckel.from_inverse() with a fitted focal length: the actions "
+        "from C and Python differ close to the symmetry axis"
+    )
+    # and the first of them is where its explicit torus puts it
+    jr, lz, jz, _, _, _, ar, ap, az = out[True][:, 0]
+    tor = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta=fam.delta,
+        u0="torus",
+        jrs=[jr],
+        Lzs=[lz],
+        jzs=[jz],
+        mm_npt=512,
+        progressbar=False,
+    )
+    xt = numpy.array(tor(jr, lz, jz, ar, ap, az)).ravel()
+    assert numpy.allclose(xt[:5], x[:, 0], rtol=0.0, atol=1e-3), (
+        "actionAngleStaeckel.from_inverse() with a fitted focal length: a point "
+        "close to the symmetry axis is not on the torus that it is assigned"
+    )
+    return None
+
+
+# actionAngleInverse.SOS: the surface of section of a torus
+def _sos_distance(px, py, cx, cy):
+    # largest distance of the points (px, py) to the curve (cx, cy), taken
+    # as a polygon, in units of the curve's extent
+    scale = numpy.array([numpy.ptp(cx), numpy.ptp(cy)])
+    P = (numpy.stack([px, py], axis=1) / scale)[:, None]
+    C = numpy.stack([cx, cy], axis=1) / scale
+    A, B = C[None, :-1], C[None, 1:]
+    t = numpy.clip(((P - A) * (B - A)).sum(axis=-1) / ((B - A) ** 2).sum(axis=-1), 0, 1)
+    d = numpy.sqrt(((A + t[..., None] * (B - A) - P) ** 2).sum(axis=-1))
+    return numpy.amax(numpy.amin(d, axis=1))
+
+
+def _sos_cases():
+    # (inverse, potential) pairs in which the inverse's tori are exact
+    from galpy.actionAngle import (
+        actionAngleIsochroneInverse,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import IsochronePotential, KuzminKutuzovStaeckelPotential
+
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    kk = KuzminKutuzovStaeckelPotential(Delta=0.5, ac=5.0, normalize=1.0)
+    return (
+        (actionAngleIsochroneInverse(ip=ip), ip),
+        (
+            actionAngleStaeckelInverse(
+                pot=kk, jrs=0.05, Lzs=0.9, jzs=0.04, progressbar=False
+            ),
+            kk,
+        ),
+    )
+
+
+def test_actionAngleInverse_SOS_wrtOrbit():
+    # The surface of section of a torus at z = 0 is the curve on which
+    # Orbit.SOS's crossings of an orbit on that torus lie
+    from galpy.orbit import Orbit
+
+    jr, lz, jz = 0.05, 0.9, 0.04
+    for aAI, pot in _sos_cases():
+        R, vR = aAI.SOS(jr, lz, jz, ntheta=2001)
+        assert R.shape == (2001,) and not numpy.any(numpy.isnan(R))
+        assert numpy.fabs(R[0] - R[-1]) < 1e-10, "The curve is not closed"
+        assert numpy.fabs(vR[0]) < 1e-8, "The curve does not start at pericentre"
+        o = Orbit([float(numpy.ravel(x)[0]) for x in aAI(jr, lz, jz, 0.7, 0.3, 1.9)])
+        oR, ovR = o.SOS(pot, ncross=60, progressbar=False)
+        assert _sos_distance(oR, ovR, R, vR) < 1e-5, (
+            "Orbit.SOS's crossings do not lie on the torus's surface of section"
+        )
+    return None
+
+
+def test_actionAngleInverse_SOS_constantR():
+    # The surface of section at constant R, crossed outwards: (z, vz) of an
+    # integrated orbit's crossings lie on it; a radius that the torus does
+    # not reach gives nan
+    from galpy.orbit import Orbit
+
+    jr, lz, jz = 0.05, 0.9, 0.04
+    for aAI, pot in _sos_cases():
+        Rperi, Rap = (aAI(jr, lz, jz, th, 0.0, 0.0)[0] for th in (0.0, numpy.pi))
+        R0 = float(numpy.ravel(0.5 * (Rperi + Rap))[0])
+        z, vz = aAI.SOS(jr, lz, jz, ntheta=2001, R=R0)
+        assert not numpy.any(numpy.isnan(z)) and numpy.fabs(z[0] - z[-1]) < 1e-10
+        o = Orbit([float(numpy.ravel(x)[0]) for x in aAI(jr, lz, jz, 0.7, 0.3, 1.9)])
+        ts = numpy.linspace(0.0, 300.0, 300001)
+        o.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
+        oR, oz, ovz = o.R(ts), o.z(ts), o.vz(ts)
+        i = numpy.flatnonzero((oR[:-1] < R0) & (oR[1:] >= R0))
+        f = (R0 - oR[i]) / (oR[i + 1] - oR[i])
+        cz, cvz = oz[i] + f * (oz[i + 1] - oz[i]), ovz[i] + f * (ovz[i + 1] - ovz[i])
+        assert len(i) > 30 and _sos_distance(cz, cvz, z, vz) < 1e-5, (
+            "An orbit's crossings of constant R do not lie on the torus's surface of section"
+        )
+        assert numpy.all(numpy.isnan(aAI.SOS(jr, lz, jz, ntheta=11, R=2.0 * R0)[0]))
+    return None
+
+
+def test_actionAngleInverse_SOS_physical_and_plotting():
+    from matplotlib import pyplot
+
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    aAI = actionAngleIsochroneInverse(ip=ip)
+    aAIp = actionAngleIsochroneInverse(ip=ip, ro=8.0, vo=220.0)
+    jr, lz, jz = 0.05, 0.9, 0.04
+    R, vR = aAI.SOS(jr, lz, jz, ntheta=21)
+    for x, xp, s in zip((R, vR), aAIp.SOS(jr, lz, jz, ntheta=21), (8.0, 220.0)):
+        assert numpy.all(numpy.fabs(getattr(xp, "value", xp) / s - x) < 1e-10)
+    for x, xp in zip((R, vR), aAIp.SOS(jr, lz, jz, ntheta=21, use_physical=False)):
+        assert numpy.all(numpy.fabs(xp - x) < 1e-10)
+    # plots: the curve itself, labels with and without units
+    line = aAI.plotSOS(jr, lz, jz, ntheta=21)[0]
+    assert numpy.all(line.get_xdata() == R) and numpy.all(line.get_ydata() == vR)
+    assert pyplot.gca().get_xlabel() == r"$R$" and pyplot.gca().get_ylabel() == r"$v_R$"
+    line = aAIp.plotSOS(jr, lz, jz, "k-", ntheta=21, R=1.0, overplot=True)[0]
+    assert numpy.all(numpy.fabs(line.get_xdata() / 8.0) < 1.0)
+    pyplot.figure()
+    aAIp.plotSOS(jr, lz, jz, ntheta=21, R=1.0)
+    assert pyplot.gca().get_xlabel() == r"$z\ (\mathrm{kpc})$"
+    assert pyplot.gca().get_ylabel() == r"$v_z\ (\mathrm{km\,s}^{-1})$"
+    pyplot.figure()
+    aAIp.plotSOS(jr, lz, jz, ntheta=21, use_physical=False, xlabel=r"$x$")
+    assert pyplot.gca().get_xlabel() == r"$x$" and pyplot.gca().get_ylabel() == r"$v_R$"
+    pyplot.close("all")
+    return None
+
+
+def test_actionAngleInverse_SOS_arrays():
+    # Arrays of actions: one curve for each torus, as for Orbit.SOS with
+    # several orbits, with the labels of Orbit.plotSOS
+    from matplotlib import pyplot
+
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import IsochronePotential
+
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    aAI = actionAngleIsochroneInverse(ip=ip)
+    jr, lz, jz = numpy.array([0.05, 0.1, 0.02]), 0.9, numpy.array([0.04, 0.02, 0.06])
+    R, vR = aAI.SOS(jr, lz, jz, ntheta=21)
+    assert R.shape == (3, 21) and vR.shape == (3, 21)
+    z, vz = aAI.SOS(jr, lz, jz, ntheta=21, R=1.0)
+    for ii in range(3):
+        one = aAI.SOS(jr[ii], lz, jz[ii], ntheta=21)
+        assert numpy.all(R[ii] == one[0]) and numpy.all(vR[ii] == one[1])
+        one = aAI.SOS(jr[ii], lz, jz[ii], ntheta=21, R=1.0)
+        assert numpy.all(z[ii] == one[0]) and numpy.all(vz[ii] == one[1])
+    lines = aAI.plotSOS(jr, lz, jz, ntheta=21)
+    assert len(lines) == 3
+    for ii in range(3):
+        assert numpy.all(lines[ii].get_xdata() == R[ii])
+        assert numpy.all(lines[ii].get_ydata() == vR[ii])
+    labels = pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel()
+    pyplot.figure()
+    o = Orbit([1.0, 0.1, 0.9, 0.0, 0.2, 0.0])
+    o.plotSOS(ip, ncross=5, progressbar=False)
+    assert labels == (pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel())
+    pyplot.figure()
+    aAIp = actionAngleIsochroneInverse(ip=ip, ro=8.0, vo=220.0)
+    aAIp.plotSOS(jr, lz, jz, ntheta=21)
+    labels = pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel()
+    pyplot.figure()
+    o = Orbit([1.0, 0.1, 0.9, 0.0, 0.2, 0.0], ro=8.0, vo=220.0)
+    o.plotSOS(ip, ncross=5, progressbar=False)
+    assert labels == (pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel())
+    pyplot.close("all")
     return None

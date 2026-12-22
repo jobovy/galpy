@@ -235,7 +235,7 @@ class sphericaldf(df):
                 E, L, Lz = (args[0] + (None, None))[:3]
             else:  # Orbit
                 E = args[0].E(pot=self._pot, use_physical=False)
-                L = numpy.sqrt(numpy.sum(args[0].L(use_physical=False) ** 2.0))
+                L = numpy.sqrt(numpy.sum(args[0].L(use_physical=False) ** 2.0, axis=-1))
                 Lz = args[0].Lz(use_physical=False)
             E = numpy.atleast_1d(conversion.parse_energy(E, vo=vo))
             L = numpy.atleast_1d(conversion.parse_angmom(L, ro=ro, vo=vo))
@@ -561,6 +561,13 @@ class sphericaldf(df):
         ximin = _RToxi(self._rmin_sampling, a=self._scale)
         ximax = _RToxi(self._rmax, a=self._scale)
         xis = numpy.arange(ximin, ximax, 1e-4)
+        # beyond ~200 scale these xi are more than 1% apart in r: add 1% steps
+        # in r there (to rmax, or to 1e8 scale for rmax = inf)
+        rlo = max(200.0 * self._scale, self._rmin_sampling)
+        rhi = self._rmax if numpy.isfinite(self._rmax) else 1e8 * self._scale
+        if rhi > rlo:
+            lnrs = numpy.arange(numpy.log(rlo), numpy.log(rhi), 0.01)
+            xis = numpy.union1d(xis, _RToxi(numpy.exp(lnrs), a=self._scale))
         rs = _xiToR(xis, a=self._scale)
         # try/except necessary when mass doesn't take arrays, also need to
         # switch to a more general mass method at some point...
@@ -581,7 +588,11 @@ class sphericaldf(df):
             # For finite rmax, add the endpoint to ensure r <= rmax
             xis = numpy.append(xis, ximax)
             ms = numpy.append(ms, 1)
-        return scipy.interpolate.InterpolatedUnivariateSpline(ms, xis, k=1)
+        # a mass that converges well inside rmax (a truncated profile) reaches 1
+        # to round-off and stays flat: the inverse needs the strictly increasing
+        # part
+        keep = ms > numpy.concatenate(([-numpy.inf], numpy.maximum.accumulate(ms)[:-1]))
+        return scipy.interpolate.InterpolatedUnivariateSpline(ms[keep], xis[keep], k=1)
 
     def _sample_position_angles(self, n=1):
         """Generate spherical angle samples"""

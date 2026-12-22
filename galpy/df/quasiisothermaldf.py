@@ -229,10 +229,42 @@ class quasiisothermaldf(df):
             try:
                 jr, lz, jz = self._aA(*args, use_physical=False, **kwargs)
             except actionAngle.UnboundError:
-                if log:
-                    return -numpy.finfo(numpy.dtype(numpy.float64)).max
+                nobj = (
+                    args[0].size if isinstance(args[0], Orbit) else numpy.size(args[0])
+                )
+                if nobj > 1:
+                    # The actionAngle raised for the whole array because one
+                    # point is unbound: evaluate point by point instead
+                    pointouts = [
+                        self(
+                            *[
+                                a[ii]
+                                if isinstance(a, Orbit) or numpy.ndim(a) > 0
+                                else a
+                                for a in args
+                            ],
+                            log=log,
+                            _return_actions=True,
+                            _return_freqs=True,
+                            func=_func,
+                            **kwargs,
+                        )
+                        for ii in range(nobj)
+                    ]
+                    out, jr, lz, jz, thisrg, kappa, nu, Omega = (
+                        numpy.concatenate([numpy.atleast_1d(p[jj]) for p in pointouts])
+                        for jj in range(8)
+                    )
                 else:
-                    return 0.0
+                    out = -numpy.finfo(numpy.dtype(numpy.float64)).max if log else 0.0
+                    jr = lz = jz = thisrg = kappa = nu = Omega = numpy.nan
+                if _return_actions and _return_freqs:
+                    return (out, jr, lz, jz, thisrg, kappa, nu, Omega)
+                elif _return_actions:
+                    return (out, jr, lz, jz)
+                elif _return_freqs:
+                    return (out, thisrg, kappa, nu, Omega)
+                return out
             # if isinstance(jr,(list,numpy.ndarray)) and len(jr) > 1: jr= jr[0]
             # if isinstance(jz,(list,numpy.ndarray)) and len(jz) > 1: jz= jz[0]
         if not isinstance(lz, numpy.ndarray) and self._cutcounter and lz < 0.0:
@@ -525,7 +557,7 @@ class quasiisothermaldf(df):
         nsigma : int, optional
             number of sigma to integrate the vR and vz velocities over (when doing explicit numerical integral; default: 4)
         vTmax : float, optional
-            upper limit for integration over vT (default: 1.5)
+            if given, the Gauss-Legendre integral runs over vT in [0, vTmax] and over vR and vz in +/- nsigma times the dispersion parameters at R; by default, vT runs over vc - va +/- nsigma sigma_R / sqrt(2) (vc the circular velocity, va the asymmetric drift's estimate and sigma_R the radial dispersion parameter at R) and, with ngl/2 nodes, from zero to that range, and vR and vz at each vT node over +/- nsigma times the larger of the dispersion parameters at R and at the guiding radius of Lz = R vT
         mc : bool, optional
             if True, calculate using Monte Carlo integration
         nmc : int, optional
@@ -660,7 +692,7 @@ class quasiisothermaldf(df):
         if gl:
             if ngl % 2 == 1:
                 raise ValueError("ngl must be even")
-            if not _glqeval is None and ngl != _glqeval.shape[0]:
+            if not _glqeval is None and _glqeval.shape[1:] != (ngl, ngl):
                 _glqeval = None
             # Use Gauss-Legendre integration for all
             if ngl == _DEFAULTNGL:
@@ -672,7 +704,48 @@ class quasiisothermaldf(df):
             else:
                 glx, glw = numpy.polynomial.legendre.leggauss(ngl)
                 glx12, glw12 = numpy.polynomial.legendre.leggauss(ngl // 2)
-            # Evaluate everywhere
+            # vT: an explicit vTmax integrates over [0, vTmax] with ngl
+            # nodes; by default ngl nodes span the core, +/- nsigma times the
+            # estimated vT dispersion (gamma sigmaR1) around the estimated
+            # mean (vc - va), so that they resolve a cold disk's narrow vT
+            # distribution far out, and ngl/2 nodes the low tail down to
+            # zero (when the core does not reach zero)
+            if "vTmax" in kwargs:
+                panels = [(0.0, kwargs["vTmax"], glx, glw)]
+            else:
+                vlo = max(0.0, thisvc - va - nsigma * gamma * sigmaR1)
+                vhi = thisvc - va + nsigma * gamma * sigmaR1
+                panels = [(vlo, vhi, glx, glw)]
+                if vlo > 0.0:
+                    panels.insert(0, (0.0, vlo, glx12, glw12))
+            vT1 = numpy.concatenate(
+                [(b - a) / 2.0 * (x + 1.0) + a for a, b, x, _ in panels]
+            )
+            vTw1 = numpy.concatenate([(b - a) / 2.0 * w for a, b, _, w in panels])
+            # vR and vz at each vT node over +/- nsigma times the dispersion
+            # parameters at R or the local dispersions of the stars with the
+            # guiding radius of Lz = R vT, whichever is larger: stars with
+            # small vT come from small guiding radii, where the dispersions
+            # are larger; at R, their vR dispersion is the parameter at the
+            # guiding radius and their vz dispersion that times the square
+            # root of the ratio of the vertical frequencies at R and there
+            if "vTmax" in kwargs:
+                sR1T = sigmaR1 + 0.0 * vT1
+                sz1T = sigmaz1 + 0.0 * vT1
+            else:
+                rgT = self._rg(R * vT1)
+                sR1T = numpy.maximum(
+                    sigmaR1, self._sr * numpy.exp((self._refr - rgT) / self._hsr)
+                )
+                nuratio = potential.verticalfreq(
+                    self._pot, R, use_physical=False
+                ) / potential.verticalfreq(self._pot, rgT, use_physical=False)
+                sz1T = numpy.maximum(
+                    sigmaz1,
+                    self._sz
+                    * numpy.exp((self._refr - rgT) / self._hsz)
+                    * numpy.sqrt(nuratio),
+                )
             if isinstance(
                 self._aA,
                 (
@@ -680,54 +753,32 @@ class quasiisothermaldf(df):
                     actionAngle.actionAngleAdiabaticGrid,
                 ),
             ):
-                vRgl = nsigma * sigmaR1 / 2.0 * (glx + 1.0)
-                vzgl = nsigma * sigmaz1 / 2.0 * (glx + 1.0)
-                vRglw = glw
-                vzglw = glw
+                hgl, hglw = (glx + 1.0) / 2.0, glw / 2.0
             else:
-                vRgl = nsigma * sigmaR1 / 2.0 * (glx12 + 1.0)
-                # vRgl= 1.5/2.*(glx12+1.)
-                vRgl = list(vRgl)
-                vRgl.extend(-nsigma * sigmaR1 / 2.0 * (glx12 + 1.0))
-                # vRgl.extend(-1.5/2.*(glx12+1.))
-                vRgl = numpy.array(vRgl)
-                vzgl = nsigma * sigmaz1 / 2.0 * (glx12 + 1.0)
-                # vzgl= 1.5/2.*(glx12+1.)
-                vzgl = list(vzgl)
-                vzgl.extend(-nsigma * sigmaz1 / 2.0 * (glx12 + 1.0))
-                # vzgl.extend(-1.5/2.*(glx12+1.))
-                vzgl = numpy.array(vzgl)
-                vRglw = glw12
-                vRglw = list(vRglw)
-                vRglw.extend(glw12)
-                vRglw = numpy.array(vRglw)
-                vzglw = glw12
-                vzglw = list(vzglw)
-                vzglw.extend(glw12)
-                vzglw = numpy.array(vzglw)
-            vTmax = kwargs.get("vTmax", 1.5)
-            vTgl = vTmax / 2.0 * (glx + 1.0)
-            # Tile everything
-            vTgl = numpy.tile(vTgl, (ngl, ngl, 1)).T
-            vRgl = numpy.tile(numpy.reshape(vRgl, (1, ngl)).T, (ngl, 1, ngl))
-            vzgl = numpy.tile(vzgl, (ngl, ngl, 1))
-            vTglw = numpy.tile(glw, (ngl, ngl, 1)).T  # also tile weights
-            vRglw = numpy.tile(numpy.reshape(vRglw, (1, ngl)).T, (ngl, 1, ngl))
-            vzglw = numpy.tile(vzglw, (ngl, ngl, 1))
+                hgl = numpy.concatenate([(glx12 + 1.0) / 2.0, -(glx12 + 1.0) / 2.0])
+                hglw = numpy.concatenate([glw12, glw12]) / 2.0
+            # the grid (vT, vR, vz) with the Jacobians in the weights
+            vTgl = numpy.tile(vT1[:, None, None], (1, ngl, ngl))
+            vRgl = nsigma * sR1T[:, None, None] * hgl[None, :, None] + 0.0 * vTgl
+            vzgl = nsigma * sz1T[:, None, None] * hgl[None, None, :] + 0.0 * vTgl
+            vTglw = numpy.tile(vTw1[:, None, None], (1, ngl, ngl))
+            vRglw = nsigma * sR1T[:, None, None] * hglw[None, :, None] + 0.0 * vTgl
+            vzglw = nsigma * sz1T[:, None, None] * hglw[None, None, :] + 0.0 * vTgl
+            gshape = vTgl.shape
             # evaluate
             if _glqeval is None and _jr is None:
                 logqeval, jr, lz, jz, rg, kappa, nu, Omega = self(
-                    R + numpy.zeros(ngl * ngl * ngl),
+                    R + numpy.zeros(vTgl.size),
                     vRgl.flatten(),
                     vTgl.flatten(),
-                    z + numpy.zeros(ngl * ngl * ngl),
+                    z + numpy.zeros(vTgl.size),
                     vzgl.flatten(),
                     log=True,
                     _return_actions=True,
                     _return_freqs=True,
                     use_physical=False,
                 )
-                logqeval = numpy.reshape(logqeval, (ngl, ngl, ngl))
+                logqeval = numpy.reshape(logqeval, gshape)
             elif not _jr is None and _rg is None:
                 logqeval, jr, lz, jz, rg, kappa, nu, Omega = self(
                     (_jr, _lz, _jz),
@@ -736,7 +787,7 @@ class quasiisothermaldf(df):
                     _return_freqs=True,
                     use_physical=False,
                 )
-                logqeval = numpy.reshape(logqeval, (ngl, ngl, ngl))
+                logqeval = numpy.reshape(logqeval, gshape)
             elif not _jr is None and not _rg is None:
                 logqeval, jr, lz, jz, rg, kappa, nu, Omega = self(
                     (_jr, _lz, _jz),
@@ -749,7 +800,7 @@ class quasiisothermaldf(df):
                     _return_freqs=True,
                     use_physical=False,
                 )
-                logqeval = numpy.reshape(logqeval, (ngl, ngl, ngl))
+                logqeval = numpy.reshape(logqeval, gshape)
             else:
                 logqeval = _glqeval
             if _returngl:
@@ -762,12 +813,7 @@ class quasiisothermaldf(df):
                         * vTglw
                         * vRglw
                         * vzglw
-                    )
-                    * sigmaR1
-                    * sigmaz1
-                    * 0.125
-                    * vTmax
-                    * nsigma**2,
+                    ),
                     logqeval,
                 )
             elif _return_actions and _return_freqs:
@@ -780,12 +826,7 @@ class quasiisothermaldf(df):
                         * vTglw
                         * vRglw
                         * vzglw
-                    )
-                    * sigmaR1
-                    * sigmaz1
-                    * 0.125
-                    * vTmax
-                    * nsigma**2,
+                    ),
                     jr,
                     lz,
                     jz,
@@ -804,12 +845,7 @@ class quasiisothermaldf(df):
                         * vTglw
                         * vRglw
                         * vzglw
-                    )
-                    * sigmaR1
-                    * sigmaz1
-                    * 0.125
-                    * vTmax
-                    * nsigma**2,
+                    ),
                     jr,
                     lz,
                     jz,
@@ -823,11 +859,6 @@ class quasiisothermaldf(df):
                     * vTglw
                     * vRglw
                     * vzglw
-                    * sigmaR1
-                    * sigmaz1
-                    * 0.125
-                    * vTmax
-                    * nsigma**2
                 )
         elif mc:
             mvT = (thisvc - va) / gamma / sigmaR1
@@ -2114,6 +2145,7 @@ class quasiisothermaldf(df):
             )
         )
         logmaxVD = self(R, maxVR, maxVT, z, maxVz, log=True, use_physical=False)
+        sR, sz = self._proposal_scales(R)
         # Now rejection-sample
         vRs = []
         vTs = []
@@ -2121,9 +2153,9 @@ class quasiisothermaldf(df):
         while len(vRs) < n:
             nmore = n - len(vRs) + 1
             # sample
-            propvR = numpy.random.normal(size=nmore) * 2.0 * self._sr
-            propvT = numpy.random.normal(size=nmore) * 2.0 * self._sr + maxVT
-            propvz = numpy.random.normal(size=nmore) * 2.0 * self._sz
+            propvR = numpy.random.normal(size=nmore) * 2.0 * sR
+            propvT = numpy.random.normal(size=nmore) * 2.0 * sR + maxVT
+            propvz = numpy.random.normal(size=nmore) * 2.0 * sz
             VDatprop = (
                 self(
                     R + numpy.zeros(nmore),
@@ -2137,9 +2169,9 @@ class quasiisothermaldf(df):
                 - logmaxVD
             )
             VDatprop -= -0.5 * (
-                propvR**2.0 / 4.0 / self._sr**2.0
-                + propvz**2.0 / 4.0 / self._sz**2.0
-                + (propvT - maxVT) ** 2.0 / 4.0 / self._sr**2.0
+                propvR**2.0 / 4.0 / sR**2.0
+                + propvz**2.0 / 4.0 / sz**2.0
+                + (propvT - maxVT) ** 2.0 / 4.0 / sR**2.0
             )
             VDatprop = numpy.reshape(VDatprop, (nmore))
             indx = VDatprop > numpy.log(numpy.random.random(size=nmore))  # accept
@@ -2209,7 +2241,9 @@ class quasiisothermaldf(df):
         vo = parse_velocity_kms(vo)
         # Initialize output array
         coord_v = numpy.empty((numpy.size(R), 3))
-        # Since the sign of z doesn't matter, work with absolute value of z
+        # The DF is symmetric under (z, vz) -> (-z, -vz): sample at |z| and
+        # flip vz below the plane at the end
+        zsign = numpy.where(numpy.asarray(z) < 0.0, -1.0, 1.0)
         z = numpy.abs(z)
         # Grid edges
         if R_min is None:
@@ -2285,6 +2319,7 @@ class quasiisothermaldf(df):
         # Combine normal and outlier result, preserving original order
         coord_v[mask] = outlier_coord_v
         coord_v[~mask] = normal_coord_v
+        coord_v[:, 2] *= zsign
         if use_physical and not vo is None:
             if _APY_UNITS:
                 return units.Quantity(coord_v * vo, unit=units.km / units.s)
@@ -2322,16 +2357,16 @@ class quasiisothermaldf(df):
         maxVR = numpy.zeros(length)
         maxVz = numpy.zeros(length)
         logmaxVD = self(R, maxVR, maxVT, z, maxVz, log=True, use_physical=False)
+        sR, sz = self._proposal_scales(R)
         # Now rejection-sample
         # Initialize boolean index of position remaining to be sampled
         remain_indx = numpy.full(length, True)
         while numpy.any(remain_indx):
             nmore = numpy.sum(remain_indx)
-            propvR = numpy.random.normal(size=nmore) * 2.0 * self._sr
-            propvT = (
-                numpy.random.normal(size=nmore) * 2.0 * self._sr + maxVT[remain_indx]
-            )
-            propvz = numpy.random.normal(size=nmore) * 2.0 * self._sz
+            sRr, szr = sR[remain_indx], sz[remain_indx]
+            propvR = numpy.random.normal(size=nmore) * 2.0 * sRr
+            propvT = numpy.random.normal(size=nmore) * 2.0 * sRr + maxVT[remain_indx]
+            propvz = numpy.random.normal(size=nmore) * 2.0 * szr
             VDatprop = (
                 self(
                     R[remain_indx],
@@ -2345,9 +2380,9 @@ class quasiisothermaldf(df):
                 - logmaxVD[remain_indx]
             )
             VDatprop -= -0.5 * (
-                propvR**2.0 / 4.0 / self._sr**2.0
-                + propvz**2.0 / 4.0 / self._sz**2.0
-                + (propvT - maxVT[remain_indx]) ** 2.0 / 4.0 / self._sr**2.0
+                propvR**2.0 / 4.0 / sRr**2.0
+                + propvz**2.0 / 4.0 / szr**2.0
+                + (propvT - maxVT[remain_indx]) ** 2.0 / 4.0 / sRr**2.0
             )
             accept_indx = VDatprop > numpy.log(numpy.random.random(size=nmore))
             vR_accept = propvR[accept_indx]
@@ -2361,6 +2396,19 @@ class quasiisothermaldf(df):
             # Removing accepted sampled from remain index
             remain_indx[remain_indx] = ~accept_indx
         return out
+
+    def _proposal_scales(self, R):
+        """The dispersions of the samplers' Gaussian proposals (twice these)
+        at R: the DF's dispersion parameters at R, sR exp((refr - R) / hsr) and
+        sz exp((refr - R) / hsz), but never below their values at refr, so
+        that the proposal stays wider than the local velocity distribution
+        inside refr, where the dispersions rise, and keeps its earlier width
+        outside"""
+        R = parse_length(R, ro=self._ro)
+        return (
+            self._sr * numpy.exp(numpy.maximum((self._refr - R) / self._hsr, 0.0)),
+            self._sz * numpy.exp(numpy.maximum((self._refr - R) / self._hsz, 0.0)),
+        )
 
     @actionAngle_physical_input
     @physical_conversion("phasespacedensityvelocity2", pop=True)
@@ -3051,19 +3099,27 @@ class quasiisothermaldf(df):
         -----
         - 2012-07-25 - Written - Bovy (IAS@MPIA)
         """
+        if self._rgInterp is None:  # _precomputerg=False: rl everywhere
+            return potential.rl(self._pot, lz)
+        # rg depends on |lz|. lz == 0: rl is undefined (rg -> 0), but the DF
+        # vanishes there (Omega = |lz|/rg^2 = 0), so keep the finite spline value
+        alz = numpy.fabs(lz)
         if isinstance(lz, numpy.ndarray):
-            indx = (lz > self._precomputergLzmax) * (lz < self._precomputergLzmin)
+            indx = (alz > self._precomputergLzmax) | (
+                (alz < self._precomputergLzmin) * (lz != 0.0)
+            )
             indxc = True ^ indx
             out = numpy.empty(lz.shape)
-            out[indxc] = self._rgInterp(lz[indxc])
-            out[indx] = numpy.array(
-                [potential.rl(self._pot, lz[indx][ii]) for ii in range(numpy.sum(indx))]
-            )
+            out[indxc] = self._rgInterp(alz[indxc])
+            if numpy.any(indx):
+                out[indx] = potential.rl(self._pot, lz[indx])
             return out
         else:
-            if lz > self._precomputergLzmax or lz < self._precomputergLzmin:
+            if alz > self._precomputergLzmax or (
+                alz < self._precomputergLzmin and lz != 0.0
+            ):
                 return potential.rl(self._pot, lz)
-            return numpy.atleast_1d(self._rgInterp(lz))
+            return numpy.atleast_1d(self._rgInterp(alz))
 
 
 def _vmomentsurfaceIntegrand(

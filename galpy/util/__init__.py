@@ -1,5 +1,7 @@
+import hashlib
 import os
 import pickle
+import pickletools
 import shutil
 import tempfile
 import warnings
@@ -86,6 +88,61 @@ def save_pickles(savefilename, *args, **kwargs):
                 savefile.close()
 
 
+# The globals that pickled numpy arrays need (protocols 3-5; numpy >= 2 and < 2
+# module paths): galpy's save files hold nothing else, and any other global
+# could run code when loaded
+_reconstruct = numpy.ones(1).__reduce__()[0]
+_frombuffer = numpy.ones(1).__reduce_ex__(5)[0]
+_SAVEFILE_GLOBALS = {
+    ("numpy", "ndarray"): numpy.ndarray,
+    ("numpy", "dtype"): numpy.dtype,
+    ("numpy._core.multiarray", "_reconstruct"): _reconstruct,
+    ("numpy.core.multiarray", "_reconstruct"): _reconstruct,
+    ("numpy._core.numeric", "_frombuffer"): _frombuffer,
+    ("numpy.core.numeric", "_frombuffer"): _frombuffer,
+}
+
+
+class _SavefileUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        try:
+            return _SAVEFILE_GLOBALS[(module, name)]
+        except KeyError:
+            raise pickle.UnpicklingError(
+                f"galpy save files only hold numbers and numpy arrays; refusing to load {module}.{name}"
+            ) from None
+
+
+def load_pickle(savefile):
+    """
+    Load one object from an open galpy save file (e.g., written by save_pickles).
+
+    Parameters
+    ----------
+    savefile : file object
+        Open, seekable binary file.
+
+    Returns
+    -------
+    object
+        The next object in the file.
+
+    Notes
+    -----
+    - Unlike pickle.load, this only loads numbers, strings, containers, and numpy arrays, so a crafted file cannot run code when loaded.
+    - 2026-12-02 - Written - Bovy (UofT)
+    """
+    # Extension opcodes fetch already-loaded callables without find_class
+    start = savefile.tell()
+    for opcode, _, _ in pickletools.genops(savefile):
+        if opcode.name in ("EXT1", "EXT2", "EXT4"):
+            raise pickle.UnpicklingError(
+                "galpy save files do not use pickle extension codes; refusing to load"
+            )
+    savefile.seek(start)
+    return _SavefileUnpickler(savefile).load()
+
+
 def logsumexp(arr, axis=0):
     """Faster logsumexp?"""
     minarr = numpy.amax(arr, axis=axis)
@@ -164,6 +221,12 @@ def fast_cholesky_invert(A, logdet=False, tiny=_TINY):
         )
     else:
         return linalg.cho_solve(L, numpy.eye(A.shape[0]))
+
+
+def _array_cache_key(arr):
+    """Key identifying a (C-contiguous) array, for caches of values computed at
+    it: its bytes alone do not tell apart the same points in different shapes"""
+    return arr.shape, arr.dtype.str, hashlib.md5(arr).hexdigest()
 
 
 def _rotate_to_arbitrary_vector(v, a, inv=False, _dontcutsmall=False):

@@ -8,11 +8,32 @@
 extern "C" {
 #endif
 #include <stdbool.h>
+#include <math.h>
+#include <gsl/gsl_sf_expint.h>
+#include <gsl/gsl_sf_gamma.h>
 #include <interp_2d.h>
 #ifndef M_1_PI
 #define M_1_PI 0.31830988618379069122
 #endif
 typedef double (**tfuncs_type_arr)(double t); // array of functions of time
+// GSL special functions with the values GSL <= 2.8 gives where GSL >= 2.9
+// reports an error (which aborts with GSL's default error handler): NaN for
+// NaN (and for Ci, infinite) arguments, and 0 where the upper incomplete
+// gamma function Gamma(a,x) underflows below ~1e-304 (Gamma(a,x) ~ x^(a-1)
+// e^-x x/(x-a+1) there)
+static inline double galpy_gamma_inc(double a, double x){
+  if ( isnan(x) )
+    return x;
+  if ( x > a + 1. && ( a - 1. ) * log(x) - x + log(x / (x - a + 1.)) < -700. )
+    return 0.;
+  return gsl_sf_gamma_inc(a, x);
+}
+static inline double galpy_gamma_inc_P(double a, double x){
+  return isnan(x) ? x : gsl_sf_gamma_inc_P(a, x);
+}
+static inline double galpy_Ci(double x){
+  return isfinite(x) ? gsl_sf_Ci(x) : x - x;
+}
 struct potentialArg{
   double (*potentialEval)(double R, double Z, double phi, double t,
 			  struct potentialArg *);
@@ -210,6 +231,24 @@ double calcLinear2deriv(double, double, int, struct potentialArg *);
 double calcDensity(double, double, double,double, int, struct potentialArg *);
 void rotate(double *, double *, double *, double *);
 void rotate_force(double *, double *, double *,double *);
+//PlanarFromFullPotential: a 3D force without a planar C implementation
+//of its own, at z = 0 (and v_z = 0)
+double PlanarFromFullPotentialPlanarRforce(double,double,double,
+					   struct potentialArg *);
+double PlanarFromFullPotentialPlanarphitorque(double,double,double,
+					      struct potentialArg *);
+double PlanarFromFullPotentialPlanarRforceVelocity(double,double,double,
+						   struct potentialArg *,
+						   double,double);
+double PlanarFromFullPotentialPlanarphitorqueVelocity(double,double,double,
+						      struct potentialArg *,
+						      double,double);
+double PlanarFromFullPotentialPlanarR2deriv(double,double,double,
+					    struct potentialArg *);
+double PlanarFromFullPotentialPlanarphi2deriv(double,double,double,
+					      struct potentialArg *);
+double PlanarFromFullPotentialPlanarRphideriv(double,double,double,
+					      struct potentialArg *);
 //ZeroForce
 double ZeroPlanarForce(double,double,double,
 		       struct potentialArg *);
@@ -901,6 +940,12 @@ double ExpTruncNFWPotentialrevaluate(double,double,struct potentialArg *);
 double ExpTruncNFWPotentialrforce(double,double,struct potentialArg *);
 double ExpTruncNFWPotentialr2deriv(double,double,struct potentialArg *);
 double ExpTruncNFWPotentialrdens(double,double,struct potentialArg *);
+//TruncatedTwoPowerSphericalPotential: uses SphericalPotential, only need revaluate, rforce, r2deriv
+double TruncatedTwoPowerSphericalPotentialrevaluate(double,double,struct potentialArg *);
+double TruncatedTwoPowerSphericalPotentialrforce(double,double,struct potentialArg *);
+double TruncatedTwoPowerSphericalPotentialr2deriv(double,double,struct potentialArg *);
+double TruncatedTwoPowerSphericalPotentialrdens(double,double,struct potentialArg *);
+int TruncatedTwoPowerSphericalPotential_nargs(double *);
 
 //TriaxialGaussian: uses EllipsoidalPotential, only need psi, dens, densDeriv
 double TriaxialGaussianPotentialpsi(double,double *);

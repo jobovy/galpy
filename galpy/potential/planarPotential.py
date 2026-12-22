@@ -4,7 +4,7 @@ import pickle
 import numpy
 from scipy import integrate
 
-from ..util import config, conversion, plot
+from ..util import config, conversion, load_pickle, plot
 from ..util.conversion import (
     physical_compatible,
     physical_conversion,
@@ -18,6 +18,7 @@ from .Potential import (
     _INF,
     Potential,
     PotentialError,
+    _check_c,
     _check_potential_list_and_deprecate,
     lindbladR,
     plotEscapecurve,
@@ -33,6 +34,7 @@ class planarPotential(planarForce):
     def __init__(self, amp=1.0, ro=None, vo=None):
         planarForce.__init__(self, amp=amp, ro=ro, vo=vo)
         self.isDissipative = False
+        self.isConservative = True
 
     @potential_physical_input
     @physical_conversion("energy", pop=True)
@@ -727,11 +729,16 @@ class planarPotentialFromFullPotential(planarPotential):
         self._roSet = Pot._roSet
         self._voSet = Pot._voSet
         self._Pot = Pot
-        # Only advertise C support when the wrapped potential's C
-        # implementation extends to its planar version (hasC_planar)
-        _hasC_planar = getattr(Pot, "hasC_planar", True)
-        self.hasC = Pot.hasC and _hasC_planar
-        self.hasC_dxdv = Pot.hasC_dxdv and _hasC_planar
+        # A potential without a planar C implementation of its own
+        # (hasC_planar=False) integrates planar orbits in C with its 3D one at
+        # z = 0, so its planar second derivatives in C are those of its 3D
+        # Hessian
+        self.hasC = Pot.hasC
+        self.hasC_dxdv = (
+            Pot.hasC_dxdv
+            if getattr(Pot, "hasC_planar", True)
+            else _check_c(Pot, dxdv3d=True)
+        )
         self.hasC_dens = Pot.hasC_dens
         return None
 
@@ -1311,12 +1318,12 @@ def plotplanarPotentials(Pot, *args, **kwargs):
     if not savefilename is None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        potR = pickle.load(savefile)
+        potR = load_pickle(savefile)
         if nonAxi:
-            xs = pickle.load(savefile)
-            ys = pickle.load(savefile)
+            xs = load_pickle(savefile)
+            ys = load_pickle(savefile)
         else:
-            Rs = pickle.load(savefile)
+            Rs = load_pickle(savefile)
         savefile.close()
     else:
         if nonAxi:

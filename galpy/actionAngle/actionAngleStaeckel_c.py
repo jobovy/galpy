@@ -9,7 +9,7 @@ from ..util import _load_extension_libs, coords
 _lib, _ext_loaded = _load_extension_libs.load_libgalpy()
 
 
-def actionAngleStaeckel_c(pot, delta, R, vR, vT, z, vz, u0=None, order=10):
+def actionAngleStaeckel_c(pot, delta, R, vR, vT, z, vz, u0=None, order=10, model=False):
     """
     Use C to calculate actions using the Staeckel approximation
 
@@ -81,6 +81,7 @@ def actionAngleStaeckel_c(pot, delta, R, vR, vT, z, vz, u0=None, order=10):
         ctypes.c_int,
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ctypes.c_int,
+        ctypes.c_int,
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ctypes.POINTER(ctypes.c_int),
@@ -121,6 +122,7 @@ def actionAngleStaeckel_c(pot, delta, R, vR, vT, z, vz, u0=None, order=10):
         pot_tfuncs,
         ctypes.c_int(ndelta),
         delta,
+        ctypes.c_int(model),
         ctypes.c_int(order),
         jr,
         jz,
@@ -391,7 +393,19 @@ def actionAngleFreqStaeckel_c(pot, delta, R, vR, vT, z, vz, u0=None, order=10):
 
 
 def actionAngleFreqAngleStaeckel_c(
-    pot, delta, R, vR, vT, z, vz, phi, u0=None, order=10
+    pot,
+    delta,
+    R,
+    vR,
+    vT,
+    z,
+    vz,
+    phi,
+    u0=None,
+    order=10,
+    model=False,
+    ddelta=None,
+    du0=None,
 ):
     """
     Use C to calculate actions, frequencies, and angles using the Staeckel approximation
@@ -472,6 +486,7 @@ def actionAngleFreqAngleStaeckel_c(
         ctypes.c_int,
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ctypes.c_int,
+        ctypes.c_int,
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
@@ -480,6 +495,9 @@ def actionAngleFreqAngleStaeckel_c(
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_int),
     ]
 
@@ -509,6 +527,18 @@ def actionAngleFreqAngleStaeckel_c(
     Anglephi = numpy.require(Anglephi, dtype=numpy.float64, requirements=["C", "W"])
     Anglez = numpy.require(Anglez, dtype=numpy.float64, requirements=["C", "W"])
 
+    if ddelta is not None:
+        # the derivatives of each point's focal length with respect to
+        # (J_R, L_z, J_z), or (four rows) the partials of its rule with
+        # respect to (E, I_3, L_z, delta), for the frequencies and angles
+        # of a family whose focal length follows its tori
+        ddelta = numpy.require(ddelta, dtype=numpy.float64, requirements=["C"])
+    if du0 is not None:
+        # the partials of each point's reference curve with respect to
+        # (E, I_3, L_z, delta), for a callable rule, which the caller evaluates
+        # (model == 4)
+        du0 = numpy.require(du0, dtype=numpy.float64, requirements=["C"])
+
     # Run the C code
     actionAngleStaeckel_actionsFunc(
         len(R),
@@ -524,6 +554,7 @@ def actionAngleFreqAngleStaeckel_c(
         pot_tfuncs,
         ctypes.c_int(ndelta),
         delta,
+        ctypes.c_int(model),
         ctypes.c_int(order),
         jr,
         jz,
@@ -533,6 +564,9 @@ def actionAngleFreqAngleStaeckel_c(
         Angler,
         Anglephi,
         Anglez,
+        None if ddelta is None else ddelta.ctypes.data_as(ctypes.c_void_p),
+        ctypes.c_int(0 if ddelta is None else len(ddelta)),
+        None if du0 is None else du0.ctypes.data_as(ctypes.c_void_p),
         ctypes.byref(err),
     )
 
@@ -561,7 +595,9 @@ def actionAngleFreqAngleStaeckel_c(
     return (jr, jz, Omegar, Omegaphi, Omegaz, Angler, Anglephi, Anglez, err.value)
 
 
-def actionAngleUminUmaxVminStaeckel_c(pot, delta, R, vR, vT, z, vz, u0=None):
+def actionAngleUminUmaxVminStaeckel_c(
+    pot, delta, R, vR, vT, z, vz, u0=None, model=False, dfit=None
+):
     """
     Use C to calculate umin, umax, and vmin using the Staeckel approximation
 
@@ -631,6 +667,8 @@ def actionAngleUminUmaxVminStaeckel_c(pot, delta, R, vR, vT, z, vz, u0=None):
         ctypes.c_void_p,
         ctypes.c_int,
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
+        ctypes.c_int,
+        ctypes.c_void_p,
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
@@ -673,6 +711,8 @@ def actionAngleUminUmaxVminStaeckel_c(pot, delta, R, vR, vT, z, vz, u0=None):
         pot_tfuncs,
         ctypes.c_int(ndelta),
         delta,
+        ctypes.c_int(model),
+        None if dfit is None else dfit.ctypes.data_as(ctypes.c_void_p),
         umin,
         umax,
         vmin,

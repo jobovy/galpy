@@ -6,7 +6,7 @@ import warnings
 PY3 = sys.version > "3"
 import numpy
 import pytest
-from scipy import optimize
+from scipy import optimize, special
 
 try:
     import pynbody
@@ -16,6 +16,7 @@ except ImportError:
     _PYNBODY_LOADED = False
 from galpy import orbit, potential
 from galpy.util import _rotate_to_arbitrary_vector, coords
+from galpy.util._optional_deps import _APY_LOADED
 
 
 # ---- Parametrization support: build per-test potential-name lists at module level ----
@@ -83,6 +84,7 @@ def _make_pots_normalize():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -99,6 +101,10 @@ def _make_pots_normalize():
 
 def _make_pots_forceAsDeriv():
     pots = _discover_base_pots()
+    pots.append("mockTruncatedNFWPotentialn2")
+    pots.append("mockTimeDependentTruncatedHernquistPotential")
+    pots.append("mockTruncatedTwoPowerPotentialbeta2p5")
+    pots.append("mockTimeDependentTruncatedTwoPowerPotential")
     pots.append("specialTwoPowerSphericalPotential")
     pots.append("DehnenTwoPowerSphericalPotential")
     pots.append("DehnenCoreTwoPowerSphericalPotential")
@@ -134,6 +140,7 @@ def _make_pots_forceAsDeriv():
     pots.append("mockTransientLogSpiralPotential")
     pots.append("mockFlatEllipticalDiskPotential")  # for evaluate w/ nonaxi lists
     pots.append("mockMovingObjectPotential")
+    pots.append("mockMovingObjectNonAxiPotential")
     pots.append("mockMovingObjectPotentialExplPlummer")
     pots.append("oblateHernquistPotential")
     pots.append("oblateNFWPotential")
@@ -191,6 +198,7 @@ def _make_pots_forceAsDeriv():
     pots.append("mockRotatedAndTiltedMWP14WrapperPotentialwInclination")
     pots.append("mockRotatedAndTiltedTriaxialLogHaloPotentialwInclination")
     pots.append("mockRotatedTiltedOffsetMWP14WrapperPotential")
+    pots.append("mockMovingTurningMWP14WrapperPotential")
     pots.append("mockKuzminLikeWrapperPotential")
     pots.append("mockOffsetMWP14WrapperPotential")
     pots.append("mockTimeDependentAmplitudeWrapperPotential")
@@ -212,6 +220,7 @@ def _make_pots_forceAsDeriv():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -228,6 +237,10 @@ def _make_pots_forceAsDeriv():
 
 def _make_pots_2ndDeriv():
     pots = _discover_base_pots()
+    pots.append("mockTruncatedNFWPotentialn2")
+    pots.append("mockTimeDependentTruncatedHernquistPotential")
+    pots.append("mockTruncatedTwoPowerPotentialbeta2p5")
+    pots.append("mockTimeDependentTruncatedTwoPowerPotential")
     pots.append("specialTwoPowerSphericalPotential")
     pots.append("DehnenTwoPowerSphericalPotential")
     pots.append("DehnenCoreTwoPowerSphericalPotential")
@@ -303,6 +316,7 @@ def _make_pots_2ndDeriv():
     pots.append("mockRotatedAndTiltedMWP14WrapperPotentialwInclination")
     pots.append("mockRotatedAndTiltedTriaxialLogHaloPotentialwInclination")
     pots.append("mockRotatedTiltedOffsetMWP14WrapperPotential")
+    pots.append("mockMovingTurningMWP14WrapperPotential")
     pots.append("mockOffsetMWP14WrapperPotential")
     pots.append("mockTimeDependentAmplitudeWrapperPotential")
     pots.append("mockKuzminLikeWrapperPotential")
@@ -324,6 +338,7 @@ def _make_pots_2ndDeriv():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -340,6 +355,10 @@ def _make_pots_2ndDeriv():
 
 def _make_pots_poisson():
     pots = _discover_base_pots()
+    pots.append("mockTruncatedNFWPotentialn2")
+    pots.append("mockTimeDependentTruncatedHernquistPotential")
+    pots.append("mockTruncatedTwoPowerPotentialbeta2p5")
+    pots.append("mockTimeDependentTruncatedTwoPowerPotential")
     pots.append("specialTwoPowerSphericalPotential")
     pots.append("DehnenTwoPowerSphericalPotential")
     pots.append("DehnenCoreTwoPowerSphericalPotential")
@@ -383,6 +402,7 @@ def _make_pots_poisson():
     pots.append("mockRotatedAndTiltedMWP14WrapperPotentialwInclination")
     pots.append("mockRotatedAndTiltedTriaxialLogHaloPotentialwInclination")
     pots.append("mockRotatedTiltedOffsetMWP14WrapperPotential")
+    pots.append("mockMovingTurningMWP14WrapperPotential")
     pots.append("mockOffsetMWP14WrapperPotential")
     pots.append("mockTimeDependentAmplitudeWrapperPotential")
     pots.append("mockKuzminLikeWrapperPotential")
@@ -406,6 +426,7 @@ def _make_pots_poisson():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -471,6 +492,7 @@ def _make_pots_poisson_surfdens():
     pots.append("mockRotatedAndTiltedMWP14WrapperPotentialwInclination")
     pots.append("mockRotatedAndTiltedTriaxialLogHaloPotentialwInclination")
     pots.append("mockRotatedTiltedOffsetMWP14WrapperPotential")
+    pots.append("mockMovingTurningMWP14WrapperPotential")
     pots.append("mockOffsetMWP14WrapperPotential")
     pots.append("mockKuzminLikeWrapperPotential")
     rmpots = [
@@ -490,6 +512,7 @@ def _make_pots_poisson_surfdens():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -509,6 +532,10 @@ def _make_pots_poisson_surfdens():
 
 def _make_pots_evaluateAndDerivs():
     pots = _discover_base_pots()
+    pots.append("mockTruncatedNFWPotentialn2")
+    pots.append("mockTimeDependentTruncatedHernquistPotential")
+    pots.append("mockTruncatedTwoPowerPotentialbeta2p5")
+    pots.append("mockTimeDependentTruncatedTwoPowerPotential")
     pots.append("specialTwoPowerSphericalPotential")
     pots.append("DehnenTwoPowerSphericalPotential")
     pots.append("DehnenCoreTwoPowerSphericalPotential")
@@ -536,6 +563,7 @@ def _make_pots_evaluateAndDerivs():
     pots.append("mockSteadyLogSpiralPotentialTm5")
     pots.append("mockTransientLogSpiralPotential")
     pots.append("mockMovingObjectPotential")
+    pots.append("mockMovingObjectNonAxiPotential")
     pots.append("oblateHernquistPotential")  # in cae these are ever implemented
     pots.append("oblateNFWPotential")
     pots.append("oblateJaffePotential")
@@ -582,6 +610,7 @@ def _make_pots_evaluateAndDerivs():
     pots.append("mockRotatedAndTiltedMWP14WrapperPotentialwInclination")
     pots.append("mockRotatedAndTiltedTriaxialLogHaloPotentialwInclination")
     pots.append("mockRotatedTiltedOffsetMWP14WrapperPotential")
+    pots.append("mockMovingTurningMWP14WrapperPotential")
     pots.append("mockOffsetMWP14WrapperPotential")
     pots.append("mockTimeDependentAmplitudeWrapperPotential")
     pots.append("mockKuzminLikeWrapperPotential")
@@ -603,6 +632,7 @@ def _make_pots_evaluateAndDerivs():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -619,6 +649,10 @@ def _make_pots_evaluateAndDerivs():
 
 def _make_pots_amp_mult_divide():
     pots = _discover_base_pots()
+    pots.append("mockTruncatedNFWPotentialn2")
+    pots.append("mockTimeDependentTruncatedHernquistPotential")
+    pots.append("mockTruncatedTwoPowerPotentialbeta2p5")
+    pots.append("mockTimeDependentTruncatedTwoPowerPotential")
     pots.append("specialTwoPowerSphericalPotential")
     pots.append("DehnenTwoPowerSphericalPotential")
     pots.append("DehnenCoreTwoPowerSphericalPotential")
@@ -654,6 +688,7 @@ def _make_pots_amp_mult_divide():
     pots.append("mockTransientLogSpiralPotential")
     pots.append("mockFlatEllipticalDiskPotential")  # for evaluate w/ nonaxi lists
     pots.append("mockMovingObjectPotential")
+    pots.append("mockMovingObjectNonAxiPotential")
     pots.append("mockMovingObjectPotentialExplPlummer")
     pots.append("oblateHernquistPotential")
     pots.append("oblateNFWPotential")
@@ -708,6 +743,7 @@ def _make_pots_amp_mult_divide():
     pots.append("mockRotatedAndTiltedMWP14WrapperPotentialwInclination")
     pots.append("mockRotatedAndTiltedTriaxialLogHaloPotentialwInclination")
     pots.append("mockRotatedTiltedOffsetMWP14WrapperPotential")
+    pots.append("mockMovingTurningMWP14WrapperPotential")
     pots.append("mockOffsetMWP14WrapperPotential")
     pots.append("mockKuzminLikeWrapperPotential")
     rmpots = [
@@ -727,6 +763,7 @@ def _make_pots_amp_mult_divide():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -762,6 +799,7 @@ def _make_pots_potential_array_input():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -810,6 +848,7 @@ def _make_pots_toVertical_array():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -834,6 +873,10 @@ def _make_pots_toVertical_array():
 
 def _make_pots_potential_at_zero():
     pots = _discover_base_pots()
+    pots.append("mockTruncatedNFWPotentialn2")
+    pots.append("mockTimeDependentTruncatedHernquistPotential")
+    pots.append("mockTruncatedTwoPowerPotentialbeta2p5")
+    pots.append("mockTimeDependentTruncatedTwoPowerPotential")
     pots.append("specialTwoPowerSphericalPotential")
     pots.append("DehnenTwoPowerSphericalPotential")
     pots.append("DehnenCoreTwoPowerSphericalPotential")
@@ -890,6 +933,7 @@ def _make_pots_potential_at_zero():
     pots.append("mockRotatedAndTiltedMWP14WrapperPotentialwInclination")
     pots.append("mockRotatedAndTiltedTriaxialLogHaloPotentialwInclination")
     pots.append("mockRotatedTiltedOffsetMWP14WrapperPotential")
+    pots.append("mockMovingTurningMWP14WrapperPotential")
     pots.append("mockOffsetMWP14WrapperPotential")
     pots.append("mockKuzminLikeWrapperPotential")
     rmpots = [
@@ -909,6 +953,7 @@ def _make_pots_potential_at_zero():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -943,6 +988,10 @@ def _make_pots_potential_at_zero():
 
 def _make_pots_potential_at_infinity():
     pots = _discover_base_pots()
+    pots.append("mockTruncatedNFWPotentialn2")
+    pots.append("mockTimeDependentTruncatedHernquistPotential")
+    pots.append("mockTruncatedTwoPowerPotentialbeta2p5")
+    pots.append("mockTimeDependentTruncatedTwoPowerPotential")
     # pots.append('specialTwoPowerSphericalPotential')
     pots.append("DehnenTwoPowerSphericalPotential")
     pots.append("DehnenCoreTwoPowerSphericalPotential")
@@ -999,6 +1048,7 @@ def _make_pots_potential_at_infinity():
     pots.append("mockRotatedAndTiltedMWP14WrapperPotentialwInclination")
     pots.append("mockRotatedAndTiltedTriaxialLogHaloPotentialwInclination")
     pots.append("mockRotatedTiltedOffsetMWP14WrapperPotential")
+    pots.append("mockMovingTurningMWP14WrapperPotential")
     pots.append("mockOffsetMWP14WrapperPotential")
     pots.append("mockKuzminLikeWrapperPotential")
     rmpots = [
@@ -1018,6 +1068,7 @@ def _make_pots_potential_at_infinity():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -1068,6 +1119,7 @@ def _make_pots_toVertical_toPlanar():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -1082,7 +1134,16 @@ def _make_pots_toVertical_toPlanar():
     return pots
 
 
+def _make_pots_pickle():
+    # Every default-constructible potential class that galpy itself ships: the
+    # normalize membership minus the mock potentials defined in this module
+    # (which are not attributes of galpy.potential), because this test is about
+    # what the library exports, not about the mocks
+    return [p for p in _make_pots_normalize() if hasattr(potential, p)]
+
+
 _NORMALIZE_POTS = _make_pots_normalize()
+_PICKLE_POTS = _make_pots_pickle()
 _FORCEASDERIV_POTS = _make_pots_forceAsDeriv()
 _2NDDERIV_POTS = _make_pots_2ndDeriv()
 _POISSON_POTS = _make_pots_poisson()
@@ -1151,6 +1212,377 @@ def test_normalize_potential_extra():
     assert (tp.vcirc(1.0) ** 2.0 - 0.5) ** 2.0 < 10.0**-16.0, (
         "Normalization of %s potential fails" % "RingPotential"
     )
+    return None
+
+
+# Potentials have to survive a pickle round trip: multiprocessing ships them
+# to worker processes by pickling them, and galpy.util.save_pickles is public
+# API
+@pytest.mark.parametrize("potname", _PICKLE_POTS)
+def test_pickling_potential(potname):
+    import pickle
+
+    tp = getattr(potential, potname)()
+    up = pickle.loads(pickle.dumps(tp))
+    # Exact equality, not a tolerance: unpickling has to reproduce the object,
+    # so every method has to return the identical float
+    nchecked = 0
+    for R, z in [(0.5, 0.125), (1.0, 0.0), (2.0, -0.75)]:
+        for method in ["__call__", "Rforce", "zforce", "dens"]:
+            try:
+                expected = getattr(tp, method)(R, z)
+            except Exception:  # not supported by this potential/at this point
+                continue
+            assert getattr(up, method)(R, z) == expected, (
+                f"Unpickled {potname}.{method}({R}, {z}) differs from the original"
+            )
+            nchecked += 1
+    assert nchecked > 0, f"No method of {potname} could be checked after unpickling"
+    return None
+
+
+# The callables that the pickling tests below hand to potentials live at
+# module level on purpose: a function defined inside the test body is a local
+# object, which pickle cannot look up by name any more than it can a lambda,
+# so the tests would fail on their own fixtures rather than on the potential
+def _pickletest_dens(R, z):
+    return 13.5 * numpy.exp(-3.0 * R) * numpy.exp(-27.0 * numpy.fabs(z))
+
+
+def _pickletest_dens_nonaxi(R, z, phi):
+    return _pickletest_dens(R, z) * (1.0 + 0.05 * numpy.cos(phi))
+
+
+def _pickletest_Sigma(R):
+    return numpy.exp(-R / 0.3)
+
+
+def _pickletest_dSigmadR(R):
+    return -numpy.exp(-R / 0.3) / 0.3
+
+
+def _pickletest_d2SigmadR2(R):
+    return numpy.exp(-R / 0.3) / 0.3**2.0
+
+
+def _pickletest_hz(z):
+    return 1.0 / 2.0 / 0.04 * numpy.exp(-numpy.fabs(z) / 0.04)
+
+
+def _pickletest_Hz(z):
+    return (numpy.exp(-numpy.fabs(z) / 0.04) - 1.0 + numpy.fabs(z) / 0.04) * 0.04 / 2.0
+
+
+def _pickletest_dHzdz(z):
+    return 0.5 * numpy.sign(z) * (1.0 - numpy.exp(-numpy.fabs(z) / 0.04))
+
+
+def _pickletest_spherical_dens(r):
+    return 0.64 / r / (1.0 + r) ** 3.0
+
+
+if _APY_LOADED:
+    from astropy import units as _pickletest_units
+
+    def _pickletest_sdens_unit_output(R):
+        return (
+            1.5
+            * numpy.exp(-3.0 * R)
+            * _pickletest_units.Msun
+            / _pickletest_units.pc**2.0
+        )
+
+    def _pickletest_sdens_unit_input(R):
+        return 1.5 * numpy.exp(-3.0 * R / _pickletest_units.kpc)
+
+    def _pickletest_sdens_unit_both(R):
+        return (
+            1.5
+            * numpy.exp(-3.0 * R / _pickletest_units.kpc)
+            * _pickletest_units.Msun
+            / _pickletest_units.pc**2.0
+        )
+
+    def _pickletest_dens_unit_output(r):
+        return (
+            (0.64 / r / (1.0 + r) ** 3.0)
+            * _pickletest_units.Msun
+            / _pickletest_units.pc**3.0
+        )
+
+    def _pickletest_dens_unit_input(r):
+        return (
+            0.64
+            / (r / _pickletest_units.kpc)
+            / (1.0 + r / _pickletest_units.kpc) ** 3.0
+        )
+
+    def _pickletest_dens_unit_both(r):
+        return (
+            (
+                0.64
+                / (r / _pickletest_units.kpc)
+                / (1.0 + r / _pickletest_units.kpc) ** 3.0
+            )
+            * _pickletest_units.Msun
+            / _pickletest_units.pc**3.0
+        )
+
+
+# The potentials that take user-supplied callables build closures out of them,
+# which pickle cannot look up by name; these are the configurations of those
+# potentials that the default constructor does not reach
+def test_pickling_potential_user_callables():
+    import pickle
+
+    pots = {
+        # dict-specified profiles: the closures are built by _parse_Sigma_dict /
+        # _parse_hz_dict, so both profile types of each have to be re-derivable
+        "DiskSCF exp/exp": potential.DiskSCFPotential(dens=_pickletest_dens),
+        "DiskSCF expwhole/sech2": potential.DiskSCFPotential(
+            Sigma={"type": "expwhole", "h": 1.0 / 3.0, "amp": 1.0, "Rhole": 0.5},
+            hz={"type": "sech2", "h": 1.0 / 27.0},
+        ),
+        # user-supplied profile callables: kept as they are, only the phiME
+        # closure around them is rebuilt
+        "DiskSCF callables": potential.DiskSCFPotential(
+            Sigma=_pickletest_Sigma,
+            dSigmadR=_pickletest_dSigmadR,
+            d2SigmadR2=_pickletest_d2SigmadR2,
+            Sigma_amp=1.0,
+            hz=_pickletest_hz,
+            Hz=_pickletest_Hz,
+            dHzdz=_pickletest_dHzdz,
+        ),
+        # non-axisymmetric: takes the other branch of _set_dens_funcs
+        "DiskSCF nonaxi": potential.DiskSCFPotential(dens=_pickletest_dens_nonaxi),
+        "DiskMultipole exp/exp": potential.DiskMultipoleExpansionPotential(
+            dens=_pickletest_dens
+        ),
+        "AnySpherical": potential.AnySphericalPotential(
+            dens=_pickletest_spherical_dens
+        ),
+    }
+    for label, tp in pots.items():
+        up = pickle.loads(pickle.dumps(tp))
+        for R, z in [(0.8, 0.05), (1.0, 0.0), (1.3, -0.2)]:
+            for method in ["__call__", "Rforce", "zforce", "dens"]:
+                assert getattr(up, method)(R, z) == getattr(tp, method)(R, z), (
+                    f"Unpickled {label}.{method}({R}, {z}) differs from the original"
+                )
+    return None
+
+
+# A density given in / expecting astropy units is wrapped in a unit-adapting
+# closure, one per combination of (input has units, output has units)
+@pytest.mark.skipif(not _APY_LOADED, reason="astropy not installed")
+def test_pickling_potential_unitful_dens():
+    import pickle
+
+    for label, dens in [
+        ("output", _pickletest_dens_unit_output),
+        ("input", _pickletest_dens_unit_input),
+        ("both", _pickletest_dens_unit_both),
+    ]:
+        tp = potential.AnySphericalPotential(dens=dens, ro=8.0, vo=220.0)
+        up = pickle.loads(pickle.dumps(tp))
+        for r in [0.5, 1.0, 2.0]:
+            assert up.dens(r, 0.0, use_physical=False) == tp.dens(
+                r, 0.0, use_physical=False
+            ), f"Unpickled AnySphericalPotential (units in/out: {label}) dens differs"
+            assert up.Rforce(r, 0.0, use_physical=False) == tp.Rforce(
+                r, 0.0, use_physical=False
+            ), f"Unpickled AnySphericalPotential (units in/out: {label}) Rforce differs"
+    return None
+
+
+# A user-supplied lambda still cannot be pickled -- a documented limitation
+# (as for FDMDynamicalFrictionForce's sigmar=), which the pickling functions
+# must not paper over by silently dropping the density
+def test_pickling_potential_lambda_raises():
+    import pickle
+
+    for tp in [
+        potential.AnySphericalPotential(dens=lambda r: 0.5 / r**3.0),
+        potential.DiskSCFPotential(dens=lambda R, z: numpy.exp(-R - numpy.fabs(z))),
+    ]:
+        with pytest.raises((AttributeError, pickle.PicklingError)):
+            pickle.dumps(tp)
+    return None
+
+
+# The units wrapper is dropped from the pickled state only when the density
+# involves units, which only astropy can detect, so the coverage job, which
+# has no astropy, never reaches that branch. Force the flag (the output-units
+# wrapper needs no astropy for a plain density) and assert the contract: the
+# wrapper leaves the state, the callable that it wraps stays, and unpickling
+# rebuilds an equivalent wrapper
+def test_pickling_potential_drops_units_wrapper():
+    import pickle
+
+    tp = potential.AnySphericalPotential(dens=_pickletest_spherical_dens)
+    tp._dens_unit_output = True  # pretend the density came with units
+    tp._set_rawdens()
+    state = tp.__getstate__()
+    assert "_rawdens" not in state, (
+        "the units wrapper must not be pickled: it is a closure"
+    )
+    assert state["_dens_input"] is _pickletest_spherical_dens, (
+        "the wrapped callable must stay in the state, or the density is lost"
+    )
+    up = pickle.loads(pickle.dumps(tp))
+    assert hasattr(up, "_rawdens"), "__setstate__ must rebuild the wrapper"
+    for r in [0.5, 1.0, 2.0]:
+        assert up.dens(r, 0.0, use_physical=False) == tp.dens(
+            r, 0.0, use_physical=False
+        ), "rebuilt density differs from the original"
+    return None
+
+
+def _pickletest_dens_t(R, z, phi=0.0, t=0.0):
+    return _pickletest_spherical_dens(numpy.sqrt(R**2.0 + z**2.0)) * (1.0 + 0.1 * t)
+
+
+def _pickletest_rho_cos_t(r, t):
+    return _pickletest_spherical_dens(r) * (1.0 + 0.1 * t)
+
+
+def _pickletest_acos_t(t):
+    A = numpy.zeros((3, 1, 1))
+    A[0, 0, 0] = 1.0 + 0.1 * t
+    return A
+
+
+def _pickletest_zero_t(t):
+    return 0.0 * t
+
+
+def _pickletest_omega_t(t):
+    return 0.1 + 0.01 * t
+
+
+def _pickletest_a0_t(t):
+    return 0.01 * numpy.sin(t)
+
+
+def _pickletest_sdens(R):
+    return 1.5 * numpy.exp(-3.0 * R)
+
+
+# Configurations in which galpy itself built lambdas or closures, so that the
+# potential did not pickle even when everything the user gave was picklable
+def test_pickling_potential_galpy_closures():
+    import pickle
+
+    tgrid = numpy.linspace(0.0, 1.0, 5)
+    rgrid = numpy.geomspace(1e-3, 30, 201)
+    pots = {
+        "Multipole f(r, t) without sine terms": potential.MultipoleExpansionPotential(
+            rho_cos_splines=[[_pickletest_rho_cos_t]], rgrid=rgrid, tgrid=tgrid
+        ),
+        "Multipole.from_density time-dependent": (
+            potential.MultipoleExpansionPotential.from_density(
+                _pickletest_dens_t, L=1, rgrid=rgrid, tgrid=tgrid, symmetry="spherical"
+            )
+        ),
+        "Multipole.from_scf time-dependent": (
+            potential.MultipoleExpansionPotential.from_scf(
+                potential.SCFPotential(Acos=_pickletest_acos_t, tgrid=tgrid),
+                rgrid=rgrid,
+            )
+        ),
+    }
+    for label, tp in pots.items():
+        up = pickle.loads(pickle.dumps(tp))
+        for R, z, t in [(0.8, 0.05, 0.1), (1.0, 0.0, 0.5), (1.3, -0.2, 0.9)]:
+            for func in [
+                potential.evaluatePotentials,
+                potential.evaluateRforces,
+                potential.evaluatezforces,
+            ]:
+                assert func(up, R, z, t=t) == func(tp, R, z, t=t), (
+                    f"Unpickled {label} differs from the original"
+                )
+    # the time-dependent SCF's radial-basis cache is left out of the state
+    multipoles = (
+        pots["Multipole.from_scf time-dependent"]._rho_cos_funcs[0][0]._multipoles
+    )
+    assert len(multipoles._cache) > 0
+    assert multipoles.__getstate__()["_cache"] == {}
+    frames = {
+        "Omega(t), finite-difference Omegadot": potential.NonInertialFrameForce(
+            Omega=_pickletest_omega_t
+        ),
+        "three Omega(t)": potential.NonInertialFrameForce(
+            Omega=[_pickletest_zero_t, _pickletest_zero_t, _pickletest_omega_t]
+        ),
+        "constant a0": potential.NonInertialFrameForce(a0=[0.0, 0.01, 0.02]),
+        "Omega(t), a0(t), x0(t), v0(t)": potential.NonInertialFrameForce(
+            Omega=_pickletest_omega_t,
+            Omegadot=_pickletest_zero_t,
+            a0=[_pickletest_a0_t, _pickletest_zero_t, _pickletest_a0_t],
+            x0=[_pickletest_zero_t, _pickletest_a0_t, _pickletest_zero_t],
+            v0=[_pickletest_a0_t, _pickletest_zero_t, _pickletest_zero_t],
+        ),
+    }
+    for label, tf in frames.items():
+        uf = pickle.loads(pickle.dumps(tf))
+        for R, z, phi, t in [(0.8, 0.05, 0.3, 0.1), (1.3, -0.2, 2.0, 0.9)]:
+            v = [0.1, 1.0, -0.05]
+            for func in [
+                potential.evaluateRforces,
+                potential.evaluatezforces,
+                potential.evaluatephitorques,
+            ]:
+                assert func(uf, R, z, phi=phi, t=t, v=v) == func(
+                    tf, R, z, phi=phi, t=t, v=v
+                ), (
+                    f"Unpickled NonInertialFrameForce ({label}) differs from the original"
+                )
+    return None
+
+
+# A surface density given in / expecting astropy units is wrapped in a
+# unit-adapting closure, as for AnySphericalPotential's density
+@pytest.mark.skipif(not _APY_LOADED, reason="astropy not installed")
+def test_pickling_anyaxisymmetricrazorthindisk_unitful_sdens():
+    import pickle
+
+    for label, sdens in [
+        ("output", _pickletest_sdens_unit_output),
+        ("input", _pickletest_sdens_unit_input),
+        ("both", _pickletest_sdens_unit_both),
+    ]:
+        tp = potential.AnyAxisymmetricRazorThinDiskPotential(
+            surfdens=sdens, ro=8.0, vo=220.0
+        )
+        up = pickle.loads(pickle.dumps(tp))
+        for R, z in [(0.5, 0.1), (1.0, 0.0), (2.0, -0.3)]:
+            assert up(R, z, use_physical=False) == tp(R, z, use_physical=False), (
+                f"Unpickled AnyAxisymmetricRazorThinDiskPotential (units: {label}) differs"
+            )
+            assert up.Rforce(R, z, use_physical=False) == tp.Rforce(
+                R, z, use_physical=False
+            )
+    return None
+
+
+# As test_pickling_potential_drops_units_wrapper, for the surface density of
+# AnyAxisymmetricRazorThinDiskPotential
+def test_pickling_anyaxisymmetricrazorthindisk_drops_units_wrapper():
+    import pickle
+
+    tp = potential.AnyAxisymmetricRazorThinDiskPotential(surfdens=_pickletest_sdens)
+    tp._sdens_unit_output = True  # pretend the surface density came with units
+    tp._set_sdens()
+    state = tp.__getstate__()
+    assert "_sdens" not in state, "the units wrapper must not be pickled"
+    assert state["_sdens_input"] is _pickletest_sdens
+    up = pickle.loads(pickle.dumps(tp))
+    for R, z in [(0.5, 0.1), (1.0, 0.0)]:
+        assert up.Rforce(R, z, use_physical=False) == tp.Rforce(
+            R, z, use_physical=False
+        )
     return None
 
 
@@ -2722,6 +3154,7 @@ def test_potential_at_zero(potname):
             or p == "mockRotatedAndTiltedMWP14WrapperPotentialwInclination"
             or p == "mockRotatedAndTiltedTriaxialLogHaloPotentialwInclination"
             or p == "mockRotatedTiltedOffsetMWP14WrapperPotential"
+            or p == "mockMovingTurningMWP14WrapperPotential"
             or p == "mockOffsetMWP14WrapperPotential"
             or "riaxial" in p
             or "oblate" in p
@@ -2771,6 +3204,7 @@ def test_potential_at_infinity(potname):
             or p == "mockRotatedAndTiltedMWP14WrapperPotentialwInclination"
             or p == "mockRotatedAndTiltedTriaxialLogHaloPotentialwInclination"
             or p == "mockRotatedTiltedOffsetMWP14WrapperPotential"
+            or p == "mockMovingTurningMWP14WrapperPotential"
             or p == "mockOffsetMWP14WrapperPotential"
             or "noGL" in p  # EllipsoidalPotential using scipy.quad: no array support
         ):
@@ -3917,6 +4351,26 @@ def test_dvcircdR_omegac_epifreq_rl_vesc():
     return None
 
 
+def test_rl_array():
+    # An array of lz is solved for all elements at once, to machine precision
+    # (relative). Kepler: rl = lz^2; the bracket has to grow (large lz) and
+    # shrink (rl < 1e-5)
+    from galpy.potential import MWPotential2014, rl
+
+    kp = potential.KeplerPotential(normalize=1.0)
+    lzs = numpy.array([1e-6, 1e-4, 2e-3, -0.5, 1.0, 3.0, -30.0, 100.0])
+    numpy.testing.assert_allclose(rl(kp, lzs), lzs**2.0, rtol=1e-14, atol=0.0)
+    # and agrees with the scalar solve to brentq's (absolute) tolerance
+    lzs = numpy.array([0.01, 0.3, -1.0, 2.5, 12.0])
+    numpy.testing.assert_allclose(
+        rl(MWPotential2014, lzs),
+        [rl(MWPotential2014, lz) for lz in lzs],
+        rtol=0.0,
+        atol=1e-11,
+    )
+    return None
+
+
 def test_vcirc_phi_axi():
     # Test that giving phi to vcirc for an axisymmetric potential doesn't
     # affect the answer
@@ -4716,6 +5170,258 @@ def test_MovingObject_2ndderivs_fd():
 
 
 # test specialSelf for TwoPowerSphericalPotential
+def _moving_object_orbit():
+    o = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.3])
+    o.integrate(numpy.linspace(-1.0, 2.0, 301), potential.MWPotential2014)
+    return o
+
+
+_MOVING_OBJECT_FUNCS = (
+    potential.evaluatePotentials,
+    potential.evaluateRforces,
+    potential.evaluatezforces,
+    potential.evaluatephitorques,
+    potential.evaluateR2derivs,
+    potential.evaluatez2derivs,
+    potential.evaluateRzderivs,
+    potential.evaluatephi2derivs,
+    potential.evaluateRphiderivs,
+    potential.evaluatephizderivs,
+    potential.evaluateDensities,
+)
+_MOVING_OBJECT_POINTS = (
+    (0.9, 0.1, 0.3, 0.0),
+    (1.4, -0.2, 2.1, 0.7),
+    (0.5, 0.3, -1.0, 1.3),
+)
+
+
+def _moving_object_general(o, pot):
+    # A MovingObjectPotential on the general path, which a non-axisymmetric pot
+    # takes, for an axisymmetric pot: the axisymmetry check is patched for its
+    # construction
+    import importlib
+
+    mod = importlib.import_module("galpy.potential.MovingObjectPotential")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(mod, "_isNonAxi", lambda pot: True)
+        return potential.MovingObjectPotential(o, pot=pot)
+
+
+def test_MovingObject_general_vs_fast():
+    # For axisymmetric potentials, the general path agrees with the
+    # axisymmetric fast path to round-off, in Python and in C (orbits and
+    # variational equations); both evaluate the potential at the height
+    # z - z_object, which the SCF potential with odd-l terms, which is not
+    # symmetric under z -> -z, checks
+    o = _moving_object_orbit()
+    ts = numpy.linspace(0.0, 1.5, 101)
+    A = numpy.zeros((2, 3, 3))
+    A[0, 0, 0] = 1.0
+    A[0, 1, 0] = 0.3
+    A[1, 2, 0] = 0.1
+    for pot in (
+        potential.HernquistPotential(amp=0.1, a=0.2),
+        potential.NFWPotential(amp=0.1, a=0.3),
+        potential.MiyamotoNagaiPotential(amp=0.1, a=0.2, b=0.05),
+        potential.SCFPotential(amp=0.1, Acos=A, a=0.2),
+    ):
+        fast = potential.MovingObjectPotential(o, pot=pot)
+        gen = _moving_object_general(o, pot)
+        assert not fast._general and gen._general
+        for R, z, phi, t in _MOVING_OBJECT_POINTS:
+            for f in _MOVING_OBJECT_FUNCS:
+                vf, vg = f(fast, R, z, phi=phi, t=t), f(gen, R, z, phi=phi, t=t)
+                assert numpy.fabs(vf - vg) < 1e-12 * max(1.0, numpy.fabs(vf)), (
+                    f"The general path of MovingObjectPotential does not agree with the fast path for {type(pot).__name__} in {f.__name__}"
+                )
+        orbs = []
+        for p in (fast, gen):
+            orbs.append(orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.2]))
+            orbs[-1].integrate_dxdv(
+                [1.0, 0.5, -0.3, 0.2, 0.1, -0.4],
+                ts,
+                potential.MWPotential2014 + p,
+                method="dop853_c",
+                rectIn=True,
+                rectOut=True,
+            )
+        assert (
+            numpy.amax(numpy.fabs(orbs[0].getOrbit() - orbs[1].getOrbit())) < 1e-10
+        ), (
+            f"C orbit integration in the general path of MovingObjectPotential does not agree with the fast path for {type(pot).__name__}"
+        )
+        assert (
+            numpy.amax(numpy.fabs(orbs[0].getOrbit_dxdv() - orbs[1].getOrbit_dxdv()))
+            < 1e-8
+        ), (
+            f"C variational equations in the general path of MovingObjectPotential do not agree with the fast path for {type(pot).__name__}"
+        )
+    return None
+
+
+def test_MovingObject_nearly_axisymmetric():
+    # An axisymmetric potential plus a small m != 0 term converges (linearly)
+    # to the fast path of the axisymmetric potential as the term vanishes
+    o = _moving_object_orbit()
+    hp = potential.HernquistPotential(amp=0.1, a=0.2)
+    fast = potential.MovingObjectPotential(o, pot=hp)
+    A = numpy.zeros((2, 3, 3))
+    A[0, 2, 2] = 1.0
+    A[1, 2, 1] = 0.3
+    diffs = []
+    for eps in (1e-2, 1e-4, 1e-6):
+        m2 = potential.SCFPotential(amp=0.1 * eps, Acos=A, Asin=0.5 * A, a=0.2)
+        gen = potential.MovingObjectPotential(o, pot=hp + m2)
+        assert gen._general
+        diffs.append(
+            [
+                (f(gen, R, z, phi=phi, t=t) - f(fast, R, z, phi=phi, t=t)) / eps
+                for R, z, phi, t in _MOVING_OBJECT_POINTS
+                for f in _MOVING_OBJECT_FUNCS[:4]
+            ]
+        )
+    diffs = numpy.array(diffs)
+    assert numpy.amax(numpy.fabs(diffs[1:] - diffs[0])) < 1e-6 * numpy.amax(
+        numpy.fabs(diffs[0])
+    ), (
+        "A nearly axisymmetric moving object does not converge linearly to the axisymmetric fast path"
+    )
+    return None
+
+
+def test_MovingObject_rotation_about_symmetry_axis():
+    # Turning an axisymmetric potential about its own symmetry axis changes
+    # nothing
+    o = _moving_object_orbit()
+    mn = potential.MiyamotoNagaiPotential(amp=0.1, a=0.2, b=0.05)
+    fast = potential.MovingObjectPotential(o, pot=mn)
+    tt = numpy.linspace(-1.0, 2.0, 31)
+    turning = potential.RotateAndTiltWrapperPotential(
+        pot=mn,
+        center=o,
+        orientation=(tt, _quaternions_about_axis(2.0 * tt**2, [0.0, 0.0, 1.0])),
+    )
+    for R, z, phi, t in _MOVING_OBJECT_POINTS:
+        for f in _MOVING_OBJECT_FUNCS:
+            vf, vt = f(fast, R, z, phi=phi, t=t), f(turning, R, z, phi=phi, t=t)
+            assert numpy.fabs(vf - vt) < 1e-12 * max(1.0, numpy.fabs(vf)), (
+                f"Turning an axisymmetric moving object about its symmetry axis changes {f.__name__}"
+            )
+    return None
+
+
+def test_MovingObject_nonaxi_follows_object():
+    # A non-axisymmetric potential moves with the object: at the object's
+    # position plus d, it is the potential at d (as lmc-perturbation's
+    # reference, MovingFieldPotential, tests)
+    o = _moving_object_orbit()
+    A = numpy.zeros((2, 3, 3))
+    A[0, 2, 2] = 0.1
+    A[0, 2, 1] = 0.03
+    A[1, 1, 0] = 0.02
+    scf = potential.SCFPotential(Acos=A, Asin=0.5 * A, a=1.0)
+    mo = potential.MovingObjectPotential(o, pot=scf)
+    for t in (0.0, 0.37, 1.61):
+        ox, oy, oz = (float(f(t)) for f in (o.x, o.y, o.z))
+        for d in ((0.3, 0.0, 0.0), (0.0, 0.3, 0.1), (-0.2, 0.1, -0.15)):
+            x, y, z = ox + d[0], oy + d[1], oz + d[2]
+            got = potential.evaluatePotentials(
+                mo, numpy.hypot(x, y), z, phi=numpy.arctan2(y, x), t=t
+            )
+            want = potential.evaluatePotentials(
+                scf, numpy.hypot(d[0], d[1]), d[2], phi=numpy.arctan2(d[1], d[0])
+            )
+            assert numpy.fabs(got - want) < 1e-12 * max(1.0, numpy.fabs(want)), (
+                "A non-axisymmetric MovingObjectPotential does not follow the object"
+            )
+    return None
+
+
+def test_MovingObject_nonaxi_planar():
+    # A planar orbit in a non-axisymmetric MovingObjectPotential is integrated
+    # in C through the 3D C implementation at z = 0 (the planar C
+    # implementation is the axisymmetric one), also when wrapped, alone or in
+    # a sum, and agrees with Python and, for an object in the plane, with the
+    # C integration of the 3D orbit in the plane
+    from galpy.potential.Potential import _check_c
+
+    def xy(o, ts):
+        return numpy.array([o.x(ts), o.y(ts), o.vx(ts), o.vy(ts)])
+
+    oo = orbit.Orbit([1.0, 0.1, 1.1, 0.3])
+    oo.integrate(numpy.linspace(0.0, 2.0, 201), potential.MWPotential2014)
+    # symmetric under z -> -z (l + m even), so that the 3D orbit stays in the
+    # plane
+    A = numpy.zeros((2, 3, 3))
+    A[0, 0, 0] = 1.0
+    A[0, 2, 2] = 0.1
+    A[1, 2, 2] = 0.02
+    mo = potential.MovingObjectPotential(
+        oo, pot=potential.SCFPotential(amp=0.1, Acos=A, Asin=0.5 * A, a=0.2)
+    )
+    assert _check_c(potential.toPlanarPotential(mo))
+    ts = numpy.linspace(0.0, 1.5, 101)
+    op = orbit.Orbit([1.1, 0.0, 1.0, 0.1])
+    o3 = orbit.Orbit([1.1, 0.0, 1.0, 0.0, 0.0, 0.1])
+    op.integrate(ts, potential.MWPotential2014 + mo, method="dop853_c")
+    o3.integrate(ts, potential.MWPotential2014 + mo, method="dop853_c")
+    assert numpy.amax(numpy.fabs(op.x(ts) - o3.x(ts))) < 1e-7, (
+        "A planar orbit in a non-axisymmetric MovingObjectPotential does not agree with the 3D orbit in the plane"
+    )
+    # an object out of the plane (the potential at z = 0, as in Python), bare,
+    # wrapped (growing during the integration), and in a wrapped sum; a
+    # wrapper of potentials with a planar C implementation keeps its own
+    o3d = orbit.Orbit([1.1, 0.1, 1.1, 0.1, 0.1, 1.0])
+    o3d.integrate(numpy.linspace(-1.0, 6.0, 701), potential.MWPotential2014)
+    mob = potential.MovingObjectPotential(
+        o3d,
+        pot=potential.SoftenedNeedleBarPotential(
+            amp=0.3, a=0.3, b=0.0, c=0.1, pa=0.3, omegab=0.0
+        ),
+    )
+    dsw = potential.DehnenSmoothWrapperPotential(pot=mob, tform=0.5, tsteady=1.0)
+    dsws = potential.DehnenSmoothWrapperPotential(
+        pot=potential.MWPotential2014 + mob, tform=0.5, tsteady=1.0
+    )
+    assert not dsw.hasC_planar and not dsws.hasC_planar
+    assert potential.DehnenSmoothWrapperPotential(
+        pot=potential.DehnenBarPotential()
+    ).hasC_planar, "A wrapper of a potential with a planar C implementation lost it"
+    ts = numpy.linspace(0.0, 5.0, 301)
+    for pot in (
+        potential.LogarithmicHaloPotential(normalize=True) + mob,
+        potential.LogarithmicHaloPotential(normalize=True) + dsw,
+        dsws,
+    ):
+        assert _check_c(potential.toPlanarPotential(pot))
+        assert _check_c(potential.toPlanarPotential(pot), dxdv=True)
+        oc = orbit.Orbit([1.0, 0.1, 1.0, 0.2])
+        opy = orbit.Orbit([1.0, 0.1, 1.0, 0.2])
+        oc.integrate(ts, pot, method="dop853_c")
+        opy.integrate(ts, pot, method="dop853")
+        assert numpy.amax(numpy.fabs(xy(oc, ts) - xy(opy, ts))) < 1e-8, (
+            "A planar C orbit in a (wrapped) non-axisymmetric MovingObjectPotential does not agree with Python"
+        )
+    # the planar variational equations in C use the 3D Hessian at z = 0
+    out = []
+    for method in ("dop853_c", "dop853"):
+        od = orbit.Orbit([1.0, 0.1, 1.0, 0.2])
+        od.integrate_dxdv(
+            [1.0, 0.0, 0.0, 0.0],
+            ts[:121],
+            potential.LogarithmicHaloPotential(normalize=True) + dsw,
+            method=method,
+            rectIn=True,
+            rectOut=True,
+        )
+        out.append(od.getOrbit_dxdv())
+    assert numpy.amax(numpy.fabs(out[0] - out[1])) < 1e-8, (
+        "The planar variational equations in C for a wrapped non-axisymmetric MovingObjectPotential do not agree with Python"
+    )
+    return None
+
+
 def test_TwoPowerSphericalPotentialSpecialSelf():
     # TODO replace manual additions with an automatic method
     # that checks the signatures all methods in all potentials
@@ -5282,6 +5988,140 @@ def test_EllipsoidalPotential_evaluate_array_inf():
     return None
 
 
+def test_EllipsoidalPotential_array_R_scalar_z():
+    # forces and second derivatives at an array of R with a scalar z (as
+    # epifreq evaluates them) agree with those at each R alone
+    tp = potential.PerfectEllipsoidPotential(normalize=1.0, b=1.0, c=0.5)
+    Rs = numpy.array([0.8, 1.2, 1.7])
+    for func in (potential.evaluateRforces, potential.evaluateR2derivs):
+        arr = func(tp, Rs, 0.1)
+        one = numpy.array([func(tp, R, 0.1) for R in Rs])
+        assert numpy.all(numpy.fabs(arr - one) < 1e-14), (
+            f"{func.__name__} at an array of R with a scalar z disagrees with its "
+            "values at each R"
+        )
+    assert numpy.all(
+        numpy.fabs(
+            potential.epifreq(tp, Rs)
+            - numpy.array([potential.epifreq(tp, R) for R in Rs])
+        )
+        < 1e-14
+    ), "epifreq at an array of R disagrees with its values at each R"
+    return None
+
+
+def _check_cache_shapes(pot, methods, shapes, **kwargs):
+    # Evaluate each method at the same points in one shape and then in another,
+    # with the same instance, and compare to point-by-point evaluation
+    n = numpy.prod(shapes[0], dtype=int)
+    coords = [
+        numpy.linspace(0.6, 1.9, n),
+        numpy.linspace(0.3, 0.1, n),
+        numpy.linspace(0.2, 2.5, n),
+        numpy.linspace(0.1, 0.7, n),
+    ]
+    for method in methods:
+        func = getattr(pot, method)
+        expected = numpy.array(
+            [
+                func(R, z, phi=phi, t=t, use_physical=False, **kwargs)
+                for R, z, phi, t in zip(*(c.tolist() for c in coords))
+            ]
+        )
+        for first, second in (shapes, shapes[::-1]):
+            # Somewhere else first, such that the cache holds none of the points
+            func(3.0, 0.4, phi=0.1, t=0.0, use_physical=False, **kwargs)
+            for shape in (first, second):
+                R, z, phi, t = (c.reshape(shape)[()] for c in coords)
+                val = func(R, z, phi=phi, t=t, use_physical=False, **kwargs)
+                assert numpy.shape(val) == shape, (
+                    f"{method} of {type(pot).__name__} at points of shape {shape} "
+                    f"has shape {numpy.shape(val)} when evaluated at the same points "
+                    f"in shapes {first} and then {second}"
+                )
+                assert numpy.all(
+                    numpy.fabs(val - expected.reshape(shape)) < 10.0**-12.0
+                ), (
+                    f"{method} of {type(pot).__name__} at points of shape {shape} "
+                    "disagrees with its values at each point when evaluated at the "
+                    f"same points in shapes {first} and then {second}"
+                )
+    return None
+
+
+_CACHE_SHAPES = [
+    ((4,), (4, 1)),
+    ((60,), (6, 10)),
+    ((2, 3), (3, 2)),
+    ((), (1,)),
+]
+_CACHE_FORCES = ["Rforce", "zforce", "phitorque"]
+_CACHE_2NDDERIVS = [
+    "R2deriv",
+    "z2deriv",
+    "phi2deriv",
+    "Rzderiv",
+    "Rphideriv",
+    "phizderiv",
+]
+
+
+# Regression tests: the caches of the forces and second derivatives were keyed on
+# the bytes of the input points only, so evaluating at the same points in a
+# different shape returned the cached values in the old shape
+@pytest.mark.parametrize("shapes", _CACHE_SHAPES)
+@pytest.mark.parametrize("methods", [_CACHE_FORCES, _CACHE_2NDDERIVS])
+@pytest.mark.parametrize(
+    "potname",
+    [
+        "TriaxialNFWPotential",
+        "TriaxialHernquistPotential",
+        "PerfectEllipsoidPotential",
+        "TwoPowerTriaxialPotential",
+    ],
+)
+def test_EllipsoidalPotential_cache_shape(potname, methods, shapes):
+    pot = getattr(potential, potname)(amp=1.3, a=1.1, b=0.7, c=0.5)
+    _check_cache_shapes(pot, methods, shapes)
+    return None
+
+
+@pytest.mark.parametrize("shapes", _CACHE_SHAPES)
+@pytest.mark.parametrize("methods", [_CACHE_FORCES, _CACHE_2NDDERIVS])
+def test_SoftenedNeedleBarPotential_cache_shape(methods, shapes):
+    pot = potential.SoftenedNeedleBarPotential(amp=1.3, omegab=1.2, pa=0.2)
+    _check_cache_shapes(pot, methods, shapes)
+    return None
+
+
+def test_ChandrasekharDynamicalFrictionForce_cache_shape():
+    # Only supports a single point, as scalars or as arrays of size one
+    dens = potential.LogarithmicHaloPotential(normalize=1.0)
+    point = numpy.array([1.1, 0.2, 0.4, 0.1, 0.1, 0.9, 0.2])
+    for cdf in (
+        potential.ChandrasekharDynamicalFrictionForce(GMs=0.1, dens=dens),
+        potential.FDMDynamicalFrictionForce(GMs=0.1, m=1e-3, dens=dens),
+    ):
+        for method in _CACHE_FORCES:
+            func = getattr(cdf, method)
+            for shapes in (((), (1,)), ((1,), ())):
+                # Somewhere else first, such that the cache does not hold the point
+                func(3.0, 0.4, phi=0.1, t=0.0, v=[0.2, 0.8, 0.1], use_physical=False)
+                vals = []
+                for shape in shapes:
+                    R, z, phi, t, *v = (c.reshape(shape)[()] for c in point)
+                    vals.append(func(R, z, phi=phi, t=t, v=v, use_physical=False))
+                    assert numpy.shape(vals[-1]) == shape, (
+                        f"{method} of {type(cdf).__name__} at a point of shape {shape} "
+                        f"has shape {numpy.shape(vals[-1])} when evaluated at the same "
+                        f"point in shapes {shapes[0]} and then {shapes[1]}"
+                    )
+                assert numpy.fabs(numpy.squeeze(vals[0] - vals[1])) < 10.0**-12.0, (
+                    f"{method} of {type(cdf).__name__} depends on the shape of its input"
+                )
+    return None
+
+
 def test_TriaxialNFW_virialsetup_wrtmeanmatter():
     H, Om, overdens, wrtcrit = 71.0, 0.32, 201.0, False
     ro, vo = 220.0, 8.0
@@ -5642,6 +6482,44 @@ def test_ExpTruncNFW_smallr_series_c():
     return None
 
 
+def test_gsl_special_functions_c():
+    # GSL >= 2.9 reports as errors (which abort) what the C potentials met as
+    # values before: the upper incomplete gamma function's underflow far
+    # outside the core of PowerSphericalPotentialwCutoff and
+    # EinastoPotential, and NaN arguments (also of Ci in
+    # FDMDynamicalFrictionForce): the C potentials agree with the Python ones
+    # far out, and NaN gives NaN
+    from galpy.orbit import Orbit
+    from galpy.potential.interpRZPotential import eval_force_c, eval_potential_c
+
+    R = numpy.array([0.5, 2.0, 10.0, 100.0])
+    z = 0.3 * R
+    Rn, zn = numpy.array([numpy.nan, 1.0]), numpy.array([0.1, numpy.nan])
+    for p in (
+        potential.PowerSphericalPotentialwCutoff(alpha=1.8, rc=0.05),
+        potential.EinastoPotential(h=0.05, n=0.5),
+    ):
+        pc = eval_potential_c(p, R, z)[0]
+        assert numpy.all(
+            numpy.fabs(pc / potential.evaluatePotentials(p, R, z) - 1.0) < 1e-12
+        ), f"{type(p).__name__}'s C potential far outside its core is incorrect"
+        for out in (
+            eval_potential_c(p, Rn, zn)[0],
+            eval_force_c(p, Rn, zn)[0],
+            eval_force_c(p, Rn, zn, zforce=True)[0],
+        ):
+            assert numpy.all(numpy.isnan(out)), (
+                f"{type(p).__name__}'s C potential or force at NaN is not NaN"
+            )
+    nfw = potential.NFWPotential(amp=2.0, a=3.0)
+    fdm = potential.FDMDynamicalFrictionForce(GMs=0.01, rhm=0.1, dens=nfw, m=1e-99)
+    o = Orbit([numpy.nan, 0.1, 1.0, 0.1, 0.0, 0.0])
+    ts = numpy.linspace(0.0, 1.0, 11)
+    o.integrate(ts, nfw + fdm, method="rk4_c")
+    assert numpy.all(numpy.isnan(o.R(ts))), "C orbit from NaN with FDM friction"
+    return None
+
+
 def test_ExpTruncNFW_from_nfw():
     # The from_nfw classmethod truncates an existing NFWPotential, inheriting
     # amp and a (so the inner profile is unchanged), with the truncation set by
@@ -5731,6 +6609,671 @@ def test_ExpTruncNFW_from_nfw():
     #      total mass overflows there)
     with pytest.raises(ValueError):
         potential.ExpTruncNFWPotential.from_nfw(nfw, mass=1e-8)
+    return None
+
+
+# (F, H, d2Phi/dr2) for a = amp = 1 from 40-digit mpmath quadratures of the
+# density: the enclosed mass / amp, the outer-potential integral
+# int_x^inf 4 pi r rho dr / (amp/a), and w(x)/(x(1+x)^k) - 2F/x^3, keyed by
+# (k, n, rc/a), at x = r/a in _TRUNC_GOLD_X
+_TRUNC_GOLD_X = (1e-6, 0.03, 0.4, 2.0, 50.0, 1e4)
+_TRUNC_GOLD = {
+    (2, 1, 0.5): [
+        (4.999993333330833e-13, 0.35518302065259266, -0.6666671666642666),
+        (0.00043181796256914145, 0.32609216966838284, -0.6793578764005821),
+        (0.04012079972853216, 0.10758362035007189, -0.4760248670766099),
+        (0.11695681885675166, 0.005412650713131037, -0.025971230857978766),
+        (0.13445638033643986, 6.47097526458727e-07, -2.1505332272438616e-06),
+        (0.13450507270454354, 8.332083470818751e-14, -2.6901014290958704e-13),
+    ],
+    (2, 1, 3.0): [
+        (4.999993333340555e-13, 0.7207580935304846, -0.6666652222244889),
+        (0.00043256719158149884, 0.6916338364478265, -0.6252922256268854),
+        (0.05035120417868512, 0.4364495456674946, -0.3202445807220436),
+        (0.3761413329116112, 0.09722473663191959, -0.05557379476636434),
+        (0.7374809382379628, 2.3246877038886517e-05, -1.1772112647419548e-05),
+        (0.7392308193162845, 2.9995498920210078e-12, -1.4784615486505744e-12),
+    ],
+    (2, 1, 100.0): [
+        (4.999993333340833e-13, 0.9851166081937608, -0.6666651667190665),
+        (0.00043258862999815415, 0.9559913954614386, -0.6237414120811542),
+        (0.050757580668314546, 0.6994045994481357, -0.3106845996399367),
+        (0.4318827199079014, 0.31849787634865967, -0.05243733775830726),
+        (2.8480849423137866, 0.008694668137555497, -3.941787887709748e-05),
+        (3.635248508617865, 3.3326334409378192e-09, -7.270397047229731e-12),
+    ],
+    (2, 2, 0.5): [
+        (4.999993333320833e-13, 0.2562318736206164, -0.6666691666594666),
+        (0.00043104911373415076, 0.22717531160668095, -0.7347075938370115),
+        (0.0323716757042176, 0.03757553550725922, -0.5373769850006904),
+        (0.05539787409738349, 0.00018040075376250025, -0.013657234768098277),
+        (0.05586420823892374, 3.869465093204981e-11, -8.938272549446537e-07),
+        (0.05586421066055684, 1.2497916889857517e-22, -1.1172842132111368e-13),
+    ],
+    (2, 2, 3.0): [
+        (4.999993333340277e-13, 0.6329848173733067, -0.6666652777799111),
+        (0.00043254573527718137, 0.6038615167441199, -0.6268442278122732),
+        (0.04994903154591149, 0.35006704922400905, -0.32956717590178686),
+        (0.33119243225879547, 0.04550050750147769, -0.05617088912978762),
+        (0.4666214698205837, 4.9898978813027925e-08, -7.465844576802719e-06),
+        (0.4666245937027167, 1.6197298264609888e-19, -9.332491874054254e-13),
+    ],
+    (2, 2, 100.0): [
+        (4.999993333340833e-13, 0.9779903988806081, -0.6666651667690664),
+        (0.0004325886106849164, 0.9488651870091969, -0.6237428092581718),
+        (0.05075721043350409, 0.6922796670930571, -0.3106934373123298),
+        (0.43181983273653085, 0.3114185924741785, -0.052443820420570046),
+        (2.755700157733004, 0.0052382815261249145, -3.917001836378958e-05),
+        (3.1498659021700206, 1.9993810785501289e-13, -6.29973179434404e-12),
+    ],
+    (2, 3, 0.5): [
+        (4.999993333310833e-13, 0.2124883111061194, -0.6666711666546666),
+        (0.0004302820978693362, 0.1834659646119885, -0.7897902517097497),
+        (0.02664140493290516, 0.01620871542719694, -0.5433744646678534),
+        (0.035531997659765585, 7.378749368292458e-06, -0.008871691546926833),
+        (0.03554955476998867, 2.7591037466407537e-15, -5.687928763121316e-07),
+        (0.035549554770149726, 2.231752271201451e-31, -7.109910954029945e-14),
+    ],
+    (2, 3, 3.0): [
+        (4.99999333334e-13, 0.5812444402180399, -0.6666653333353333),
+        (0.000432524280398334, 0.5521220959852249, -0.6283960214836374),
+        (0.04955137419554562, 0.2997036634006058, -0.33864850702002275),
+        (0.29465154515317304, 0.024208913903562005, -0.05522865779489317),
+        (0.36011850905913534, 1.276845760792388e-10, -5.761895790038656e-06),
+        (0.36011851651490884, 1.0412461270650486e-26, -7.202370330298177e-13),
+    ],
+    (2, 3, 100.0): [
+        (4.999993333340832e-13, 0.9727793065152417, -0.6666651668190663),
+        (0.00043258859137167984, 0.9436540955047411, -0.6237442064350205),
+        (0.05075684020249581, 0.6870698516741784, -0.3107022747770258),
+        (0.4317569604831117, 0.3062544161660623, -0.05245029793408994),
+        (2.672781811071234, 0.0034343767393197108, -3.8827561649188955e-05),
+        (2.9105791473145852, 1.427988243087014e-17, -5.821158294628171e-12),
+    ],
+    (3, 1, 0.5): [
+        (4.999990000004999e-13, 0.2765421573592726, -0.9999989999988),
+        (0.00042341548007272426, 0.2478747218546355, -0.9688107326265658),
+        (0.03263712800639519, 0.06157988506264703, -0.4643744470284068),
+        (0.07463084018420477, 0.0014026276035157535, -0.01756838542731481),
+        (0.07864022573121467, 9.534921066570123e-09, -1.2582285360496468e-06),
+        (0.07864086329373673, 6.248500239550302e-18, -1.5728172658722356e-13),
+    ],
+    (3, 1, 3.0): [
+        (4.999990000014722e-13, 0.44815182292342015, -0.9999970555613555),
+        (0.0004241472028398533, 0.41945171304310197, -0.9166395102130913),
+        (0.040505550228353344, 0.20434882528828352, -0.3706337661632804),
+        (0.1987950544989696, 0.023413520523324766, -0.03687825080422958),
+        (0.2725833661916202, 3.424610946946328e-07, -4.3607930283916515e-06),
+        (0.2726062706045651, 2.249459955021862e-16, -5.452125412001329e-13),
+    ],
+    (3, 1, 100.0): [
+        (4.999990000014999e-13, 0.4996840134110331, -0.9999970000559998),
+        (0.00042416814024829626, 0.47098296881845925, -0.9151430076006184),
+        (0.040816043714647025, 0.254788048379555, -0.36443722590779604),
+        (0.2221962560460429, 0.055261537611474815, -0.03703794993862136),
+        (0.4768522970759767, 0.00011437043030444936, -7.509019494393605e-06),
+        (0.4854325914508442, 2.499233488664361e-13, -9.708651729056875e-13),
+    ],
+    (3, 2, 0.5): [
+        (4.999989999995e-13, 0.2156025618403022, -1.0000009999916),
+        (0.0004226645929469802, 0.1869686644188137, -1.0222200300638986),
+        (0.026636153726820398, 0.023582377453265392, -0.4936384605659162),
+        (0.0405006879002262, 5.1776873174471516e-05, -0.01006109405630735),
+        (0.04062931174275303, 6.334514913355346e-13, -6.500689863766342e-07),
+        (0.04062931178081423, 1.0413988524866576e-26, -8.125862356162845e-14),
+    ],
+    (3, 2, 3.0): [
+        (4.999990000014444e-13, 0.4199726629981869, -0.9999971111167111),
+        (0.00042412624795941053, 0.3912734886164596, -0.918137159041866),
+        (0.04019819661778606, 0.17725309146617535, -0.3766650300858519),
+        (0.1795906499508898, 0.01207900307674773, -0.03602192284275204),
+        (0.21301210529331055, 8.166696048437591e-10, -3.4081917446865646e-06),
+        (0.21301215437561977, 1.3496527356824693e-23, -4.2602430875123953e-13),
+    ],
+    (3, 2, 100.0): [
+        (4.999990000014999e-13, 0.49941688417203706, -0.9999970001059997),
+        (0.00042416812138640423, 0.47071584042151215, -0.9151443558479135),
+        (0.0408157609015261, 0.25452191328551216, -0.3644429647907813),
+        (0.22217029556108894, 0.05501537332619633, -0.037038861302418014),
+        (0.4734107033196959, 7.547013674975856e-05, -7.478077446057518e-06),
+        (0.47857351470887116, 1.6659882668701416e-17, -9.57147029416743e-13),
+    ],
+    (3, 3, 0.5): [
+        (4.999989999984999e-13, 0.18467151743723617, -1.0000029999844),
+        (0.0004219154929239611, 0.15607108643552922, -1.0753706034106671),
+        (0.022165006204801267, 0.010556927962614978, -0.48610684426758755),
+        (0.027811627605837153, 2.2126858222157135e-06, -0.0069491376121211005),
+        (0.02781679366938052, 4.7415135381550723e-17, -4.450686987099376e-07),
+        (0.02781679366938323, 1.9526042486869094e-35, -5.563358733876646e-14),
+    ],
+    (3, 3, 3.0): [
+        (4.999990000014166e-13, 0.40008798906873133, -0.9999971666720666),
+        (0.00042410529446875714, 0.37138975012988507, -0.9196346058622797),
+        (0.03989422217688487, 0.15844143442768208, -0.3825287740342393),
+        (0.16369283426950215, 0.006745297023255576, -0.03477846573624217),
+        (0.18115645102431774, 2.19374966689049e-12, -2.898503209430113e-06),
+        (0.18115645114980858, 9.110068469570743e-31, -3.6231290229961714e-13),
+    ],
+    (3, 3, 100.0): [
+        (4.999990000014999e-13, 0.4991731868692702, -0.9999970001559995),
+        (0.0004241681025245133, 0.4704721439607942, -0.915145704095045),
+        (0.04081547809124945, 0.25427921011895643, -0.3644487035294249),
+        (0.22214434076581038, 0.054792637285401236, -0.03703977112922326),
+        (0.47022377154508727, 5.2028637935545207e-05, -7.446385299075303e-06),
+        (0.4736061196464714, 1.2493668584397776e-21, -9.472122392929427e-13),
+    ],
+}
+
+
+def _truncated_twopower_beta(beta, interpolate=False):
+    # TruncatedTwoPowerSphericalPotential at an outer slope without a closed
+    # form, as a class that the tests of the NFW and Hernquist ones loop over
+    class cls(potential.TruncatedTwoPowerSphericalPotential):
+        def __init__(self, **kw):
+            potential.TruncatedTwoPowerSphericalPotential.__init__(
+                self, beta=beta, interpolate=interpolate, **kw
+            )
+
+    cls.__name__ = (
+        f"TruncatedTwoPowerSphericalPotential(beta={beta}, interpolate={interpolate})"
+    )
+    return cls
+
+
+_TRUNC_CLASSES = (
+    potential.TruncatedNFWPotential,
+    potential.TruncatedHernquistPotential,
+    _truncated_twopower_beta(2.5),
+    _truncated_twopower_beta(4.7),
+    _truncated_twopower_beta(3.3, interpolate=True),
+)
+# (the tables' force is minus the derivative of their potential to ~5e-10)
+_TRUNC_TABLES = _TRUNC_CLASSES[4:]
+
+
+@pytest.mark.parametrize("interpolate", [False, True])
+@pytest.mark.parametrize("beta", [1.5, 2.5, 3.5, 4.7])
+def test_TruncatedTwoPower_general_vs_quadrature(beta, interpolate):
+    # Other outer slopes: the enclosed mass against adaptive quadrature of
+    # the density, the potential against -G M(<r)/r - G int_r^inf 4 pi r' rho
+    # dr', and the radial force and its derivative against -G M(<r)/r^2 and
+    # 4 pi G rho - 2 G M(<r)/r^3, for r << a, r ~ a, r << rc and r >> rc, and
+    # truncations well inside and well outside a: both series regimes and the
+    # Gauss-Legendre quadrature (or the tables) in between
+    from scipy import integrate
+
+    amp, a, k = 1.7, 0.6, beta - 1.0
+    tol = 1e-10 if interpolate else 1e-12
+    # int_X^inf g(s) ds as int_0^(1/X) g(1/v) / v^2 dv (scipy's infinite-range
+    # rule is inaccurate for the slow tails of small beta)
+    tail = lambda g, X: integrate.quad(
+        lambda v: g(1.0 / v) / v**2, 0.0, 1.0 / X, epsabs=0.0, epsrel=1e-13
+    )[0]
+    quad = lambda g, lo, hi, tau: integrate.quad(
+        g,
+        lo,
+        hi,
+        points=[pt for pt in (1.0, tau) if lo < pt < hi] or None,
+        epsabs=0.0,
+        epsrel=1e-13,
+        limit=500,
+    )[0]
+    for n in (1, 2):
+        for tau in (0.5, 3.0, 100.0):
+            p = potential.TruncatedTwoPowerSphericalPotential(
+                amp=amp, a=a, beta=beta, rc=tau * a, n=n, interpolate=interpolate
+            )
+            f = lambda s: s * (1.0 + s) ** -k * (1.0 + (s / tau) ** 2) ** -n
+            h = lambda s: f(s) / s
+            for x in (1e-6, 0.03, 0.4, 2.0, 50.0, 1e4):
+                F = quad(f, 0.0, x, tau)
+                X = 10.0 * max(x, tau, 1.0)
+                H = quad(h, x, X, tau) + tail(h, X)
+                r2 = (1.0 + (x / tau) ** 2) ** -n / (x * (1.0 + x) ** k) - 2 * F / x**3
+                r = x * a
+                for got, want, what, rtol in (
+                    (p.mass(r), amp * F, "mass", tol),
+                    (p(r, 0.0), -amp * (F / x + H) / a, "potential", tol),
+                    (p.rforce(r, 0.0), -amp * F / x**2 / a**2, "rforce", tol),
+                    # (the reference cancels at small r)
+                    (p.r2deriv(r, 0.0), amp * r2 / a**3, "r2deriv", 1e-7),
+                ):
+                    assert numpy.fabs(got / want - 1.0) < rtol, (
+                        f"beta={beta} n={n} rc/a={tau} r/a={x}: {what} off by "
+                        f"{numpy.fabs(got / want - 1.0):g}"
+                    )
+            Ftot = quad(f, 0.0, 10.0 * tau, tau) + tail(f, 10.0 * tau)
+            assert numpy.fabs(p.mass(numpy.inf) / (amp * Ftot) - 1.0) < tol
+    return None
+
+
+@pytest.mark.parametrize("interpolate", [False, True])
+def test_TruncatedTwoPower_general_closed_forms(interpolate):
+    # beta = 3 and 4 are the NFW and Hernquist closed forms; the quadrature
+    # (or the tables) at beta = 3 and 4 (+1e-13) agree with them, for a static
+    # and a time-dependent rc
+    tgrid = numpy.linspace(0.0, 4.0, 9)
+    R = numpy.array([1e-4, 0.05, 0.5, 2.0, 30.0, 400.0])
+    z = numpy.array([0.0, 0.01, -0.2, 1.0, 10.0, 300.0])
+    for cls, beta in (
+        (potential.TruncatedNFWPotential, 3.0),
+        (potential.TruncatedHernquistPotential, 4.0),
+    ):
+        for n in (1, 2):
+            for kw in (dict(rc=5.0), dict(rc=2.0 + numpy.sin(tgrid), tgrid=tgrid)):
+                q = cls(amp=1.3, a=0.8, n=n, **kw)
+                for b, tol in (
+                    (beta, 0.0),
+                    (beta + 1e-13, 1e-10 if interpolate else 1e-12),
+                ):
+                    p = potential.TruncatedTwoPowerSphericalPotential(
+                        amp=1.3, a=0.8, beta=b, n=n, interpolate=interpolate, **kw
+                    )
+                    assert p._general == (b != beta)
+                    for t in (0.0, 1.3, 2.9):
+                        for f in (
+                            "__call__",
+                            "Rforce",
+                            "zforce",
+                            "dens",
+                            "R2deriv",
+                            "z2deriv",
+                            "Rzderiv",
+                        ):
+                            got = getattr(p, f)(R, z, t=t)
+                            want = getattr(q, f)(R, z, t=t)
+                            assert numpy.all(
+                                numpy.fabs(got - want) <= tol * numpy.fabs(want)
+                            ), f"beta={b} n={n} {kw.keys()}: {f} at t={t}"
+                        got, want = p.mass(R, t=t), q.mass(R, t=t)
+                        assert numpy.all(numpy.fabs(got / want - 1.0) <= tol)
+    return None
+
+
+def test_TruncatedTwoPower_general_untruncated_limit():
+    # rc -> infinity recovers TwoPowerSphericalPotential(alpha=1, beta) with the
+    # same amp convention: the density, forces and second derivatives for any
+    # beta, the potential for beta > 3 (for 2 < beta <= 3 it converges only as
+    # (a/rc)^(beta-2); rc = 1e8 still differs by 1e-10 at beta = 3.5)
+    for beta in (1.5, 2.5, 3.5, 4.7):
+        q = potential.TwoPowerSphericalPotential(amp=1.3, a=0.8, alpha=1.0, beta=beta)
+        fs = ["Rforce", "zforce", "dens", "R2deriv", "Rzderiv"]
+        for n in (1, 2):
+            p = potential.TruncatedTwoPowerSphericalPotential(
+                amp=1.3, a=0.8, beta=beta, rc=1e10, n=n
+            )
+            for R, z in ((1e-4, 0.0), (0.5, 0.3), (3.0, -1.0), (40.0, 5.0)):
+                for f in fs + ["__call__"] * (beta > 3):
+                    got, want = getattr(p, f)(R, z), getattr(q, f)(R, z)
+                    assert numpy.fabs(got - want) <= 1e-10 * numpy.fabs(want), (
+                        f"beta={beta} n={n} does not reduce to TwoPower for {f} "
+                        f"at (R,z)=({R},{z})"
+                    )
+            assert numpy.fabs(p.mass(2.0) / q.mass(2.0) - 1.0) < 1e-10
+        # normalize= sets amp so that the radial force at R = 1 is -normalize
+        p = potential.TruncatedTwoPowerSphericalPotential(
+            a=0.8, beta=beta, rc=2.0, n=2, normalize=0.6
+        )
+        assert numpy.fabs(p.Rforce(1.0, 0.0) + 0.6) < 1e-15
+    return None
+
+
+@pytest.mark.parametrize(
+    "cls,k",
+    [(potential.TruncatedNFWPotential, 2), (potential.TruncatedHernquistPotential, 3)],
+)
+def test_TruncatedTwoPower_vs_quadrature(cls, k):
+    # The enclosed mass against quadrature of the density, and the potential
+    # against -G M(<r)/r - G int_r^inf 4 pi r' rho dr', for r << a, r ~ a, r << rc
+    # and r >> rc, and truncations well inside and well outside a: both series
+    # regimes and the closed form in between
+    amp, a = 1.7, 0.6
+    for n in (1, 2, 3):
+        for tau in (0.5, 3.0, 100.0):
+            p = cls(amp=amp, a=a, rc=tau * a, n=n)
+            for x, (F, H, r2) in zip(_TRUNC_GOLD_X, _TRUNC_GOLD[(k, n, tau)]):
+                r = x * a
+                for got, want, what in (
+                    (p.mass(r), amp * F, "mass"),
+                    (p(r, 0.0), -amp * (F / x + H) / a, "potential"),
+                    (p.rforce(r, 0.0), -amp * F / x**2 / a**2, "rforce"),
+                    (p.r2deriv(r, 0.0), amp * r2 / a**3, "r2deriv"),
+                ):
+                    tol = 1e-12 if what == "r2deriv" else 1e-13
+                    assert numpy.fabs(got / want - 1.0) < tol, (
+                        f"{cls.__name__} n={n} rc/a={tau} r/a={x}: {what} off by "
+                        f"{numpy.fabs(got / want - 1.0):g}"
+                    )
+    return None
+
+
+def test_TruncatedTwoPower_untruncated_limit():
+    # rc -> infinity recovers NFWPotential and HernquistPotential with the same
+    # amp convention (the NFW potential differs by O(a/rc): 1e-16 here)
+    for cls, ref in (
+        (potential.TruncatedNFWPotential, potential.NFWPotential),
+        (potential.TruncatedHernquistPotential, potential.HernquistPotential),
+    ):
+        q = ref(amp=1.3, a=0.8)
+        for n in (1, 2):
+            p = cls(amp=1.3, a=0.8, rc=1e16, n=n)
+            for R, z in ((1e-4, 0.0), (0.5, 0.3), (3.0, -1.0), (40.0, 5.0)):
+                for f in (
+                    "__call__",
+                    "Rforce",
+                    "zforce",
+                    "dens",
+                    "R2deriv",
+                    "z2deriv",
+                    "Rzderiv",
+                ):
+                    got, want = getattr(p, f)(R, z), getattr(q, f)(R, z)
+                    assert numpy.fabs(got - want) <= 1e-13 * numpy.fabs(want), (
+                        f"{cls.__name__} n={n} does not reduce to {ref.__name__} "
+                        f"for {f} at (R,z)=({R},{z})"
+                    )
+            assert numpy.fabs(p.mass(2.0) / q.mass(2.0) - 1.0) < 1e-13
+        # normalize= sets amp so that the radial force at R = 1 is -normalize
+        p = cls(a=0.8, rc=2.0, n=2, normalize=0.6)
+        assert numpy.fabs(p.Rforce(1.0, 0.0) + 0.6) < 1e-15
+    return None
+
+
+def test_TruncatedTwoPower_mass_z():
+    # mass(R, z) falls through to the general implementation, which matches
+    # the density integrated over the slab |z'| < z inside the sphere r < R
+    from scipy import integrate
+
+    p = potential.TruncatedNFWPotential(amp=2.0, rc=3.0, n=2)
+    R, z = 4.2, 1.3
+    want = (
+        4.0
+        * numpy.pi
+        * integrate.dblquad(
+            lambda rp, zp: rp * p.dens(rp, 0.0),
+            0.0,
+            z,
+            lambda zp: zp,
+            lambda zp: numpy.sqrt(R**2.0 + zp**2.0),
+        )[0]
+    )
+    assert numpy.fabs(p.mass(R, z) - want) < 1e-10
+    return None
+
+
+def test_TruncatedTwoPower_series_switches():
+    # The small-r Taylor series and the closed form agree at the switch (to
+    # round-off), and so do the outer integral's asymptotic series and closed
+    # form in the potential; checked for truncations inside, at and outside a
+    from galpy.potential.TruncatedTwoPowerSphericalPotential import (
+        _LARGE_X,
+        _SMALL_X,
+        _F_closed,
+        _F_series,
+        _H_closed,
+        _H_series,
+        _r2deriv_series,
+    )
+
+    for k in (2, 3):
+        for n in (1, 2, 3):
+            for tau in (0.05, 1.0, 20.0):
+                mu, nu = min(1.0, tau), max(1.0, tau)
+                x = numpy.asarray(_SMALL_X * mu)
+                F = _F_closed(x, tau, k, n)
+                assert numpy.fabs(_F_series(x, tau, k, n, 0) / F - 1.0) < 1e-13
+                r2c = (1.0 + (x / tau) ** 2) ** (-n) / (
+                    x * (1.0 + x) ** k
+                ) - 2.0 * F / x**3
+                r2s = _r2deriv_series(x, tau, k, n)
+                assert numpy.fabs(r2s / r2c - 1.0) < 1e-12
+                x = numpy.asarray(_LARGE_X * nu)
+                F = _F_closed(x, tau, k, n)
+                phi_c = F / x + _H_closed(x, tau, k, n)
+                phi_s = F / x + _H_series(x, tau, k, n)
+                assert numpy.fabs(phi_s / phi_c - 1.0) < 1e-14
+    return None
+
+
+def test_TruncatedTwoPower_c_vs_python():
+    # C orbits match the Python ones inside the small-r series (r < 0.1 a) and
+    # across the outer integral's series switch (r = 10 max(a, rc) = 10); C
+    # conserves energy through a near-radial plunge to r < 0.01 a and out past
+    # r = 10; integrate_dxdv in C matches central differences of the C orbits
+    from galpy.orbit import Orbit
+
+    for cls in _TRUNC_CLASSES:
+        for n in (1, 2):
+            p = cls(amp=1.5, a=0.8, rc=1.0, n=n)
+            for ic, tmax, in_regime in (
+                ([0.06, 0.05, 0.2, 0.02, 0.1, 0.0], 1.5, lambda r: r.max() < 0.08),
+                (
+                    [11.0, -1.2, 0.3, 1.0, 0.0, 1.0],
+                    2.0,
+                    lambda r: r.min() < 10 < r.max(),
+                ),
+            ):
+                ts = numpy.linspace(0.0, tmax, 121)
+                oc = Orbit(ic)
+                oc.integrate(ts, p, method="dop853_c", rtol=1e-12, atol=1e-12)
+                op = Orbit(ic)
+                op.integrate(ts, p, method="dop853", rtol=1e-12, atol=1e-12)
+                xyz = lambda o: numpy.array([o.x(ts), o.y(ts), o.z(ts)])
+                assert numpy.amax(numpy.fabs(xyz(oc) - xyz(op))) < 1e-9, (
+                    f"{cls.__name__} n={n}: C and Python orbits disagree"
+                )
+                assert in_regime(oc.r(ts)), "orbit misses its regime"
+            ts = numpy.linspace(0.0, 10.0, 1001)
+            for ic in (
+                [1.0, -0.8, 1e-4, 0.0, 0.0, 0.0],  # plunges to r < 0.01 a
+                [3.0, 1.4, 0.3, 0.5, 0.4, 1.0],  # out to r > 10 rc
+            ):
+                oc = Orbit(ic)
+                oc.integrate(ts, p, method="dop853_c", rtol=1e-14, atol=1e-14)
+                E = oc.E(ts)
+                tol = 1e-9 if cls in _TRUNC_TABLES else 1e-10
+                assert numpy.amax(numpy.fabs(E / E[0] - 1.0)) < tol, (
+                    f"{cls.__name__} n={n}: energy not conserved in C"
+                )
+            assert numpy.amax(oc.r(ts)) > 10.0
+            # integrate_dxdv in C against central differences
+            ic = numpy.array([1.0, 0.1, 0.9, 0.05, 0.2, 0.3])
+            ts2 = numpy.linspace(0.0, 3.0, 31)
+            o = Orbit(ic)
+            o.integrate_dxdv(
+                numpy.eye(6)[0], ts2, p, method="dop853_c", rectIn=True,
+                rectOut=True, rtol=1e-12, atol=1e-12,
+            )  # fmt: skip
+            eps = 1e-6
+            rect = lambda o: (
+                numpy.array([f(ts2) for f in (o.x, o.y, o.z, o.vx, o.vy, o.vz)]).T
+            )
+            ics = []
+            for s in (1.0, -1.0):
+                x, y, z = ic[0] * numpy.cos(ic[5]), ic[0] * numpy.sin(ic[5]), ic[3]
+                vx = ic[1] * numpy.cos(ic[5]) - ic[2] * numpy.sin(ic[5])
+                vy = ic[1] * numpy.sin(ic[5]) + ic[2] * numpy.cos(ic[5])
+                R = numpy.sqrt((x + s * eps) ** 2 + y**2)
+                phi = numpy.arctan2(y, x + s * eps)
+                vR = vx * numpy.cos(phi) + vy * numpy.sin(phi)
+                vT = -vx * numpy.sin(phi) + vy * numpy.cos(phi)
+                oo = Orbit([R, vR, vT, z, ic[4], phi])
+                oo.integrate(ts2, p, method="dop853_c", rtol=1e-12, atol=1e-12)
+                ics.append(rect(oo))
+            fd = (ics[0] - ics[1]) / (2.0 * eps)
+            assert numpy.amax(numpy.fabs(o.getOrbit_dxdv() - fd)) < 1e-6, (
+                f"{cls.__name__} n={n}: integrate_dxdv disagrees with central differences"
+            )
+    return None
+
+
+def test_TruncatedTwoPower_c_evaluation():
+    # The C potential, forces and second derivatives match Python in the
+    # small-r series (r < 0.1 a), the closed form and the outer series (r > 10
+    # rc), for a static rc and for an rc(t) before tgrid starts (held at its
+    # first value) and inside it; a planar C orbit in a time-dependent
+    # potential matches the full C orbit in z = 0
+    from galpy.orbit import Orbit
+    from galpy.potential.interpRZPotential import (
+        eval_2ndderiv_c,
+        eval_force_c,
+        eval_potential_c,
+    )
+
+    R = numpy.array([0.005, 0.03, 0.5, 2.0, 15.0, 40.0])
+    z = numpy.array([0.002, -0.01, 0.3, -1.0, 5.0, 20.0])
+    tgrid = numpy.array([1.0, 2.0, 3.0, 4.0])
+    for cls in _TRUNC_CLASSES:
+        for n in (1, 2):
+            for p in (
+                cls(amp=1.5, a=0.8, rc=1.0, n=n),
+                cls(amp=1.5, a=0.8, rc=[1.0, 2.0, 1.5, 1.2], tgrid=tgrid, n=n),
+                cls(amp=1.5, a=0.8, rc=[1.0, 2.0, 1.5, 1.2], tgrid=tgrid - 2.3, n=n),
+            ):
+                for got, want in (
+                    (eval_potential_c(p, R, z)[0], p(R, z)),
+                    (eval_force_c(p, R, z)[0], p.Rforce(R, z)),
+                    (eval_force_c(p, R, z, zforce=True)[0], p.zforce(R, z)),
+                    (eval_2ndderiv_c(p, R, z, deriv="R2deriv")[0], p.R2deriv(R, z)),
+                    (eval_2ndderiv_c(p, R, z, deriv="z2deriv")[0], p.z2deriv(R, z)),
+                    (eval_2ndderiv_c(p, R, z, deriv="Rzderiv")[0], p.Rzderiv(R, z)),
+                ):
+                    assert numpy.all(numpy.fabs(got / want - 1.0) < 1e-12), (
+                        f"{cls.__name__} n={n}: C and Python disagree: {got}, {want}"
+                    )
+        p = cls(amp=1.5, a=0.8, rc=[1.0, 2.0, 1.5, 1.2], tgrid=tgrid - 1.0, n=2)
+        ts = numpy.linspace(0.0, 3.0, 31)
+        o3 = Orbit([1.0, 0.1, 0.9, 0.0, 0.0, 0.3])
+        o3.integrate(ts, p, method="dop853_c", rtol=1e-12, atol=1e-12)
+        o2 = Orbit([1.0, 0.1, 0.9, 0.3])
+        o2.integrate(ts, p, method="dop853_c", rtol=1e-12, atol=1e-12)
+        for f in ("x", "y", "vx", "vy"):
+            d = getattr(o2, f)(ts) - getattr(o3, f)(ts)
+            assert numpy.amax(numpy.fabs(d)) < 1e-10, (
+                f"{cls.__name__}: planar and full C orbits disagree in {f}"
+            )
+    return None
+
+
+def test_TruncatedTwoPower_timedep():
+    # A time-dependent rc equals the static potential with that rc at each node,
+    # is held at its end values outside tgrid, and follows the not-a-knot cubic
+    # spline in log rc in between; mass(r, t) follows rc(t)
+    from scipy.interpolate import CubicSpline
+
+    tgrid = numpy.linspace(0.0, 4.0, 9)
+    rcs = 2.0 + numpy.sin(tgrid)
+    spl = lambda t: numpy.exp(CubicSpline(tgrid, numpy.log(rcs))(t))
+    for cls in _TRUNC_CLASSES:
+        # (the tables interpolate in rc as well)
+        tol = 1e-10 if cls in _TRUNC_TABLES else 1e-14
+        p = cls(amp=1.3, a=0.7, rc=rcs, n=2, tgrid=tgrid)
+        for t, rc in list(zip(tgrid, rcs)) + [
+            (-3.0, rcs[0]),
+            (7.0, rcs[-1]),
+            (1.37, spl(1.37)),
+            (3.9, spl(3.9)),
+        ]:
+            q = cls(amp=1.3, a=0.7, rc=rc, n=2)
+            for R, z in ((0.01, 0.0), (0.5, 0.3), (3.0, -1.0), (40.0, 5.0)):
+                for f in ("__call__", "Rforce", "zforce", "dens", "R2deriv", "Rzderiv"):
+                    got, want = getattr(p, f)(R, z, t=t), getattr(q, f)(R, z)
+                    assert numpy.fabs(got - want) <= tol * numpy.fabs(want), (
+                        f"{cls.__name__}: time-dependent {f} at t={t} does not "
+                        "match the static potential with rc(t)"
+                    )
+            assert numpy.fabs(p.mass(2.5, t=t) / q.mass(2.5) - 1.0) < tol
+    # A radius that drops by 10x per unit time stays positive in between (a
+    # spline through rc itself reaches -7e-4 at t=1.5); the spline in log rc
+    # reproduces the exponential exactly
+    p = potential.TruncatedNFWPotential(
+        a=0.5, rc=[1.0, 0.1, 0.01, 0.001], tgrid=[0.0, 1.0, 2.0, 3.0]
+    )
+    for t in (0.5, 1.5, 2.25):
+        q = potential.TruncatedNFWPotential(a=0.5, rc=10.0**-t)
+        assert numpy.fabs(p.Rforce(1.0, 0.0, t=t) / q.Rforce(1.0, 0.0) - 1.0) < 1e-13
+    return None
+
+
+@pytest.mark.parametrize("cls", [_TRUNC_CLASSES[1], _TRUNC_CLASSES[4]])
+def test_TruncatedTwoPower_timedep_movingobject(cls):
+    # A time-dependent kernel as the pot of a MovingObjectPotential: C and Python
+    # (odeint) orbits agree (log rc linear in t, so the spline has no knots for
+    # the adaptive step control to trip over), and the orbit converges (at second order) to
+    # one integrated through a piecewise-static construction with rc evaluated at
+    # each segment's midpoint
+    from galpy.orbit import Orbit
+
+    host = potential.LogarithmicHaloPotential(normalize=1.0, q=0.9)
+    sat = Orbit([1.5, 0.0, 0.9, 0.2, 0.1, 0.0])
+    tsat = numpy.linspace(-0.5, 3.5, 801)
+    sat.integrate(tsat, host, method="dop853_c")
+    tgrid = numpy.linspace(0.0, 3.0, 13)
+    rc0 = lambda t: 0.6 * numpy.exp(-0.3 * t)
+    kern = cls(amp=0.05, a=0.1, rc=rc0(tgrid), n=1, tgrid=tgrid)
+    pot = host + potential.MovingObjectPotential(sat, pot=kern)
+    ic = [1.2, 0.1, 1.0, 0.1, 0.0, 0.3]
+    ts = numpy.linspace(0.0, 3.0, 301)
+    oc = Orbit(ic)
+    oc.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
+    op = Orbit(ic)
+    op.integrate(ts, pot, method="odeint", rtol=1e-12, atol=1e-12)
+    xyz = lambda o, t: numpy.array([o.x(t), o.y(t), o.z(t)])
+    assert numpy.amax(numpy.fabs(xyz(oc, ts) - xyz(op, ts))) < 1e-8
+    errs = []
+    for nseg in (15, 30):
+        tb = numpy.linspace(0.0, 3.0, nseg + 1)
+        vxvv = ic
+        for t0, t1 in zip(tb[:-1], tb[1:]):
+            k = cls(amp=0.05, a=0.1, rc=rc0(0.5 * (t0 + t1)), n=1)
+            o = Orbit(vxvv)
+            o.integrate(
+                numpy.linspace(t0, t1, 3),
+                host + potential.MovingObjectPotential(sat, pot=k),
+                method="dop853_c",
+                rtol=1e-12,
+                atol=1e-12,
+            )
+            vxvv = o.getOrbit()[-1]
+        o_end = Orbit(vxvv)
+        errs.append(numpy.amax(numpy.fabs(xyz(o_end, 0.0) - xyz(oc, 3.0))))
+    assert errs[1] < 0.35 * errs[0] and errs[1] < 1e-4, (
+        f"piecewise-static orbits do not converge to the time-dependent one: {errs}"
+    )
+    return None
+
+
+def test_TruncatedTwoPower_pickle_and_errors():
+    import pickle
+
+    tgrid = numpy.linspace(0.0, 2.0, 5)
+    p = potential.TruncatedNFWPotential(
+        amp=1.1, a=0.5, rc=1.0 + tgrid, n=2, tgrid=tgrid
+    )
+    q = pickle.loads(pickle.dumps(p))
+    assert q.Rforce(0.8, 0.1, t=0.7) == p.Rforce(0.8, 0.1, t=0.7)
+    for interpolate in (False, True):
+        p = potential.TruncatedTwoPowerSphericalPotential(
+            amp=1.1, a=0.5, beta=2.7, rc=1.0 + tgrid, n=2, tgrid=tgrid,
+            interpolate=interpolate,
+        )  # fmt: skip
+        q = pickle.loads(pickle.dumps(p))
+        assert q.Rforce(0.8, 0.1, t=0.7) == p.Rforce(0.8, 0.1, t=0.7)
+    for beta in (1.0, 0.5):
+        with pytest.raises(ValueError, match="beta= must be > 1"):
+            potential.TruncatedTwoPowerSphericalPotential(beta=beta)
+    with pytest.raises(ValueError, match="positive integer"):
+        potential.TruncatedNFWPotential(n=1.5)
+    with pytest.raises(ValueError, match="positive integer"):
+        potential.TruncatedHernquistPotential(n=0)
+    with pytest.raises(ValueError, match="one value per tgrid time"):
+        potential.TruncatedNFWPotential(rc=[1.0, 2.0], tgrid=tgrid)
+    with pytest.raises(ValueError, match="strictly increasing"):
+        potential.TruncatedNFWPotential(rc=[1.0, 2.0], tgrid=[1.0, 0.0])
+    with pytest.raises(ValueError, match="rc= must be positive"):
+        potential.TruncatedNFWPotential(rc=0.0)
+    with pytest.raises(ValueError, match="rc= must be positive"):
+        potential.TruncatedHernquistPotential(rc=[1.0, -0.1], tgrid=[0.0, 1.0])
     return None
 
 
@@ -7229,6 +8772,301 @@ def test_OblateStaeckelWrapperPotential_default_u0():
     return None
 
 
+def test_OblateStaeckelWrapperPotential_exact_reference_curve_derivatives():
+    # The U reference curve's derivatives dU/du and d2U/du2 are exact closed
+    # forms, with dR/du = delta cosh u sin v0 and dz/du = delta sinh u cos v0
+    # in place of a guarded R/tanh u: in the plane the wrapper's force equals
+    # the wrapped potential's to round-off at every radius (the guard biased
+    # it by 1e-12 / tanh u, a part in 1e9 at R = 1e-3 delta), and both
+    # derivatives agree with Richardson-extrapolated differences of U
+    from galpy.potential import (
+        HernquistPotential,
+        MiyamotoNagaiPotential,
+        MWPotential2014,
+        OblateStaeckelWrapperPotential,
+        evaluateRforces,
+    )
+
+    def richardson(f, u, h):
+        c1 = (f(u + h) - f(u - h)) / (2.0 * h)
+        c2 = (f(u + 2.0 * h) - f(u - 2.0 * h)) / (4.0 * h)
+        return (4.0 * c1 - c2) / 3.0
+
+    for pot, delta in (
+        (MWPotential2014, 0.45),
+        (HernquistPotential(amp=1.0, a=0.6), 0.5),
+        (MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1), 0.4),
+    ):
+        wrap = OblateStaeckelWrapperPotential(pot=pot, delta=delta)
+        # to round-off at every radius, now that the cylindrical-to-spheroidal
+        # transform is exact near the axis too (the old guard's bias was 4.5e-9
+        # at R = 1e-4 and 4.5e-10 at R = 1e-3)
+        for R, tol in (
+            (1e-4, 1e-14),
+            (1e-3, 1e-14),
+            (1e-2, 1e-14),
+            (0.1, 1e-14),
+            (1.0, 1e-14),
+            (5.0, 1e-14),
+        ):
+            fw = wrap.Rforce(R, 0.0, use_physical=False)
+            fp = evaluateRforces(pot, R, 0.0, use_physical=False)
+            assert numpy.fabs(fw / fp - 1.0) < tol, (
+                "The Staeckel wrapper's in-plane force is not the potential's at R = %g: %g"
+                % (R, fw / fp - 1.0)
+            )
+        # the differences' own floor is 3e-8, at the second derivative near
+        # the axis of the cusped MWPotential2014, where it scales as u^-1.8
+        for u in (1e-3, 0.1, 1.0, 3.0):
+            h = 1e-3 * max(u, 1e-2)
+            for f, df in ((wrap._U, wrap._dUdu), (wrap._dUdu, wrap._d2Udu2)):
+                num, ana = richardson(f, u, h), df(u)
+                assert numpy.fabs(num - ana) < 1e-7 * numpy.fabs(ana), (
+                    "The Staeckel wrapper's reference-curve derivative does not match finite differences at u = %g: %g"
+                    % (u, numpy.fabs(num - ana) / numpy.fabs(ana))
+                )
+        # the axis itself: no division anywhere, and the axis node of a table
+        # stays finite for a cusped potential too
+        assert numpy.isfinite(wrap._dUdu(0.0)) and numpy.isfinite(wrap._d2Udu2(0.0)), (
+            "The Staeckel wrapper's reference-curve derivatives are not finite on the axis"
+        )
+    return None
+
+
+def test_OblateStaeckelWrapperPotential_exact_reference_curve_derivatives_c():
+    # The C wrapper agrees with the Python one to round-off in the plane and
+    # off it, through the forces the orbit integrator evaluates: a short
+    # integration in C and in Python from a point near the axis
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014, OblateStaeckelWrapperPotential
+
+    wrap = OblateStaeckelWrapperPotential(pot=MWPotential2014, delta=0.45)
+    ts = numpy.linspace(0.0, 2.0, 101)
+    oc = Orbit([0.05, 0.3, 0.2, 0.02, 0.1, 0.0])
+    op = Orbit([0.05, 0.3, 0.2, 0.02, 0.1, 0.0])
+    oc.integrate(ts, wrap, method="dop853_c")
+    op.integrate(ts, wrap, method="dop853")
+    assert (
+        numpy.amax(numpy.fabs(oc.R(ts) - op.R(ts))) < 1e-9
+        and numpy.amax(numpy.fabs(oc.z(ts) - op.z(ts))) < 1e-9
+    ), "The C and Python Staeckel wrappers integrate a near-axis orbit differently"
+    return None
+
+
+def test_OblateStaeckelWrapperPotential_ntab_axis_nodes():
+    # The axis nodes of the tabulated dU/du and d2U/du2 are extrapolated
+    # from the next three knots rather than evaluated: with the exact
+    # values there (the finite part of a divergent second derivative, and
+    # a vanishing first derivative where a cusp's force does not vanish)
+    # the tabulated Hessian of a smooth disc was off by a third at R = 0.05
+    # delta and the tabulated force of a cusp by a quarter at R = 0.02, at
+    # ntab = 100; extrapolated, both are at spline accuracy or within a few
+    # permille, against the exact wrapper. Where the force vanishes at the
+    # centre, the dU/du node keeps its exact zero: extrapolated, it is off by
+    # the cubic term, which gave a smooth disc's force the wrong sign inside
+    # R ~ 1e-3 (and no circular velocity there)
+    from galpy.potential import (
+        HernquistPotential,
+        LogarithmicHaloPotential,
+        MiyamotoNagaiPotential,
+        MWPotential2014,
+        OblateStaeckelWrapperPotential,
+        PlummerPotential,
+        rl,
+        vcirc,
+    )
+
+    def axis_node(tab):
+        # the dU/du table's axis node, and its extrapolation from the next
+        # three (uniform) knots, from the tables C reads: ntab, u, U, dU/du, ...
+        n = int(tab._tabargs[0])
+        dU = tab._tabargs[1 + 2 * n : 1 + 3 * n]
+        return dU[0], 3.0 * dU[1] - 3.0 * dU[2] + dU[3]
+
+    pot, delta = MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1), 0.4
+    exact = OblateStaeckelWrapperPotential(pot=pot, delta=delta)
+    tab = OblateStaeckelWrapperPotential(pot=pot, delta=delta, ntab=100)
+    for R in (0.02, 0.05, 0.1):
+        for z in (0.0, 0.05):
+            for name, tol in (("R2deriv", 2e-3), ("Rzderiv", 2e-3), ("z2deriv", 2e-3)):
+                a = getattr(tab, name)(R, z, use_physical=False)
+                b = getattr(exact, name)(R, z, use_physical=False)
+                scale = max(
+                    numpy.fabs(b),
+                    numpy.fabs(exact.R2deriv(R, 0.0, use_physical=False)),
+                )
+                assert numpy.fabs(a - b) < tol * scale, (
+                    "The tabulated Staeckel wrapper's %s near the axis is not the exact one's at (R, z) = (%g, %g): %g"
+                    % (name, R, z, numpy.fabs(a - b) / scale)
+                )
+    # a smooth potential's force down to the axis, its circular velocity and
+    # its circular radius, to a relative error below R in the plane (measured
+    # 7e-7 to 5e-4)
+    for pot, delta in (
+        (MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1), 0.4),
+        (PlummerPotential(amp=1.0, b=0.5), 0.3),
+    ):
+        exact = OblateStaeckelWrapperPotential(pot=pot, delta=delta)
+        tab = OblateStaeckelWrapperPotential(pot=pot, delta=delta, ntab=100)
+        assert axis_node(tab)[0] == 0.0, (
+            "The tabulated Staeckel wrapper's dU/du axis node of a smooth potential is not zero"
+        )
+        for R in (1e-5, 1e-4, 1e-3):
+            for z, tol in ((0.0, R), (0.01, 2e-3), (0.05, 2e-3)):
+                ft = tab.Rforce(R, z, use_physical=False)
+                fe = exact.Rforce(R, z, use_physical=False)
+                assert numpy.fabs(ft / fe - 1.0) < tol, (
+                    "The tabulated Staeckel wrapper's force of a smooth potential near the axis is off at (R, z) = (%g, %g): %g"
+                    % (R, z, ft / fe - 1.0)
+                )
+            ve = vcirc(exact, R, use_physical=False)
+            vt = vcirc(tab, R, use_physical=False)
+            assert numpy.fabs(vt / ve - 1.0) < R, (
+                "The tabulated Staeckel wrapper's circular velocity of a smooth potential near the axis is off at R = %g: %g"
+                % (R, vt / ve - 1.0)
+            )
+            re = rl(exact, R * ve, use_physical=False)
+            rt = rl(tab, R * ve, use_physical=False)
+            assert numpy.fabs(rt / re - 1.0) < R, (
+                "The tabulated Staeckel wrapper's circular radius of a smooth potential near the axis is off at R = %g: %g"
+                % (R, rt / re - 1.0)
+            )
+    pot, delta = HernquistPotential(amp=1.0, a=0.6), 0.5
+    exact = OblateStaeckelWrapperPotential(pot=pot, delta=delta)
+    tab = OblateStaeckelWrapperPotential(pot=pot, delta=delta, ntab=100)
+    node, ext = axis_node(tab)
+    assert numpy.fabs(node / ext - 1.0) < 1e-12, (
+        "The tabulated Staeckel wrapper's dU/du axis node of a cusped potential is not extrapolated"
+    )
+    for R, tolf, tolh in ((0.02, 1e-3, 1e-2), (0.05, 1e-4, 1e-3), (0.1, 1e-4, 1e-3)):
+        fr = exact.Rforce(R, 0.0, use_physical=False)
+        hr = exact.R2deriv(R, 0.0, use_physical=False)
+        ft = tab.Rforce(R, 0.0, use_physical=False)
+        ht = tab.R2deriv(R, 0.0, use_physical=False)
+        assert numpy.fabs(ft / fr - 1.0) < tolf, (
+            "The tabulated Staeckel wrapper's force near the axis of a cusped potential is off at R = %g: %g"
+            % (R, ft / fr - 1.0)
+        )
+        assert numpy.fabs(ht / hr - 1.0) < tolh, (
+            "The tabulated Staeckel wrapper's Hessian near the axis of a cusped potential is off at R = %g: %g"
+            % (R, ht / hr - 1.0)
+        )
+    # a central force that diverges (MWPotential2014's bulge, a core-less
+    # logarithmic halo) has no finite axis value: the node stays the bounded
+    # extrapolation, and the force is that of the spline beyond the first
+    # intervals
+    for pot, delta, tols in (
+        (MWPotential2014, 0.45, (2e-2, 3e-3)),
+        (LogarithmicHaloPotential(normalize=1.0, q=0.9), 0.5, (3e-2, 3e-3)),
+    ):
+        exact = OblateStaeckelWrapperPotential(pot=pot, delta=delta)
+        tab = OblateStaeckelWrapperPotential(pot=pot, delta=delta, ntab=100)
+        node, ext = axis_node(tab)
+        assert numpy.fabs(node / ext - 1.0) < 1e-12, (
+            "The tabulated Staeckel wrapper's dU/du axis node of a diverging central force is not extrapolated"
+        )
+        for R, tol in zip((0.05, 0.1), tols):
+            ft = tab.Rforce(R, 0.0, use_physical=False)
+            fe = exact.Rforce(R, 0.0, use_physical=False)
+            assert numpy.fabs(ft / fe - 1.0) < tol, (
+                "The tabulated Staeckel wrapper's force of a diverging central force is off at R = %g: %g"
+                % (R, ft / fe - 1.0)
+            )
+    return None
+
+
+def test_OblateStaeckelWrapperPotential_ntab_arrays():
+    # The tabulated wrapper evaluates arrays of positions, on both sides of
+    # the midplane, as it does single ones
+    from galpy.potential import (
+        MWPotential2014,
+        OblateStaeckelWrapperPotential,
+        evaluatePotentials,
+        evaluateR2derivs,
+        evaluateRforces,
+        evaluatez2derivs,
+        evaluatezforces,
+    )
+
+    tab = OblateStaeckelWrapperPotential(pot=MWPotential2014, delta=0.45, ntab=100)
+    R = numpy.array([0.3, 0.8, 1.2, 2.0])
+    z = numpy.array([0.2, -0.5, 0.0, -1.1])
+    for func in (
+        evaluatePotentials,
+        evaluateRforces,
+        evaluatezforces,
+        evaluateR2derivs,
+        evaluatez2derivs,
+    ):
+        many = func(tab, R, z, use_physical=False)
+        one = numpy.array([func(tab, r, zz, use_physical=False) for r, zz in zip(R, z)])
+        assert numpy.amax(numpy.fabs(many - one)) < 1e-14 * numpy.amax(
+            numpy.fabs(one)
+        ), f"The tabulated Staeckel wrapper's {func.__name__} differs for arrays"
+    return None
+
+
+def test_OblateStaeckelWrapperPotential_ntab_tables_scalar_only():
+    # The tables are built in one call on their whole grid when the wrapped
+    # potential evaluates arrays, and point by point when it does not: a
+    # potential that only takes single positions gives the same tabulated
+    # wrapper as the one that takes arrays
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        OblateStaeckelWrapperPotential,
+        evaluatePotentials,
+        evaluateR2derivs,
+        evaluateRforces,
+        evaluatez2derivs,
+        evaluatezforces,
+    )
+
+    class ScalarOnlyLogarithmicHaloPotential(LogarithmicHaloPotential):
+        def _evaluate(self, R, z, phi=0.0, t=0.0):
+            return super()._evaluate(float(R), float(z), phi=phi, t=t)
+
+        def _Rforce(self, R, z, phi=0.0, t=0.0):
+            return super()._Rforce(float(R), float(z), phi=phi, t=t)
+
+        def _zforce(self, R, z, phi=0.0, t=0.0):
+            return super()._zforce(float(R), float(z), phi=phi, t=t)
+
+        def _R2deriv(self, R, z, phi=0.0, t=0.0):
+            return super()._R2deriv(float(R), float(z), phi=phi, t=t)
+
+        def _z2deriv(self, R, z, phi=0.0, t=0.0):
+            return super()._z2deriv(float(R), float(z), phi=phi, t=t)
+
+        def _Rzderiv(self, R, z, phi=0.0, t=0.0):
+            return super()._Rzderiv(float(R), float(z), phi=phi, t=t)
+
+    kw = dict(delta=0.45, u0=1.0, ntab=50)
+    tab = OblateStaeckelWrapperPotential(
+        pot=LogarithmicHaloPotential(normalize=1.0, q=0.8), **kw
+    )
+    tab_scalar = OblateStaeckelWrapperPotential(
+        pot=ScalarOnlyLogarithmicHaloPotential(normalize=1.0, q=0.8), **kw
+    )
+    R = numpy.array([0.3, 0.8, 1.2, 2.0])
+    z = numpy.array([0.2, -0.5, 0.0, -1.1])
+    for func in (
+        evaluatePotentials,
+        evaluateRforces,
+        evaluatezforces,
+        evaluateR2derivs,
+        evaluatez2derivs,
+    ):
+        many = func(tab, R, z, use_physical=False)
+        one = func(tab_scalar, R, z, use_physical=False)
+        assert numpy.amax(numpy.fabs(many - one)) < 1e-14 * numpy.amax(
+            numpy.fabs(one)
+        ), (
+            f"The {func.__name__} of a tabulated Staeckel wrapper built point "
+            "by point differs from that built on arrays"
+        )
+    return None
+
+
 def test_OblateStaeckelWrapperPotential_againstKuzmin():
     # Test that wrapping a KuzminDiskPotential as an oblateStaeckelWrapper
     # behaves as expected: U(u) = -GM/Delta cosh(u) and V(v) =-GM/Delta|cos(v)|
@@ -7582,6 +9420,77 @@ def test_AdiabaticContractionWrapper():
     return None
 
 
+def test_AdiabaticContractionWrapper_amp():
+    # amp scales the contracted potential (it used to be silently ignored)
+    from galpy.orbit import Orbit
+    from galpy.util._optional_deps import _JAX_LOADED
+
+    kw = dict(
+        pot=potential.MWPotential2014[2],
+        baryonpot=potential.MWPotential2014[:2],
+        method="cautun",
+    )
+    dm1 = AdiabaticContractionWrapperPotential(**kw)
+    dm2 = AdiabaticContractionWrapperPotential(amp=2.0, **kw)
+    assert dm2._amp == 2.0, "AdiabaticContractionWrapperPotential ignores amp"
+    for R, z in [(0.5, 0.1), (1.2, -0.3), (80.0, 2.0)]:  # last: beyond rmax
+        for func in [
+            potential.evaluatePotentials,
+            potential.evaluateRforces,
+            potential.evaluatezforces,
+            potential.evaluateR2derivs,
+            potential.evaluateDensities,
+        ]:
+            assert numpy.fabs(
+                func(dm2, R, z) - 2.0 * func(dm1, R, z)
+            ) <= 1e-14 * numpy.fabs(func(dm1, R, z)), (
+                f"AdiabaticContractionWrapperPotential amp does not scale {func.__name__}"
+            )
+    # the C implementation also uses amp: dm2 == dm1 + dm1
+    ts = numpy.linspace(0.0, 10.0, 101)
+    o2 = Orbit([1.0, 0.1, 1.3, 0.1, -0.05, 0.3])
+    o11 = o2()
+    o2.integrate(ts, dm2, method="dop853_c")
+    o11.integrate(ts, dm1 + dm1, method="dop853_c")
+    assert numpy.amax(numpy.fabs(o2.getOrbit() - o11.getOrbit())) < 1e-10, (
+        "AdiabaticContractionWrapperPotential amp is not used in C orbit integration"
+    )
+    if _JAX_LOADED:
+        rs = numpy.array([0.3, 1.0, 5.0])
+        assert numpy.all(
+            numpy.fabs(dm2._rforce_jax(rs) - 2.0 * dm1._rforce_jax(rs))
+            < 1e-14 * numpy.fabs(dm1._rforce_jax(rs))
+        ), "AdiabaticContractionWrapperPotential amp does not scale _rforce_jax"
+    return None
+
+
+def test_AdiabaticContractionWrapper_Phi0_exact():
+    # Phi0 is the exact integral of the piecewise-linear contracted force (scipy's
+    # quad stopped at 50 subintervals: 3e-7 to 5e-7 off, varying with the
+    # parameters, which also made d Phi/d(parameter) ~1e-5 off)
+    for kw in (
+        dict(
+            pot=potential.MWPotential2014[2],
+            baryonpot=potential.MWPotential2014[:2],
+            method="cautun",
+        ),
+        dict(
+            pot=potential.NFWPotential(amp=2.0, a=2.0),
+            baryonpot=potential.HernquistPotential(amp=0.5, a=0.5),
+            f_bar=0.157,
+            method="cautun",
+        ),
+    ):
+        dm = AdiabaticContractionWrapperPotential(**kw)
+        rg, fg = dm._rgrid, dm._rforce_grid
+        exact = numpy.sum(0.5 * (fg[1:] + fg[:-1]) * numpy.diff(rg)) + fg[-1] * rg[-1]
+        assert numpy.fabs(dm._Phi0 - exact) < 1e-14 * numpy.fabs(exact), (
+            "AdiabaticContractionWrapperPotential's Phi0 is not the exact integral "
+            "of its force"
+        )
+    return None
+
+
 def test_RotateAndTiltWrapper():
     # some tests of the rotate and tilt wrapper
     zvec = numpy.array([numpy.sqrt(1 / 3.0), numpy.sqrt(1 / 3.0), numpy.sqrt(1 / 3.0)])
@@ -7848,6 +9757,784 @@ def test_integration_RotateAndTiltWrapper_timedependent_forcecache():
     ), (
         "C orbit integration in a time-dependent RotateAndTiltWrapperPotential does not agree with the pure-Python integration"
     )
+    return None
+
+
+def _quaternions_about_axis(angle, axis):
+    # unit quaternions (w,x,y,z) of rotations by angle about axis
+    axis = numpy.array(axis, dtype=float) / numpy.sqrt(
+        numpy.sum(numpy.array(axis) ** 2)
+    )
+    return numpy.array(
+        [numpy.cos(angle / 2.0)] + [numpy.sin(angle / 2.0) * a for a in axis]
+    ).T
+
+
+def _moving_turning_timedep_scf(offset=True, timedep=True):
+    # a (time-dependent,) non-axisymmetric SCF potential moving along a
+    # tabulated path and turning with a tabulated orientation
+    A = numpy.zeros((3, 4, 4))
+    A[0, 0, 0] = 1.0
+    A[0, 2, 2] = 0.1
+    A[0, 2, 1] = 0.03
+    A[1, 1, 0] = 0.02
+    if timedep:
+        tg = numpy.linspace(-1.0, 2.0, 7)
+        Acos = numpy.array([A * (1.0 + 0.1 * numpy.sin(t)) for t in tg])
+        scf = potential.SCFPotential(Acos=Acos, Asin=0.5 * Acos, a=1.0, tgrid=tg)
+    else:
+        scf = potential.SCFPotential(Acos=A, Asin=0.5 * A, a=1.0)
+    tc = numpy.linspace(-1.0, 2.0, 61)
+    xyz = numpy.array([0.3 * numpy.cos(tc), 0.3 * numpy.sin(tc), 0.1 * tc]).T
+    q = _quaternions_about_axis(0.9 * tc + 0.2 * tc**2, [1.0, 2.0, 2.0])
+    return potential.RotateAndTiltWrapperPotential(
+        pot=scf,
+        center=(tc, xyz),
+        orientation=(tc, q),
+        offset=[0.05, -0.02, 0.01] if offset else None,
+    )
+
+
+def test_RotateAndTiltWrapper_timedep_forces_2ndderivs_fd():
+    # A moving, turning, non-axisymmetric, time-dependent wrapped potential:
+    # the forces are minus the gradient of the potential and the second
+    # derivatives minus the gradient of the forces, at several times
+    pot = _moving_turning_timedep_scf()
+    h = 1e-6
+    for R, z, phi, t in (
+        (1.2, 0.2, 0.4, 0.2),
+        (0.8, -0.1, 1.9, 0.6),
+        (1.5, 0.3, -2.0, 1.37),
+        (0.6, 0.4, 3.0, -0.55),
+    ):
+
+        def pot_at(dR=0.0, dz=0.0, dphi=0.0):
+            return potential.evaluatePotentials(
+                pot, R + dR, z + dz, phi=phi + dphi, t=t
+            )
+
+        assert (
+            numpy.fabs(
+                potential.evaluateRforces(pot, R, z, phi=phi, t=t)
+                + (pot_at(dR=h) - pot_at(dR=-h)) / (2.0 * h)
+            )
+            < 1e-8
+        ), (
+            "The Rforce of a moving, turning RotateAndTiltWrapperPotential is not minus its R derivative"
+        )
+        assert (
+            numpy.fabs(
+                potential.evaluatezforces(pot, R, z, phi=phi, t=t)
+                + (pot_at(dz=h) - pot_at(dz=-h)) / (2.0 * h)
+            )
+            < 1e-8
+        ), (
+            "The zforce of a moving, turning RotateAndTiltWrapperPotential is not minus its z derivative"
+        )
+        assert (
+            numpy.fabs(
+                potential.evaluatephitorques(pot, R, z, phi=phi, t=t)
+                + (pot_at(dphi=h) - pot_at(dphi=-h)) / (2.0 * h)
+            )
+            < 1e-8
+        ), (
+            "The phitorque of a moving, turning RotateAndTiltWrapperPotential is not minus its phi derivative"
+        )
+        # second derivatives from the forces
+        hh = 1e-5
+        for deriv, force, d in (
+            (potential.evaluateR2derivs, potential.evaluateRforces, (hh, 0.0, 0.0)),
+            (potential.evaluatez2derivs, potential.evaluatezforces, (0.0, hh, 0.0)),
+            (potential.evaluateRzderivs, potential.evaluateRforces, (0.0, hh, 0.0)),
+            (
+                potential.evaluatephi2derivs,
+                potential.evaluatephitorques,
+                (0.0, 0.0, hh),
+            ),
+            (
+                potential.evaluateRphiderivs,
+                potential.evaluateRforces,
+                (0.0, 0.0, hh),
+            ),
+            (
+                potential.evaluatephizderivs,
+                potential.evaluatephitorques,
+                (0.0, hh, 0.0),
+            ),
+        ):
+            fd = -(
+                force(pot, R + d[0], z + d[1], phi=phi + d[2], t=t)
+                - force(pot, R - d[0], z - d[1], phi=phi - d[2], t=t)
+            ) / (2.0 * hh)
+            assert numpy.fabs(deriv(pot, R, z, phi=phi, t=t) - fd) < 1e-7, (
+                f"{deriv.__name__} of a moving, turning RotateAndTiltWrapperPotential does not agree with the derivative of the forces"
+            )
+    return None
+
+
+def test_RotateAndTiltWrapper_timedep_c_vs_python():
+    # C and Python agree for orbits and their variational equations in a
+    # moving, turning, time-dependent wrapped potential (with a host)
+    pot = potential.MWPotential2014 + _moving_turning_timedep_scf()
+    ts = numpy.linspace(0.0, 1.5, 301)
+    oc = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.2])
+    op = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.2])
+    oc.integrate(ts, pot, method="dop853_c")
+    op.integrate(ts, pot, method="dop853")
+    assert numpy.amax(numpy.fabs(oc.getOrbit() - op.getOrbit())) < 1e-9, (
+        "C orbit integration in a moving, turning RotateAndTiltWrapperPotential does not agree with the Python integration"
+    )
+    dxdv = [1.0, 0.5, -0.3, 0.2, 0.1, -0.4]
+    oc.integrate_dxdv(dxdv, ts, pot, method="dop853_c", rectIn=True, rectOut=True)
+    op.integrate_dxdv(dxdv, ts, pot, method="dop853", rectIn=True, rectOut=True)
+    assert numpy.amax(numpy.fabs(oc.getOrbit_dxdv() - op.getOrbit_dxdv())) < 1e-7, (
+        "C variational equations in a moving, turning RotateAndTiltWrapperPotential do not agree with the Python ones"
+    )
+    return None
+
+
+def test_RotateAndTiltWrapper_constant_tables():
+    # A constant orientation table reproduces the constant orientation, a
+    # center the equivalent offset, and angles that are functions of time the
+    # rotation matrices of the angles, in Python and in C
+    pot = potential.TriaxialNFWPotential(amp=1.0, b=0.8, c=0.6)
+    static = potential.RotateAndTiltWrapperPotential(
+        pot=pot, zvec=[0.3, 0.2, 1.0], galaxy_pa=0.4, offset=[0.1, -0.2, 0.05]
+    )
+    tt = numpy.linspace(-1.0, 3.0, 5)
+    table = potential.RotateAndTiltWrapperPotential(
+        pot=pot,
+        orientation=(tt, numpy.tile(static._rot, (5, 1, 1))),
+        offset=[0.1, -0.2, 0.05],
+    )
+    c = numpy.array([0.3, -0.1, 0.2])
+    centered = potential.RotateAndTiltWrapperPotential(
+        pot=pot,
+        zvec=[0.3, 0.2, 1.0],
+        galaxy_pa=0.4,
+        offset=[0.1, -0.2, 0.05],
+        center=c,
+    )
+    shifted = potential.RotateAndTiltWrapperPotential(
+        pot=pot,
+        zvec=[0.3, 0.2, 1.0],
+        galaxy_pa=0.4,
+        offset=numpy.array([0.1, -0.2, 0.05]) - numpy.dot(static._rot, c),
+    )
+    for R, z, phi, t in ((0.9, 0.1, 0.3, 0.0), (1.4, -0.2, 2.1, 0.7)):
+        for f in (
+            potential.evaluatePotentials,
+            potential.evaluateRforces,
+            potential.evaluatezforces,
+            potential.evaluatephitorques,
+            potential.evaluateR2derivs,
+            potential.evaluateRphiderivs,
+        ):
+            assert (
+                numpy.fabs(f(table, R, z, phi=phi, t=t) - f(static, R, z, phi=phi, t=t))
+                < 1e-12
+            ), (
+                "A constant orientation table does not reproduce the constant orientation"
+            )
+            assert (
+                numpy.fabs(
+                    f(centered, R, z, phi=phi, t=t) - f(shifted, R, z, phi=phi, t=t)
+                )
+                < 1e-12
+            ), "A constant center does not act as the equivalent offset"
+    ts = numpy.linspace(0.0, 2.0, 101)
+    for p, q in ((table, static), (centered, shifted)):
+        o1 = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.2])
+        o2 = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.2])
+        o1.integrate(ts, p, method="dop853_c")
+        o2.integrate(ts, q, method="dop853_c")
+        assert numpy.amax(numpy.fabs(o1.getOrbit() - o2.getOrbit())) < 1e-10, (
+            "C orbit integration with constant tables does not agree with the constant orientation or offset"
+        )
+
+    # angles that are functions of time: at every time, the rotation of the
+    # constant angles at that time
+    def incl(t):
+        return 0.1 + 0.3 * t
+
+    def gpa(t):
+        return -0.3 + 0.4 * t
+
+    def spa(t):
+        return 0.5 + 0.5 * t
+
+    def zv(t):
+        return [0.3 * numpy.cos(t), 0.2, 1.0]
+
+    fromangles = potential.RotateAndTiltWrapperPotential(
+        pot=pot, inclination=incl, galaxy_pa=gpa, sky_pa=spa
+    )
+    fromzvec = potential.RotateAndTiltWrapperPotential(pot=pot, zvec=zv, galaxy_pa=0.4)
+    for t in (0.0, 1.0, 2.5):
+        assert numpy.all(
+            fromangles._rot_at(t)
+            == potential.RotateAndTiltWrapperPotential(
+                pot=pot, inclination=incl(t), galaxy_pa=gpa(t), sky_pa=spa(t)
+            )._rot
+        ), "Angles that are functions of time do not give the rotation of the angles"
+        assert numpy.all(
+            fromzvec._rot_at(t)
+            == potential.RotateAndTiltWrapperPotential(
+                pot=pot, zvec=zv(t), galaxy_pa=0.4
+            )._rot
+        ), "A zvec that is a function of time does not give the rotation of zvec"
+    # and the rotation matrices of a tabulated orientation are recovered at
+    # the tabulated times from the quaternions it holds
+    t4 = numpy.arange(4.0)
+    rots = numpy.array(
+        [fromangles._rot_at(t) for t in t4[:2]] + [fromzvec._rot_at(t) for t in t4[2:]]
+    )
+    table4 = potential.RotateAndTiltWrapperPotential(pot=pot, orientation=(t4, rots))
+    for ii in range(4):
+        assert numpy.amax(numpy.fabs(table4._rot_at(float(ii)) - rots[ii])) < 1e-14, (
+            "The orientation's rotation matrices are not recovered at the tabulated times"
+        )
+    return None
+
+
+def test_RotateAndTiltWrapper_quaternion_matrix_roundtrip():
+    # Rotation matrices are converted to quaternions from their largest
+    # component (w for small angles, x, y, or z for angles near pi about that
+    # axis); all four branches recover the matrix
+    from galpy.potential.RotateAndTiltWrapperPotential import (
+        _matrix_to_quaternion,
+        _quaternion_to_matrix,
+    )
+
+    q = numpy.array(
+        [
+            _quaternions_about_axis(0.3, [1.0, 2.0, 2.0]),
+            _quaternions_about_axis(3.0, [1.0, 0.1, 0.2]),
+            _quaternions_about_axis(3.0, [0.1, 1.0, 0.2]),
+            _quaternions_about_axis(3.0, [0.2, 0.1, 1.0]),
+        ]
+    )
+    rots = numpy.array([_quaternion_to_matrix(qq) for qq in q])
+    qq = _matrix_to_quaternion(rots)
+    assert numpy.all(numpy.argmax(numpy.fabs(qq), axis=1) == numpy.arange(4))
+    for ii in range(4):
+        assert numpy.amax(numpy.fabs(_quaternion_to_matrix(qq[ii]) - rots[ii])) < 1e-14
+        # the same rotation: q or -q
+        assert (
+            numpy.amin(
+                [
+                    numpy.amax(numpy.fabs(qq[ii] - q[ii])),
+                    numpy.amax(numpy.fabs(qq[ii] + q[ii])),
+                ]
+            )
+            < 1e-14
+        )
+    return None
+
+
+def test_RotateAndTiltWrapper_rotation_about_z_is_solidbody():
+    # A uniform rotation about z reproduces SolidBodyRotationWrapperPotential,
+    # and a tilted one RotateAndTiltWrapperPotential(pot=SolidBody...), in
+    # Python and in C
+    pot = potential.LogarithmicHaloPotential(normalize=1.0, b=0.8, q=0.9)
+    omega, pa = 1.3, 0.2
+    sb = potential.SolidBodyRotationWrapperPotential(pot=pot, omega=omega, pa=pa)
+    tt = numpy.linspace(0.0, 2.0, 401)
+    # the frame of pot turns by omega t + pa: R(t) is the rotation by -(omega
+    # t + pa) about z
+    q = _quaternions_about_axis(-(omega * tt + pa), [0.0, 0.0, 1.0])
+    rtw = potential.RotateAndTiltWrapperPotential(pot=pot, orientation=(tt, q))
+    tilt = potential.RotateAndTiltWrapperPotential(
+        pot=sb, zvec=[0.3, 0.2, 1.0], galaxy_pa=0.4
+    )
+    R0 = tilt._rot
+    rots = numpy.array(
+        [
+            numpy.dot(
+                numpy.array(
+                    [
+                        [numpy.cos(a), numpy.sin(a), 0.0],
+                        [-numpy.sin(a), numpy.cos(a), 0.0],
+                        [0.0, 0.0, 1.0],
+                    ]
+                ),
+                R0,
+            )
+            for a in omega * tt + pa
+        ]
+    )
+    rtw_tilt = potential.RotateAndTiltWrapperPotential(pot=pot, orientation=(tt, rots))
+
+    # the same as functions of time: a pattern speed through galaxy_pa, and
+    # the orientation as a function returning the rotation matrix or the
+    # quaternion
+    def tilted(t):
+        a = omega * t + pa
+        return numpy.dot(
+            numpy.array(
+                [
+                    [numpy.cos(a), numpy.sin(a), 0.0],
+                    [-numpy.sin(a), numpy.cos(a), 0.0],
+                    [0.0, 0.0, 1.0],
+                ]
+            ),
+            R0,
+        )
+
+    rtw_pa = potential.RotateAndTiltWrapperPotential(
+        pot=pot, galaxy_pa=lambda t: omega * t + pa
+    )
+    rtw_q = potential.RotateAndTiltWrapperPotential(
+        pot=pot,
+        orientation=lambda t: _quaternions_about_axis(
+            numpy.atleast_1d(-(omega * t + pa)), [0.0, 0.0, 1.0]
+        )[0],
+    )
+    rtw_tilt_f = potential.RotateAndTiltWrapperPotential(pot=pot, orientation=tilted)
+    for R, z, phi, t in ((0.9, 0.1, 0.3, 0.123), (1.4, -0.2, 2.1, 0.7771)):
+        for f in (
+            potential.evaluatePotentials,
+            potential.evaluateRforces,
+            potential.evaluatezforces,
+            potential.evaluatephitorques,
+        ):
+            # tables to their interpolation error, functions to round-off
+            for p, q, tol in (
+                (rtw, sb, 1e-9),
+                (rtw_tilt, tilt, 1e-9),
+                (rtw_pa, sb, 1e-12),
+                (rtw_q, sb, 1e-12),
+                (rtw_tilt_f, tilt, 1e-12),
+            ):
+                assert (
+                    numpy.fabs(f(p, R, z, phi=phi, t=t) - f(q, R, z, phi=phi, t=t))
+                    < tol
+                ), (
+                    "A uniform rotation about z does not reproduce SolidBodyRotationWrapperPotential (or, tilted, RotateAndTiltWrapperPotential(pot=SolidBodyRotationWrapperPotential))"
+                )
+    ts = numpy.linspace(0.0, 2.0, 101)
+    for p, q in (
+        (rtw, sb),
+        (rtw_tilt, tilt),
+        (rtw_pa, sb),
+        (rtw_q, sb),
+        (rtw_tilt_f, tilt),
+    ):
+        o1 = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.2])
+        o2 = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.2])
+        o1.integrate(ts, p, method="dop853_c")
+        o2.integrate(ts, q, method="dop853_c")
+        assert numpy.amax(numpy.fabs(o1.getOrbit() - o2.getOrbit())) < 1e-8, (
+            "C orbit integration in a uniformly rotating RotateAndTiltWrapperPotential does not agree with that in the equivalent SolidBodyRotationWrapperPotential"
+        )
+    return None
+
+
+def test_RotateAndTiltWrapper_tables_held_outside():
+    # Outside of the tabulated times, the center and orientation are held at
+    # their end values, in Python and in C
+    pot = _moving_turning_timedep_scf(offset=False, timedep=False)
+    for t_out, t_end in ((-3.0, -1.0), (5.0, 2.0)):
+        for f in (potential.evaluatePotentials, potential.evaluateRforces):
+            assert f(pot, 1.1, 0.2, phi=0.3, t=t_out) == f(
+                pot, 1.1, 0.2, phi=0.3, t=t_end
+            ), (
+                "The tabulated center and orientation are not held outside of their times"
+            )
+    ts = numpy.linspace(2.5, 4.0, 51)
+    oc = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.2])
+    op = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.2])
+    oc.integrate(ts, pot, method="dop853_c")
+    op.integrate(ts, pot, method="dop853")
+    assert numpy.amax(numpy.fabs(oc.getOrbit() - op.getOrbit())) < 1e-9, (
+        "C and Python do not agree outside of the tabulated times"
+    )
+    return None
+
+
+def test_RotateAndTiltWrapper_center_orbit():
+    # An integrated Orbit as the center: Python evaluates it through the
+    # Orbit, C through a spline of its integration output; with a fine
+    # integration output, the two agree
+    o = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.0])
+    # backwards in time, to check that the tabulation is reversed for C
+    o.integrate(numpy.linspace(2.0, -1.0, 3001), potential.MWPotential2014)
+    A = numpy.zeros((2, 3, 3))
+    A[0, 0, 0] = 1.0
+    A[0, 2, 2] = 0.1
+    A[1, 1, 0] = 0.02
+    scf = potential.SCFPotential(amp=0.1, Acos=A, Asin=0.5 * A, a=0.2)
+    rtw = potential.RotateAndTiltWrapperPotential(pot=scf, center=o)
+    for t in (-0.5, 0.3, 1.7):
+        d = numpy.array([0.2, -0.1, 0.05])
+        xyz = numpy.array([o.x(t), o.y(t), o.z(t)]).flatten() + d
+        R, phi, z = coords.rect_to_cyl(*xyz)
+        assert (
+            numpy.fabs(
+                potential.evaluatePotentials(rtw, R, z, phi=phi, t=t)
+                - potential.evaluatePotentials(
+                    scf, numpy.hypot(d[0], d[1]), d[2], phi=numpy.arctan2(d[1], d[0])
+                )
+            )
+            < 1e-12
+        ), "The potential does not follow the center= Orbit"
+    pot = potential.MWPotential2014 + rtw
+    ts = numpy.linspace(0.0, 1.5, 101)
+    oc = orbit.Orbit([1.1, 0.0, 1.0, 0.0, 0.0, 0.1])
+    op = orbit.Orbit([1.1, 0.0, 1.0, 0.0, 0.0, 0.1])
+    oc.integrate(ts, pot, method="dop853_c")
+    op.integrate(ts, pot, method="dop853")
+    assert numpy.amax(numpy.fabs(oc.getOrbit() - op.getOrbit())) < 1e-7, (
+        "C and Python orbit integration with a center= Orbit do not agree"
+    )
+    return None
+
+
+def test_RotateAndTiltWrapper_center_orbitlike_and_held_outside():
+    # An object with an Orbit's interface can be the center= (and the orbit of
+    # a non-axisymmetric MovingObjectPotential); an Orbit center is held at
+    # its end positions outside of its integration times, in Python as in C
+    from scipy import interpolate
+
+    class Trajectory:
+        def __init__(self, t, xyz):
+            self.t = t
+            self._spl = interpolate.CubicSpline(t, xyz, axis=0, bc_type="natural")
+
+        def x(self, t):
+            return self._spl(t)[..., 0]
+
+        def y(self, t):
+            return self._spl(t)[..., 1]
+
+        def z(self, t):
+            return self._spl(t)[..., 2]
+
+        def dim(self):
+            return 3
+
+        def turn_physical_off(self):
+            return None
+
+    A = numpy.zeros((2, 3, 3))
+    A[0, 0, 0] = 1.0
+    A[0, 2, 2] = 0.1
+    A[1, 1, 0] = 0.02
+    scf = potential.SCFPotential(amp=0.1, Acos=A, Asin=0.5 * A, a=0.2)
+    tt = numpy.linspace(0.0, 2.0, 21)
+    xyz = numpy.array([0.8 * numpy.cos(tt), 0.6 * numpy.sin(tt), 0.1 * tt]).T
+    rtw_tab = potential.RotateAndTiltWrapperPotential(pot=scf, center=(tt, xyz))
+    rtw_like = potential.RotateAndTiltWrapperPotential(
+        pot=scf, center=Trajectory(tt, xyz)
+    )
+    mop = potential.MovingObjectPotential(Trajectory(tt, xyz), pot=scf)
+    for t in (0.3, 1.45, 2.6):
+        for f in (
+            potential.evaluatePotentials,
+            potential.evaluateRforces,
+            potential.evaluatezforces,
+            potential.evaluatephitorques,
+        ):
+            ref = f(rtw_tab, 1.1, 0.2, phi=0.3, t=t)
+            for p in (rtw_like, mop):
+                assert numpy.fabs(f(p, 1.1, 0.2, phi=0.3, t=t) - ref) < 1e-14, (
+                    "An Orbit-like center= does not give the tabulated center's potential"
+                )
+    ts = numpy.linspace(0.0, 2.5, 101)
+    oc = orbit.Orbit([1.1, 0.0, 1.0, 0.0, 0.0, 0.1])
+    op = orbit.Orbit([1.1, 0.0, 1.0, 0.0, 0.0, 0.1])
+    oc.integrate(ts, potential.MWPotential2014 + mop, method="dop853_c")
+    op.integrate(ts, potential.MWPotential2014 + mop, method="dop853")
+    assert numpy.amax(numpy.fabs(oc.getOrbit() - op.getOrbit())) < 1e-7, (
+        "C and Python orbit integration with an Orbit-like center= do not agree"
+    )
+    # A (backward) Orbit center, held at its end positions
+    o = orbit.Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.0])
+    o.integrate(numpy.linspace(2.0, -1.0, 3001), potential.MWPotential2014)
+    rtw = potential.RotateAndTiltWrapperPotential(pot=scf, center=o)
+    for t_out, t_end in ((-1.5, -1.0), (2.6, 2.0)):
+        for f in (potential.evaluatePotentials, potential.evaluateRforces):
+            assert f(rtw, 1.1, 0.2, phi=0.3, t=t_out) == f(
+                rtw, 1.1, 0.2, phi=0.3, t=t_end
+            ), "A center= Orbit is not held outside of its integration times"
+    ts = numpy.linspace(1.5, 2.5, 101)
+    oc = orbit.Orbit([1.1, 0.0, 1.0, 0.0, 0.0, 0.1])
+    op = orbit.Orbit([1.1, 0.0, 1.0, 0.0, 0.0, 0.1])
+    oc.integrate(ts, potential.MWPotential2014 + rtw, method="dop853_c")
+    op.integrate(ts, potential.MWPotential2014 + rtw, method="dop853")
+    assert numpy.amax(numpy.fabs(oc.getOrbit() - op.getOrbit())) < 1e-7, (
+        "C and Python do not agree outside of a center= Orbit's integration times"
+    )
+    return None
+
+
+def test_RotateAndTiltWrapper_functions_of_time():
+    # A center and an orientation given as functions of time: Python
+    # evaluates them at every time, so that the potential at
+    # x = c(t) + R(t)^T d is the wrapped potential at d; C tabulates them over
+    # the integration's time range (cinterp_n times) and agrees with Python
+
+    A = numpy.zeros((2, 3, 3))
+    A[0, 0, 0] = 1.0
+    A[0, 2, 2] = 0.1
+    A[1, 1, 0] = 0.02
+    scf = potential.SCFPotential(amp=0.1, Acos=A, Asin=0.5 * A, a=0.2)
+
+    def center(t):
+        return numpy.array(
+            [0.3 * numpy.cos(0.7 * t), 0.2 * numpy.sin(0.7 * t), 0.05 * t]
+        )
+
+    def orientation(t):
+        a, b = 0.9 * t, 0.3 + 0.2 * t
+        rz = numpy.array(
+            [
+                [numpy.cos(a), numpy.sin(a), 0.0],
+                [-numpy.sin(a), numpy.cos(a), 0.0],
+                [0.0, 0.0, 1.0],
+            ]
+        )
+        rx = numpy.array(
+            [
+                [1.0, 0.0, 0.0],
+                [0.0, numpy.cos(b), numpy.sin(b)],
+                [0.0, -numpy.sin(b), numpy.cos(b)],
+            ]
+        )
+        return numpy.dot(rx, rz)
+
+    rtw = potential.RotateAndTiltWrapperPotential(
+        pot=scf, center=center, orientation=orientation
+    )
+    for t in (-0.4, 0.3, 1.7):
+        for d in ((0.2, -0.1, 0.05), (0.0, 0.3, -0.1)):
+            x, y, z = center(t) + numpy.dot(orientation(t).T, d)
+            for f in (potential.evaluatePotentials, potential.evaluateDensities):
+                want = f(
+                    scf, numpy.hypot(d[0], d[1]), d[2], phi=numpy.arctan2(d[1], d[0])
+                )
+                got = f(rtw, numpy.hypot(x, y), z, phi=numpy.arctan2(y, x), t=t)
+                assert numpy.fabs(got - want) < 1e-12 * max(1.0, numpy.fabs(want)), (
+                    "A center and orientation given as functions of time are not followed"
+                )
+    ts = numpy.linspace(0.0, 2.0, 101)
+    oc = orbit.Orbit([1.1, 0.0, 1.0, 0.0, 0.0, 0.1])
+    op = orbit.Orbit([1.1, 0.0, 1.0, 0.0, 0.0, 0.1])
+    oc.integrate(ts, potential.MWPotential2014 + rtw, method="dop853_c")
+    op.integrate(ts, potential.MWPotential2014 + rtw, method="dop853")
+    assert numpy.amax(numpy.fabs(oc.getOrbit() - op.getOrbit())) < 1e-7, (
+        "C orbit integration with a center and orientation given as functions of time does not agree with Python"
+    )
+    # integrating over the same time range again reuses the tabulation
+    tables = rtw._cinterp_cache
+    oc2 = orbit.Orbit([1.1, 0.0, 1.0, 0.0, 0.0, 0.1])
+    oc2.integrate(ts, potential.MWPotential2014 + rtw, method="dop853_c")
+    assert rtw._cinterp_cache is tables and numpy.all(
+        oc2.getOrbit() == oc.getOrbit()
+    ), "The tabulation of the functions of time is not reused"
+    # the vertical (linear) C integration tabulates them over its times too
+    vp = potential.toVerticalPotential(rtw, 1.1, phi=0.3)
+    ol = [orbit.Orbit([0.05, 0.02]) for _ in range(2)]
+    ol[0].integrate(ts, vp, method="dop853_c")
+    ol[1].integrate(ts, vp, method="dop853")
+    assert numpy.amax(numpy.fabs(ol[0].getOrbit() - ol[1].getOrbit())) < 1e-7, (
+        "C vertical orbit integration with a center and orientation given as functions of time does not agree with Python"
+    )
+    # functions of time are tabulated over the integration times in C, which
+    # a surface of section does not know in advance
+    with pytest.raises(NotImplementedError, match="surface-of-section"):
+        orbit.Orbit([1.1, 0.0, 1.0, 0.05, 0.02, 0.1]).SOS(
+            potential.MWPotential2014 + rtw, ncross=2, method="dop853_c"
+        )
+    # an orientation function must return a rotation matrix or a quaternion
+    bad = potential.RotateAndTiltWrapperPotential(
+        pot=scf, orientation=lambda t: numpy.eye(2)
+    )
+    with pytest.raises(ValueError, match="orientation= function"):
+        potential.evaluatePotentials(bad, 1.0, 0.1, phi=0.2, t=0.3)
+    return None
+
+
+def test_RotateAndTiltWrapper_planar_c():
+    # Planar orbits in a RotateAndTiltWrapperPotential (a tilted bar, and a
+    # bar with a center and an orientation that are functions of time)
+    # integrate in C through the 3D C implementation at z = 0 and agree with
+    # Python
+    from galpy.potential.Potential import _check_c
+
+    bar = potential.SoftenedNeedleBarPotential(
+        amp=0.3, a=0.3, b=0.0, c=0.1, pa=0.3, omegab=0.0
+    )
+    ts = numpy.linspace(0.0, 5.0, 301)
+    for rtw in (
+        potential.RotateAndTiltWrapperPotential(
+            pot=potential.DehnenBarPotential(),
+            zvec=[0.36, 0.48, 0.8],
+            galaxy_pa=0.4,
+        ),
+        potential.RotateAndTiltWrapperPotential(
+            pot=bar,
+            center=lambda t: [0.3 * numpy.cos(0.7 * t), 0.2 * numpy.sin(0.7 * t), 0.0],
+            inclination=0.3,
+            galaxy_pa=0.0,
+            sky_pa=lambda t: 0.4 * t,
+        ),
+    ):
+        pot = potential.LogarithmicHaloPotential(normalize=True) + rtw
+        assert _check_c(potential.toPlanarPotential(pot))
+        oc = orbit.Orbit([1.0, 0.1, 1.0, 0.2])
+        op = orbit.Orbit([1.0, 0.1, 1.0, 0.2])
+        oc.integrate(ts, pot, method="dop853_c")
+        op.integrate(ts, pot, method="dop853")
+        for f in ("x", "y", "vx", "vy"):
+            assert (
+                numpy.amax(numpy.fabs(getattr(oc, f)(ts) - getattr(op, f)(ts))) < 1e-7
+            ), (
+                "A planar C orbit in a RotateAndTiltWrapperPotential does not agree with Python"
+            )
+    return None
+
+
+def test_RotateAndTiltWrapper_center_orientation_errors():
+    pot = potential.HernquistPotential()
+    tt = numpy.linspace(0.0, 1.0, 5)
+    q = _quaternions_about_axis(tt, [0.0, 0.0, 1.0])
+    with pytest.raises(ValueError, match="not both"):
+        potential.RotateAndTiltWrapperPotential(
+            pot=pot, orientation=(tt, q), zvec=[0, 0, 1]
+        )
+    with pytest.raises(ValueError, match="constant orientation="):
+        potential.RotateAndTiltWrapperPotential(pot=pot, orientation=q)
+    with pytest.raises(ValueError, match="rotation matrices"):
+        potential.RotateAndTiltWrapperPotential(pot=pot, orientation=2.0 * numpy.eye(3))
+    with pytest.raises(ValueError, match=r"\(N,4\)"):
+        potential.RotateAndTiltWrapperPotential(pot=pot, orientation=(tt, q[:, :3]))
+    with pytest.raises(ValueError, match="rotation matrices"):
+        potential.RotateAndTiltWrapperPotential(
+            pot=pot, orientation=(tt, numpy.tile(2.0 * numpy.eye(3), (5, 1, 1)))
+        )
+    with pytest.raises(ValueError, match="strictly increasing or decreasing"):
+        potential.RotateAndTiltWrapperPotential(
+            pot=pot, orientation=(tt[[0, 2, 1, 3, 4]], q)
+        )
+    with pytest.raises(ValueError, match="strictly increasing or decreasing"):
+        potential.RotateAndTiltWrapperPotential(
+            pot=pot, center=(tt[[0, 2, 1, 3, 4]], numpy.zeros((5, 3)))
+        )
+    with pytest.raises(ValueError, match="at least 3"):
+        potential.RotateAndTiltWrapperPotential(pot=pot, orientation=(tt[:2], q[:2]))
+    with pytest.raises(ValueError, match="same length"):
+        potential.RotateAndTiltWrapperPotential(pot=pot, orientation=(tt[:4], q))
+    with pytest.raises(ValueError, match=r"\(t, xyz\)"):
+        potential.RotateAndTiltWrapperPotential(pot=pot, center=(tt, tt, tt))
+    with pytest.raises(ValueError, match="shape"):
+        potential.RotateAndTiltWrapperPotential(
+            pot=pot, center=(tt, numpy.zeros((5, 2)))
+        )
+    with pytest.raises(ValueError, match="constant center"):
+        potential.RotateAndTiltWrapperPotential(pot=pot, center=[1.0, 2.0])
+    with pytest.raises(ValueError, match="integrated"):
+        potential.RotateAndTiltWrapperPotential(pot=pot, center=orbit.Orbit())
+    with pytest.raises(ValueError, match="single object"):
+        potential.RotateAndTiltWrapperPotential(
+            pot=pot, center=orbit.Orbit([[1.0, 0.0, 1.0, 0.0, 0.0, 0.0]] * 2)
+        )
+    # an Orbit's integration times are checked like a table's
+    o = orbit.Orbit([1.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+    o.integrate(tt[:2], potential.MWPotential2014)
+    with pytest.raises(ValueError, match="at least 3"):
+        potential.RotateAndTiltWrapperPotential(pot=pot, center=o)
+    return None
+
+
+def test_RotateAndTiltWrapper_constant_orientation_and_decreasing_tables():
+    # A constant orientation=, a rotation matrix or a quaternion, is the same
+    # as the angles that give that rotation, in Python and in C; and tables
+    # with decreasing times are the same as the same tables reversed
+    from galpy.potential.RotateAndTiltWrapperPotential import _matrix_to_quaternion
+
+    bar = potential.SoftenedNeedleBarPotential(
+        amp=0.02, a=0.3, b=0.0, c=0.1, pa=0.3, omegab=0.0
+    )
+    angles = potential.RotateAndTiltWrapperPotential(
+        pot=bar, inclination=0.4, galaxy_pa=0.3, sky_pa=-0.7
+    )
+    rot = angles._rot
+    tt = numpy.linspace(0.0, 2.0, 7)
+    q = _quaternions_about_axis(tt, [0.2, 0.3, 1.0])
+    xyz = numpy.array([0.1 * numpy.sin(tt), 0.2 * tt, 0.05 * tt**2]).T
+    pairs = [
+        (angles, potential.RotateAndTiltWrapperPotential(pot=bar, orientation=rot)),
+        (
+            angles,
+            potential.RotateAndTiltWrapperPotential(
+                pot=bar, orientation=_matrix_to_quaternion(rot[None])[0]
+            ),
+        ),
+        (
+            potential.RotateAndTiltWrapperPotential(
+                pot=bar, orientation=(tt, q), center=(tt, xyz)
+            ),
+            potential.RotateAndTiltWrapperPotential(
+                pot=bar, orientation=(tt[::-1], q[::-1]), center=(tt[::-1], xyz[::-1])
+            ),
+        ),
+    ]
+    ts = numpy.linspace(0.0, 2.0, 101)
+    for want, got in pairs:
+        for R, z, phi, t in ((0.9, 0.1, 0.3, 0.2), (1.2, -0.2, 2.0, 1.7)):
+            for f in (
+                potential.evaluatePotentials,
+                potential.evaluateRforces,
+                potential.evaluatezforces,
+                potential.evaluatephitorques,
+            ):
+                assert numpy.fabs(
+                    f(got, R, z, phi=phi, t=t) - f(want, R, z, phi=phi, t=t)
+                ) < 1e-13 * (1.0 + numpy.fabs(f(want, R, z, phi=phi, t=t))), (
+                    "A constant orientation= or a table with decreasing times does not give the same potential"
+                )
+        os = [orbit.Orbit([1.1, 0.1, 1.0, 0.05, 0.02, 0.3]) for _ in range(3)]
+        os[0].integrate(ts, potential.MWPotential2014 + got, method="dop853_c")
+        os[1].integrate(ts, potential.MWPotential2014 + want, method="dop853_c")
+        os[2].integrate(ts, potential.MWPotential2014 + got, method="dop853")
+        for o in os[1:]:
+            for c in ("x", "y", "z", "vx", "vy", "vz"):
+                assert (
+                    numpy.amax(numpy.fabs(getattr(os[0], c)(ts) - getattr(o, c)(ts)))
+                    < 1e-8
+                ), "Orbits in a constant orientation= or a decreasing table differ"
+    return None
+
+
+def test_RotateAndTiltWrapper_triaxial_integer_zvec():
+    # An integer zvec works (it used to be normalized in place, which fails
+    # for integer arrays) and the input array is not modified
+    zvec = numpy.array([0, 1, 1])
+    rtw = potential.RotateAndTiltWrapperPotential(
+        pot=potential.HernquistPotential(), zvec=zvec
+    )
+    rtwf = potential.RotateAndTiltWrapperPotential(
+        pot=potential.HernquistPotential(), zvec=[0.0, 1.0, 1.0]
+    )
+    assert numpy.all(rtw._rot == rtwf._rot), (
+        "An integer zvec gives a different rotation"
+    )
+    assert numpy.all(zvec == numpy.array([0, 1, 1])), "zvec was modified"
+    zvecf = numpy.array([0.0, 1.0, 1.0])
+    potential.RotateAndTiltWrapperPotential(
+        pot=potential.HernquistPotential(), zvec=zvecf
+    )
+    assert numpy.all(zvecf == numpy.array([0.0, 1.0, 1.0])), "zvec was modified"
+    # the same for the triaxial potentials' zvec
+    tnfw = potential.TriaxialNFWPotential(b=0.8, c=0.6, zvec=zvec)
+    tnfwf = potential.TriaxialNFWPotential(b=0.8, c=0.6, zvec=zvecf)
+    assert numpy.all(tnfw._rot == tnfwf._rot), (
+        "An integer zvec gives a different rotation for a triaxial potential"
+    )
+    assert numpy.all(zvec == numpy.array([0, 1, 1])) and numpy.all(
+        zvecf == numpy.array([0.0, 1.0, 1.0])
+    ), "zvec was modified by a triaxial potential"
     return None
 
 
@@ -8513,16 +11200,19 @@ def test_harmonic_planar_stm_vs_fd_of_flow():
     mp_nonaxi = mockMultipoleExpansionPotential()
     mp_nonaxi.normalize(1.0)
     dscf = DiskSCFPotential(normalize=1.0)
-    # (label, planar potential, tolerance): SCF and the axisymmetric Multipole
-    # are analytic/near-exact (~1e-6); the non-axisymmetric Multipole is
-    # grid-spline interpolated, so it agrees only to grid accuracy (~1e-4) -- far
-    # tighter than the O(1) shift a sign/factor error would produce.
+    # (label, planar potential, tolerance): the FD of the flow is central with
+    # eps = 1e-4, where the adaptive integrator's error over eps (~2e-8 here,
+    # ~1e-5 for the grid-spline non-axisymmetric Multipole, which integrates
+    # less accurately) still dominates the eps^2 truncation; forward FD with
+    # eps = 1e-6 amplified that error 100x more, to as much as 5.5e-4 for the
+    # Multipole depending on the machine's rounding. Far tighter than the O(1)
+    # shift a sign/factor error would produce.
     pots = [
-        ("SCF (axi)", scf_axi.toPlanar(), 1e-5),
-        ("SCF (non-axi)", scf_nonaxi.toPlanar(), 1e-5),
-        ("Multipole (axi)", mp_axi.toPlanar(), 1e-5),
-        ("Multipole (non-axi)", mp_nonaxi.toPlanar(), 5e-4),
-        ("DiskSCF", dscf.toPlanar(), 1e-5),
+        ("SCF (axi)", scf_axi.toPlanar(), 5e-7),
+        ("SCF (non-axi)", scf_nonaxi.toPlanar(), 5e-7),
+        ("Multipole (axi)", mp_axi.toPlanar(), 5e-7),
+        ("Multipole (non-axi)", mp_nonaxi.toPlanar(), 5e-5),
+        ("DiskSCF", dscf.toPlanar(), 5e-7),
     ]
     times = numpy.linspace(0.0, 2.0, 101)
     R0, vR0, vT0, phi0 = 1.0, 0.1, 1.1, 0.3
@@ -8536,7 +11226,7 @@ def test_harmonic_planar_stm_vs_fd_of_flow():
         c, s = x / R, y / R
         return [R, vx * c + vy * s, -vx * s + vy * c, numpy.arctan2(y, x)]
 
-    eps = 1e-6
+    eps = 1e-4
     for name, ptp, tol in pots:
 
         def flow(rect0):
@@ -8546,11 +11236,10 @@ def test_harmonic_planar_stm_vs_fd_of_flow():
             return cyl2rect(of[0], of[1], of[2], of[3])
 
         rect0 = cyl2rect(R0, vR0, vT0, phi0)
-        base = flow(rect0)
         for ii in range(4):
             pert = numpy.zeros(4)
             pert[ii] = eps
-            fd = (flow(rect0 + pert) - base) / eps
+            fd = (flow(rect0 + pert) - flow(rect0 - pert)) / (2.0 * eps)
             o = Orbit([R0, vR0, vT0, phi0])
             dxdv = numpy.zeros(4)
             dxdv[ii] = 1.0
@@ -11311,6 +14000,39 @@ def test_plotting_xy_effective_error():
     return None
 
 
+@pytest.mark.parametrize(
+    "plot",
+    [
+        lambda f: potential.plotlinearPotentials(
+            potential.KGPotential(), savefilename=f
+        ),
+        lambda f: potential.plotPotentials(potential.MWPotential2014, savefilename=f),
+        lambda f: potential.plotplanarPotentials(
+            potential.LogarithmicHaloPotential(normalize=1.0).toPlanar(),
+            savefilename=f,
+        ),
+        lambda f: potential.plotRotcurve(potential.MWPotential2014, savefilename=f),
+    ],
+    ids=["linear", "Rz", "planar", "rotcurve"],
+)
+def test_plotting_savefile_does_not_run_code(plot, tmp_path):
+    # gh#1979: a crafted plot save file is refused instead of run
+    import pickle
+
+    marker = tmp_path / "ran"
+
+    class RunsCode:
+        def __reduce__(self):
+            return (exec, (f"open({str(marker)!r}, 'w').close()",))
+
+    with open(tmp_path / "plot.sav", "wb") as savefile:
+        pickle.dump(RunsCode(), savefile)
+    with pytest.raises(pickle.UnpicklingError):
+        plot(str(tmp_path / "plot.sav"))
+    assert not marker.exists(), "Restoring a plot save file ran code from it"
+    return None
+
+
 def test_plotting():
     import tempfile
 
@@ -13125,6 +15847,35 @@ class mockMovingObjectPotentialExplPlummer(testMWPotential):
         return 1.0 / self._rc
 
 
+class mockMovingObjectNonAxiPotential(testMWPotential):
+    # a non-axisymmetric (SCF) potential moving along an orbit (the general
+    # path of MovingObjectPotential)
+    def __init__(self, rc=0.75):
+        from galpy.orbit import Orbit
+
+        self._rc = rc
+        o = Orbit([self._rc, 0.0, 1.0, 0.1, 0.05, 0.0])
+        o.integrate(
+            numpy.linspace(-1.0, 1.0, 51),
+            potential.LogarithmicHaloPotential(normalize=1.0),
+            method="dopr54_c",
+        )
+        A = numpy.zeros((2, 3, 3))
+        A[0, 0, 0] = 1.0
+        A[0, 2, 2] = 0.1
+        A[0, 2, 1] = 0.03
+        A[1, 1, 0] = 0.02
+        self._op = potential.MovingObjectPotential(
+            o, pot=potential.SCFPotential(amp=0.06, Acos=A, Asin=0.5 * A, a=0.1)
+        )
+        testMWPotential.__init__(self, [self._op])
+        self.isNonAxi = True
+        return None
+
+    def OmegaP(self):
+        return 1.0 / self._rc
+
+
 class mockMovingObjectLongIntPotential(mockMovingObjectPotential):
     def __init__(self, rc=0.75):
         mockMovingObjectPotential.__init__(self, rc=rc, maxt=15.0, nt=3001)
@@ -13833,6 +16584,33 @@ class mockRotatedTiltedOffsetMWP14WrapperPotential(testMWPotential):
         return 0.0
 
 
+class mockMovingTurningMWP14WrapperPotential(testMWPotential):
+    # MWPotential2014 moving along a tabulated path and turning with a
+    # tabulated orientation (unit quaternions), with an offset
+    def __init__(self):
+        tc = numpy.linspace(-1.0, 2.0, 31)
+        xyz = numpy.array([0.2 * numpy.cos(tc), 0.2 * numpy.sin(tc), 0.05 * tc]).T
+        ang = 0.9 * tc + 0.2 * tc**2
+        axis = numpy.array([1.0, 2.0, 2.0]) / 3.0
+        q = numpy.array(
+            [numpy.cos(ang / 2.0)] + [numpy.sin(ang / 2.0) * a for a in axis]
+        ).T
+        testMWPotential.__init__(
+            self,
+            potlist=[
+                RotateAndTiltWrapperPotential(
+                    pot=potential.MWPotential2014,
+                    center=(tc, xyz),
+                    orientation=(tc, q),
+                    offset=[0.1, -0.1, 0.05],
+                ),
+            ],
+        )
+
+    def OmegaP(self):
+        return 0.0
+
+
 class mockOffsetMWP14WrapperPotential(testMWPotential):
     def __init__(self):
         testMWPotential.__init__(
@@ -14120,3 +16898,1170 @@ def test_linear_x2deriv():
     with pytest.raises(PotentialError):
         evaluatelinearx2derivs(MWPotential2014, 1.0)
     return None
+
+
+# --- small-r accuracy and radial edge limits -----------------------------------
+# 50-digit (mpmath) references, a = 1.3, amp = 1. The closed forms of NFW,
+# Burkert and Einasto lose ~eps/x^k at x = r/a << 1 (NFW's R2deriv was 3e2 off
+# at x = 1e-6; Einasto's force returned exactly 0 below r/h ~ 1e-6) and the
+# generic TwoPower Phi carried a +1e-11 shift in r; all now to ~1e-15.
+_GOLD_A = 1.3
+_GOLD_NFW = [  # x = r/a, Phi, dPhi/dr, d2Phi/dr2, mass
+    (
+        1e-12,
+        -7.6923076923038462e-1,
+        2.95857988165286e-1,
+        -3.034440904256562e-1,
+        4.9999999999933333e-25,
+    ),
+    (
+        1e-8,
+        -7.6923076538461541e-1,
+        2.9585798422090734e-1,
+        -3.0344408359884702e-1,
+        4.9999999333333341e-17,
+    ),
+    (
+        1e-4,
+        -7.6919231025621796e-1,
+        2.9581854487132155e-1,
+        -3.0337582642846325e-1,
+        4.9993334083253342e-9,
+    ),
+    (
+        0.1,
+        -7.3315522926403738e-1,
+        2.604194612564468e-1,
+        -2.447496497726657e-1,
+        4.401088895233951e-3,
+    ),
+    (
+        0.2499,
+        -6.8662402842379745e-1,
+        2.1913435629998048e-1,
+        -1.831806222800876e-1,
+        2.3127553234448712e-2,
+    ),
+]
+_GOLD_NFW_OFFPLANE = [  # (R/a, z/a), Rforce, zforce, R2deriv, z2deriv, Rzderiv
+    (
+        0.6e-6,
+        0.8e-6,
+        -1.7751455621328402e-1,
+        -2.3668607495104536e-1,
+        1.4565285996101654e5,
+        8.1929600971580943e4,
+        -1.0923987255331816e5,
+    ),
+    (
+        0.06,
+        0.08,
+        -1.5625167675386808e-1,
+        -2.0833556900515744e-1,
+        1.1939551661135785,
+        5.6452180916334664e-1,
+        -1.0790286119146831,
+    ),
+]
+_GOLD_BURKERT = [  # x, Phi, Rforce
+    (1e-12, -1.6679631437841016e1, -5.4454272662182139e-12),
+    (1e-8, -1.6679631437841016e1, -5.4454272253816038e-8),
+    (1e-4, -1.6679631402447509e1, -5.4450188591773418e-4),
+    (0.1, -1.6646005456731088e1, -5.037233189848449e-1),
+    (0.2499, -1.6486107070180246e1, -1.1075435518614308),
+]
+_GOLD_EINASTO = [  # n, s = r/h, Phi, Rforce
+    (0.5, 1e-12, -1.0618583169133501e1, -5.4454272662223083e-12),
+    (0.5, 1e-6, -1.0618583169129962e1, -5.445427266219041e-6),
+    (0.5, 0.01, -1.0618229226979527e1, -5.4451005522548051e-2),
+    (0.5, 0.5, -9.796301461871681, -2.3485239609871852),
+    (0.5, 2, -4.6832273048778609, -1.7264389115546235),
+    (2, 1e-12, -2.5484599605920403e2, -5.445422598715265e-12),
+    (2, 1e-6, -2.5484599605920049e2, -5.4407617985672883e-6),
+    (2, 0.01, -2.5484566551463484e2, -4.9985050322442739e-2),
+    (2, 0.5, -2.5429694557547066e2, -1.491095653548569),
+    (2, 2, -2.4930821758583672e2, -3.2945038281050218),
+    (4, 1e-12, -4.2814127337946277e5, -5.4404030510052204e-12),
+    (4, 1e-6, -4.2814127337946276e5, -5.2887848177365962e-6),
+    (4, 0.01, -4.2814127310622973e5, -4.0679138969292757e-2),
+    (4, 0.5, -4.2814082750923698e5, -1.2551669307440114),
+    (4, 2, -4.2813588783341619e5, -3.6471553013114419),
+]
+_GOLD_TWOPOWER = [  # alpha, beta, x, Phi
+    (0.5, 4, 0, -2.0512820512820513e-1),
+    (0.5, 4, 1e-12, -2.0512820512820513e-1),
+    (0.5, 4, 1e-6, -2.0512820492307723e-1),
+    (0.5, 4, 0.01, -2.0492611582834019e-1),
+    (0.5, 4, 0.4999, -1.6565915929662416e-1),
+    (0.5, 4, 0.5001, -1.6564336852004264e-1),
+    (0.5, 4, 2, -9.3470553035524645e-2),
+    (1.5, 3.5, 0, -1.2083048667653051),
+    (1.5, 3.5, 1e-12, -1.2083038411242795),
+    (1.5, 3.5, 1e-6, -1.2072792261499202),
+    (1.5, 3.5, 0.01, -1.106148402630721),
+    (1.5, 3.5, 0.4999, -5.9393854492963185e-1),
+    (1.5, 3.5, 0.5001, -5.9384988327469184e-1),
+    (1.5, 3.5, 2, -2.9694710503545727e-1),
+    (0, 5, 0, -6.4102564102564103e-2),
+    (0, 5, 1e-12, -6.4102564102564103e-2),
+    (0, 5, 1e-6, -6.4102564102435898e-2),
+    (0, 5, 0.01, -6.4090058421811958e-2),
+    (0, 5, 0.4999, -5.2234567964535892e-2),
+    (0, 5, 0.5001, -5.2228869958857583e-2),
+    (0, 5, 2, -2.6115859449192783e-2),
+    (1.9, 3.2, 0, -7.4868571757768359),
+    (1.9, 3.2, 1e-12, -7.0456282635529518),
+    (1.9, 3.2, 1e-6, -5.7302933463978764),
+    (1.9, 3.2, 0.01, -3.0772883870599602),
+    (1.9, 3.2, 0.4999, -1.1317987178294817),
+    (1.9, 3.2, 0.5001, -1.1316020533692173),
+    (1.9, 3.2, 2, -5.4513348768870408e-1),
+]
+
+# TwoPower Phi where the old closed forms failed: beta -> 3 (Gamma(beta-3)
+# poles; 2e-4 off and discontinuous across the old small/generic switch),
+# alpha -> 2 and alpha >= 2 (up to 170% off), alpha = beta and beta = 180 (the
+# C implementation aborted the process in GSL's gamma), and alpha > beta
+# (signed hypergeometric terms in C).
+_GOLD_TWOPOWER_EDGES = [  # alpha, beta, x, Phi
+    (1.5, 3.000000000001, 0.4999, -8.9990698995174121e-1),
+    (1.5, 3.000000000001, 0.5, -8.998570605467053e-1),
+    (1.5, 3.000000000001, 0.5001, -8.9980713926872348e-1),
+    (1.5, 3.000000000001, 5.0, -3.2838750072885674e-1),
+    (1.5, 2.999999999999, 0.4999, -8.9990698995352877e-1),
+    (1.5, 2.999999999999, 0.5001, -8.99807139270511e-1),
+    (0.5, 3.0, 0.3, -4.8749256381952134e-1),
+    (1.999999999999, 100.0, 0.499999, -1.5860459952400355e-2),
+    (1.999999999999, 4.0, 0.1, -1.8445348252254593),
+    (2.000000000001, 4.0, 0.3, -1.1279515913815144),
+    (2.0, 3.5, 1e-06, -1.0924465899295271e1),
+    (2.0, 3.5, 0.3, -1.3778812079773539),
+    (2.5, 2.5, 1.0, -3.0769230769230768),
+    (1.5, 180.0, 0.5, -5.7776775211212935e-4),
+    (1.5, 180.0, 5.0, -5.7776775211212935e-5),
+    (1.96, 3.02, 1e-12, -1.3083549975270426e1),  # |q log(s2/s1)| > 1
+    (2.9, 2.1, 0.1, -7.6929690042510023e1),  # alpha > beta: signed 2F1 terms
+    (2.9, 2.1, 10.0, -7.6929690042510023),
+]
+_GOLD_BURKERT_RZ = [  # x, Rzderiv at (R, z) = (0.6, 0.8) x a
+    (1e-12, -1.5079644737231007e-12),
+    (1e-06, -1.5079644737231006e-6),
+    (0.1, -1.5048942954165946e-1),
+    (0.2499, -3.6702233690422336e-1),
+]
+
+
+@pytest.mark.parametrize("x,phi,dphidr,d2phidr2,m", _GOLD_NFW)
+def test_nfw_small_r_accuracy(x, phi, dphidr, d2phidr2, m):
+    from galpy import potential
+
+    pot = potential.NFWPotential(amp=1.0, a=_GOLD_A)
+    r = x * _GOLD_A
+    for got, ref in (
+        (potential.evaluatePotentials(pot, r, 0.0), phi),
+        (-potential.evaluateRforces(pot, r, 0.0), dphidr),
+        (potential.evaluateR2derivs(pot, r, 0.0), d2phidr2),
+        (potential.evaluatez2derivs(pot, 0.0, r), d2phidr2),
+        (pot.mass(r, use_physical=False), m),
+    ):
+        assert abs(got / ref - 1.0) < 2e-14, f"x={x}: {got} vs {ref}"
+
+
+@pytest.mark.parametrize("Rx,zx,Rf,zf,R2,z2,Rz", _GOLD_NFW_OFFPLANE)
+def test_nfw_small_r_accuracy_offplane(Rx, zx, Rf, zf, R2, z2, Rz):
+    from galpy import potential
+
+    pot = potential.NFWPotential(amp=1.0, a=_GOLD_A)
+    R, z = Rx * _GOLD_A, zx * _GOLD_A
+    for got, ref in (
+        (potential.evaluateRforces(pot, R, z), Rf),
+        (potential.evaluatezforces(pot, R, z), zf),
+        (potential.evaluateR2derivs(pot, R, z), R2),
+        (potential.evaluatez2derivs(pot, R, z), z2),
+        (potential.evaluateRzderivs(pot, R, z), Rz),
+    ):
+        assert abs(got / ref - 1.0) < 2e-14, f"(R,z)=({R},{z}): {got} vs {ref}"
+
+
+@pytest.mark.parametrize("x,phi,rforce", _GOLD_BURKERT)
+def test_burkert_small_r_accuracy(x, phi, rforce):
+    from galpy import potential
+
+    pot = potential.BurkertPotential(amp=1.0, a=_GOLD_A)
+    r = x * _GOLD_A
+    assert abs(potential.evaluatePotentials(pot, r, 0.0) / phi - 1.0) < 2e-14
+    assert abs(potential.evaluateRforces(pot, r, 0.0) / rforce - 1.0) < 2e-14
+
+
+@pytest.mark.parametrize("n,s,phi,rforce", _GOLD_EINASTO)
+def test_einasto_small_r_accuracy(n, s, phi, rforce):
+    from galpy import potential
+
+    pot = potential.EinastoPotential(amp=1.0, h=_GOLD_A, n=n)
+    r = s * _GOLD_A
+    assert abs(potential.evaluatePotentials(pot, r, 0.0) / phi - 1.0) < 2e-14
+    assert abs(potential.evaluateRforces(pot, r, 0.0) / rforce - 1.0) < 2e-14
+
+
+@pytest.mark.parametrize("alpha,beta,x,phi", _GOLD_TWOPOWER)
+def test_twopower_phi_accuracy(alpha, beta, x, phi):
+    from galpy import potential
+
+    pot = potential.TwoPowerSphericalPotential(
+        amp=1.0, a=_GOLD_A, alpha=alpha, beta=beta
+    )
+    got = potential.evaluatePotentials(pot, x * _GOLD_A, 0.0)
+    assert abs(got / phi - 1.0) < 2e-14, f"x={x}: {got} vs {phi}"
+
+
+@pytest.mark.parametrize("alpha,beta,x,phi", _GOLD_TWOPOWER_EDGES)
+def test_twopower_phi_accuracy_edges(alpha, beta, x, phi):
+    from galpy import potential
+    from galpy.potential.interpRZPotential import eval_potential_c
+
+    pot = potential.TwoPowerSphericalPotential(
+        amp=1.0, a=_GOLD_A, alpha=alpha, beta=beta
+    )
+    r = x * _GOLD_A
+    got = potential.evaluatePotentials(pot, r, 0.0)
+    assert abs(got / phi - 1.0) < 2e-13, f"python: {got} vs {phi}"
+    got = eval_potential_c(pot, numpy.array([r]), numpy.array([0.0]))[0][0]
+    assert abs(got / phi - 1.0) < 2e-14, f"C: {got} vs {phi}"
+
+
+def test_twopower_phi_center_and_infinity():
+    # Phi(0) = -B(2-alpha, beta-2)/a for alpha < 2 and -inf otherwise,
+    # Phi(inf) = 0; python and C
+    from galpy import potential
+    from galpy.potential.interpRZPotential import eval_potential_c
+
+    r = numpy.array([0.0, numpy.inf])
+    for alpha, phi0 in ((1.5, -special.beta(0.5, 1.5) / _GOLD_A), (2.5, -numpy.inf)):
+        pot = potential.TwoPowerSphericalPotential(
+            amp=1.0, a=_GOLD_A, alpha=alpha, beta=3.5
+        )
+        for got in (
+            potential.evaluatePotentials(pot, r, numpy.zeros(2)),
+            eval_potential_c(pot, r, numpy.zeros(2))[0],
+        ):
+            assert got[0] == phi0 or abs(got[0] / phi0 - 1.0) < 1e-14, (alpha, got)
+            assert got[1] == 0.0, (alpha, got)
+
+
+def test_twopower_phi_continuous_in_beta_and_r():
+    # Phi depends on beta smoothly through beta = 3 and on r smoothly through
+    # the internal r = a/2 switch
+    from galpy import potential
+
+    r = numpy.array([0.4999, 0.5, 0.5001, 5.0])
+    phis = [
+        potential.evaluatePotentials(
+            potential.TwoPowerSphericalPotential(amp=1.0, a=1.0, alpha=1.5, beta=b),
+            r,
+            0.0 * r,
+        )
+        for b in (3.0 - 1e-12, 3.0, 3.0 + 1e-12)
+    ]
+    for phi in phis[1:]:  # dPhi/dbeta x 2e-12 apart (2e-4 before)
+        assert numpy.all(numpy.fabs(phi / phis[0] - 1.0) < 5e-12)
+    phi = potential.evaluatePotentials(
+        potential.TwoPowerSphericalPotential(amp=1.0, a=1.0, alpha=1.5, beta=3.5),
+        0.5 + numpy.array([-1e-9, 0.0, 1e-9]),
+        numpy.zeros(3),
+    )
+    # a jump shows up in the second difference (smooth: Phi'' x 1e-18)
+    assert abs(phi[0] - 2.0 * phi[1] + phi[2]) < 1e-15
+
+
+# TwoPower forces and second derivatives, 50-digit references (a = 1.3,
+# amp = 1): dPhi/dr and Phi'' at (r, 0); R2deriv, z2deriv, Rzderiv at
+# (R, z) = (0.6, 0.8) r. The hyp2f1(-r/a) closed forms were 4e-3 off at
+# beta = 3 -+ 1e-12, 1e-7 at beta -> 2 (C and python), NaN at r/a = 1e4 for
+# beta = 100 and 180, 8e-5 off in Phi'' at alpha = 1, r/a = 1e-12 (python) and
+# 5e-9 in Rzderiv at alpha = 0, r/a = 1e-8 (C).
+_GOLD_TWOPOWER_DERIVS = [  # alpha, beta, x, dPhi/dr, Phi'', R2deriv, z2deriv, Rzderiv
+    (
+        1.5,
+        3.000000000001,
+        0.4999,
+        0.38410361076102557,
+        -0.4810391843658321,
+        0.20509587206561302,
+        -0.095088215123144173,
+        -0.51460129232358389,
+    ),
+    (
+        1.5,
+        2.999999999999,
+        5.0,
+        0.029898888674446108,
+        -6.4296051658683742e-3,
+        6.2923271746361773e-4,
+        -2.4590088564941291e-3,
+        -5.2941284124989935e-3,
+    ),
+    (
+        0.5,
+        2.999999999999,
+        3.16,
+        0.029306933448929009,
+        -7.0139653580890549e-3,
+        2.0408043618655846e-3,
+        -1.9206573906145702e-3,
+        -6.7910772899659796e-3,
+    ),
+    (
+        1.999999999999,
+        4.0,
+        0.1,
+        5.3792361484486376,
+        -45.140443203727169,
+        10.231833792866899,
+        -13.993537393143011,
+        -41.529207747445546,
+    ),
+    (
+        2.0,
+        3.5,
+        1e-06,
+        5.9171553254474848e5,
+        -4.5516613563922389e11,
+        1.2744629949960169e11,
+        -1.2744664087363446e11,
+        -4.3695932635411923e11,
+    ),
+    (
+        2.5,
+        2.5,
+        1.0,
+        1.1834319526627218,
+        -1.3654984069185251,
+        0.091033227127901675,
+        -0.54619936276741005,
+        -1.0923987255348201,
+    ),
+    (
+        1.5,
+        180.0,
+        10000.0,
+        2.2221836619697284e-12,
+        -3.4187440953380436e-16,
+        -1.3674976381352175e-17,
+        -1.5726222838555001e-16,
+        -2.4614957486433914e-16,
+    ),
+    (
+        1.5,
+        100.0,
+        10000.0,
+        5.4679861844378321e-12,
+        -8.4122864375966648e-16,
+        -3.3649145750386659e-17,
+        -3.8696517612944658e-16,
+        -6.0568462350695987e-16,
+    ),
+    (
+        0.0,
+        180.0,
+        0.03,
+        2.0884226368155323e-4,
+        -8.484144965787037e-3,
+        3.7286290862933524e-4,
+        -3.5020780364278276e-3,
+        -6.6427559058122783e-3,
+    ),
+    (
+        1.0,
+        3.5,
+        1e-12,
+        0.29585798816518736,
+        -0.37930511303192797,
+        1.4565316340426338e11,
+        8.1929904414732174e10,
+        -1.0923987255348199e11,
+    ),
+    (
+        1.0,
+        3.5,
+        1e-06,
+        0.2958574950696807,
+        -0.37930411735879415,
+        1.456527841002067e5,
+        8.1929525110814936e4,
+        -1.0923987255324305e5,
+    ),
+    (
+        0.0,
+        5.5,
+        1e-08,
+        1.9723865064102584e-9,
+        0.15172203269610122,
+        0.151722036701563,
+        0.15172203494917347,
+        -3.0040963390077424e-9,
+    ),
+    (
+        0.3,
+        2.0001,
+        10.0,
+        0.038484275769437878,
+        -2.0507712102564733e-3,
+        1.1563328637261499e-3,
+        -2.4677516864124797e-4,
+        -2.4053280554869672e-3,
+    ),
+    (
+        2.9,
+        2.1,
+        10.0,
+        0.11834927563540097,
+        -0.014305609382951336,
+        6.7640649957264462e-4,
+        -5.8782254490315975e-3,
+        -0.011236511911892984,
+    ),
+    (
+        2.9999,
+        3.5,
+        100000000.0,
+        5.9179798970076275e-13,
+        -9.1045844114181982e-21,
+        -3.6418336189141166e-22,
+        -4.1881088210593808e-21,
+        -6.5553007871450899e-21,
+    ),
+    (
+        0.5,
+        4.5,
+        1e-12,
+        2.3668639053186812e-7,
+        9.1033227127121388e4,
+        1.4929449248914492e5,
+        1.2380518889325961e5,
+        -4.3695949021517645e4,
+    ),
+    (
+        0.5,
+        2.000000001,
+        30.0,
+        0.016605817242454971,
+        -3.7011309672850514e-4,
+        1.392650040282813e-4,
+        -8.3587915052812844e-5,
+        -3.8203357556758976e-4,
+    ),
+    # alpha > beta (p + q < 0): above the split with |beta - 3| < 0.05 the
+    # reflected series once took log1p(q/p) = log1p(-2) (NaN; python looped)
+    (
+        2.99,
+        2.98,
+        2.0,
+        14.897914064249623,
+        -11.402009505623668,
+        -0.43754457543999803,
+        -5.2344979823953538,
+        -8.2233486976377527,
+    ),
+    (
+        2.999,
+        2.97,
+        50.0,
+        0.23768021437680308,
+        -0.0073091402477886787,
+        -0.00029105453226309403,
+        -0.0033614670328055373,
+        -0.0052635642866441885,
+    ),
+    (
+        2.97,
+        2.96,
+        10000.0,
+        2.6323029502987384e-7,
+        -3.9839052573501685e-11,
+        -1.3830290172975870e-12,
+        -1.8207539323136880e-11,
+        -2.8842017667153074e-11,
+    ),
+    (
+        2.95,
+        2.9,
+        5.0,
+        0.51644002194542849,
+        -0.15458827869942430,
+        -0.0048023012479351747,
+        -0.070333666382961669,
+        -0.11233948308861685,
+    ),
+    (
+        2.5,
+        2.2,
+        0.7,
+        2.1456856366179633,
+        -3.4139468884445380,
+        0.28003275470446808,
+        -1.3360833391732221,
+        -2.7704847323617545,
+    ),
+    (
+        2.6,
+        2.01,
+        0.3,
+        10.651236804246786,
+        -42.463191938952749,
+        2.1922036063819935,
+        -17.344531944701957,
+        -33.491546659001057,
+    ),
+    # beta = 1 exactly (q + 1 = -1): the reflected antiderivative's 2F1 has a
+    # pole there; integrated by parts past each negative integer q instead
+    (
+        0.5,
+        1.0,
+        10.0,
+        0.27204609105358602,
+        0.0015451434449008453,
+        0.013949289968956231,
+        0.0085224758646820000,
+        -0.0093031098930415396,
+    ),
+    (
+        1.5,
+        1.0,
+        50.0,
+        0.30163289185078697,
+        -8.7106787614494108e-5,
+        0.0029385654146819154,
+        0.0016148338261772362,
+        -0.0022692541517223071,
+    ),
+    # alpha >= beta + 2 (p + q + 2 <= 0): the split's mass-centre formula is
+    # negative there; and beta < 2 above the split (q + 1 < 0 in the reflected
+    # series' Pochhammer denominators)
+    (
+        2.5,
+        0.3,
+        50.0,
+        3.6325289775191193,
+        0.035257630486208565,
+        0.048459186138300258,
+        0.042683505540510142,
+        -0.0099011667390687688,
+    ),
+    (
+        2.5,
+        0.3,
+        0.05,
+        109.80054099058211,
+        -2471.9915809728054,
+        191.19604983398318,
+        -973.94853864398691,
+        -1997.3907231050913,
+    ),
+    (
+        0.5,
+        0.8,
+        50.0,
+        0.58195032238188827,
+        0.0018823823844640434,
+        0.0064076300633979556,
+        0.0044278342038643688,
+        -0.0033939357592004339,
+    ),
+    (
+        1.5,
+        1.7,
+        500.0,
+        0.005864753321504844,
+        -6.3032511233654564e-6,
+        3.5053559429162823e-6,
+        -7.8590964858197871e-7,
+        -7.3564552997113036e-6,
+    ),
+]
+
+
+@pytest.mark.parametrize("alpha,beta,x,dphidr,d2,R2,z2,Rz", _GOLD_TWOPOWER_DERIVS)
+def test_twopower_forces_2nd_derivs_accuracy(alpha, beta, x, dphidr, d2, R2, z2, Rz):
+    from galpy import potential
+    from galpy.potential.interpRZPotential import eval_2ndderiv_c, eval_force_c
+
+    pot = potential.TwoPowerSphericalPotential(
+        amp=1.0, a=_GOLD_A, alpha=alpha, beta=beta
+    )
+    r = x * _GOLD_A
+    Ro, zo = 0.6 * r, 0.8 * r
+    refs = [
+        -dphidr,
+        -dphidr,
+        d2,
+        d2,
+        dphidr / r,
+        -0.6 * dphidr,
+        -0.8 * dphidr,
+        R2,
+        z2,
+        Rz,
+    ]
+    kw = dict(use_physical=False)
+    py = [
+        pot.Rforce(r, 0.0, **kw),
+        pot.zforce(0.0, r, **kw),
+        pot.R2deriv(r, 0.0, **kw),
+        pot.z2deriv(0.0, r, **kw),
+        pot.z2deriv(r, 0.0, **kw),
+        pot.Rforce(Ro, zo, **kw),
+        pot.zforce(Ro, zo, **kw),
+        pot.R2deriv(Ro, zo, **kw),
+        pot.z2deriv(Ro, zo, **kw),
+        pot.Rzderiv(Ro, zo, **kw),
+    ]
+
+    def c(fn, R, z, **kw):
+        return fn(pot, numpy.array([R]), numpy.array([z]), **kw)[0][0]
+
+    cc = [
+        c(eval_force_c, r, 0.0),
+        c(eval_force_c, 0.0, r, zforce=True),
+        c(eval_2ndderiv_c, r, 0.0, deriv="R2deriv"),
+        c(eval_2ndderiv_c, 0.0, r, deriv="z2deriv"),
+        c(eval_2ndderiv_c, r, 0.0, deriv="z2deriv"),
+        c(eval_force_c, Ro, zo),
+        c(eval_force_c, Ro, zo, zforce=True),
+        c(eval_2ndderiv_c, Ro, zo, deriv="R2deriv"),
+        c(eval_2ndderiv_c, Ro, zo, deriv="z2deriv"),
+        c(eval_2ndderiv_c, Ro, zo, deriv="Rzderiv"),
+    ]
+    for label, got in (("python", py), ("C", cc)):
+        err = [abs(g / ref - 1.0) for g, ref in zip(got, refs)]
+        # numpy.max propagates NaN (the builtin max skips it unless it is first)
+        assert numpy.max(err) < 5e-14, f"{label}: rel errs {err}"
+    # the enclosed mass is dPhi/dr r^2
+    got = pot.mass(r, use_physical=False)
+    assert abs(got / (dphidr * r**2) - 1.0) < 5e-14, got
+
+
+def test_twopower_nan_and_infinite_radius():
+    # a NaN radius gives NaN (the series never converges on NaN: it used to loop
+    # forever near beta = 3 and beta = 2), only where it is NaN; and the limits
+    # at r = inf (below)
+    from galpy import potential
+
+    for beta in (3.02, 2.02, 3.5):
+        pot = potential.TwoPowerSphericalPotential(amp=1.0, a=1.3, alpha=1.5, beta=beta)
+        kw = dict(use_physical=False)
+        for fn in (pot.Rforce, pot.zforce, pot.R2deriv, pot.z2deriv, pot.Rzderiv):
+            assert numpy.isnan(fn(numpy.nan, 0.3, **kw)), (beta, fn)
+        assert numpy.isnan(pot.mass(numpy.nan, **kw))
+        R = numpy.array([numpy.nan, 5.0, 20.0])
+        got = numpy.asarray(pot.Rforce(R, 0.0 * R, **kw))
+        assert numpy.isnan(got[0]) and numpy.all(numpy.isfinite(got[1:]))
+        numpy.testing.assert_array_equal(got[1:], pot.Rforce(R[1:], 0.0 * R[1:], **kw))
+        R = numpy.full(2, numpy.nan)  # all-NaN arrays
+        assert numpy.all(numpy.isnan(numpy.asarray(pot.Rforce(R, 0.0 * R, **kw))))
+    # r = inf, where the expressions are inf * 0: the force along an infinite
+    # coordinate is -dPhi/dr(inf) = 0 (beta > 1), -1/(2 a^2) (beta = 1; M ~
+    # x^2 / 2) or -inf (beta < 1); the transverse force and every second
+    # derivative -> 0; both coordinates infinite has no direction (0 when
+    # dPhi/dr -> 0, else NaN). amp = 0 is 0 everywhere (no 0 * inf). beta = 0
+    # and beta < 0 below. Python and C alike.
+    from galpy.potential.interpRZPotential import eval_2ndderiv_c, eval_force_c
+
+    inf, nan = numpy.inf, numpy.nan
+    kw = dict(use_physical=False)
+
+    def c(fn, R, z, **kw):
+        return fn(pot, numpy.array([R]), numpy.array([z]), **kw)[0][0]
+
+    for amp, alpha, beta, F in (
+        (1.0, 1.5, 3.02, 0.0),
+        (1.0, 1.5, 2.02, 0.0),
+        (1.0, 1.5, 3.5, 0.0),
+        (1.0, 0.5, 1.0, 0.5 / 1.3**2.0),
+        (1.0, 0.5, 0.8, inf),
+        (0.0, 0.5, 0.8, 0.0),  # amp = 0: 0, not 0 * inf
+    ):
+        pot = potential.TwoPowerSphericalPotential(
+            amp=amp, a=1.3, alpha=alpha, beta=beta
+        )
+        both = 0.0 if F == 0.0 else nan
+        tr = 0.0  # transverse force / second derivatives
+        for R, z, fR, fz in (
+            (inf, 0.0, -F, tr),
+            (0.0, inf, tr, -F),
+            (0.0, -inf, tr, F),
+            (inf, inf, both, both),
+        ):
+            got = [
+                pot.Rforce(R, z, **kw),
+                pot.zforce(R, z, **kw),
+                c(eval_force_c, R, z),
+                c(eval_force_c, R, z, zforce=True),
+            ]
+            numpy.testing.assert_allclose(
+                got, [fR, fz, fR, fz], rtol=0.0, atol=0.0, err_msg=f"{beta} {R} {z}"
+            )
+            got = [
+                *(fn(R, z, **kw) for fn in (pot.R2deriv, pot.z2deriv, pot.Rzderiv)),
+                *(
+                    c(eval_2ndderiv_c, R, z, deriv=d)
+                    for d in ("R2deriv", "z2deriv", "Rzderiv")
+                ),
+            ]
+            numpy.testing.assert_allclose(
+                got, tr, rtol=0.0, atol=0.0, err_msg=f"{beta} {R} {z}"
+            )
+
+    # beta = 0 (M ~ x^3 / 3): dPhi/dr / r and Phi'' both -> 1/(3 a^3), so the
+    # forces are -(R, z)/(3 a^3), R2deriv = z2deriv = 1/(3 a^3), Rzderiv 0 --
+    # the limits of the finite-radius values
+    g = 1.0 / (3.0 * 1.3**3.0)
+    pot = potential.TwoPowerSphericalPotential(amp=1.0, a=1.3, alpha=0.5, beta=0.0)
+    for R, z in ((1.0, inf), (inf, 1.0), (0.0, -inf), (inf, inf)):
+        with numpy.errstate(invalid="ignore"):
+            want = [-R * g, -z * g, -R * g, -z * g, g, g, 0.0, g, g, 0.0]
+        got = [
+            pot.Rforce(R, z, **kw),
+            pot.zforce(R, z, **kw),
+            c(eval_force_c, R, z),
+            c(eval_force_c, R, z, zforce=True),
+            *(fn(R, z, **kw) for fn in (pot.R2deriv, pot.z2deriv, pot.Rzderiv)),
+            *(
+                c(eval_2ndderiv_c, R, z, deriv=d)
+                for d in ("R2deriv", "z2deriv", "Rzderiv")
+            ),
+        ]
+        numpy.testing.assert_allclose(
+            got, want, rtol=1e-15, atol=0.0, err_msg=f"{R} {z}"
+        )
+    numpy.testing.assert_allclose(
+        [pot.Rforce(1.0, 1e8, **kw), pot.R2deriv(1.0, 1e8, **kw)], [-g, g], rtol=1e-7
+    )
+    # beta < 0 (a density increasing outward): finite radii as usual (mpmath
+    # references), r = inf undefined (direction- and beta-dependent) -> NaN
+    pot = potential.TwoPowerSphericalPotential(amp=1.0, a=1.3, alpha=0.5, beta=-0.5)
+    for R, fR, d2 in (
+        (1.0, -0.32164687098586672, 0.27488260960139673),
+        (10.0, -4.2633177185657113, 0.57385266414873492),
+    ):
+        got = [
+            pot.Rforce(R, 0.0, **kw),
+            c(eval_force_c, R, 0.0),
+            pot.R2deriv(R, 0.0, **kw),
+            c(eval_2ndderiv_c, R, 0.0, deriv="R2deriv"),
+        ]
+        numpy.testing.assert_allclose(got, [fR, fR, d2, d2], rtol=1e-14)
+    for R, z in ((inf, 0.0), (0.0, inf), (inf, inf)):
+        got = [
+            pot.Rforce(R, z, **kw),
+            pot.zforce(R, z, **kw),
+            c(eval_force_c, R, z),
+            c(eval_force_c, R, z, zforce=True),
+            *(fn(R, z, **kw) for fn in (pot.R2deriv, pot.z2deriv, pot.Rzderiv)),
+            *(
+                c(eval_2ndderiv_c, R, z, deriv=d)
+                for d in ("R2deriv", "z2deriv", "Rzderiv")
+            ),
+        ]
+        assert numpy.all(numpy.isnan(got)), (R, z, got)
+
+
+def test_twopower_forces_near_alpha_3():
+    # near alpha = 3 the closed-form 1 + G of the alpha ~ 0, 1 cancellation
+    # form itself cancels (G -> -1): 9.5e-13 (python) / 6.3e-13 (C) off at
+    # alpha = 2.9999, beta = 0.001, r/a = 9 before; the mass is now always
+    # E 2F1(1, beta - alpha; 4 - alpha; w), summed through Euler's
+    # transformation (positive terms) for beta < alpha. mpmath references at
+    # the exact binary alpha (at 3 - alpha = 1e-4 a 1-ulp change moves them ~1e-12)
+    from galpy import potential
+    from galpy.potential.interpRZPotential import eval_2ndderiv_c, eval_force_c
+
+    pot = potential.TwoPowerSphericalPotential(amp=1.0, a=1.3, alpha=2.9999, beta=0.001)
+    for x, dphidr, d2 in (
+        (9.0, 75.921732913576178, -12.355146021554692),
+        (0.5, 23671.531974043701, -72823.199842859376),
+    ):
+        r = numpy.array([x * 1.3])
+        g = dphidr / r[0]
+        for got, want, sc in (
+            (pot.Rforce(r[0], 0.0, use_physical=False), -dphidr, dphidr),
+            (eval_force_c(pot, r, 0.0 * r)[0][0], -dphidr, dphidr),
+            (pot.R2deriv(r[0], 0.0, use_physical=False), d2, abs(d2) + 4.0 * g),
+            (
+                eval_2ndderiv_c(pot, r, 0.0 * r, deriv="R2deriv")[0][0],
+                d2,
+                abs(d2) + 4.0 * g,
+            ),
+        ):
+            assert abs(got - want) < 5e-15 * sc, (x, got, want)
+
+
+def test_twopower_negative_beta_accuracy():
+    # beta << 0: 2F1(1, beta - alpha; c; w)'s direct series alternates and
+    # cancels (C was 12.9% off at alpha = 2.9, beta = -50, R = 5 and had the
+    # wrong sign at beta = -100); now summed through Euler's transformation.
+    # Includes the reflected branch (R = 20, 100 > the split's r/a = 9). The
+    # floor is s^beta's |beta| eps rounding. mpmath references (a = 1).
+    from galpy import potential
+    from galpy.potential.interpRZPotential import eval_2ndderiv_c, eval_force_c
+
+    for alpha, beta, R, fR, d2 in (
+        (2.9, -50.0, 5.0, -1.5580290059151626e38, 1.3091545890351332e39),
+        (2.9, -100.0, 2.0, -4.8865703096835084e46, 1.6214175365234034e48),
+        (0.5, -100.0, 1.0, -3.430089689576445e28, 1.7241268774016276e30),
+        (1.0, -50.0, 20.0, -5.366358336591114e65, 1.3020065734373438e66),
+        (0.0, -10.0, 100.0, -8.5677737679035401e20, 9.3326665005313371e19),
+        (1.5, -3.0, 0.01, -6.8489312947821514, -323.99217182246637),
+        # the Euler series' sum (~1e241) passes its 1e200 rescaling
+        (2.9, -250.0, 8.0, -1.8208982772777936e237, 5.0709386236931776e238),
+    ):
+        pot = potential.TwoPowerSphericalPotential(
+            amp=1.0, a=1.0, alpha=alpha, beta=beta
+        )
+        Ra = numpy.array([R])
+        tol = 5e-16 * (20.0 + abs(beta))
+        for got, want in (
+            (pot.Rforce(R, 0.0, use_physical=False), fR),
+            (eval_force_c(pot, Ra, 0.0 * Ra)[0][0], fR),
+            (pot.R2deriv(R, 0.0, use_physical=False), d2),
+            (eval_2ndderiv_c(pot, Ra, 0.0 * Ra, deriv="R2deriv")[0][0], d2),
+        ):
+            assert abs(got / want - 1.0) < tol, (alpha, beta, R, got, want)
+    # an array mixing a finite force with one that overflows (R = 8 at
+    # beta = -500: ~9^501) keeps the finite one: the Euler series rescales
+    # each entry on its own (a shared rescaling NaN'ed it)
+    pot = potential.TwoPowerSphericalPotential(amp=1.0, a=1.0, alpha=2.9, beta=-500.0)
+    # R = 8 below the split, R = 20 above it (whose constants overflow too)
+    Ra = numpy.array([0.01, 8.0, 20.0])
+    with numpy.errstate(over="ignore"):
+        for got in (
+            pot.Rforce(Ra, 0.0 * Ra, use_physical=False),
+            eval_force_c(pot, Ra, 0.0 * Ra)[0],
+        ):
+            got = numpy.asarray(got)
+            assert abs(got[0] / -295893.15211491261 - 1.0) < 5e-16 * 520.0, got
+            # beyond float64 (~9^501, ~20^501): non-finite, without raising
+            assert not numpy.any(numpy.isfinite(got[1:])), got
+
+
+def test_twopower_c_matches_python_all_derivatives():
+    # C and python forces and second derivatives agree to 1e-14 over alpha,
+    # beta (below beta ~ 8, where (1+x)^-beta costs beta eps) and r/a
+    # = 1e-10..1e6, on and off the plane; Phi'' (which crosses zero for
+    # alpha < 1) against its conditioning scale 4 pi rho + 2 Phi'/r
+    from galpy import potential
+    from galpy.potential.interpRZPotential import eval_2ndderiv_c, eval_force_c
+
+    r = 10.0 ** numpy.linspace(-10.0, 6.0, 33) * _GOLD_A
+    for alpha in (0.0, 0.5, 1.0, 1.5, 1.999999999999, 2.5, 2.9):
+        for beta in (2.0001, 2.5, 2.999999999999, 3.000000000001, 3.5, 4.5, 7.0):
+            pot = potential.TwoPowerSphericalPotential(
+                amp=1.0, a=_GOLD_A, alpha=alpha, beta=beta
+            )
+            for R, z in ((r, 0.0 * r), (0.6 * r, 0.8 * r)):
+                f1 = potential.evaluatez2derivs(pot, r, 0.0 * r)  # Phi'/r
+                d2 = potential.evaluateR2derivs(pot, r, 0.0 * r)  # Phi''
+                scale = numpy.fabs(d2) + 4.0 * f1
+                for cfn, pyfn, kw, sc in (
+                    (eval_force_c, potential.evaluateRforces, {}, None),
+                    (eval_force_c, potential.evaluatezforces, {"zforce": True}, None),
+                    (
+                        eval_2ndderiv_c,
+                        potential.evaluateR2derivs,
+                        {"deriv": "R2deriv"},
+                        scale,
+                    ),
+                    (
+                        eval_2ndderiv_c,
+                        potential.evaluatez2derivs,
+                        {"deriv": "z2deriv"},
+                        scale,
+                    ),
+                    (
+                        eval_2ndderiv_c,
+                        potential.evaluateRzderivs,
+                        {"deriv": "Rzderiv"},
+                        None,
+                    ),
+                ):
+                    got = cfn(pot, R, z, **kw)[0]
+                    ref = pyfn(pot, R, z)
+                    nz = ref != 0.0  # z = 0: zforce and Rzderiv vanish
+                    assert numpy.all(got[~nz] == 0.0)
+                    den = numpy.fabs(ref) if sc is None else sc
+                    err = numpy.fabs(got - ref)[nz] / den[nz]
+                    assert numpy.all(err < 1e-14), (alpha, beta, pyfn, err)
+
+
+def test_twopower_orbit_energy_beta3():
+    # an orbit integrated in C (forces, and the planar dxdv's R2deriv) at
+    # beta = 3 - 1e-12, where the old hyp2f1 forces were 1e-3 off and so
+    # inconsistent with Phi: E is conserved, and C matches python
+    from galpy.orbit import Orbit
+
+    pot = potential.TwoPowerSphericalPotential(
+        amp=1.0, a=1.3, alpha=0.5, beta=2.999999999999, normalize=1.0
+    )
+    ts = numpy.linspace(0.0, 30.0, 301)
+    oc = Orbit([3.0, 0.1, 0.4, 0.5, 0.05, 0.0])
+    op = Orbit([3.0, 0.1, 0.4, 0.5, 0.05, 0.0])
+    oc.integrate(ts, pot, method="dop853_c")
+    op.integrate(ts, pot, method="dop853")
+    E = oc.E(ts, pot=pot, use_physical=False)
+    assert numpy.amax(numpy.fabs(E / E[0] - 1.0)) < 1e-10
+    assert numpy.amax(numpy.fabs(oc.R(ts) - op.R(ts))) < 1e-8
+    assert numpy.amax(numpy.fabs(oc.z(ts) - op.z(ts))) < 1e-8
+    dc, dp = Orbit([3.0, 0.1, 0.4, 0.0]), Orbit([3.0, 0.1, 0.4, 0.0])
+    dc.integrate_dxdv([1.0, 0.0, 0.0, 0.0], ts[:101], pot, method="dop853_c")
+    dp.integrate_dxdv([1.0, 0.0, 0.0, 0.0], ts[:101], pot, method="dop853")
+    dxc, dxp = dc.getOrbit_dxdv(), dp.getOrbit_dxdv()
+    assert numpy.amax(numpy.fabs(dxc - dxp)) < 1e-8 * numpy.amax(numpy.fabs(dxp))
+
+
+def test_twopower_mass_inf_large_beta():
+    # B(3-alpha, beta-3), not a ratio of Gammas that overflows to inf/inf
+    from galpy import potential
+
+    for beta, ref in ((180.0, 3.7554903887288409e-4), (60.0, special.beta(1.5, 57.0))):
+        pot = potential.TwoPowerSphericalPotential(amp=1.0, a=1.0, alpha=1.5, beta=beta)
+        got = pot.mass(numpy.inf, use_physical=False)  # NaN before
+        # scipy's beta itself is 1e-13 off at beta = 180
+        assert abs(got / ref - 1.0) < 2e-13, f"beta={beta}: {got} vs {ref}"
+
+
+@pytest.mark.parametrize("x,rz", _GOLD_BURKERT_RZ)
+def test_burkert_Rzderiv_small_r_accuracy(x, rz):
+    # Rzderiv = R z (Phi'' - Phi'/r) / r^2 cancels to O(r) at r << a; summed
+    # directly (was 2e-4 off at r/a = 1e-12, python and C)
+    from galpy import potential
+    from galpy.potential.interpRZPotential import eval_2ndderiv_c
+
+    pot = potential.BurkertPotential(amp=1.0, a=_GOLD_A)
+    R, z = 0.6 * x * _GOLD_A, 0.8 * x * _GOLD_A
+    got = potential.evaluateRzderivs(pot, R, z)
+    assert abs(got / rz - 1.0) < 2e-14, f"python: {got} vs {rz}"
+    got = eval_2ndderiv_c(pot, numpy.array([R]), numpy.array([z]), deriv="Rzderiv")
+    assert abs(got[0][0] / rz - 1.0) < 2e-14, f"C: {got[0][0]} vs {rz}"
+
+
+def test_radial_edge_limits_numpy():
+    # finite (or genuinely infinite) limits where the numpy formula was NaN
+    from galpy import potential
+
+    inf = numpy.inf
+    a, amp = 1.5, 2.0
+    tp = potential.TwoPowerSphericalPotential(amp=amp, a=a, alpha=1.5, beta=3.5)
+    ein = potential.EinastoPotential(amp=amp, h=a, n=2.0)
+    bur = potential.BurkertPotential(amp=amp, a=a)
+    mtot_ein = 4.0 * numpy.pi * a**3.0 * 2.0 * special.gamma(6.0) * amp
+    cases = [
+        (potential.NFWPotential(amp=amp, a=a).mass(inf, use_physical=False), inf),
+        (tp.mass(inf, use_physical=False), amp * numpy.pi / 2.0),  # B(3/2, 1/2)
+        (bur.mass(0.0, use_physical=False), 0.0),
+        (bur.mass(inf, use_physical=False), inf),
+        (potential.evaluatePotentials(bur, 0.0, 0.0), -(numpy.pi**2) * a**2 * amp),
+        (ein.mass(0.0, use_physical=False), 0.0),
+        (ein.mass(inf, use_physical=False), mtot_ein),
+        (
+            potential.evaluateDensities(
+                potential.IsochronePotential(amp=amp, b=a), inf, 0.0
+            ),
+            0.0,
+        ),
+        (
+            potential.evaluateDensities(
+                potential.LogarithmicHaloPotential(amp=amp, core=0.3), inf, 0.0
+            ),
+            0.0,
+        ),
+        (
+            potential.evaluateDensities(potential.KeplerPotential(amp=amp), 0.0, 0.0),
+            0.0,
+        ),
+    ]
+    for got, ref in cases:
+        assert got == ref or abs(got / ref - 1.0) < 1e-14, f"{got} vs {ref}"
+    # the finite limits are the limits: approached from inside the domain
+    assert abs(tp.mass(1e10, use_physical=False) / (amp * numpy.pi / 2.0) - 1) < 1e-4
+    assert abs(ein.mass(1e5, use_physical=False) / mtot_ein - 1.0) < 1e-12
+    assert (
+        abs(
+            potential.evaluatePotentials(bur, 1e-9, 0.0) / (-(numpy.pi**2) * a**2 * amp)
+            - 1
+        )
+        < 1e-8
+    )
+
+
+def test_burkert_einasto_mass_with_z_uses_general_implementation():
+    # mass(R, z) goes to the general integration over the slab R' < R,
+    # |z'| < z: bounded by the enclosed spherical masses at min(R, z) and at
+    # sqrt(R^2 + z^2)
+    from galpy import potential
+
+    R, z = 1.0, 0.5
+    for pot in (
+        potential.BurkertPotential(amp=2.0, a=1.5),
+        potential.EinastoPotential(amp=2.0, h=1.5, n=2.0),
+    ):
+        m = pot.mass(R, z=z, use_physical=False)
+        assert pot.mass(min(R, z), use_physical=False) < m
+        assert m < pot.mass(numpy.sqrt(R**2 + z**2), use_physical=False)
+
+
+def test_small_r_accuracy_c():
+    # the C implementations (orbit integration, interpRZPotential(use_c))
+    # against the same 50-digit references as the python ones above
+    from galpy import potential
+    from galpy.potential.interpRZPotential import (
+        eval_2ndderiv_c,
+        eval_force_c,
+        eval_potential_c,
+    )
+
+    def c(fn, pot, r, **kw):
+        return fn(pot, numpy.array([r]), numpy.array([0.0]), **kw)[0][0]
+
+    checks = []
+    nfw = potential.NFWPotential(amp=1.0, a=_GOLD_A)
+    for x, phi, dphidr, d2phidr2, _ in _GOLD_NFW:
+        r = x * _GOLD_A
+        checks += [
+            (c(eval_potential_c, nfw, r), phi),
+            (-c(eval_force_c, nfw, r), dphidr),
+            (c(eval_2ndderiv_c, nfw, r, deriv="R2deriv"), d2phidr2),
+        ]
+    bur = potential.BurkertPotential(amp=1.0, a=_GOLD_A)
+    for x, phi, rforce in _GOLD_BURKERT:
+        r = x * _GOLD_A
+        checks += [
+            (c(eval_potential_c, bur, r), phi),
+            (c(eval_force_c, bur, r), rforce),
+        ]
+    for n, s, phi, rforce in _GOLD_EINASTO:
+        ein = potential.EinastoPotential(amp=1.0, h=_GOLD_A, n=n)
+        r = s * _GOLD_A
+        checks += [
+            (c(eval_potential_c, ein, r), phi),
+            (c(eval_force_c, ein, r), rforce),
+        ]
+    for alpha, beta, x, phi in _GOLD_TWOPOWER:
+        if x == 0:
+            continue  # the C force/potential grid never evaluates r = 0
+        tp = potential.TwoPowerSphericalPotential(
+            amp=1.0, a=_GOLD_A, alpha=alpha, beta=beta
+        )
+        checks.append((c(eval_potential_c, tp, x * _GOLD_A), phi))
+    errs = [abs(got / ref - 1.0) for got, ref in checks]
+    assert max(errs) < 5e-14, f"max rel err {max(errs)}"
+
+
+def test_small_r_c_matches_python_all_derivatives():
+    # every C function touched by the small-r rewrite (3D forces and second
+    # derivatives off the plane, and the planar ones through an orbit
+    # integration) agrees with the python implementation near the center
+    from galpy import potential
+    from galpy.orbit import Orbit
+    from galpy.potential.interpRZPotential import (
+        eval_2ndderiv_c,
+        eval_force_c,
+        eval_potential_c,
+    )
+
+    R = numpy.array([1e-6, 1e-3, 0.05, 0.2, 0.4]) * _GOLD_A
+    z = 0.6 * R
+    for pot in (
+        potential.NFWPotential(amp=1.0, a=_GOLD_A),
+        potential.BurkertPotential(amp=1.0, a=_GOLD_A),
+        potential.TwoPowerSphericalPotential(amp=1.0, a=_GOLD_A, alpha=0.5, beta=4.0),
+    ):
+        for got, ref in (
+            (eval_potential_c(pot, R, z)[0], potential.evaluatePotentials(pot, R, z)),
+            (eval_force_c(pot, R, z)[0], potential.evaluateRforces(pot, R, z)),
+            (
+                eval_force_c(pot, R, z, zforce=True)[0],
+                potential.evaluatezforces(pot, R, z),
+            ),
+            (
+                eval_2ndderiv_c(pot, R, z, deriv="R2deriv")[0],
+                potential.evaluateR2derivs(pot, R, z),
+            ),
+            (
+                eval_2ndderiv_c(pot, R, z, deriv="z2deriv")[0],
+                potential.evaluatez2derivs(pot, R, z),
+            ),
+            (
+                eval_2ndderiv_c(pot, R, z, deriv="Rzderiv")[0],
+                potential.evaluateRzderivs(pot, R, z),
+            ),
+        ):
+            assert numpy.all(numpy.fabs(got / ref - 1.0) < 1e-12), (pot, got, ref)
+    # planar C force and R2deriv: an orbit (and its dxdv) confined to r < a/4
+    for pot in (
+        potential.NFWPotential(amp=1.0, a=10.0),
+        potential.BurkertPotential(amp=1.0, a=10.0),
+    ):
+        ts = numpy.linspace(0.0, 3.0, 31)
+        oc, op = Orbit([0.5, 0.05, 0.3, 0.2]), Orbit([0.5, 0.05, 0.3, 0.2])
+        oc.integrate(ts, pot, method="dop853_c")
+        op.integrate(ts, pot, method="dop853")
+        assert numpy.amax(numpy.fabs(oc.R(ts) - op.R(ts))) < 1e-8
+        assert numpy.amax(oc.r(ts)) < 2.5  # inside the small-r branch
+        dc, dp = Orbit([0.5, 0.05, 0.3, 0.2]), Orbit([0.5, 0.05, 0.3, 0.2])
+        dc.integrate_dxdv([1.0, 0.0, 0.0, 0.0], ts, pot, method="dopr54_c")
+        dp.integrate_dxdv([1.0, 0.0, 0.0, 0.0], ts, pot, method="odeint")
+        assert numpy.amax(numpy.fabs(dc.getOrbit_dxdv() - dp.getOrbit_dxdv())) < 1e-6
+
+
+# special.pow_or_inf: x**y for a Python float, inf (not OverflowError) beyond
+# float64; exact x**y just below the overflow threshold and for arrays
+def test_special_pow_or_inf():
+    from galpy.util import special
+
+    assert special.pow_or_inf(0.1, -500.0) == numpy.inf
+    # 2**1024 overflows; 2**(1024 - 1e-8) is within 1e-6 of log(max) yet finite
+    assert special.pow_or_inf(2.0, 1024.0) == numpy.inf
+    assert special.pow_or_inf(2.0, 1024.0 - 1e-8) == 2.0 ** (1024.0 - 1e-8)
+    assert special.pow_or_inf(3.0, 2.5) == 3.0**2.5
+    x = numpy.array([0.5, 2.0])
+    numpy.testing.assert_array_equal(special.pow_or_inf(x, 3.0), x**3.0)
+
+
+class mockTruncatedNFWPotentialn2(potential.TruncatedNFWPotential):
+    def __init__(self):
+        potential.TruncatedNFWPotential.__init__(self, amp=1.3, a=0.7, rc=1.5, n=2)
+
+
+class mockTruncatedTwoPowerPotentialbeta2p5(
+    potential.TruncatedTwoPowerSphericalPotential
+):
+    def __init__(self):
+        potential.TruncatedTwoPowerSphericalPotential.__init__(
+            self, amp=1.3, a=0.7, beta=2.5, rc=1.5, n=2
+        )
+
+
+class mockTimeDependentTruncatedTwoPowerPotential(
+    potential.TruncatedTwoPowerSphericalPotential
+):
+    def __init__(self):
+        tgrid = numpy.linspace(-1.0, 3.0, 9)
+        potential.TruncatedTwoPowerSphericalPotential.__init__(
+            self,
+            amp=1.3,
+            a=0.7,
+            beta=4.7,
+            rc=1.5 + 0.5 * numpy.sin(tgrid),
+            n=1,
+            tgrid=tgrid,
+            interpolate=True,
+        )
+
+
+class mockTimeDependentTruncatedHernquistPotential(
+    potential.TruncatedHernquistPotential
+):
+    def __init__(self):
+        tgrid = numpy.linspace(-1.0, 3.0, 9)
+        potential.TruncatedHernquistPotential.__init__(
+            self, amp=1.3, a=0.7, rc=1.5 + 0.5 * numpy.sin(tgrid), n=1, tgrid=tgrid
+        )

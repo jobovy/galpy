@@ -1,233 +1,1239 @@
-v1.12.1 (expected around 2026-11-01)
+v1.12.3 (expected around 2027-03-01)
 ====================
+
+[New entries: just before opening the pull request (a slot is taken only once
+an open pull request fills it; keep the entry elsewhere until then), replace
+the lowest-numbered "- [slot NN]" line below that no other open pull request
+has taken, so that pull requests do not conflict here; list the taken ones
+with
+  for p in $(gh pr list --base main --json number -q '.[].number'); do gh pr diff $p | grep '^-- \[slot'; done
+When all are taken, add 20 more after the last one. Unused slots are removed
+at release.]
+
+- ``KingPotential`` and ``kingdf`` solve their Poisson equation to a
+  relative tolerance of 1e-10 (before, scipy's default 1e-3 left errors of
+  1e-4 to 1e-2 in the potential, forces, and density), and the forces and
+  second derivatives of ``PowerSphericalPotentialwCutoff``,
+  ``EinastoPotential`` (inside its scale radius ``h``, from a series without
+  the cancellation of the closed form), and ``DehnenBarPotential`` change at
+  the round-off level, so that their values are those of galpy 2.0.
+
+- Potentials and forces no longer hold lambda functions or closures that
+  galpy builds itself, so that they can be pickled (e.g., to send them to
+  other processes with ``multiprocessing``) whenever the functions given to
+  them can: ``AnySphericalPotential``,
+  ``AnyAxisymmetricRazorThinDiskPotential`` (also with densities in astropy
+  units), ``DiskSCFPotential``, ``DiskMultipoleExpansionPotential``, the
+  time-dependent ``MultipoleExpansionPotential`` (from density functions
+  without sine terms, ``from_density``, or ``from_scf``), and
+  ``NonInertialFrameForce`` (with a constant or time-dependent ``a0``,
+  ``x0``/``v0``, or an ``Omega`` without ``Omegadot``). A user-supplied
+  lambda still cannot be pickled.
+
+- Fixed the samplers of the two-dimensional disk DFs (``dehnendf``,
+  ``shudf``): ``sample`` weighted each orbit by the epicycle frequency at the
+  sampled radius over the radial frequency of an orbit of another energy
+  (that with vR = 0 at the guiding radius), which made the mean azimuthal
+  velocity of the samples 3-4 per cent too high and biased their radial
+  distribution; it now uses the epicycle frequency at the guiding radius over
+  the orbit's own radial frequency, the DF's measure in the sampled variables
+  (and samples the orbital phase with the orbit's own radial period).
+  ``sampledSurfacemassLOS`` and ``sampleLOS`` with ``target=False`` sampled the
+  target surface density anyway; they now sample the DF's actual surface
+  density (tabulated along the line of sight).
+
+- ``streamdf.sample`` now draws the frequency offset along the stream (a
+  tilted Gaussian) by linear inversion of its closed-form CDF instead of by
+  adaptive rejection sampling, as on galpy's v2 branch; seeded samples (and
+  those of ``streamgapdf``) change, and are the same as v2's.
+
+- ``actionAngleStaeckel``'s pure-Python implementation (``c=False``) is
+  vectorized over all phase-space points, as on galpy's v2 branch: the turning
+  points by a fixed-schedule bracket-and-bisect and the actions, frequencies,
+  and angles by the chi-anomaly quadrature on C's mesh, as in C (the actions
+  no longer use adaptive quadrature, so the ``fixed_quad=`` and
+  ``scipy.integrate.quad`` keywords are removed). It is 3 to 30 times faster,
+  its outputs move by less than 2e-9 and equal v2's bit for bit, and a planar,
+  radially eccentric orbit's frequencies are now C's (NaN and infinite rather
+  than the epicycle ones). A potential whose methods take scalar coordinates
+  only (e.g., ``AnyAxisymmetricRazorThinDiskPotential``) is evaluated point by
+  point. The internal ``actionAngleStaeckelSingle`` class is removed.
+
+- ``actionAngleStaeckelInverse`` families with an adaptive reference curve
+  (``u0='planar'`` or a callable ``u0(E, Lz)``) include the variation of the
+  Staeckel model from torus to torus in their interpolation tables, so that
+  they converge between their nodes at the interpolation's order (before,
+  the actions between nodes converged at first order and the frequencies
+  did not converge). The frequencies of such families are the derivatives
+  of the energy with respect to the actions along the family and change at
+  the level of the potential's departure from Staeckel form.
+
+- ``actionAngleStaeckelInverse``: reference curves of the Staeckel
+  approximation that follow each torus along the third integral:
+  ``u0='torus'`` (the harmonic mean of the radii at which the torus's inner
+  and outer turning spheroids cross the midplane; the recommended rule, far
+  more accurate than ``u0='planar'`` for inclined tori and equal to it for
+  planar ones), ``u0='shell'`` (the spheroid of the shell orbit of each
+  (E, Lz)), and callables ``u0(E, Lz, I3)``.
+
+- ``actionAngleStaeckelInverse``: explicit tori (from ``Es``, ``Lzs``,
+  ``I3s``) accept a rule for the reference curve (``u0='torus'``, ``'planar'``,
+  ``'shell'``, or a callable), each torus then being a torus of its own
+  Staeckel model with the frequencies of the family that the rule defines.
+
+- ``actionAngleStaeckelInverse``: in the Staeckel approximation of a cusped
+  potential, a torus's v turning point is the first root below the midplane
+  (before, the shell torus of a model with split v librations could be the
+  one near the axis, with NaN positions), and an interpolation grid that
+  reaches tori whose u or v libration is split raises an error that names
+  the torus and the remedy instead of failing inside scipy or interpolating
+  across the discontinuity.
+
+- ``actionAngleStaeckelInverse``: new method ``in_domain(jr, jphi, jz)`` that
+  returns which tori lie inside an interpolated family; array evaluations
+  with tori outside raise one error that counts them; the inversion of the
+  family's action tables is a damped, vectorized Newton iteration (before,
+  it could fail for tori inside the family at small ``|L_z|``), and the
+  fallback of the angle solve always brackets its root.
+
+- ``actionAngleStaeckelInverse`` families store their libration half-widths
+  in variables that keep the inner turning points positive, so that tori of
+  small ``|L_z|`` are no longer returned with points inside the centrifugal
+  barrier (``R <= 0`` or very large ``v_T``); outputs between the nodes of
+  existing families move at the 1e-5 level or below, and families pickled
+  before this change have to be rebuilt.
+
+- ``actionAngleStaeckelInverse`` families place their third-integral nodes
+  in a variable that resolves the tori that come close to the symmetry
+  axis (new keyword ``axis_weight``; 0 gives the previous grid), which
+  makes families accurate for nearly polar tori (before, their errors at
+  ``|L_z|/L`` below about 0.1 did not decrease with more nodes or
+  harmonics); the nodes of every family move slightly, and the set-up is
+  faster for families with a reference-curve rule.
+
+- ``actionAngleStaeckelInverse``: explicit tori can be set up from their
+  actions (``jrs=``, ``Lzs=``, ``jzs=``), for a fixed reference curve or
+  any rule, including the planar, shell, and circular orbits; the
+  second-order tables of explicit tori are computed only when asked for,
+  which about halves their set-up time; and the u turning points of a
+  torus whose radial libration is split in the Staeckel approximation of
+  a cusped potential are those of the libration around the shell orbit.
+
+- ``actionAngleStaeckelInverse`` no longer keeps the samples and lifts of
+  every torus after its set-up, which reduces the memory of an
+  interpolated family about fourfold (from 1.1 GB to 0.26 GB for 17^3
+  tori) and the size of a pickled family about eightfold.
+
+- ``OblateStaeckelWrapperPotential`` with tabulated functions (``ntab=``)
+  can be evaluated on arrays of positions (before, the tabulated V(v)
+  raised for arrays), and builds its tables in one call on each table's
+  grid when the wrapped potential evaluates arrays.
+
+- ``quasiisothermaldf.sampleV_interpolate`` returns velocities with the
+  correct sign of ``v_z`` below the plane (before, samples at ``z < 0`` had
+  the tilt of the velocity ellipsoid that belongs above the plane).
+
+- ``quasiisothermaldf.sampleV`` draws its proposals as wide as the local
+  velocity dispersion inside the reference radius (before, the fixed
+  proposal did not bound the distribution function in the inner disk and
+  the samples there were a few percent too cold).
+
+- The velocity moments of ``quasiisothermaldf`` (``density``, ``sigmaR2``,
+  ``sigmaz2``, ``sigmaRz``, ``sigmaT2``, ``meanvT``, ``tilt``, ...) are
+  computed on a velocity grid that follows the local velocity
+  distribution: with the default ``ngl=10`` their largest errors drop
+  from about 10 to 20 percent (in the cold outer disk and far from the
+  plane) to about a percent, at 1.5 times the cost per call.
+
+- ``actionAngleStaeckelInverse``: the focal length of the Staeckel
+  approximation of a general potential can follow the torus in an
+  interpolated family: ``delta='fit'`` gives each torus the focal length
+  that minimizes the spread of the potential's energy over it (fitted
+  smoothly over the family; ``u0`` then defaults to ``'torus'``), and
+  ``delta`` can be a callable ``delta(E, Lz, f)``, with f the fraction of
+  the way of the third integral from the planar to the shell orbit's in
+  the torus's own model (also the variable of the fit and of the delta
+  method). Such a family is exactly canonical and is typically two to
+  three times closer to the best Staeckel torus of each of its tori than
+  a family with a single focal length; a single focal length gives the
+  same results as before.
+
+- Added actionAngleStaeckel.from_inverse: set up from an
+  actionAngleStaeckelInverse instance, actionAngleStaeckel computes the
+  actions, frequencies, and angles of the instance's torus through each
+  phase-space point, such that it inverts that instance. Each point is
+  transformed in the Staeckel model of its own torus (the instance's focal
+  length and reference curve), with the energy evaluated in that model, in
+  C and in pure Python. Supports every rule for the reference curve (a
+  single curve, ``u0='torus'``, ``'planar'``, ``'shell'``, or a callable)
+  and families whose focal length follows their tori (``delta='fit'`` or a
+  callable); the frequencies and angles include the terms from the change
+  of the model between tori. For an interpolated family this inverts the
+  family to its interpolation error; ``polish=True`` inverts the
+  interpolated map exactly.
+
+- actionAngleStaeckelInverse: the stored derivatives of the third integral
+  of a family's nodes with respect to the grid coordinates are those at
+  the nodes themselves, to round-off (they were evaluated one Newton step
+  before the node, and with the slope of the vertical momentum function
+  at an estimate of the turning point, off by up to ~1e-5 relative; these
+  derivatives enter the family's derivative tables).
+
+- New ``actionAngleAdiabaticApprox``: actions, frequencies, and angles in any
+  potential, computed by integrating each phase-space point while the
+  potential is adiabatically transformed (over a time ``tintJ``) into the
+  potential of an ``actionAngleIsochrone``, ``actionAngleSpherical``,
+  ``actionAngleAdiabatic``, or ``actionAngleStaeckel`` instance ``aA=`` and
+  evaluating that instance at the end; the frequencies and angles come from
+  a linear fit to the angles of ``npoints`` nearby points along the orbit
+  (the angles are those of the torus up to a constant offset per torus).
+
+- New ``actionAngleAdiabaticApproxInverse``: the phase-space point of given
+  actions and angles in any potential, by integrating the point of the torus
+  of an inverse action-angle instance ``aAI=`` (for example,
+  ``actionAngleIsochroneInverse``) backwards through the adiabatic
+  transformation of ``actionAngleAdiabaticApprox``; it is the inverse of
+  ``actionAngleAdiabaticApprox(..., npoints=0)`` (each point transformed on
+  its own) to the precision of the orbit integration, for any ``tintJ``.
+
+- Added explicit tori whose focal lengths follow a rule to
+  actionAngleStaeckelInverse: delta= a callable or the delta method of a
+  family (delta=family.delta) with Es=, Lzs=, I3s= or jrs=, Lzs=, jzs= sets
+  up the tori of the rule's family at those actions, with the family's
+  angles and frequencies, also where the family's grid does not reach.
+
+- actionAngleStaeckel.from_inverse also inverts explicit
+  actionAngleStaeckelInverse tori whose focal lengths follow a rule; the
+  delta method of a family with delta='fit' returns the fitted focal length
+  held at the edge of the grid's range of energy and angular momentum beyond
+  it (what actionAngleStaeckel.from_inverse uses, so that families and explicit
+  tori that are given it agree with it); and the solve of explicit tori from
+  their actions with a rule for the focal length starts again from other
+  focal lengths when the model of the first has no torus with those actions.
+
+- actionAngleStaeckel.from_inverse close to the symmetry axis: the reference
+  curve of the torus through a point is found by bracketing where the
+  iteration for it does not converge (it returned nan from C and
+  unconverged actions from Python for some points of near-polar tori), points
+  that no torus passes through return nan with a warning from both, and the
+  Python turning points of the u libration are the first on either side of
+  the point, as the C ones are, when the momentum function has two lobes.
+
+- actionAngleAdiabaticApprox and actionAngleAdiabaticApproxInverse can each
+  be set up from an instance of the other (the class methods from_inverse
+  and from_forward); the inverse's
+  frequencies no longer need aA= for an isochrone or Staeckel auxiliary;
+  the frequencies of actionAngleAdiabaticApprox are fit about the advance
+  of the angles at the auxiliary's frequencies (npoints_dt does not have to
+  resolve half a period), dt= applies to all of its integrations, and an
+  odd npoints raises an error instead of being rounded down.
+
+- Added calibrate_angles= to actionAngleAdiabaticApprox and
+  actionAngleAdiabaticApproxInverse: angles in the usual convention, with
+  the offset of each torus measured by a round trip of the transformation
+  and its half turn fixed with the auxiliary potential's torus of the same
+  actions.
+
+- Fixed the C frequencies and angles of actionAngleStaeckel for orbits that
+  stay within about 1e-3 of the plane: every point of such an orbit was
+  taken to be at its vertical turning point, which gave vertical
+  frequencies and angles that were off by up to several percent.
+
+- ``actionAngleStaeckel`` with ``c=False``: the vertical action of orbits
+  with very little angular momentum (|L_z| below ~1e-3 in natural units) no
+  longer comes out as zero for points below the plane, or too small for the
+  smallest angular momenta: the turning point close to the symmetry axis is
+  searched for from the point's mirror image above the plane and over the
+  whole range down to the axis.
+
+- ``actionAngleStaeckel.from_inverse`` for a family with ``delta='fit'``: the
+  focal length of the torus through a point close to the symmetry axis is
+  found by bracketing over the fitted rule's range where the iteration does
+  not find it (the rule is not defined at every focal length there). The C
+  code returned a focal length that is not the torus's for such points and
+  the Python code nan; both now return the torus's, or nan with the warning
+  for a point that is on no torus. A circular orbit, which has no fraction
+  of the third integral, is recognized to rounding in the rule.
+
+- ``actionAngleAdiabaticApprox`` and ``actionAngleAdiabaticApproxInverse``:
+  second review of the stack. The forward transformation is also set up
+  automatically from an ``actionAngleSphericalInverse`` ``aAI=``; with
+  ``calibrate_angles=True`` the offset of the angles is measured at one
+  fixed point of each torus, such that it is the same function of the
+  actions in both classes and the calibrated transformations are each
+  other's inverse to the precision of the orbit integration (they were to
+  that of the calibrated angles); ``actionAngleAdiabaticApprox.from_inverse``
+  takes over the instance's ``aAI=``. For an
+  ``actionAngleStaeckelInverse`` set up with ``delta=`` for a potential
+  that is not of Staeckel form, the potential that is transformed to is
+  the Staeckel potential that it approximates that potential with (it was
+  the potential itself, such that nothing was transformed); instances
+  whose Staeckel potential follows their tori raise an error. An
+  ``actionAngleStaeckel`` ``aA=`` for a potential that is not of Staeckel
+  form stands for the Staeckel potential of its focal length
+  (``OblateStaeckelWrapperPotential``), in which the actions and angles
+  are then computed (nothing was transformed before).
+
+- ``actionAngleAdiabaticApprox`` and ``actionAngleAdiabaticApproxInverse``
+  with an ``actionAngleStaeckelInverse`` whose Staeckel potential follows
+  its tori as the auxiliary (``delta='fit'`` or a callable, or a rule for
+  ``u0=``; for example, one family for the whole of a galaxy): each point
+  is transformed to a Staeckel potential chosen to match its own torus,
+  which is a function of the actions alone (that of the family's torus
+  with the point's actions, found in ``niter=`` updates, two by default),
+  such that the two classes remain each other's inverse. Actions, frequencies, and angles are those
+  in that potential; the inverse sets up each torus explicitly in its own
+  potential and returns nan for tori that the family does
+  not have. Such instances raised an error before.
+
+- Transformations are set up from their inverses with class methods
+  instead of keywords of the initialization:
+  ``actionAngleStaeckel.from_inverse(aAI)`` (was ``inverse=``),
+  ``actionAngleAdiabaticApprox.from_inverse(aAAI)`` (was ``aAAI=``), and
+  ``actionAngleAdiabaticApproxInverse.from_forward(aAA)`` (was ``aAA=``);
+  the docstrings of the two adiabatic classes were rewritten around them,
+  and their ``mm_npt=`` keyword was removed (the tori that are set up for
+  a Staeckel family as the auxiliary always use 256 points).
+
+- The C orbit integration can integrate every orbit in its own potential
+  (``integrateFullOrbit_c(..., indiv_pot=True)`` with one potential for
+  each orbit; the potentials have to differ in the values of their
+  parameters alone), in parallel like orbits in a single potential. One
+  potential is passed to C in full and the others as the parameters in
+  which they differ, such that memory does not grow with the potential.
+  ``actionAngleAdiabaticApprox`` and ``actionAngleAdiabaticApproxInverse``
+  use it for a Staeckel family as the auxiliary, which makes that as
+  fast per orbit integration as a single auxiliary potential.
+
+- actionAngleStaeckelInverse: the focal lengths of explicit tori that
+  are set up from their actions with a rule (delta= a callable or the
+  delta method of a family) are found for all of the tori at once
+  rather than torus by torus (setting up many such tori is about four
+  times faster)
+
+- actionAngleStaeckelInverse: with setup_interp=True, the grid's shell
+  face is the shell orbits exactly also when the third integral is large (a
+  focal length far below the tori's size); such families were refused
+  with non-finite tables (#2046)
+
+- SCFPotential (and DiskSCFPotential, whose expansion is one) evaluates arrays
+  of points in one vectorized pass instead of a Python loop over the points
+  (potential, density, forces and second derivatives; the Gegenbauer
+  recurrence is vectorized over l too), with bit-identical values. The
+  forces of McMillan17 take about 0.1 ms per point instead of 15 ms. Its
+  potential at and near the centre is now finite and correct (as in C; it was
+  2e26 at the centre for McMillan17's disc expansion, and overflowed at tiny
+  radii for large L), so OblateStaeckelWrapperPotential(pot=McMillan17,
+  ntab=...) can be built; elsewhere the potential, forces and second
+  derivatives change at round-off (<~ 1e-13 relative).
+
+- ``actionAngleStaeckelInverse`` evaluates every point of an interpolated
+  family (``setup_interp=True``) with the harmonics that the tori around it
+  need instead of all ``mm_npt`` of them, as ``actionAngleSphericalInverse``
+  does and by the same rule: every torus keeps the coefficients of each of
+  its two anomaly maps down to the map's round-off floor, the slopes of the
+  coefficients are solved for in those kept, every cell of the grid uses in
+  each map the largest number of the eight tori at its corners, rounded up
+  to the harmonics 16, 32, 64, ... or ``mm_npt``, and the points of a call
+  are labelled once and grouped by the two numbers of their cells (groups
+  of fewer than 128 points are evaluated together). ``mm_npt`` is thereby
+  the largest number that a torus may use: in a Kuzmin-Kutuzov potential,
+  arrays of points on distinct tori evaluate about twice as fast with
+  ``mm_npt=96`` (and with ``mm_npt=64`` on a grid of the default extent),
+  about nine times as fast with ``mm_npt=256``, and about 1.2 times as fast
+  with the default ``mm_npt=32`` on a grid of the default extent; the
+  frequencies of arrays of tori, which no longer read the maps, are returned
+  one and a half to four times faster. Frequencies are unchanged to
+  round-off; returned positions and velocities change by 1e-12 in the
+  median and by up to 1e-9 to 5e-7 in cells whose tori keep very different
+  numbers of harmonics, less than a tenth of the family's interpolation
+  error at those points.
+
+- ``RotateAndTiltWrapperPotential`` can move and turn in time: ``center=``
+  places the wrapped potential's origin at a constant position, along a
+  tabulated path ``(t, xyz)``, on an integrated ``Orbit``, or at a function
+  of time, and ``orientation=`` gives its rotation directly, as a constant
+  rotation matrix or unit quaternion or as a function of time, either
+  tabulated as unit quaternions or rotation matrices (interpolated as
+  quaternions with natural cubic splines and normalized after interpolation;
+  the times of a table may increase or decrease) or as a function; the
+  angles ``inclination``, ``galaxy_pa``, ``sky_pa``,
+  and ``zvec`` can also be functions of time (e.g., ``galaxy_pa=lambda t:
+  omega * t`` for a pattern speed), so that the potential is ``pot(R(t) (x -
+  center(t)) + offset, t)``. Any wrapped potential, including
+  non-axisymmetric and time-dependent ones, in Python and in C (including
+  the variational equations; functions of time are tabulated over the
+  integration's time range for C), for 3D, planar, and vertical orbits
+  (planar orbits in C use the 3D C implementation in the plane, as do
+  planar orbits in a non-axisymmetric ``MovingObjectPotential``, also when
+  wrapped). An integer ``zvec`` now works, and
+  ``zvec`` is no longer normalized in place (also for the triaxial
+  potentials).
+
+- ``MovingObjectPotential`` supports non-axisymmetric potentials, which move
+  with the object as ``RotateAndTiltWrapperPotential(pot=pot, center=orbit)``
+  (axisymmetric potentials keep their existing implementation), and
+  evaluates an axisymmetric potential at the height ``z - z_object`` above
+  the object rather than at ``z_object - z``, which only changes
+  potentials that are not symmetric under z -> -z (for which it was wrong).
+
+- Planar orbits with ``ChandrasekharDynamicalFrictionForce`` or
+  ``FDMDynamicalFrictionForce``, which have no planar C implementation of
+  their own, are integrated in C with their 3D C implementation in the plane
+  (z = 0, v_z = 0) rather than in Python.
+
+- ``actionAngleSphericalInverse`` evaluates arrays of points on an
+  interpolated family about twice as fast, with identical results: in the
+  inversion of the family's radial-action table for the points' tori every
+  torus leaves the Newton iteration once it has converged, instead of being
+  evaluated until the slowest has (most take seven iterations, one in a
+  hundred fifty), and the circular radius that the grid's energy needs is
+  solved for once rather than three times per call.
+
+- ``actionAngleSphericalInverse`` solves the turning points of its tori to
+  round-off rather than to an absolute 1e-12: the frequencies are a
+  quadrature between the turning points and inherited a few hundred to a
+  thousand times their error, so that the frequencies of the tori (and with
+  them the angles of the map) were accurate to 1e-11 to 1e-9 and are now
+  accurate to about 1e-13 (against the closed forms of an isochrone target
+  and against a 40-digit quadrature in a Hernquist halo).
+
+- ``actionAngleSphericalInverse`` evaluates every point of an interpolated
+  family (``setup_interp=True``) with the harmonics that the tori around it
+  need instead of all ``mm_npt`` of them: every torus keeps the harmonics of
+  its anomaly map down to its round-off floor (those up to the last whose
+  coefficient exceeds 1e-11 and as many more as three further decades take
+  at the rate at which the coefficients fall, so that the grid's tori stay
+  as accurate as with all ``mm_npt`` and their numbers of harmonics do not
+  depend on round-off), the slopes of its
+  coefficients are solved for in those harmonics, every cell of the grid
+  uses the largest number of the four tori at its corners, rounded up to 16,
+  32, 64, ... or ``mm_npt``, and the points of a call are grouped by that
+  number. ``mm_npt`` is thereby the largest number that a torus may use, and
+  harmonics that only the most eccentric tori of a family need cost nothing
+  elsewhere: for the stars of a Hernquist distribution function a family
+  with ``mm_npt=384`` evaluates about three times faster and is set up about
+  one and a half times faster, and one with ``mm_npt=96`` evaluates about
+  one and a half times faster. Returned positions and velocities change by
+  less than 1e-7 of their size, and frequencies not at all.
+
+- The array evaluation of ``actionAngleVerticalInverse`` and
+  ``actionAngleSphericalInverse`` works through its points in chunks whose
+  size now shrinks with the number of harmonics of the map (about 200,000
+  points times harmonics per chunk, at most 16,384 and at least 1,024
+  points), so that the arrays of a chunk stay in the cache: maps with a
+  hundred harmonics evaluate about a third faster and maps with several
+  hundred harmonics about three times faster, with identical results.
+
+- ``actionAngleVerticalInverse`` can be set up from the maximum height of its
+  largest torus: ``zmax=`` (with ``nE=`` tori) builds the tori between the
+  orbit at rest and the one that reaches ``zmax``, spaced uniformly in the
+  speed with which they cross the midplane, as an alternative to the grid of
+  energies ``Es=``; with ``setup_interp=True`` every torus that stays below
+  ``zmax`` is then available. In a disk's vertical potential this spacing
+  is several to a few tens of times more accurate between its tori than
+  energies spaced uniformly, with the same number of tori.
+
+- ``actionAngleStaeckelInverse`` evaluates arrays of actions, broadcast
+  against the angles by numpy's rules like the vertical and spherical
+  inverses (scalar actions with arrays of angles: one torus at those angles;
+  arrays of actions with scalar angles: that angle on every torus; equal
+  shapes: each point on its own torus at its own angle; actions of shape
+  (n,1) with angles of shape (m,): every angle on every torus), in ``__call__``,
+  ``xvFreqs`` and ``Freqs``, with the tables read once per distinct torus;
+  a single torus takes angles of any shape and returns its frequencies as
+  floats. The distinct tori of an interpolated family are evaluated in one
+  vectorized pass (batched interpolation of the tables, label inversion and
+  angle solve), about eighty times faster than one torus at a time.
+
+- ``actionAngleSphericalInverse`` evaluates arrays two to four times faster
+  and ``actionAngleVerticalInverse`` somewhat faster: the harmonics of the
+  maps come from one sine and cosine per point by angle addition, the
+  spherical inverse's angle solve converges superlinearly, and its tables
+  are read for all tori at once.
+
+- ``actionAngleIsochroneInverse`` broadcasts arrays of actions against the
+  angles by numpy's rules, like the other inverses: before, arrays of actions
+  had to have the shape of the angles, and an array of actions at a scalar
+  angle, or actions of shape (n,1) with angles of shape (m,), raised.
+
+- ``actionAngleSphericalInverse`` and ``actionAngleVerticalInverse`` have a
+  public ``E`` method, the inverse of their ``Jr(E, L)`` and ``J(E)``: the
+  energy of the torus with the given actions, for arrays of actions, from the
+  family's own action table (so that ``E(Jr(E, L), L)`` is ``E`` to round-off)
+  or, for explicit tori, from the set-up tori; it returns a Quantity when the
+  instance has physical units.
+- ``actionAngleSphericalInverse`` and ``actionAngleStaeckelInverse`` take the
+  spacing of their angular-momentum grid as an option (``Lspacing`` and
+  ``Lzspacing``: 'log', the default, 'sqrt' or 'linear'). A linear grid
+  that reaches a small ``Rmin`` has an innermost cell spanning a large
+  factor in angular momentum, which holds the family's most eccentric tori
+  and most of its interpolation error; spaced in the logarithm, that cell's
+  action error drops by three orders of magnitude on an eight-node grid, at
+  the price of a coarser outer grid.
+
+- ``actionAngleVerticalInverse`` samples the momentum of each torus through
+  ``actionAngleVertical``'s radicand, so that the smallest tori of a vertical
+  potential measured from the midplane (below about 70 pc in height for
+  ``MWPotential2014``'s) are sampled to full precision, their anomaly maps
+  converge without the warning they used to raise, and their round trip
+  through the forward transformation holds (the anomaly-map fit is also
+  made dimensionless, since its absolute tolerances used to declare a tiny
+  torus converged before fitting anything); the actions, frequencies and
+  turning points of a family's tori are computed in one vectorized call, and
+  the torus at the potential's minimum takes the harmonic frequency.
+
+- ``actionAngleVertical`` evaluates arrays of points at once: the turning
+  points by a vectorized bisection and the action, frequency and angle by
+  fixed-order Gauss-Legendre quadrature in the variable sqrt(xmax - x), in
+  which the integrands are regular at the turning point, instead of an
+  adaptive quadrature per point (a hundred times faster for a population,
+  agreeing with the previous results to 1e-12). Near the turning point, and
+  throughout a torus too small for the potential's own round-off, E - Phi is
+  computed from the integral of the force instead of a difference of
+  potentials, so that the smallest tori of a vertical potential measured
+  from the midplane keep their digits.
+
+- The cylindrical-to-confocal transformation (``coords.Rz_to_uv``,
+  ``Rz_to_coshucosv``, and its C counterparts in the Staeckel action-angle
+  code and the Staeckel wrapper) computes sinh u and sin v (prolate) or
+  cos v (oblate) in forms without cancellation. The former cosh u = (d_1 +
+  d_2)/(2 delta) and cos v = (d_1 - d_2)/(2 delta) lost the small coordinate
+  near the axis and the plane: u was off by a part in 1e9 at R = 1e-4 delta
+  and zero at R = 1e-12 delta, and on the axis beyond a focus v was NaN. All
+  points, including the foci, the focal segment, the axis, and the plane, now
+  transform to round-off, and the Staeckel wrapper's in-plane force equals the
+  wrapped potential's to round-off at every radius.
+
+- The isochrone auxiliary of ``actionAngleSphericalInverse`` and
+  ``actionAngleStaeckelInverse`` is now fitted to the potential's rotation
+  curve by a converged least squares (the amplitude eliminated in closed
+  form, Newton's method in the logarithm of the scale radius, from the
+  geometric mean of the sampled radii) instead of a Nelder-Mead simplex: the
+  fit is exact for an isochrone target, takes a millisecond, and no longer
+  depends on a starting point; families built with the fitted auxiliary move
+  at the level of the old simplex's tolerance (a few 1e-5 relative in the
+  auxiliary's parameters, 1e-12 in the returned phase-space points), far
+  below their interpolation accuracy.
+
+- ``actionAngleVerticalInverse`` (in its default, momentum-matched mode) and
+  ``actionAngleSphericalInverse`` evaluate arrays of actions: the actions and
+  the angles broadcast against each other, so that a population of stars,
+  each on its own torus, is mapped to phase space (``__call__``,
+  ``xvFreqs``) or to its frequencies (``Freqs``) in one call, with the
+  tables of each distinct torus read once and every solve (the family's
+  label inversion, the anomaly of each angle) run over all points at once;
+  a single torus keeps its scalar frequencies.
+
+- ``actionAngleIsochroneInverse`` carries the closed forms of the isochrone's
+  tori (energy, radial action, the orbital parameters (a, e) with their
+  first and second partials along the actions, and the radius, momentum,
+  flux and cumulative radial action in the eccentric anomaly with their
+  partials) as private methods, which the spherical and Staeckel inverses
+  use for the auxiliary tori they lift onto; its own evaluation now takes
+  (a, e) and the radial profile from these, with the eccentricity in a
+  product form that is exact down to the circular orbit (a round-off-level
+  change), and is split at Kepler's equation so that a caller that knows the
+  eccentric anomaly already, as the spherical inverse does from its anomaly
+  map, does not solve it again.
+
+- The cylindrical-to-confocal transformation (``coords.Rz_to_uv``,
+  ``Rz_to_coshucosv``, and its C counterparts in the Staeckel action-angle
+  code and the Staeckel wrapper) computes sinh u and sin v (prolate) or
+  cos v (oblate) in forms without cancellation. The former cosh u = (d_1 +
+  d_2)/(2 delta) and cos v = (d_1 - d_2)/(2 delta) lost the small coordinate
+  near the axis and the plane: u was off by a part in 1e9 at R = 1e-4 delta
+  and zero at R = 1e-12 delta, and on the axis beyond a focus v was NaN. All
+  points, including the foci, the focal segment, the axis, and the plane, now
+  transform to round-off, and the Staeckel wrapper's in-plane force equals the
+  wrapped potential's to round-off at every radius.
+
+- OblateStaeckelWrapperPotential's derivatives along its U reference curve
+  (dU/du and d2U/du2, Python and C) now use the exact dR/du = delta cosh u
+  sin v0 and dz/du = delta sinh u cos v0 in place of a guarded R/tanh(u),
+  whose guard biased the wrapper's force by a part in 1e12 / tanh(u): a part
+  in 1e12 at R ~ delta, a part in 1e9 at R = 1e-3 delta. In the plane the
+  wrapper's force now equals the wrapped potential's to round-off. The axis
+  nodes of the tabulated (``ntab=``) dU/du and d2U/du2 are now extrapolated
+  from the next three knots rather than evaluated at the axis, where the
+  exact values (a vanishing first derivative, the finite part of a second
+  derivative that diverges for a cusped potential) left the tables wrong
+  over their first intervals: at ``ntab=100`` the tabulated Hessian of a
+  smooth disc was off by a third at R = 0.05 delta and the tabulated force
+  of a cusped bulge by a quarter at R = 0.02; both are now at spline
+  accuracy for a smooth potential and within a few percent for a cusp.
+  Where the force vanishes at the centre, as a smooth potential's does, the
+  dU/du node keeps its exact value, zero (the extrapolation misses it by its
+  cubic term), so the tabulated force of a smooth potential is right down to
+  the axis: a part in 1e6 at R = 1e-5 at ``ntab=100``.
+
+- Ellipsoidal potentials (TriaxialNFWPotential, PerfectEllipsoidPotential,
+  ...) failed to evaluate their forces and second derivatives, and with them
+  epifreq, at an array of R with a scalar z.
+
+- Orbit.integrate and Orbit.integrate_dxdv now raise a clear TypeError when
+  the times are given as a list (use an array); lists of times were documented
+  as supported, but had stopped working.
+
+- Fixed Orbit.animate, which raised ``ValueError: unexpected '{' in field
+  name`` in v1.12.1.
+
+- New ``actionAngleSphericalInverse``: the inverse action-angle transformation
+  for spherical potentials, through the same momentum-matched canonical map
+  as the one-dimensional case. Each torus is sampled exactly in its radial
+  anomaly and mapped onto the torus of equal (J_r, L) of a frozen isochrone
+  auxiliary by the radial point transformation that matches cumulative
+  radial actions (a sine series in the anomaly, ``mm_npt`` harmonics fitted
+  to ``mm_nta`` samples), lifted to the momenta cotangent-consistently; the
+  polar libration needs no map because it does not depend on the potential,
+  and the radial and polar angles carry the closed-form compensation for
+  the moving turning points. Evaluation goes through the analytic isochrone
+  inverse and undoes the lift; the map is exactly symplectic for any stored
+  tables because every derivative it needs is that of the stored
+  interpolant itself. Tori are given as explicit (E, L) pairs or as an
+  (E, L) grid with ``setup_interp=True`` (angular momenta of the circular
+  orbits between ``Rmin`` and ``Rmax``, energies up to the potential at
+  ``Rinf``, uniform in the logarithm of the radial orbit's apocentre --
+  which is the energy itself for a logarithmic halo, and in a potential
+  with an escape energy, where every apocentre diverges, compresses the
+  spacing toward the top so that the tables stay smooth up to it -- and
+  quadratically spaced at the circular edge), with ``Jr(E, L)``
+  giving a torus's radial action; ``Freqs`` returns the frequencies of the
+  returned orbits; the isochrone auxiliary is fitted to the potential's
+  rotation curve unless given (``auxiliary=``), and is the ``auxiliary``
+  attribute either way. The family's tables are Hermite interpolants (quintic
+  along the energy variable, cubic along L) whose first partials are exact
+  at every node: the energy is analytic in the grid's variables, the
+  radial action's partials follow from the node's own frequencies, the
+  turning points' from the level-set rule, and the anomaly map's from the
+  variation of the matching condition on each torus alone, so a grid
+  torus's angles and frequencies are exact and the family between its
+  nodes is accurate to ~1e-7 in angle on a 16 x 16 grid. The evaluation is
+  a single vectorized pass in the anomaly: the auxiliary anomaly and radial
+  angle, the target's radius and radial momentum, and the compensations
+  come from the tables in closed form, Newton runs on the anomaly, and the
+  three-dimensional reconstruction is one call of the analytic isochrone
+  inverse for all points (0.02 ms per point). The auxiliary's cumulative
+  action, which the matching inverts, is closed form (the two arctangents
+  of the isochrone's angle relation, with their linear parts gathered so
+  that the round-off is the action's own), as are its parameter partials
+  that the map's slopes need; the map's projection and evaluation on the
+  anomaly grid are FFTs, and the slopes are solved by a Galerkin projection
+  onto the sine basis formed by FFT, so a family's construction costs
+  nothing beyond its samples: 2 s for a 16 x 16 grid, and a minute at a
+  thousand harmonics; ``progressbar=`` (default True) shows tqdm bars over
+  the tori. The circular orbits are the
+  bottom row of the grid, with the epicycle limit's exact partials, so the
+  family reaches J_r -> 0 continuously, and the circular orbit itself
+  (J_r = 0) evaluates in closed form with the epicycle and circular
+  frequencies, in a grid or as an explicit torus. A warning is raised when the anomaly map does not
+  resolve a torus, and a torus that reaches beyond the depth of the fitted
+  auxiliary raises. An explicit
+  torus carries the second-order tables of its one-node family (the
+  turning points' and the anomaly map's second derivatives from the
+  level-set rule and the second variation of the matching condition, and
+  the frequencies' derivatives from the period quadratures, all from the
+  torus alone), so that the map's derivatives in the actions at the torus
+  are the true family's.
+
+- New ``actionAngleStaeckelInverse``: the inverse action-angle transformation
+  for axisymmetric Staeckel potentials, through the same momentum-matched
+  canonical map as the spherical case, applied to each of a torus's two
+  librations: the u and v librations in the prolate spheroidal coordinates
+  of the potential's focal length are sampled exactly in their anomalies
+  (turning points and momenta from the separated Hamilton-Jacobi equation)
+  and mapped onto the torus of equal (J_R, L = J_z + |L_z|, L_z) of a frozen
+  isochrone auxiliary, u onto the auxiliary's radial libration and v onto
+  its polar one, each by the point transformation that matches cumulative
+  actions (a sine series in the anomaly of ``mm_npt`` harmonics fitted to
+  ``mm_nta`` samples; the v map's odd harmonics vanish by the symmetry
+  about the midplane), lifted to the momenta cotangent-consistently. The
+  three angles carry the closed-form compensation for the moving turning
+  points of both librations; the map is exactly symplectic for any stored
+  tables because every derivative it needs is that of the stored
+  interpolant itself. The potential must supply its focal length (an
+  ``OblateStaeckelWrapperPotential`` or an exact Staeckel potential such as
+  ``KuzminKutuzovStaeckelPotential``), or ``delta=`` wraps a general
+  axisymmetric potential in the Staeckel approximation. Tori are given as
+  explicit (E, L_z, I_3) triples (the third integral in the convention of
+  the separated momenta with the gauge V(pi/2) = 0) or as a grid with
+  ``setup_interp=True`` (angular momenta of the circular orbits between
+  ``Rmin`` and ``Rmax``, energies from the circular orbit's to that of the
+  planar orbit with apocentre ``Rinf``, uniform in the logarithm of the
+  apocentre of the planar orbit without angular momentum -- the energy
+  itself for a logarithmic potential, and a spacing compressed toward the
+  top where an escape energy makes every apocentre diverge -- third
+  integrals from the planar orbit's to the shell orbit's, quadratically
+  spaced at every degenerate edge), with ``JR(E, Lz, I3)`` and ``Jz(E,
+  Lz, I3)`` giving a torus's
+  actions; ``Freqs`` returns the frequencies of the returned orbits; the
+  isochrone auxiliary is fitted to the potential's rotation curve unless
+  given (``auxiliary=``), and is the ``auxiliary`` attribute either way.
+  The family's tables are Hermite interpolants in three variables (quintic
+  along the energy variable, cubic along the other two) whose first
+  partials are exact at every node: the actions' from the node's period
+  matrix, the turning points' from the level-set rule, and the anomaly
+  maps' from the variation of the matching condition on each torus alone,
+  chained through the grid's analytic (E, I_3)(w_E, w_I, L_z) relation;
+  the degenerate faces (circular, shell, and planar orbits) carry their
+  harmonic limits, so the family reaches vanishing actions continuously,
+  and the circular orbit itself evaluates in closed form with the epicycle,
+  circular, and vertical frequencies. Evaluation solves the two angle
+  relations for the anomaly pair by a triangular Newton iteration on the
+  auxiliary's angles, reconstructs the point from the two librations, and
+  takes the azimuth from the auxiliary's angle relations. A warning is
+  raised when a map does not resolve a torus (the u map needs harmonics of
+  the order of a torus's ratio of outer to inner radius in the plane, the
+  v map of the order of L / |L_z| as the torus approaches a polar orbit),
+  and a torus that reaches beyond the depth of the fitted auxiliary raises
+  with the same advice. As for the spherical inverse, the auxiliary's
+  cumulative actions are closed forms with their linear parts gathered, the
+  maps' projections and evaluations on the anomaly grid are FFTs, and the
+  slopes are solved by a Galerkin projection; ``progressbar=`` (default
+  True) shows tqdm bars over the tori. ``u0=`` accepts a callable
+  ``u0(E, Lz)`` or ``'planar'`` to give every (E, L_z) of a family its own
+  reference curve in the Staeckel approximation of a general potential
+  (``'planar'`` places it at the harmonic mean of the pericentre and apocentre
+  of the planar orbits at that (E, L_z)),
+  so that each torus is a torus of its own best-placed Staeckel model,
+  which matters for families spanning a wide radial range; the reference
+  curve is construction-only gauge (the map's (R, z) <-> (u, v) uses the
+  focal length alone), so this costs nothing at evaluation. ``target=``
+  localizes a family's grid on the tori of a set of phase-space points (an
+  Orbit or rows (R, vR, vT, z, vz)): the grid's box in (L_z, w_E, w_I) is
+  then the points' own range, padded by ``target_pad`` times its spread
+  and at least ``target_minwidth`` of the default span wide, so that the
+  same number of nodes resolves a target orbit or stream far better than
+  the default box does. An explicit torus carries the second-order tables
+  of its one-node family (the second derivatives of its turning points and
+  of both anomaly maps' coefficients and the period matrix's derivatives
+  in (E, I_3, L_z), all from the torus alone), so that the map's
+  derivatives in the actions at the torus are the true family's.
+
+- ``StreamTrack`` (e.g., from ``StreamTrack.from_particles``) defaults
+  ``zo`` and ``solarmotion`` as ``Orbit`` does, and takes them as strings or
+  Quantities; before, its sky coordinates raised unless ``solarmotion`` was
+  given as numbers, and ``zo`` defaulted to zero.
+
+- ``pericenter_stripping_pdf``: pericenters are interpolated between the
+  integration steps, and a pericenter just before ``-tdisrupt`` enters with a
+  smooth weight, so that the PDF is continuous in ``tdisrupt``.
+
+- ``actionAngleStaeckelInverse`` families warn when the tori they
+  interpolate between their nodes have folded angle maps (some angles then
+  have more than one solution, different points): increase ``nE``,
+  ``nLz``, and ``nI3``.
+
+- Fixed the angles of retrograde orbits in the plane (zero vertical
+  action): ``actionAngleIsochrone`` and ``actionAngleSpherical`` returned
+  angles that did not advance at the frequencies, and
+  ``actionAngleIsochroneInverse`` (and with it
+  ``actionAngleSphericalInverse``) returned an azimuth that ran against the
+  rotation and ignored the azimuthal angle.
+
+- ``streamTrack`` and ``StreamTrack.from_particles`` put each particle on the arm
+  of its closest point on the whole progenitor orbit, so particles that wrapped
+  past the progenitor no longer land on a later pass of their arm's orbit.
+
+- ``streamTrack`` and ``StreamTrack.from_particles`` take ``tp_max=``, a fixed
+  extent of the track along each arm (default: the 99th percentile of the
+  particles' ``|tp|``), e.g., to reach a stream's farthest data.
+
+- Fix two latent errors in ``actionAngleVerticalInverse``'s point-transformation
+  route: a Newton step below the lower edge of the grid was reset to the upper
+  edge, and the derivative of the auxiliary angle had the wrong sign for
+  negative velocities (not used by the class).
+
+- Restoring a save file (the ``savefilename`` caches of the potential
+  plotting functions and ``diskdf``'s corrections) now only loads numbers and
+  numpy arrays, so a crafted save file can no longer run code (#1979).
+
+- actionAngleAdiabaticApproxInverse with an auxiliary that has a Staeckel
+  potential for each torus: the iteration for the angles in each point's
+  Staeckel potential (one orbit integration per pass) now stops for each
+  point on its own, when its angles have converged or no longer change at
+  the precision of the integration. It ran all twenty passes for every
+  point of a call before, because the change of the angles levels off just
+  above the tolerance; the inverse now costs about as much as the forward
+  transformation instead of several times more, with the same points.
+
+- Added the methods SOS and plotSOS to the inverse action-angle classes
+  (actionAngleInverse): the surface of section of a torus, the closed curve
+  on which the torus crosses the plane z=0 upwards (R, vR) or, with R=, a
+  cylindrical radius outwards (z, vz), from the inverse transformation
+  alone; an orbit's crossings from Orbit.SOS lie on it.
+
+- actionAngleVerticalInverse no longer evaluates tori that it was not set
+  up for: actions outside of the range of a family's tori raise an error
+  instead of being extrapolated, and a single torus is only evaluated at
+  its own action (as in actionAngleSphericalInverse).
+
+- actionAngleVerticalInverse: the action derivatives of a family's tables
+  at J = 0 are the closed forms of first-order perturbation theory (the
+  fourth derivative of the potential at its minimum) instead of an
+  estimate from the first two tori of the grid.
+
+- actionAngleVerticalInverse: each torus's one-node family to second order
+  in the action (the second action derivatives of its tables and the action
+  derivative of its frequency, from the torus alone), as in
+  actionAngleSphericalInverse and actionAngleStaeckelInverse.
+
+- ``TruncatedTwoPowerSphericalPotential`` takes any outer slope ``beta`` > 1:
+  the two-power density with an inner r^-1 cusp, ``amp / (4 pi a^3) /
+  [(r/a) (1 + r/a)^(beta-1)]``, with the truncation of Baltz, Marshall &
+  Oguri (2009) at a static or time-dependent radius ``rc``, so that its mass
+  is finite for any outer slope; ``beta=3`` and ``beta=4`` are
+  ``TruncatedNFWPotential`` and ``TruncatedHernquistPotential``. For other
+  slopes, the enclosed mass and the potential are integrated by quadrature at
+  every evaluation (to ~1e-15 relative); ``interpolate=True`` instead
+  tabulates them when the potential is set up (to ~1e-11 relative, tens of
+  times faster). Has a C implementation, e.g., for a satellite of any outer
+  slope inside ``MovingObjectPotential``.
+
+- Fixed the sampling of radii by the spherical DFs (e.g., eddingtondf) far
+  beyond the scale radius (more than ~200 scale radii), where a steep density
+  tail, e.g., a truncation far out, was sampled incorrectly.
+
+- ``constantbetadf`` works in ``TwoPowerSphericalPotential`` with general
+  inner and outer slopes, ``DehnenSphericalPotential`` and ``JaffePotential``
+  (it raised an ``AttributeError``), and its setup is several times faster.
+
+- The samplers of the two-dimensional disk DFs (``dehnendf``, ``shudf``,
+  ``schwarzschilddf``: ``sample``, ``sampleVRVT``, ``sampleLOS``,
+  ``sampledSurfacemassLOS``) draw by inverse transformation of tabulated
+  distributions instead of by rejection sampling: ``sample`` is tens of times
+  faster, and ``sampleVRVT`` and ``sampleLOS`` follow hot DFs, whose velocity
+  tails the rejection sampler cut off (for a hot ``schwarzschilddf`` the mean
+  azimuthal velocity of the samples was 6 per cent too high). The samples for a
+  given random seed change; ``nsigma`` is now the half-width of the velocity
+  grid in dispersions (default 5).
+
+- ``actionAngleStaeckelGrid.EccZmaxRperiRap`` works without
+  ``interpecc=True`` (it raised an ``AttributeError``): it then computes the
+  eccentricity, zmax, pericenter, and apocenter with ``actionAngleStaeckel``.
+  ``constantbetadf`` with a beta that is not a half-integer works in potentials
+  whose density underflows to zero far out, e.g., the default
+  ``PowerSphericalPotentialwCutoff`` (it raised an ``OverflowError``).
+
+- The velocity moments of the two-dimensional disk DFs (``dehnendf``,
+  ``shudf``, ``schwarzschilddf``: e.g., ``surfacemass``, ``meanvT``,
+  ``sigmaR2``, the Oort functions, and the DF corrections) and the DFs
+  marginalized over a velocity (``marginalizeVperp``, ``marginalizeVlos``)
+  integrate over all velocities where the DF has mass instead of a few target
+  dispersions around the circular velocity, which cut off hot DFs (for the
+  default ``schwarzschilddf``, ``meanvT(1.)`` was 0.850 instead of 0.762);
+  ``nsigma`` is now the range in vR in dispersions at the guiding radius of
+  each azimuthal velocity (default 5); ``DFcorrection`` stops updating its
+  correction at R -> 0 once the update grows (iterating it diverged there)
+  and at outer radii whose update exceeds a factor of two, which keep the
+  correction of the last radius inside them (iterating it diverged in the
+  outer disk of the default ``shudf``), and the tabulated ``dehnendf`` and
+  ``shudf`` corrections are recomputed. ``dehnendf`` is
+  zero at unbound energies in a falling rotation curve (it returned complex
+  values or NaN), and ``shudf`` and ``schwarzschilddf`` evaluate arrays of
+  energies and angular momenta (they raised a ``ValueError``) and are zero at
+  negative angular momentum in a non-flat rotation curve (they raised a
+  ``TypeError``).
+
+- actionAngleVerticalInverse: the family of tori is interpolated in the action
+  with quintic rather than cubic Hermite polynomials, using the exact second
+  derivatives of the stored quantities at the grid tori, such that the Jacobian
+  of the transformation is continuous across the tori of the grid.
+
+- actionAngleAdiabaticApprox and actionAngleAdiabaticApproxInverse with an
+  auxiliary that has a Staeckel potential for each torus (a family of
+  actionAngleStaeckelInverse tori whose focal length or reference curve follow
+  the torus): the angles are now canonically conjugate to the actions for any
+  duration of the transformation. Because the Staeckel potential that a point
+  is transformed to depends on its actions, the angles in that potential are
+  not (their Poisson brackets with each other were of order unity and grew
+  with tintJ); the returned angles add the generator of the change of the
+  transformation with the Staeckel potential times the derivative of that
+  potential's parameters with respect to the actions (one quadrature along
+  the transformation; new keyword nflow=). Uncalibrated angles of such an
+  auxiliary change; actions and frequencies do not.
+
+- Added the keyword ncalibrate= to actionAngleAdiabaticApprox and
+  actionAngleAdiabaticApproxInverse: with calibrate_angles=True, the offset of
+  each torus is the mean of the offsets measured at ncalibrate^2 points of the
+  torus rather than that at one point, which makes the calibrated angles
+  canonically conjugate to the actions to second rather than first order in
+  the error of the adiabatic transformation.
+
+- actionAngleSphericalInverse: the interpolated family of tori is now quintic
+  (twice continuously differentiable) in the angular-momentum variable as
+  well as in the energy variable (it was cubic in the former), such that the
+  Jacobian of the transformation is continuous across the grid's tori in
+  every direction and the map is canonical there too; the interpolated
+  actions and frequencies between the grid's tori are also more accurate.
+  The interpolant holds 1.5 times as many coefficients.
+
+- actionAngleStaeckelInverse: the interpolated family of tori is now quintic
+  (twice continuously differentiable) in all three of its variables (it was
+  cubic in the third-integral and L_z variables), such that the Jacobian of
+  the transformation is continuous across the grid's tori in every direction
+  and the map is canonical there too; between the grid's tori the actions
+  are as accurate or more. An interpolated family holds about twice the
+  node data, and one pickled with an earlier version has to be rebuilt.
+
+- actionAngleStaeckelInverse: points on many tori of an interpolated family
+  evaluate faster (by 20 to 35% for a hundred points or more in a call): the
+  points whose tori lie in the same cell of the family's grid share one copy
+  of the cell's tables. Results are unchanged to round-off.
+
+- actionAngleSphericalInverse: points on many tori of an interpolated family
+  evaluate about 10% faster: the Newton iteration that finds each torus's
+  place in the family's grid stops at a step below its tolerance, instead
+  of continuing by bisection when such a step leaves the iterate on the
+  edge of its bracket. Results are unchanged to round-off.
+
+- actionAngleSphericalInverse and actionAngleStaeckelInverse: the warning for
+  tori whose momentum-matched anomaly map is not converged gives their number,
+  the median and largest error, and the worst torus instead of listing them
+  all; the new method unconverged_tori returns them with their errors.
+
+- Fixed the radial angle of actionAngleAdiabaticApprox(calibrate_angles=True)
+  and of its inverse, which was half a turn off close to the pericenter of
+  eccentric orbits.
+
+- [slot 68]
+
+- Fixed the caches of the forces and second derivatives of the ellipsoidal
+  potentials (e.g., ``TriaxialNFWPotential``), ``SoftenedNeedleBarPotential``,
+  and ``ChandrasekharDynamicalFrictionForce``, which returned values in the
+  wrong shape (or raised an error) when evaluated at the same points in a
+  different shape.
+
+- [slot 70]
+
+- [slot 71]
+
+- [slot 72]
+
+- [slot 73]
+
+- [slot 74]
+
+- [slot 75]
+
+- [slot 76]
+
+- [slot 77]
+
+- [slot 78]
+
+- Fixed actionAngleAdiabaticApproxInverse.from_forward and
+  actionAngleAdiabaticApprox.from_inverse using uncalibrated angles for an
+  instance that was set up with calibrate_angles=True: the class methods now
+  take calibrate_angles= from the instance that they are given (it can still
+  be set explicitly), so that they return its inverse.
+
+- ``Orbit.from_name`` also falls back on another SIMBAD mirror when one is too
+  busy to run the query (it raised pyvo's ``DALQueryError``); when no mirror
+  answered and one was too busy, it tries them again, up to four times, after
+  waits of 1 to 8 s. The ``OSError`` raised when no mirror answers has the last
+  mirror's error as its cause.
+
+v1.12.2 (2026-11-30)
+====================
+
+- Fixed the check for a new galpy version on PyPI, which silently stopped
+  working with recent pip versions; it now uses PyPI's JSON API.
+
+- ExpTruncNFWPotential's hand-written jax radial force, which constantbetadf
+  differentiates, uses the potential's own exp(a/rc) and E_1(a/rc), as its
+  other forces do. Above the small-r series switch its closed form cancels
+  by ~(a/r)^2, which turned a last-bit difference between jax's and scipy's
+  E_1(a/rc) into ~1e-9 relative (jax 0.12.1 differs from scipy at more
+  arguments than earlier versions).
+
+- ``Orbit.from_name`` works with astroquery 0.4.12, which made the SIMBAD
+  URL read-only (galpy set it, to the https URL that it already was).
+
+- ``Orbit.from_name`` also falls back on the SIMBAD mirror at IDIA (South
+  Africa), which astroquery <= 0.4.11 does not list, after the mirrors that
+  astroquery knows (during CDS's outage of November 2026, the Harvard mirror
+  could not be reached either).
+
+- With GSL >= 2.9, galpy's C potentials and forces no longer abort far outside
+  the core of ``PowerSphericalPotentialwCutoff`` (as in ``MWPotential2014``) or
+  ``EinastoPotential``, or at NaN (e.g., ``actionAngleStaeckel(c=True)``).
+
+v1.12.1 (2026-11-02)
+====================
+
+- Added ``TruncatedNFWPotential`` and ``TruncatedHernquistPotential``: the NFW
+  and Hernquist profiles times the truncation of Baltz, Marshall & Oguri
+  (2009), ``(rc^2 / (rc^2 + r^2))^n`` for any positive integer ``n``, with
+  closed-form mass, potential, forces, and second derivatives accurate to
+  ~1e-14. The truncation radius can depend on time (``tgrid=``), e.g., for a
+  satellite that is stripped from the outside in, used as the ``pot`` of a
+  ``MovingObjectPotential``. Both have C implementations (including
+  ``integrate_dxdv``) and can be used with the spherical distribution
+  functions.
+
+- Added time-dependent support to ``SCFPotential``: the expansion coefficients
+  ``Acos`` and ``Asin`` can be functions of time, given as callables or as
+  arrays sampled on a ``tgrid``, interpolated in time with a cubic spline, with
+  fast evaluation in Python and C. ``SCFPotential.from_density`` likewise
+  accepts a ``tgrid`` to build a potential from a time-dependent density
+  (analogous to the time-dependent ``MultipoleExpansionPotential``).
+
+- Added ``SCFPotential.from_nbody`` to build an ``SCFPotential`` directly from
+  particle positions and masses. Multiple snapshots with a ``tgrid`` build a
+  time-dependent potential, and the particle sum is accumulated in batches, so
+  memory use stays bounded for any number of particles.
+
+- Added ``SCFPotential.from_multipole`` and
+  ``MultipoleExpansionPotential.from_scf`` to translate between the two
+  expansions. Because both expand in the same real spherical harmonics, the
+  translation is purely radial; it supports time-dependent potentials.
+
+- ``Orbit.integrate_dxdv`` now works with the symplectic C integrators
+  (``leapfrog_c``, ``symplec4_c``, ``symplec6_c``), which propagate the
+  deviations with the exact tangent map of each step, so the state-transition
+  matrix is symplectic to machine precision. ``integrate_dxdv`` now also
+  supports 1D orbits, with both the Runge-Kutta and the symplectic integrators.
+
+- Added an ``isConservative`` attribute to all potentials and forces, True when
+  the force derives from a (possibly time-dependent) potential. The symplectic
+  integrators now fall back to a non-symplectic integrator only for forces that
+  are not conservative, so they can, e.g., integrate orbits in a
+  ``NonInertialFrameForce`` frame that accelerates without rotating.
+
+- ``streamspraydf.streamTrack`` and ``StreamTrack.from_particles`` have a new
+  default reconstruction, ``method='pspline'``: the particles' offsets from the
+  progenitor's orbit are fit with a penalized cubic spline, with each
+  coordinate's penalty chosen by restricted maximum likelihood. The track is
+  now a smooth function of the particles and the progenitor, and for large
+  samples the fit takes about half the time and a quarter of the memory.
+  ``smoothing=`` and ``smoothing_s`` are now the 6 per-coordinate penalty
+  weights; the previous reconstruction remains available as
+  ``method='binned'``.
+
+- ``actionAngleVerticalInverse`` now evaluates through a momentum-matched
+  canonical map by default, whose auxiliary torus is the harmonic oscillator of
+  the same action. The map, its momentum, and the angle are closed form, so the
+  map is exactly symplectic, preserves the requested action to ~1e-13, and
+  ``Freqs`` returns exactly the frequency of the returned orbits; the family of
+  tori can be as small as a single torus. The previous evaluation remains
+  available with ``momentum_matched=False``. Also fixes the frequency of the
+  zero-energy grid torus.
+
+- Added an exact point transformation to ``actionAngleVerticalInverse``
+  (``use_pointtransform="exact"``), which maps each torus exactly onto its
+  auxiliary harmonic-oscillator torus by quadrature along the orbit, so the
+  point transformation alone is the complete torus mapping. With
+  ``pt_only=True``, the inverse transformation is evaluated with the point
+  transformation alone (much faster).
+
+- ``actionAngleVerticalInverse`` now supports physical units (``ro=``,
+  ``vo=``, and Quantity inputs and outputs).
+
+- ``OblateStaeckelWrapperPotential`` is ~3x faster in C, and the new ``ntab=``
+  option tabulates its functions along the reference curves as splines for
+  ~15x faster C orbit integration (agreeing with the exact evaluation to
+  ~2e-8 at ``ntab=3000``).
+
+- ``actionAngleStaeckel`` no longer needs ``delta=`` for a potential that
+  supplies its own focal length: the exact Staeckel potentials
+  ``KuzminKutuzovStaeckelPotential`` and the axisymmetric oblate (b = 1,
+  c < 1) ``PerfectEllipsoidPotential``, and
+  ``OblateStaeckelWrapperPotential``.
+
+- ``OblateStaeckelWrapperPotential`` now places its reference curve ``u0`` at
+  R = 1 by default (computed from the focal length) rather than on the symmetry
+  axis (u0 = 0), where a flattened potential looks nothing like it does in the
+  disk. This improves the default Staeckel approximation and changes its
+  values.
 
 - Added ``x2deriv`` to 1D (``linearPotential``) potentials and the
   corresponding ``evaluatelinearx2derivs`` function: the second derivative
-  of the potential, d^2 Phi / dx^2, in the units of the other second
-  derivatives. It was already computed internally for the 1D variational
-  equations; it is now part of the interface, with physical units.
+  d^2 Phi / dx^2, with physical units.
+
+- More array inputs: the ``dehnendf`` and ``shudf`` moments (``surfacemass``,
+  ``sigma2surfacemass``, ``sigmaR2``, ``meanvT``, the Oort functions, etc.)
+  accept an array of radii; ``rl`` accepts an array of Lz (~300x faster than
+  a loop); ``SphericalShellPotential`` and ``HomogeneousSpherePotential``
+  accept arrays.
+
+- ``Orbit.from_name`` now falls back on the other SIMBAD mirrors that astroquery
+  knows when the configured one cannot be reached (previously, every lookup
+  failed whenever the CDS service was down).
+
+- Added wheels for Python 3.15 and Pyodide wheels for Python 3.14. galpy now
+  also compiles with GCC 15.
+
+- ``ChandrasekharDynamicalFrictionForce`` and ``FDMDynamicalFrictionForce``:
+  construction is ~100x faster for hosts whose potential accepts arrays (e.g.,
+  14 s to 0.14 s for ``MWPotential2014``) and orbit integration ~2x faster
+  (the force cache never hit). The host's velocity dispersion is now
+  tabulated in log r (it was 20-60% wrong at r < 0.03 for common hosts) and
+  the Python force uses the same spline as C, so orbits sinking to the center
+  integrate identically in C and Python.
+
+- ``Orbit.lyapunov`` is ~100x faster: it no longer forks a process for each of
+  its short integration segments (its default is now ``numcores=1``, and
+  ``parallel_map`` with ``numcores=1`` now runs serially).
+
+- ``actionAngleIsochroneInverse`` is ~100x faster, solving Kepler's equation
+  for all angles at once (identical output).
+
+- ``Orbit.e``, ``rperi``, ``rap``, and ``zmax`` with ``analytic=True`` in a
+  spherical potential no longer redo the action-angle setup on every call.
+
+- Fixed a bias in sampling velocities from spherical distribution functions,
+  which underestimated the velocity dispersion by ~0.8%; sampled values for a
+  fixed random seed change. Sampling also no longer raises ``ValueError: x
+  must be increasing`` when the mass converges well inside ``rmax`` (e.g.,
+  for ``ExpTruncNFWPotential``).
+
+- Spherical DFs evaluated on an ``Orbit`` instance holding several orbits now
+  use each orbit's own angular momentum; before, every orbit was assigned the
+  norm of all orbits' L combined, so anisotropic DFs returned wrong values for
+  such ``Orbit`` instances.
+
+- ``interpRZPotential`` built from a potential with ``ro``/``vo`` set
+  tabulated values in physical units, so its interpolated density, second
+  derivatives, and frequencies (and, with ``use_c=False``, its potential and
+  forces) were wrong by unit-conversion factors; it now tabulates internal
+  units. Its grids are also built ~20x faster for potentials that accept
+  arrays.
+
+- ``AnySphericalPotential`` evaluated with an array of radii returned forces
+  computed with the enclosed mass at the first radius for all elements, and
+  its potential raised an error; both are now evaluated element by element.
+
+- Slicing an ``Orbit`` with per-orbit physical parameters (array ``ro``,
+  ``vo``, ``zo``, or solar motion) now selects them along with the orbits
+  (previously, e.g., ``orbits[1].R()`` returned values for every ``ro``).
+  ``Orbit.toPlanar`` and ``Orbit.toLinear`` now preserve the shape of the
+  ``Orbit`` instance (previously flattened).
+
+- Integrating many orbits in C no longer crashes with a segmentation fault
+  when the output has more than 2^31-1 elements (e.g., 1e5 3D orbits at 3,600
+  times), in all C integrators and in ``actionAngleTorus``'s
+  ``xvJacobianFreqs``.
+
+- ``quasiisothermaldf``: guiding-center radii for Lz outside of the
+  precomputed grid (Lz < 0.01, including all counter-rotating Lz, or
+  Lz > 5 hr vc(5 hr)) are now solved for exactly instead of extrapolated
+  (previously up to 60% off, and with the wrong sign for Lz < 0), and
+  counter-rotating points inside the grid use the grid at abs(Lz). When the
+  actionAngle object raises ``UnboundError`` for an array of points, the DF is
+  now evaluated point by point (zero DF for unbound points), which fixes
+  ``gl=True`` moments in, e.g., low-mass potentials. ``_precomputerg=False``
+  no longer raises an error.
+
+- ``AdiabaticContractionWrapperPotential`` now applies its ``amp`` (which had
+  no effect in Python or C), and its potential is offset by the exact integral
+  of its force (it was 3e-7 to 5e-7 off).
+
+- The ``sphericaldf`` family now honors a per-call ``ro=``/``vo=`` when
+  parsing ``Quantity`` inputs (previously the DF's own ``ro`` and ``vo`` were
+  always used).
+
+- ``constantbetadf`` now computes its JAX derivatives in 64-bit precision even
+  when JAX's 64-bit mode is off (JAX's default), enabling it only for its own
+  calls, and uses the small-radius series of the ``NFWPotential`` and
+  ``ExpTruncNFWPotential`` forces. In 32-bit precision the DF was badly wrong
+  at the most bound energies (e.g., eight times too small for an NFW
+  potential), and the closed-form forces changed the DF there by up to ~5e-5.
+
+- The ``actionAngleStaeckel`` integrals are now regularized at the turning
+  points in C and in Python, using a quadrature in an anomaly that absorbs
+  their square-root behavior. Actions at the default order are converged to
+  ~1e-12 (previously ~5e-4 off; ``c=True`` actions change at that level), and
+  C frequencies and angles near the turning points to ~1e-11 (previously up to
+  2e-4), stable as the order increases. Orbits that pass close to the axis
+  (whose C radial actions were ~5e-5 off, or NaN at high order) use a graded
+  rule, and orbits in the midplane without vertical velocity get zmax = 0
+  exactly in C (was ~1e-8). The Python path uses the same quadrature mesh as C
+  and is ~1.6x faster.
+
+- The C ``actionAngleAdiabatic`` now regularizes its action integrals at the
+  turning points (and uses order 20 instead of 10), reducing the errors in the
+  actions from ~1e-4 to ~1e-9 (``c=True`` values change; ~30% slower).
+
+- ``actionAngleSpherical`` now handles circular and near-circular orbits,
+  where it lost precision, returned NaN, or failed to find a turning point:
+  frequencies and angles are accurate to ~1e-9 down to a radial excursion of
+  1e-5 of the circular radius, and exactly circular orbits return J_R = 0 and
+  the epicycle and circular frequencies. Its azimuthal integrals are now done
+  in the inverse radius, improving the azimuthal frequency of nearly radial
+  orbits from ~1e-4 to typically ~1e-9. Bound orbits with apocenters beyond
+  r = 100 (e.g., eccentricities above 0.98 in a Hernquist potential) are no
+  longer declared unbound.
+
+- ``TwoPowerSphericalPotential`` with general (alpha, beta) now computes its
+  potential, forces, second derivatives, and enclosed mass from incomplete
+  beta functions, in Python and C. The previous closed forms were badly off
+  near beta = 3 and at large beta (NaN at large r), especially in C; values
+  are now accurate to ~1e-12 or better for 0 <= alpha < 3, 2 < beta <= 180,
+  and 1e-12 <= r/a <= 1e8, and C no longer aborts for beta >~ 170.
+
+- ``NFWPotential``, ``BurkertPotential``, and ``TwoPowerSphericalPotential``
+  are now accurate to machine precision at small radii (in Python and C), the
+  densities and forces of these and of ``EinastoPotential``,
+  ``IsochronePotential``, ``LogarithmicHaloPotential``, and
+  ``PowerSphericalPotential`` take their limits at r = 0 and r = infinity
+  rather than NaN, and ``rE`` is solved to a relative tolerance at small radii.
+
+- ``eddingtondf``'s f(E) is now accurate near the most-bound energy (for NFW it
+  was NaN or large and negative there), takes its correct limit at that energy
+  (infinite for a cusp), and works with ``rmax=numpy.inf``.
+
+- ``AnyAxisymmetricRazorThinDiskPotential`` is now accurate close to the disk:
+  for |z| << R, its vertical force went to zero instead of -2 pi Sigma and its
+  potential missed the cusp at the midplane, its second derivatives were NaN or
+  infinite at some small |z|, and at z = 0 they were wrong in the 5th to 7th
+  digit (they are now evaluated as finite-part integrals).
+
+- ``RazorThinExponentialDiskPotential``'s forces just above |z| = 1e-6 are now
+  ~100x more accurate (they were up to 5e-3 off).
+
+- ``EinastoPotential`` with a large index (e.g., the cosmological n = 6) no
+  longer returns a zero or wrong radial force and second derivative at the
+  radii used in halo modeling, where the enclosed-mass factor rounded to zero.
+
+- ``surfdens`` and ``jeans.sigmar`` integrals are no longer cut short by
+  scipy's default absolute tolerance when they are small (e.g., the surface
+  density of ``MWPotential2014``'s bulge at R = 1, |z| = 8 was 2e-5 off, and
+  sigma_r of an ``SCFPotential`` at r = 25 6e-6 off).
+
+- ``Orbit`` instances can now be evaluated at a time given as a 0-d numpy
+  array, which previously raised an error; this broke integrating any orbit in
+  a ``MovingObjectPotential`` with ``method='dop853'``.
+
+- Setting up an ``Orbit`` from sky coordinates with ``uvw=True`` no longer
+  modifies the input array.
+
+- ``NFWPotential`` set up with ``rmax``/``vmax`` or ``conc``/``mvir`` no
+  longer raises an ``AttributeError`` when used with spherical distribution
+  functions such as ``eddingtondf``.
+
+- ``actionAngleAdiabaticGrid`` with ``c=False`` no longer raises a
+  ``TypeError`` when two or more points fall outside the grid.
 
 - ``actionAngleVerticalInverse`` with a polynomial point transformation
   (``use_pointtransform=True``) now selects tori by their actual action. Each
-  torus's stored action was the mean auxiliary action in the sheared gauge,
-  which differs from the actual action by the residual of the polynomial
-  transformation (4e-4 at the default degree 7, growing with energy), so
-  requesting a torus's actual action returned a neighboring torus and the top
-  torus's actual action fell outside the stored range and crashed the
-  interpolated lookup. The offset has a closed form, (1/2pi) times the loop
-  integral of v (pi'^-2 - 1) dx along the torus, which is now computed at
-  construction and subtracted, so that every torus is labeled by its actual
-  action in every mode while the mapping internally uses the
-  point-transformed one. Nothing changes without a point transformation or
-  with the exact one, which have no offset.
+  torus was labeled by its mean auxiliary action, which differs from the
+  actual action (by ~4e-4 at the default degree, more at high energy), so
+  requesting a torus's action returned a neighboring torus, and the top
+  torus's action crashed the lookup.
 
-- ``actionAngleSpherical`` now handles circular and near-circular orbits,
-  where the general quadratures lost precision, returned NaN, or failed to
-  bracket a turning point. An orbit close to circular (radial velocity and
-  tangential excess over the local circular speed both within five percent
-  of it) has its radial problem solved relative to its circular orbit: the
-  effective potential's difference from the circular orbit's by a
-  Gauss-Legendre quadrature of the force and the energy above the circular
-  orbit's in place of the energy, which removes the cancellation between
-  two energies of the order of the potential's. Measured against the
-  isochrone's exact transformation, the frequencies and the angles are then
-  accurate to 1e-9 at any radius down to a harmonic half-width of 1e-5 of
-  the circular radius, below which the orbit is an epicycle: its action
-  and frequencies accurate to the square of that ratio, its angles and
-  turning points to the ratio. The exactly circular orbit returns
-  J_r = 0, the epicycle and circular frequencies, and finite angles.
-  Eccentric orbits, radial orbits, and potentials without second
-  derivatives never reach the circular-orbit machinery; a near-circular
-  orbit in a potential without second derivatives gets its epicycle
-  frequency from the force's finite difference. Small orbits far from
-  circular, whose energy above the effective potential's minimum is a tiny
-  fraction of the potential's, are solved the same way relative to the
-  point itself, which keeps the radial frequency of radial orbits exact
-  down to any radius. The turning points are
-  solved for to a relative tolerance, the bracket offsets and the sign
-  probe scale with the radius, the search for the pericentre gives up at
-  a fraction of the radius rather than at a fixed one, and the relative
-  radicand is anchored to vanish exactly at the turning points found. For
-  every orbit, the azimuthal integrals (the azimuthal frequency and the
-  angles) now run in the inverse radius, where their integrand is regular,
-  instead of in the radius, where it is peaked at the pericentre of a
-  nearly radial orbit: the azimuthal frequency of nearly radial orbits
-  improves from 1e-4 to typically around 1e-9 in tested cases, with larger
-  errors (up to a few 1e-6) for some nearly radial orbits.
+- ``Orbit.integrate`` now warns when an orbit leaves an
+  ``interpSphericalPotential``'s range also when the potential includes an
+  ``FDMDynamicalFrictionForce``.
 
-- ``actionAngleStaeckel`` takes the focal length from a potential that
-  supplies its own when ``delta=`` is not given: an exact Staeckel potential
-  such as ``KuzminKutuzovStaeckelPotential`` (whose focal length is now the
-  ``_delta`` attribute, like the wrapper's) or an
-  ``OblateStaeckelWrapperPotential``.
+- An ``AttributeError`` raised inside an actionAngle method is no longer
+  reported as "method not implemented".
 
-- ``PerfectEllipsoidPotential`` supplies its focal length, a sqrt(1 - c^2),
-  when it is axisymmetric and oblate (b = 1, c < 1), for which it is an exact
-  Staeckel potential (de Zeeuw 1985), so that ``actionAngleStaeckel`` needs
-  no ``delta=`` for it.
+- ``Orbit.integrate_dxdv`` with a C integrator now gives a base orbit that is
+  bit-identical to that of ``Orbit.integrate``.
 
-- ``actionAngleSpherical`` no longer gives up on bound orbits whose apocentre
-  lies beyond a fixed radius of 100 (e.g. orbits with eccentricity above
-  0.98 in a Hernquist potential), which it declared unbound. Whether an orbit
-  is bound is now decided by the radial equation at infinity, that is, by
-  the energy against the potential at infinity, and the search for the
-  apocentre continues as far as needed; unbound orbits are recognized
-  immediately.
-
-- ``actionAngleVerticalInverse`` now evaluates through a momentum-matched
-  canonical map by default: the auxiliary torus is the harmonic oscillator of
-  the same action, corresponding points are those that have swept the same
-  cumulative action, and the map's momentum, compensation for the moving
-  turning point, and angle are all closed form, with the family stored as
-  cubic splines in the action (``K = xmax^2/J`` and the anomaly-map
-  coefficients) and ``E(J)`` as a Hermite spline through the exactly known
-  frequencies. The map is exactly symplectic whatever the stored tables
-  contain, preserves the requested action to ~1e-13 at the grid tori, and
-  evaluates between them; ``Freqs`` returns the map's own dE/dJ so that it is
-  exactly the frequency of the returned orbits. The number of harmonics of
-  the map and of anomaly samples per torus are set with ``mm_npt`` and
-  ``mm_nta``, and a warning is raised when the truncated map does not
-  reconstruct the momentum of a torus. With ``setup_interp=True``, ``J(E)``
-  and ``E(J)`` come from the same Hermite energy interpolant as the
-  frequency, for any number of tori. The older evaluation remains
-  available with ``momentum_matched=False``, and is used when
-  ``use_pointtransform`` is set; its coefficient tables (``nSn``,
-  ``dSndJ``, ``pt_coeffs``, ``pt_deriv_coeffs``) do not exist under the
-  canonical map, whose ``plot_power``, ``plot_convergence``, and
-  ``plot_interp`` instead show the map's harmonics and their action
-  derivatives, its matching residual and angle against the forward
-  transformation, and the interpolated family against a torus built on its
-  own. Also fixes the zero-energy grid torus, whose frequency was a
-  placeholder copied from the first torus (off by O(J_1)); it is now the
-  midplane's harmonic frequency sqrt(Phi''(0)). The evaluation inverts the
-  angle relation by safeguarded Newton steps on its closed-form derivative,
-  started from the requested angle (three to four evaluations of a one-pass
-  kernel per call,
-  ~20x faster than the bisection it replaces and comparable to the older
-  evaluations), and the per-torus fit of the anomaly map uses an analytic
-  Jacobian with a warm start from the neighboring torus (~2x faster
-  construction). The action derivatives of the anomaly map and of
-  ``K`` that the angle needs are computed on each torus from that torus
-  alone (the variation of the matching condition) and stored as Hermite
-  constraints of the family's interpolants, so the angle at a grid torus
-  is at the map's floor (~1e-11) whatever the grid, the family is several
-  times more accurate between its tori, and it can be as small as a single
-  torus.
-
-- ``actionAngleStaeckel`` with ``c=True`` computed the radial action inaccurately
-  for orbits that pass close to the axis, and returned NaN once the integration
-  order was raised. Such an orbit's inner turning point sits near u = 0, where the
-  action integrand inherits the potential's inner power-law cusp (S ~ A - B u^0.2);
-  the single fixed-order Gauss-Legendre rule converges only algebraically against
-  it (~4.5e-5 off the pure-Python path, and not improving with order), and the
-  edge reconstruction it falls back on near the turning point evaluated
-  Lz^2 cosh(u)/sinh^3(u) = 0/0 for a purely radial (Lz = 0) orbit, giving NaN
-  from order ~50 up. Only near-axis orbits (inner turning point below a small
-  threshold) now integrate the radial action with a geometrically graded
-  composite rule targeting the cusp, on a model-free integrand; every other orbit
-  keeps the original single-panel rule unchanged, so the common case is exactly as
-  fast as before. Near-axis radial actions now match the pure-Python path to
-  ~5e-11 (~1e-12 for exactly-radial orbits), the 0/0 is read as its analytic limit
-  of 0, and jr no longer jumps between Lz = 0 and Lz = 1e-7.
-
-- ``Orbit.integrate_dxdv`` with a C integrator now hands the base state to C
-  in cylindrical coordinates, so the base orbit carried alongside the
-  deviation goes through the very same cyl<->rect transforms
-  (``cyl_to_rect_galpy``/``rect_to_cyl_galpy``) as a plain ``Orbit.integrate``
-  and is bit-identical to it. Previously the base was transformed on the
-  Python side with numpy, whose vectorized trig is dispatched on CPU features
-  and need not agree with the C library's in the last bit; where it did not,
-  the two runs started from initial conditions differing by 1 ulp and drifted
-  apart by ~1e-15, which the symplectic dxdv bit-identity test caught
-  intermittently depending on which machine it ran on.
-
-- ``OblateStaeckelWrapperPotential`` chooses its reference curve ``u0`` from
-  the focal length when none is given, placing it at R=1 rather than on the
-  symmetry axis. V(v) is built along u=u0 and only represents the wrapped
-  potential near that curve unless the potential is exactly of Staeckel form,
-  so the previous default of u0=0 -- the axis, where a flattened potential
-  looks nothing like it does in the disc -- silently gave a poor Staeckel
-  approximation for exactly the potentials that need wrapping. A fixed u0 also
-  wanders in radius as delta changes, since R = delta sinh(u0).
-
-- The action quadratures of ``actionAngleStaeckel`` are regularized at the
-  turning points in both the C and the pure-Python path. The fixed-order
-  Gauss-Legendre rule was previously applied against the square-root branch
-  points at the turning points, converged only as order^-3, and left
-  systematic ~5e-4 relative action errors at the default order. The C path
-  now applies the same t^2 endpoint substitution that its derivative
-  routines already used (actions at the default order are converged to
-  ~1e-12; note that ``c=True`` action values change at the ~5e-4 level).
-  The pure-Python path (``c=False`` with ``fixed_quad=True``, and the
-  frequency/angle calculations) evaluates all of its quadratures with a
-  composite Gauss-Legendre rule in an anomaly that absorbs the square-root
-  behavior, and solves for the turning points at machine tolerance;
-  actions, frequencies, and angles at the default order are converged to
-  ~1e-11 or better.
-
-- The C implementation of ``actionAngleAdiabatic`` now evaluates the radial
-  and vertical action integrals in a regularized variable. Both integrands
-  vanish like a square root at the ends of their intervals (at ``zmax`` for
-  ``jz``, at both ``rperi`` and ``rap`` for ``jr``), where fixed-order
-  Gauss-Legendre converges only algebraically; the actions therefore carried
-  ~1e-4 relative error, while the pure-Python (``c=False``) path is accurate to
-  ~1e-14. Substituting ``z = zmax*sin(phi)`` and ``R = cc-rr*cos(theta)`` makes
-  the integrands analytic at those ends at no extra cost. The Gauss-Legendre
-  order for these two integrals was also raised from 10 to 20; because the
-  turning-point root-finding dominates and is order-independent, this costs
-  ~33% rather than 2x. Together these reduce the error to ~1e-9. Note that this
-  changes the values returned for ``c=True``.
-
-- ``actionAngleVerticalInverse`` now supports physical units: it accepts
-  ``ro`` and ``vo``, parses the energies of its tori and the actions and
-  angles at which it is evaluated when these are given as Quantities, and
-  returns its outputs in physical units.
-
-- Added an exact point transformation to
-  ``actionAngleVerticalInverse`` (``use_pointtransform="exact"``): instead of
-  fitting a polynomial approximation, construct the point transformation that
-  maps each torus exactly onto its auxiliary harmonic-oscillator torus by
-  direct quadrature of the time profile along the orbit and monotone spline
-  inversion; every stored profile is computed at machine precision, so all
-  mapping coefficients vanish and the point transformation by itself
-  constitutes the complete torus mapping. With ``pt_only=True``, the inverse transformation is evaluated using
-  the point transformation alone (much faster evaluation); the mapping
-  coefficients are still computed at setup as a diagnostic of the accuracy of
-  the point transformation and a warning is issued if they are not small.
-
-- Added time-dependent support to ``SCFPotential``: each expansion coefficient
-  ``Acos`` and ``Asin`` can now be a function of time. Pass a ``tgrid`` together
-  with ``Acos``/``Asin`` given either as callables ``f(t)`` returning the
-  coefficient array or as precomputed ``(Nt,N,L,M)`` arrays sampled on ``tgrid``;
-  the coefficients are interpolated in time with a cubic spline, with fast
-  evaluation of the potential, forces, second derivatives, and density in both
-  Python and C. ``SCFPotential.from_density`` likewise gained a ``tgrid`` keyword
-  and builds a time-dependent potential from a density that depends on time
-  (analogous to the time-dependent ``MultipoleExpansionPotential``).
-
-- Added ``SCFPotential.from_nbody`` to initialize an ``SCFPotential`` directly
-  from an N-body / particle representation (positions and masses), using the
-  ``scf_compute_coeffs_*_nbody`` machinery. Multiple snapshots (``pos`` of shape
-  ``[3,n,nt]`` together with a ``tgrid``) build a time-dependent potential, and
-  the particle sum is accumulated in batches so building from a very large number
-  of particles stays memory-bounded.
-
-- Fixed the ``sphericaldf`` family to honour a per-call ``ro=``/``vo=`` when
-  parsing ``Quantity`` inputs: radii for ``vmomentdensity``, ``sigmar``,
-  ``sigmat``, and ``beta``, and energies, angular momenta, and phase-space
-  coordinates for ``__call__`` and ``dMdE``. Previously the DF's own ``ro`` and
-  ``vo`` were always used, even though the per-call values were already honoured
-  for the output units. This is consistent with how potentials treat ``ro=``.
-  Calls that do not pass ``ro=``/``vo=`` are unaffected. Also fixed a typo in
-  ``sphericaldf.__call__`` that parsed a ``Quantity`` ``Lz`` with ``ro=vo``
-  (harmless in practice, because no current DF uses ``Lz``).
-
-- Added translation between the ``SCFPotential`` and ``MultipoleExpansionPotential``
-  representations: ``SCFPotential.from_multipole`` builds an SCF expansion from a
-  multipole expansion, and ``MultipoleExpansionPotential.from_scf`` does the
-  reverse. Because both expand the density in the same real spherical harmonics,
-  the translation is purely radial (no angular quadrature), and it supports
-  time-dependent potentials.
+- ``Orbit.animate`` now defines its button style once per page, avoiding
+  duplicated ``<style>`` elements and an HTML error.
 
 v1.12.0 (2026-07-01)
 ====================
@@ -1407,7 +2413,6 @@ v1.0 (2014-12-10)
 - Added --no-openmp installation option to allow installation without
   OpenMP support (workaround for clang not supporting OpenMP; not
   necessary anymore);
-
 
 v0.1 (2014-01-09)
 ==================

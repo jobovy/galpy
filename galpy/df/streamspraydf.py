@@ -3,7 +3,6 @@ import warnings
 import numpy
 from scipy.integrate import cumulative_trapezoid
 from scipy.interpolate import InterpolatedUnivariateSpline
-from scipy.signal import find_peaks
 
 from ..df.df import df
 from ..orbit import Orbit
@@ -246,6 +245,8 @@ class basestreamspraydf(df):
         order=2,
         velocity_weight="auto",
         custom_sky_transform=None,
+        method="pspline",
+        tp_max=None,
     ):
         """
         Construct a smooth phase-space track through the stream by sampling
@@ -285,22 +286,23 @@ class basestreamspraydf(df):
             tdisrupt]``, where ``d_max`` is the farthest particle's
             distance from the progenitor.
         ntp : int, optional
-            Number of binning nodes. Default ``sqrt(N)`` with a floor of
-            21 and a ceiling that scales with the arc span (at least 201;
-            larger for long streams).
+            Number of spline nodes (``'pspline'``) or bins (``'binned'``).
+            Default ``sqrt(N)`` with a floor of 21 and a ceiling that scales
+            with the arc span (at least 201; larger for long streams).
         smoothing : None, float, or array-like, optional
-            Smoothing parameter(s). ``None`` (default) uses GCV
-            auto-tuning. A float sets a single ``s`` for all coords. An
-            array-like of length 6 (mean only) or 27 (mean + covariance)
-            sets per-spline ``s`` values — pass a previous call's
-            ``track.smoothing_s`` to reproduce the same smoothness
-            without re-running GCV.
+            ``None`` (default) chooses the smoothing from the data, by
+            restricted maximum likelihood (``'pspline'``) or generalized
+            cross-validation (``'binned'``). Otherwise, for ``'pspline'``: a
+            float or 6 per-coordinate penalty weights relative to the data
+            term; for ``'binned'``: a float ``s`` for the 6 mean splines, or
+            6 (mean) or 27 (mean + covariance) per-spline ``s`` values.
+            Pass a previous call's ``track.smoothing_s`` to reproduce the
+            same smoothness without re-running the selection.
         smoothing_factor : float, optional
-            Multiplier applied to every spline's effective ``s`` after
-            GCV (or explicit-``s``) selection. Values > 1 force a smoother
-            fit, values < 1 a rougher one. Useful when GCV undersmooths
-            in finite samples (a common failure mode of
-            ``make_smoothing_spline`` on noisy binned means). Default 1.0.
+            Multiplier applied to the smoothing after automatic (or explicit)
+            selection: the penalty weights for ``'pspline'``, every spline's
+            effective ``s`` for ``'binned'``. Values > 1 force a smoother
+            fit, values < 1 a rougher one. Default 1.0.
             For an interactive smoothing sweep, save ``track.particles``
             from the first call and pass it back as ``particles=`` —
             only the cheap re-fit step runs, the orbit-integration sample
@@ -322,6 +324,26 @@ class basestreamspraydf(df):
             strongly-perturbed potentials with a massive LMC). Pass
             ``1.0`` for the legacy unweighted natural-units
             metric.
+        custom_sky_transform : array, shape (3, 3), optional
+            Rotation from equatorial to a custom ``(phi1, phi2)`` sky frame
+            for the track's ``phi1``/``phi2`` accessors.
+        method : {'pspline', 'binned'}, optional
+            ``'pspline'`` (default) projects each particle continuously onto
+            the progenitor's orbit and fits its offsets with a weighted cubic
+            P-spline in ``tp`` (a REML penalty per coordinate), so the track
+            is a smooth function of the progenitor, the potential and the
+            particles. ``'binned'`` assigns particles to the closest sample
+            of the progenitor's orbit, bins their offsets in ``tp`` and
+            smooths the bin means.
+        tp_max : float, Quantity, or a pair of them, optional
+            The track's extent along each arm: ``0 <= tp <= tp_max``
+            (leading) and ``-tp_max <= tp <= 0`` (trailing); a pair sets the
+            leading and the trailing arm's. Default ``None``: the 99th
+            percentile of the particles' ``|tp|``, which moves with the
+            particles; a fixed ``tp_max`` keeps the track's extent fixed as
+            the model changes, and can reach a stream's farthest data (where
+            few particles do, the fit there follows its smoothing). The
+            default ``track_time_range`` grows to cover it.
 
         Returns
         -------
@@ -364,6 +386,17 @@ class basestreamspraydf(df):
                 xv_single, _ = self._sample_tail(n, True, leading=(tail == "leading"))
             xv_all = xv_single
 
+        tp_max_arm = {1: None, -1: None}
+        if tp_max is not None:
+            pair = (
+                tuple(tp_max)
+                if isinstance(tp_max, (list, tuple)) or numpy.ndim(tp_max) == 1
+                else (tp_max,) * 2
+            )
+            tp_max_arm = {
+                s: conversion.parse_time(t, ro=self._ro, vo=self._vo)
+                for s, t in zip((1, -1), pair)
+            }
         if track_time_range is None:
             # Auto: estimate from the stream's spatial extent in the
             # already-sampled particles, measure the farthest from the
@@ -388,6 +421,10 @@ class basestreamspraydf(df):
             )
             track_time_range = float(
                 numpy.clip(8.0 * _d_max / max(_pv, 1e-6), 1.0, self._tdisrupt)
+            )
+            # (long enough for a fixed track extent)
+            track_time_range = max(
+                [track_time_range] + [t for t in tp_max_arm.values() if t is not None]
             )
         else:
             track_time_range = conversion.parse_time(
@@ -449,6 +486,8 @@ class basestreamspraydf(df):
                 order=order,
                 velocity_weight=velocity_weight,
                 prog_orbit=prog,
+                method=method,
+                tp_max=tp_max_arm[arm_sign],
                 custom_sky_transform=custom_sky_transform,
                 ro=prog_ro,
                 vo=prog_vo,
@@ -1130,10 +1169,10 @@ def pericenter_stripping_pdf(
     """
     Build a stripping-time PDF from a progenitor's pericenter passages.
 
-    The returned PDF is an equal-height sum of Gaussians centered on every
-    pericenter passage of the progenitor over the interval ``[-tdisrupt, 0]``
-    (``t=0`` is the present day, ``t<0`` the past) and truncated to that
-    same interval. Useful for ``stripping_pdf=`` of
+    The returned PDF is a sum of Gaussians centered on the pericenter
+    passages of the progenitor, of equal height for those in the interval
+    ``[-tdisrupt, 0]`` (``t=0`` is the present day, ``t<0`` the past), and
+    truncated to that same interval (see Notes). Useful for ``stripping_pdf=`` of
     :class:`galpy.df.streamspraydf.basestreamspraydf` subclasses, capturing
     the well-known enhancement of tidal stripping at pericenter passages.
 
@@ -1149,8 +1188,9 @@ def pericenter_stripping_pdf(
     sigma : float or Quantity
         Width (standard deviation) of each Gaussian.
     ngrid : int, optional
-        Number of grid points used to integrate the progenitor and locate
-        pericenter passages. Default 10001.
+        Number of times at which the progenitor's orbit is integrated, over
+        ``[-tdisrupt - 2 sigma, 0]``, to locate its pericenter passages.
+        Default 10001.
     ro : float or Quantity, optional
         Distance scale (defaults to ``progenitor``'s ``ro``).
     vo : float or Quantity, optional
@@ -1162,9 +1202,10 @@ def pericenter_stripping_pdf(
         Function ``pdf(t)`` returning the PDF at ``t``. When ``sigma`` is a
         ``Quantity``, the returned PDF expects ``t`` as a ``Quantity`` and
         returns ``Quantity`` values with units ``1/Gyr``; otherwise it works
-        in internal units. The callable carries an attribute
-        ``pdf.pericenter_times`` (1D array, internal units) listing the
-        pericenter times.
+        in internal units. The callable carries the attributes
+        ``pdf.pericenter_times`` (1D array, internal units), the pericenter
+        times from the present back, and ``pdf.pericenter_weights``, their
+        Gaussians' weights.
 
     Raises
     ------
@@ -1173,6 +1214,15 @@ def pericenter_stripping_pdf(
         progenitor's, or if no pericenter passages are found on
         ``[-tdisrupt, 0]`` (e.g. a nearly circular orbit) — in the latter
         case, supply a custom ``stripping_pdf`` instead.
+
+    Notes
+    -----
+    The pericenter times are where the radial velocity of the progenitor's
+    orbit, integrated over ``[-tdisrupt - 2 sigma, 0]``, turns from negative
+    to positive (interpolated between the integration times). Each
+    Gaussian's weight, one for a pericenter in ``[-tdisrupt, 0]``, falls
+    smoothly to zero at ``-tdisrupt - 2 sigma``, so that a pericenter
+    entering the window is not a jump.
     """
     sigma_is_quantity = _APY_LOADED and isinstance(sigma, units.Quantity)
     # Inherit ro/vo from the progenitor if not given; otherwise check
@@ -1191,33 +1241,55 @@ def pericenter_stripping_pdf(
             raise ValueError("vo inconsistent with progenitor's vo; omit vo to inherit")
     tdisrupt_internal = conversion.parse_time(tdisrupt, ro=ro, vo=vo)
     sigma_internal = conversion.parse_time(sigma, ro=ro, vo=vo)
-    # Integrate the progenitor and locate pericenter passages on the grid.
-    # The prominence threshold rejects numerical-noise oscillations on
-    # near-circular orbits.
+    # Integrate the progenitor over [-tdisrupt - 2 sigma, 0]: a pericenter is
+    # where v_r turns from negative to positive, at the zero of its linear
+    # interpolation between the integration times; none for an orbit without
+    # a radial excursion (a circular orbit's v_r is round-off)
     prog_copy = progenitor()
     prog_copy.turn_physical_off()
-    ts = numpy.linspace(0.0, -tdisrupt_internal, ngrid)
-    prog_copy.integrate(ts, _check_potential_list_and_deprecate(pot))
-    r_vals = prog_copy.r(ts)
-    peaks, _ = find_peaks(-r_vals, prominence=1e-6 * float(numpy.mean(r_vals)))
-    if peaks.size == 0:
+    ts = (tdisrupt_internal + 2.0 * sigma_internal) * numpy.linspace(-1.0, 0.0, ngrid)
+    prog_copy.integrate(ts[::-1], _check_potential_list_and_deprecate(pot))
+    orb = prog_copy.orbit
+    orb = numpy.flip(orb[0] if orb.ndim == 3 else orb, axis=0)  # ascending times
+    R, vR, vT, z, vz = (orb[:, k] for k in range(5))
+    r = numpy.sqrt(R * R + z * z)
+    vr = (R * vR + z * vz) / r
+    excursion = numpy.max(numpy.fabs(vr)) > 1e-6 * numpy.sqrt(
+        numpy.mean(vR**2 + vT**2 + vz**2)
+    )
+    cand = (vr[:-1] < 0.0) & (vr[1:] >= 0.0) & excursion
+    dv = numpy.where(cand, vr[1:] - vr[:-1], 1.0)
+    tp = ts[:-1] - vr[:-1] / dv * (ts[1:] - ts[:-1])
+    peri_times = tp[::-1][cand[::-1]]  # from the present back
+    if peri_times.size == 0:
         raise ValueError(
             "No pericenter passages found over [-tdisrupt, 0]. The orbit "
             "may be nearly circular; supply a custom stripping_pdf instead."
         )
-    peri_times = ts[peaks]
-    # Normalized Gaussian mixture, truncated to [-tdisrupt, 0].
-    norm = 1.0 / (peri_times.size * sigma_internal * numpy.sqrt(2.0 * numpy.pi))
+    # each Gaussian's weight: one from -tdisrupt on, down to zero at
+    # -tdisrupt - 2 sigma by a smooth step
+    x = numpy.clip(
+        (peri_times + tdisrupt_internal + 2.0 * sigma_internal)
+        / (2.0 * sigma_internal),
+        0.0,
+        1.0,
+    )
+    w = x * x * x * (10.0 - 15.0 * x + 6.0 * x * x)
+    norm = 1.0 / (numpy.sum(w) * sigma_internal * float(numpy.sqrt(2.0 * numpy.pi)))
 
     def _pdf_internal(t):
-        t_arr = numpy.atleast_1d(numpy.asarray(t, dtype=float))
+        t_arr = numpy.reshape(numpy.asarray(t) * 1.0, (-1,))
         dx = (t_arr[:, None] - peri_times[None, :]) / sigma_internal
-        out = norm * numpy.sum(numpy.exp(-0.5 * dx * dx), axis=-1)
-        out = numpy.where((t_arr >= -tdisrupt_internal) & (t_arr <= 0.0), out, 0.0)
+        out = norm * numpy.sum(w * numpy.exp(-0.5 * dx * dx), axis=-1)
+        out = numpy.where(
+            (t_arr >= -tdisrupt_internal) & (t_arr <= 0.0), out, 0.0 * out
+        )
         return float(out[0]) if numpy.ndim(t) == 0 else out
 
+    keep = w > 0.0
     if not sigma_is_quantity:
-        _pdf_internal.pericenter_times = peri_times
+        _pdf_internal.pericenter_times = peri_times[keep]
+        _pdf_internal.pericenter_weights = w[keep]
         return _pdf_internal
 
     time_in_gyr = conversion.time_in_Gyr(vo, ro)
@@ -1227,5 +1299,6 @@ def pericenter_stripping_pdf(
             time_in_gyr * units.Gyr
         )
 
-    pdf.pericenter_times = peri_times
+    pdf.pericenter_times = peri_times[keep]
+    pdf.pericenter_weights = w[keep]
     return pdf

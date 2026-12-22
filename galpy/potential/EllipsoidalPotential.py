@@ -8,12 +8,10 @@
 #                            with m^2 = x^2+y^2/b^2+z^2/c^2
 #
 ###############################################################################
-import hashlib
-
 import numpy
 from scipy import integrate
 
-from ..util import _rotate_to_arbitrary_vector, conversion, coords
+from ..util import _array_cache_key, _rotate_to_arbitrary_vector, conversion, coords
 from .Potential import Potential
 
 
@@ -112,8 +110,9 @@ class EllipsoidalPotential(Potential):
             else:
                 pa_rot = numpy.eye(3)
             if not zvec is None:
-                if not isinstance(zvec, numpy.ndarray):
-                    zvec = numpy.array(zvec)
+                # a float copy: an integer zvec cannot be normalized in place,
+                # and the caller's array is not to be modified
+                zvec = numpy.array(zvec, dtype=float)
                 zvec /= numpy.sqrt(numpy.sum(zvec**2.0))
                 zvec_rot = _rotate_to_arbitrary_vector(
                     numpy.array([[0.0, 0.0, 1.0]]), zvec, inv=True
@@ -164,7 +163,7 @@ class EllipsoidalPotential(Potential):
 
     def _compute_forces(self, x, y, z):
         """Compute and cache all three force components in the aligned frame"""
-        new_hash = hashlib.md5(numpy.array([x, y, z])).hexdigest()
+        new_hash = _array_cache_key(numpy.array(numpy.broadcast_arrays(x, y, z)))
         if new_hash != self._force_hash:
             if self._aligned:
                 xp, yp, zp = x, y, z
@@ -228,7 +227,7 @@ class EllipsoidalPotential(Potential):
     def _compute_2ndderivs(self, x, y, z):
         """Compute and cache all six unique 2nd-derivative components in the
         aligned frame"""
-        new_hash = hashlib.md5(numpy.array([x, y, z])).hexdigest()
+        new_hash = _array_cache_key(numpy.array(numpy.broadcast_arrays(x, y, z)))
         if new_hash != self._2ndderiv_hash:
             prefac = 4.0 * numpy.pi * self._b * self._c
             xx, xy, xz, yy, yz, zz = _2ndDerivInt_all(

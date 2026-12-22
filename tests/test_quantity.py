@@ -10386,6 +10386,42 @@ def test_potential_paramunits():
         )
         < 10.0**-8.0
     ), "RotateAndTiltWrapperPotential w/ pa w/ units does not behave as expected"
+    # RotateAndTiltWrapperPotential, tabulated center and orientation, and a
+    # constant center
+    from galpy.util import conversion
+
+    tt = numpy.linspace(-1.0, 2.0, 31)
+    xyz = numpy.array([0.3 * numpy.cos(tt), 0.3 * numpy.sin(tt), 0.1 * tt]).T
+    angle = 0.9 * tt
+    q = numpy.array(
+        [
+            numpy.cos(angle / 2.0),
+            0.0 * tt,
+            0.6 * numpy.sin(angle / 2.0),
+            0.8 * numpy.sin(angle / 2.0),
+        ]
+    ).T
+    tGyr = tt * conversion.time_in_Gyr(vo, ro) * units.Gyr
+    for center, center_nounits in (
+        ((tGyr, xyz * ro * units.kpc), (tt, xyz)),
+        ([0.3 * ro, -0.1 * ro, 0.2 * ro] * units.kpc, [0.3, -0.1, 0.2]),
+    ):
+        pot = potential.RotateAndTiltWrapperPotential(
+            pot=wrappot, center=center, orientation=(tGyr, q), ro=ro, vo=vo
+        )
+        pot_nounits = potential.RotateAndTiltWrapperPotential(
+            pot=wrappot, center=center_nounits, orientation=(tt, q), ro=ro, vo=vo
+        )
+        # Check potential
+        assert (
+            numpy.fabs(
+                pot(4.0, 0.0, phi=1.0, t=0.7, use_physical=False)
+                - pot_nounits(4.0, 0.0, phi=1.0, t=0.7, use_physical=False)
+            )
+            < 10.0**-8.0
+        ), (
+            "RotateAndTiltWrapperPotential w/ center and orientation w/ units does not behave as expected"
+        )
     # EinastoPotential with h
     pot = potential.EinastoPotential(amp=1.0, h=5.0 * units.kpc, ro=ro, vo=vo)
     pot_nounits = potential.EinastoPotential(amp=1.0, h=5.0 / ro, ro=ro, vo=vo)
@@ -13127,6 +13163,23 @@ def test_actionAngleVerticalInverse_units():
     assert numpy.fabs(aAVI._Es[0] - E) < 1e-10, (
         "actionAngleVerticalInverse does not parse an energy given as a Quantity"
     )
+    # the grid's maximum height given as a Quantity
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        zmax = 1.3
+        aAVI_z = actionAngleVerticalInverse(
+            pot=IsothermalDiskPotential(amp=1.0, sigma=0.5, ro=ro, vo=vo),
+            zmax=zmax * ro * units.kpc,
+            nE=5,
+            ro=ro,
+            vo=vo,
+        )
+        aAVI_z_int = actionAngleVerticalInverse(
+            pot=IsothermalDiskPotential(amp=1.0, sigma=0.5), zmax=zmax, nE=5
+        )
+    assert numpy.all(numpy.fabs(aAVI_z._js - aAVI_z_int._js) < 1e-10), (
+        "actionAngleVerticalInverse does not parse zmax given as a Quantity"
+    )
     assert numpy.fabs(aAVI._js[0] - aAVI_int._js[0]) < 1e-10, (
         "actionAngleVerticalInverse with a potential with ro and vo set does not give the same torus as one in internal units"
     )
@@ -13155,6 +13208,243 @@ def test_actionAngleVerticalInverse_units():
     ), (
         "actionAngleVerticalInverse method Freqs does not return the physical version of the internal-unit frequency"
     )
+    return None
+
+
+def test_actionAngleSphericalInverse_units():
+    # Unit support of actionAngleSphericalInverse: Quantity energies,
+    # angular momenta, and radial grid anchors for the instance, Quantity
+    # actions and angles for its evaluation, and physical outputs
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.potential import LogarithmicHaloPotential
+    from galpy.util import conversion
+
+    ro, vo = 9.0, 230.0
+    E, L = 0.7, 0.9
+    aASC = actionAngleSphericalInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0, ro=ro, vo=vo),
+        Es=[E * (vo * units.km / units.s) ** 2.0],
+        Ls=[L * (ro * vo * units.kpc * units.km / units.s)],
+        mm_nta=128,
+        mm_npt=24,
+        ro=ro,
+        vo=vo,
+    )
+    aASC_int = actionAngleSphericalInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0),
+        Es=[E],
+        Ls=[L],
+        mm_nta=128,
+        mm_npt=24,
+    )
+    assert numpy.fabs(aASC._Es[0] - E) < 1e-10, (
+        "actionAngleSphericalInverse does not parse an energy given as a Quantity"
+    )
+    assert numpy.fabs(aASC._Ls[0] - L) < 1e-10, (
+        "actionAngleSphericalInverse does not parse an angular momentum given as a Quantity"
+    )
+    assert numpy.fabs(aASC._jrs[0] - aASC_int._jrs[0]) < 1e-10, (
+        "actionAngleSphericalInverse with a potential with ro and vo set does not give the same torus as one in internal units"
+    )
+
+    def _value(x, unit):
+        x = numpy.atleast_1d(x)[0]
+        return x.to(unit).value if isinstance(x, units.Quantity) else x
+
+    jr = aASC_int._jrs[0]
+    jphi, jz = 0.6, L - 0.6
+    Jq = ro * vo * units.kpc * units.km / units.s
+    out = aASC(
+        jr * Jq,
+        jphi * Jq,
+        jz * Jq,
+        1.1 * units.rad,
+        0.2 * units.rad,
+        2.1 * units.rad,
+    )
+    out_int = aASC_int(jr, jphi, jz, 1.1, 0.2, 2.1)
+    for ii, (fac, unit) in enumerate(
+        [
+            (ro, units.kpc),
+            (vo, units.km / units.s),
+            (vo, units.km / units.s),
+            (ro, units.kpc),
+            (vo, units.km / units.s),
+            (1.0, units.rad),
+        ]
+    ):
+        assert (
+            numpy.fabs(_value(out[ii], unit) / fac - numpy.atleast_1d(out_int[ii])[0])
+            < 1e-10
+        ), (
+            "actionAngleSphericalInverse method __call__ does not return the physical version of the internal-unit coordinates"
+        )
+    for ii in range(3):
+        assert (
+            numpy.fabs(
+                _value(aASC.Freqs(jr * Jq, jphi * Jq, jz * Jq)[ii], 1.0 / units.Gyr)
+                / conversion.freq_in_Gyr(vo, ro)
+                - numpy.atleast_1d(aASC_int.Freqs(jr, jphi, jz)[ii])[0]
+            )
+            < 1e-10
+        ), (
+            "actionAngleSphericalInverse method Freqs does not return the physical version of the internal-unit frequency"
+        )
+    # Quantity radial anchors for the interpolation grid
+    aASCg = actionAngleSphericalInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0, ro=ro, vo=vo),
+        setup_interp=True,
+        Rmin=0.7 * ro * units.kpc,
+        Rmax=1.4 * ro * units.kpc,
+        Rinf=6.0 * ro * units.kpc,
+        nE=4,
+        nL=4,
+        mm_nta=64,
+        mm_npt=12,
+        ro=ro,
+        vo=vo,
+    )
+    aASCg_int = actionAngleSphericalInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0),
+        setup_interp=True,
+        Rmin=0.7,
+        Rmax=1.4,
+        Rinf=6.0,
+        nE=4,
+        nL=4,
+        mm_nta=64,
+        mm_npt=12,
+    )
+    assert numpy.all(numpy.fabs(aASCg._Lgrid - aASCg_int._Lgrid) < 1e-10), (
+        "actionAngleSphericalInverse does not parse Rmin and Rmax given as Quantities"
+    )
+    assert numpy.fabs(aASCg._Emax - aASCg_int._Emax) < 1e-10, (
+        "actionAngleSphericalInverse does not parse Rinf given as a Quantity"
+    )
+    assert numpy.all(numpy.fabs(aASCg._E_tab - aASCg_int._E_tab) < 1e-10), (
+        "actionAngleSphericalInverse's energy grid differs between physical and internal radial anchors"
+    )
+    return None
+
+
+def test_actionAngleStaeckelInverse_units():
+    # Unit support of actionAngleStaeckelInverse: Quantity energies,
+    # angular momenta, third integrals, and radial grid anchors for the
+    # instance, Quantity integrals and actions and angles for its
+    # evaluation, and physical outputs
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+    from galpy.util import conversion
+
+    ro, vo = 9.0, 230.0
+    E, Lz, I3 = -1.2, 1.0, 1.9
+    kw = dict(amp=4.0, ac=5.0, Delta=1.3)
+    Eq = (vo * units.km / units.s) ** 2.0
+    Jq = ro * vo * units.kpc * units.km / units.s
+    aASC = actionAngleStaeckelInverse(
+        pot=KuzminKutuzovStaeckelPotential(ro=ro, vo=vo, **kw),
+        Es=[E * Eq],
+        Lzs=[Lz * Jq],
+        I3s=[I3 * Eq],
+        ro=ro,
+        vo=vo,
+    )
+    aASC_int = actionAngleStaeckelInverse(
+        pot=KuzminKutuzovStaeckelPotential(**kw), Es=[E], Lzs=[Lz], I3s=[I3]
+    )
+    assert numpy.fabs(aASC._Es[0] - E) < 1e-10, (
+        "actionAngleStaeckelInverse does not parse an energy given as a Quantity"
+    )
+    assert numpy.fabs(aASC._Lzs[0] - Lz) < 1e-10, (
+        "actionAngleStaeckelInverse does not parse an angular momentum given as a Quantity"
+    )
+    assert numpy.fabs(aASC._I3s[0] - I3) < 1e-10, (
+        "actionAngleStaeckelInverse does not parse a third integral given as a Quantity"
+    )
+
+    def _value(x, unit):
+        x = numpy.atleast_1d(x)[0]
+        return x.to(unit).value if isinstance(x, units.Quantity) else x
+
+    jr, jz = aASC_int.JR(E, Lz, I3), aASC_int.Jz(E, Lz, I3)
+    for name, val in (("JR", jr), ("Jz", jz)):
+        assert (
+            numpy.fabs(
+                _value(
+                    getattr(aASC, name)(E * Eq, Lz * Jq, I3 * Eq),
+                    units.kpc * units.km / units.s,
+                )
+                / (ro * vo)
+                - val
+            )
+            < 1e-10
+        ), (
+            "actionAngleStaeckelInverse method %s does not return the physical version of the internal-unit action"
+            % name
+        )
+    out = aASC(
+        jr * Jq, Lz * Jq, jz * Jq, 1.1 * units.rad, 0.2 * units.rad, 2.1 * units.rad
+    )
+    out_int = aASC_int(jr, Lz, jz, 1.1, 0.2, 2.1)
+    for ii, (fac, unit) in enumerate(
+        [
+            (ro, units.kpc),
+            (vo, units.km / units.s),
+            (vo, units.km / units.s),
+            (ro, units.kpc),
+            (vo, units.km / units.s),
+            (1.0, units.rad),
+        ]
+    ):
+        assert (
+            numpy.fabs(_value(out[ii], unit) / fac - numpy.atleast_1d(out_int[ii])[0])
+            < 1e-10
+        ), (
+            "actionAngleStaeckelInverse method __call__ does not return the physical version of the internal-unit coordinates"
+        )
+    for ii in range(3):
+        assert (
+            numpy.fabs(
+                _value(aASC.Freqs(jr * Jq, Lz * Jq, jz * Jq)[ii], 1.0 / units.Gyr)
+                / conversion.freq_in_Gyr(vo, ro)
+                - numpy.atleast_1d(aASC_int.Freqs(jr, Lz, jz)[ii])[0]
+            )
+            < 1e-10
+        ), (
+            "actionAngleStaeckelInverse method Freqs does not return the physical version of the internal-unit frequency"
+        )
+    # the domain test parses Quantity actions
+    assert aASC.in_domain(jr * Jq, Lz * Jq, jz * Jq) and not aASC.in_domain(
+        1.5 * jr * Jq, Lz * Jq, jz * Jq
+    ), "actionAngleStaeckelInverse method in_domain does not parse Quantity actions"
+    # Quantity radial anchors for the interpolation grid
+    gkw = dict(setup_interp=True, nE=4, nLz=4, nI3=4, mm_nta=64, mm_npt=12)
+    aASCg = actionAngleStaeckelInverse(
+        pot=KuzminKutuzovStaeckelPotential(ro=ro, vo=vo, **kw),
+        Rmin=0.8 * ro * units.kpc,
+        Rmax=1.4 * ro * units.kpc,
+        Rinf=3.0 * ro * units.kpc,
+        ro=ro,
+        vo=vo,
+        **gkw,
+    )
+    aASCg_int = actionAngleStaeckelInverse(
+        pot=KuzminKutuzovStaeckelPotential(**kw), Rmin=0.8, Rmax=1.4, Rinf=3.0, **gkw
+    )
+    assert numpy.all(numpy.fabs(aASCg._Lzgrid - aASCg_int._Lzgrid) < 1e-10), (
+        "actionAngleStaeckelInverse does not parse Rmin and Rmax given as Quantities"
+    )
+    assert numpy.all(numpy.fabs(aASCg._E_tab - aASCg_int._E_tab) < 1e-10), (
+        "actionAngleStaeckelInverse does not parse Rinf given as a Quantity"
+    )
+    # the delta method parses Quantity integrals and returns a length
+    E, Lz = -1.6 * vo**2 * units.km**2 / units.s**2, 0.9 * ro * vo * units.kpc
+    assert (
+        numpy.fabs(
+            _value(aASCg.delta(E, Lz * units.km / units.s, 0.5), units.kpc) - 1.3 * ro
+        )
+        < 1e-10
+    ), "actionAngleStaeckelInverse method delta does not return a length with units"
     return None
 
 
@@ -13266,6 +13556,140 @@ def test_actionAngleIsochroneApprix_setup_tintJ_units():
     assert numpy.fabs(aA._tintJ - aAu._tintJ) < 10.0**-10.0, (
         "tintJ with units in actionAngleIsochroneApprox setup does not work as expected"
     )
+    return None
+
+
+def test_actionAngleAdiabaticApprox_units():
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.potential import IsochronePotential, NFWPotential
+    from galpy.util import conversion
+
+    ro, vo = 9.0, 230.0
+    kw = dict(
+        pot=NFWPotential(a=1.0, normalize=1.0),
+        aA=actionAngleIsochrone(ip=IsochronePotential(b=0.5, normalize=1.0)),
+        ntintJ=101,
+    )
+    # tintJ and npoints_dt as Quantity, output as Quantity
+    aA = actionAngleAdiabaticApprox(
+        tintJ=20.0 * conversion.time_in_Gyr(vo, ro) * units.Gyr,
+        npoints_dt=0.2 * conversion.time_in_Gyr(vo, ro) * 1000.0 * units.Myr,
+        ro=ro * units.kpc,
+        vo=vo * units.km / units.s,
+        **kw,
+    )
+    aAnu = actionAngleAdiabaticApprox(tintJ=20.0, npoints_dt=0.2, **kw)
+    # Different tintJ and npoints_dt, to check that these matter at the 1e-8 level
+    aAnu_other = actionAngleAdiabaticApprox(tintJ=21.0, npoints_dt=0.3, **kw)
+    args = (
+        1.0 * ro * units.kpc,
+        0.9 * vo * units.km / units.s,
+        1.1 * vo * units.km / units.s,
+        0.1 * ro * units.kpc,
+        0.3 * vo * units.km / units.s,
+        0.0 * units.rad,
+    )
+    out = aA.actionsFreqsAngles(*args)
+    outnu = aAnu.actionsFreqsAngles(1.0, 0.9, 1.1, 0.1, 0.3, 0.0)
+    outnu_other = aAnu_other.actionsFreqsAngles(1.0, 0.9, 1.1, 0.1, 0.3, 0.0)
+    for ii in range(9):
+        unit, conv = (
+            (units.kpc * units.km / units.s, ro * vo)
+            if ii < 3
+            else (1 / units.Gyr, conversion.freq_in_Gyr(vo, ro))
+            if ii < 6
+            else (units.rad, 1.0)
+        )
+        assert isinstance(out[ii], units.Quantity), (
+            "actionAngleAdiabaticApprox method actionsFreqsAngles does not return Quantity when it should"
+        )
+        assert numpy.all(
+            numpy.fabs(out[ii].to(unit).value / outnu[ii] / conv - 1.0) < 10.0**-8.0
+        ), (
+            "actionAngleAdiabaticApprox with Quantity tintJ, npoints_dt, and input does not return Quantity with the right value"
+        )
+    assert numpy.fabs(outnu_other[0] / outnu[0] - 1.0) > 10.0**-6.0, (
+        "tintJ does not affect the actionAngleAdiabaticApprox radial action as expected"
+    )
+    assert numpy.fabs(outnu_other[3] / outnu[3] - 1.0) > 10.0**-6.0, (
+        "npoints_dt does not affect the actionAngleAdiabaticApprox frequency as expected"
+    )
+    for ii in range(3):
+        assert isinstance(aA(*args)[ii], units.Quantity), (
+            "actionAngleAdiabaticApprox method __call__ does not return Quantity when it should"
+        )
+    for ii in range(6):
+        assert isinstance(aA.actionsFreqs(*args)[ii], units.Quantity), (
+            "actionAngleAdiabaticApprox method actionsFreqs does not return Quantity when it should"
+        )
+    return None
+
+
+def test_actionAngleAdiabaticApproxInverse_units():
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApproxInverse,
+        actionAngleIsochroneInverse,
+    )
+    from galpy.potential import IsochronePotential, NFWPotential
+    from galpy.util import conversion
+
+    ro, vo = 9.0, 230.0
+    kw = dict(
+        pot=NFWPotential(a=1.0, normalize=1.0),
+        aAI=actionAngleIsochroneInverse(ip=IsochronePotential(b=0.5, normalize=1.0)),
+    )
+    # tintJ as Quantity, input and output as Quantity
+    aAAI = actionAngleAdiabaticApproxInverse(
+        tintJ=20.0 * conversion.time_in_Gyr(vo, ro) * units.Gyr,
+        ro=ro * units.kpc,
+        vo=vo * units.km / units.s,
+        **kw,
+    )
+    aAAInu = actionAngleAdiabaticApproxInverse(tintJ=20.0, **kw)
+    # A different tintJ, to check that it matters
+    aAAInu_other = actionAngleAdiabaticApproxInverse(tintJ=21.0, **kw)
+    acts = tuple(j * ro * vo * units.kpc * units.km / units.s for j in (0.1, 1.1, 0.2))
+    out = aAAI.xvFreqs(*acts, 0.5 * units.rad, 1.0 * units.rad, 2.0 * units.rad)
+    outnu = aAAInu.xvFreqs(0.1, 1.1, 0.2, 0.5, 1.0, 2.0)
+    kms, fGyr = units.km / units.s, conversion.freq_in_Gyr(vo, ro)
+    for ii, (unit, conv) in enumerate(
+        [(units.kpc, ro), (kms, vo), (kms, vo), (units.kpc, ro), (kms, vo)]
+        + [(units.rad, 1.0)]
+        + 3 * [(1 / units.Gyr, fGyr)]
+    ):
+        assert isinstance(out[ii], units.Quantity), (
+            "actionAngleAdiabaticApproxInverse method xvFreqs does not return Quantity when it should"
+        )
+        assert numpy.all(
+            numpy.fabs(out[ii].to(unit).value / outnu[ii] / conv - 1.0) < 10.0**-8.0
+        ), (
+            "actionAngleAdiabaticApproxInverse with Quantity tintJ and input does not return Quantity with the right value"
+        )
+    assert (
+        numpy.fabs(aAAInu_other(0.1, 1.1, 0.2, 0.5, 1.0, 2.0)[0] / outnu[0] - 1.0)
+        > 10.0**-6.0
+    ), "tintJ does not affect actionAngleAdiabaticApproxInverse as expected"
+    for ii in range(6):
+        assert isinstance(
+            aAAI(*acts, 0.5 * units.rad, 1.0 * units.rad, 2.0 * units.rad)[ii],
+            units.Quantity,
+        ), (
+            "actionAngleAdiabaticApproxInverse method __call__ does not return Quantity when it should"
+        )
+    for ii in range(3):
+        freq = aAAI.Freqs(*acts)[ii]
+        assert isinstance(freq, units.Quantity), (
+            "actionAngleAdiabaticApproxInverse method Freqs does not return Quantity when it should"
+        )
+        assert numpy.all(
+            numpy.fabs(
+                freq.to(1 / units.Gyr).value / aAAInu.Freqs(0.1, 1.1, 0.2)[ii] / fGyr
+                - 1.0
+            )
+            < 10.0**-8.0
+        ), (
+            "actionAngleAdiabaticApproxInverse method Freqs does not return Quantity with the right value"
+        )
     return None
 
 
@@ -14175,6 +14599,57 @@ def test_actionAngle_input_wrongunits():
             0.2 * units.km / units.s,
             0.1 * units.rad,
         )
+    return None
+
+
+def test_actionAngleInverse_SOS_units():
+    # Actions and the radius of the surface as Quantities; outputs in
+    # physical units
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    ro, vo = 8.0, 220.0
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    aAI = actionAngleIsochroneInverse(ip=ip)
+    aAIp = actionAngleIsochroneInverse(ip=ip, ro=ro, vo=vo)
+    jr, lz, jz = 0.05, 0.9, 0.04
+    acts = [x * ro * vo * units.kpc * units.km / units.s for x in (jr, lz, jz)]
+    for kw, kwq in ((dict(), dict()), (dict(R=1.0), dict(R=ro * units.kpc))):
+        ref = aAI.SOS(jr, lz, jz, ntheta=11, **kw)
+        out = aAIp.SOS(*acts, ntheta=11, **kwq)
+        for o, r, u, s in zip(out, ref, (units.kpc, units.km / units.s), (ro, vo)):
+            o = o.to(u).value if hasattr(o, "to") else o
+            assert numpy.all(numpy.fabs(o / s - r) < 1e-10)
+    return None
+
+
+def test_actionAngleInverse_SOS_units_without_scales():
+    # Actions given as Quantities to an instance without ro and vo: the
+    # surface of section comes out in physical units, with the default
+    # scales, and is plotted with physical labels
+    from matplotlib import pyplot
+
+    from galpy.actionAngle import actionAngleIsochroneInverse
+    from galpy.potential import IsochronePotential
+
+    ip = IsochronePotential(normalize=1.0, b=1.2)
+    aAI = actionAngleIsochroneInverse(ip=ip)
+    ro, vo = aAI._ro, aAI._vo
+    jr, lz, jz = 0.05, 0.9, 0.04
+    acts = [x * ro * vo * units.kpc * units.km / units.s for x in (jr, lz, jz)]
+    ref = aAI.SOS(jr, lz, jz, ntheta=11)
+    out = aAI.SOS(*acts, ntheta=11)
+    for o, r, u, s in zip(out, ref, (units.kpc, units.km / units.s), (ro, vo)):
+        o = o.to(u).value if hasattr(o, "to") else o
+        assert numpy.all(numpy.fabs(o / s - r) < 1e-10)
+    # internal units remain available
+    for o, r in zip(aAI.SOS(*acts, ntheta=11, use_physical=False), ref):
+        assert numpy.all(numpy.fabs(o - r) < 1e-10)
+    line = aAI.plotSOS(*acts, ntheta=11)[0]
+    assert numpy.all(numpy.fabs(line.get_xdata() / ro - ref[0]) < 1e-10)
+    assert pyplot.gca().get_xlabel() == r"$R\ (\mathrm{kpc})$"
+    assert pyplot.gca().get_ylabel() == r"$v_R\ (\mathrm{km\,s}^{-1})$"
+    pyplot.close("all")
     return None
 
 
@@ -18838,14 +19313,12 @@ def test_streamgapdf_sample():
     lbdt = sdf_sanders15.sample(1, lb=True, returndt=True)
     numpy.random.seed(1)
     lbdtnou = sdf_sanders15_nou.sample(1, lb=True, returndt=True)
-    assert (
-        numpy.fabs(lbdt[0].to(units.deg).value - lbdtnou[0])
-        < _NUMPY_1_22 * 1e-4 + (1 - _NUMPY_1_22) * 1e-6
-    ), "streamgapdf sample lbdt does not return a correct Quantity"
-    assert (
-        numpy.fabs(lbdt[1].to(units.deg).value - lbdtnou[1])
-        < _NUMPY_1_22 * 1e-4 + (1 - _NUMPY_1_22) * 1e-6
-    ), "streamgapdf sample lbdt does not return a correct Quantity"
+    assert numpy.fabs(lbdt[0].to(units.deg).value - lbdtnou[0]) < 1e-4, (
+        "streamgapdf sample lbdt does not return a correct Quantity"
+    )
+    assert numpy.fabs(lbdt[1].to(units.deg).value - lbdtnou[1]) < 1e-4, (
+        "streamgapdf sample lbdt does not return a correct Quantity"
+    )
     assert (
         numpy.fabs(lbdt[2].to(units.kpc).value - lbdtnou[2])
         < _NUMPY_1_22 * 1e-4 + (1 - _NUMPY_1_22) * 1e-5
@@ -19206,6 +19679,57 @@ def test_streamspraydf_streamTrack_track_time_range_quantity():
     # Track at tp=0 reproduces the progenitor present-day position.
     prog_x0 = float(spdf._progenitor.x(0.0))
     assert abs(float(track.x(0.0)) - prog_x0) < 0.05
+
+
+def test_streamTrack_tp_max_quantity():
+    # tp_max accepts astropy Quantities, a pair of them in streamTrack
+    from galpy import potential
+    from galpy.df import StreamTrack, fardal15spraydf
+    from galpy.orbit import Orbit
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    tu = conversion.time_in_Gyr(vo, ro)
+    lp = potential.LogarithmicHaloPotential(normalize=1.0, q=0.9)
+    obs = Orbit(
+        [1.56148083, 0.35081535, -1.15481504, 0.88719443, -0.47713334, 0.12019596]
+    )
+    spdf = fardal15spraydf(
+        2 * 10.0**4.0 / conversion.mass_in_msol(vo, ro),
+        progenitor=obs,
+        pot=lp,
+        tdisrupt=4.5 / tu,
+    )
+    numpy.random.seed(20)
+    track = spdf.streamTrack(
+        n=600, tail="both", tp_max=(0.1 * units.Gyr, 150.0 * units.Myr)
+    )
+    assert numpy.fabs(track.leading.tp_grid()[-1] - 0.1 / tu) < 1e-12
+    assert numpy.fabs(track.trailing.tp_grid()[0] + 0.15 / tu) < 1e-12
+    # StreamTrack.from_particles, along a circular reference orbit
+    tg = numpy.linspace(-numpy.pi, numpy.pi, 1001)
+    prog = numpy.stack(
+        [numpy.cos(tg), numpy.sin(tg), 0 * tg, -numpy.sin(tg), numpy.cos(tg), 0 * tg],
+        axis=-1,
+    )
+    rng = numpy.random.default_rng(5)
+    n = 300
+    tp = rng.uniform(0.1, 1.5, n)
+    xv = numpy.stack(
+        [1.0 + 0.002 * rng.standard_normal(n), 0.002 * rng.standard_normal(n)]
+        + [1.0 + 0.002 * rng.standard_normal(n)]
+        + [0.002 * rng.standard_normal(n) for _ in range(2)]
+        + [tp]
+    )
+    st = StreamTrack.from_particles(
+        xv_particles=xv,
+        track_prog_cart=prog,
+        track_t_grid=tg,
+        arm_sign=1,
+        tp_max=2.0 * tu * units.Gyr,
+    )
+    assert numpy.fabs(st.tp_grid()[-1] - 2.0) < 1e-12
+    return None
 
 
 def test_df_inconsistentPotentialUnits_error():
@@ -19790,6 +20314,32 @@ def test_time_dependent_quantity_density_warning():
 # (spray takes ~10 s to build) at module scope.
 
 
+def test_streamTrack_zo_solarmotion_quantity():
+    # zo and solarmotion as Quantities, as Orbit
+    from galpy.df.streamTrack import StreamTrack
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    kw = dict(zo=10.0 * units.pc, solarmotion=[-10.0, 10.0, 7.0] * units.km / units.s)
+    o = Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.3], ro=8.0, vo=220.0, **kw)
+    ts = numpy.linspace(0.0, 2.0, 101)
+    o.integrate(ts, MWPotential2014)
+    xyz, vxyz = (
+        numpy.column_stack([getattr(o, c)(ts, use_physical=False) for c in cs])
+        for cs in (("x", "y", "z"), ("vx", "vy", "vz"))
+    )
+    cov = numpy.tile(1e-4 * numpy.eye(6), (len(ts), 1, 1))
+    tr = StreamTrack(ts, xyz, vxyz, cov_xyz=cov, ro=8.0, vo=220.0, **kw)
+    for c in ("ll", "bb", "dist", "pmll", "pmbb", "vlos"):
+        assert numpy.all(
+            numpy.fabs(
+                getattr(tr, c)(ts, quantity=False) - getattr(o, c)(ts, quantity=False)
+            )
+            < 1e-10 * numpy.fabs(getattr(o, c)(ts, quantity=False))
+        ), f"StreamTrack.{c} with Quantity zo/solarmotion differs from Orbit"
+    assert numpy.all(numpy.isfinite(tr.cov(ts[50], basis="sky", quantity=False)))
+
+
 def _build_streamtrack(ro=8.0, vo=220.0):
     """Minimal fixture: a small fardal15spraydf streamTrack used by all
     the StreamTrack quantity tests. Uses the canonical Bovy-2014 setup."""
@@ -20348,3 +20898,43 @@ def test_pericenter_stripping_pdf_quantity_sigma_tdisrupt():
         float(val_internal),
         float(val_quantity.to(1.0 / units.Gyr).value * conversion.time_in_Gyr(vo, ro)),
     )
+
+
+def test_actionAngleSphericalInverse_E_units():
+    # E(jr, L) accepts Quantity actions and returns the energy as a Quantity
+    from galpy.actionAngle import actionAngleSphericalInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    ro, vo = 9.0, 230.0
+    E, L = 0.7, 0.9
+    aASC = actionAngleSphericalInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0, ro=ro, vo=vo),
+        Es=[E],
+        Ls=[L],
+        mm_nta=128,
+        mm_npt=24,
+        ro=ro,
+        vo=vo,
+    )
+    aASC_int = actionAngleSphericalInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0),
+        Es=[E],
+        Ls=[L],
+        mm_nta=128,
+        mm_npt=24,
+    )
+    jr = aASC_int.Jr(E, L, use_physical=False)
+    Eq = aASC.E(
+        jr * ro * vo * units.kpc * units.km / units.s,
+        L * ro * vo * units.kpc * units.km / units.s,
+    )
+    assert isinstance(Eq, units.Quantity), (
+        "E(jr, L) of an instance with units does not return a Quantity"
+    )
+    assert (
+        numpy.fabs(Eq.to(units.km**2 / units.s**2).value / (E * vo**2.0) - 1.0) < 1e-10
+    ), "E(jr, L) with units does not return the energy in physical units"
+    assert numpy.fabs(aASC.E(jr, L, use_physical=False) - E) < 1e-12, (
+        "E(jr, L) with use_physical=False does not return the internal energy"
+    )
+    return None

@@ -36,6 +36,7 @@ Specific actionAngle modules
    actionAngleStaeckel <aastaeckel.rst>
    actionAngleStaeckelGrid <aastaeckelgrid.rst>
    actionAngleIsochroneApprox <aaisochroneapprox.rst>
+   actionAngleAdiabaticApprox <aaadiabaticapprox.rst>
    actionAngleVertical <aavertical.rst>
 
 (**J**, **a**) --> (**x**, **v**, **O**)
@@ -49,6 +50,8 @@ General instance routines
 
    __call__ <aatcall.rst>
    Freqs <aatfreqs.rst>
+   plotSOS <aatplotsos.rst>
+   SOS <aatsos.rst>
    xvFreqs <aatxvfreqs.rst>
 
 Specific actionAngle modules
@@ -57,8 +60,11 @@ Specific actionAngle modules
 .. toctree::
    :maxdepth: 1
 
+   actionAngleAdiabaticApproxInverse <aaadiabaticapproxinverse.rst>
    actionAngleHarmonicInverse <aaharmonicinverse.rst>
    actionAngleIsochroneInverse <aaisochroneinverse.rst>
+   actionAngleSphericalInverse <aasphericalinverse.rst>
+   actionAngleStaeckelInverse <aastaeckelinverse.rst>
    actionAngleTorus <aatorus.rst>
    actionAngleVerticalInverse <aaverticalinverse.rst>
 

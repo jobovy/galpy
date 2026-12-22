@@ -31,6 +31,7 @@ class planarDissipativeForce(planarForce):
         """
         planarForce.__init__(self, amp=amp, ro=ro, vo=vo)
         self.isDissipative = True
+        self.isConservative = False
 
     @potential_physical_input
     @physical_conversion("force", pop=True)
@@ -117,11 +118,13 @@ class planarDissipativeForceFromFullDissipativeForce(planarDissipativeForce):
         self._roSet = Pot._roSet
         self._voSet = Pot._voSet
         self._Pot = Pot
-        # Only advertise C support when the wrapped force's C
-        # implementation extends to its planar version (hasC_planar)
-        _hasC_planar = getattr(Pot, "hasC_planar", True)
-        self.hasC = Pot.hasC and _hasC_planar
-        self.hasC_dxdv = Pot.hasC_dxdv and _hasC_planar
+        self.isConservative = Pot.isConservative
+        # A force without a planar C implementation of its own
+        # (hasC_planar=False) integrates planar orbits in C with its 3D one at
+        # z = 0, v_z = 0; the planar variational equations in C have no
+        # velocity-dependent forces
+        self.hasC = Pot.hasC
+        self.hasC_dxdv = Pot.hasC_dxdv and getattr(Pot, "hasC_planar", True)
         self.hasC_dens = Pot.hasC_dens
         return None
 

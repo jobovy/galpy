@@ -24,7 +24,6 @@ from ..potential.planarPotential import (
 from ..potential.Potential import (
     PotentialError,
     _check_potential_list_and_deprecate,
-    _evaluateRforces,
 )
 from ..util import quadpack
 from .actionAngle import UnboundError, actionAngle
@@ -699,20 +698,13 @@ class actionAngleSpherical(actionAngle):
 
     def _radial_force(self):
         """The radial force in the plane at an array of radii, through the
-        planar potential; a force that stacks its coordinates and wants them
-        all of one shape (the ellipsoidal potentials) rejects the planar
-        wrapper's scalar height, and is evaluated through the wrapped
-        three-dimensional potential with an array of zero heights instead
-        (which other forces, branching on a scalar height, reject in turn)"""
+        planar potential"""
         pots = self._2dpot if isinstance(self._2dpot, list) else [self._2dpot]
 
         def _force(x):
             out = 0.0
             for pp in pots:
-                try:
-                    out = out + _evaluateplanarRforces(pp, x)
-                except ValueError:
-                    out = out + _evaluateRforces(pp._Pot, x, 0.0 * x)
+                out = out + _evaluateplanarRforces(pp, x)
             return out
 
         return _force
@@ -765,15 +757,17 @@ class actionAngleSpherical(actionAngle):
 
     def _calc_psi(self, z, r, L, Lz, vtheta, phi):
         """The angle in the orbital plane from the ascending node"""
-        i = numpy.arccos(Lz / L)
-        sinpsi = z / r / numpy.sin(i)
+        # sin i from the square root, which is exactly zero for an orbit in
+        # the plane of either direction of rotation
+        sinpsi = z / r / numpy.sqrt(max(1.0 - (Lz / L) ** 2.0, 0.0))
         if numpy.isfinite(sinpsi):
             sinpsi = 1.0 if sinpsi > 1.0 else (-1.0 if sinpsi < -1.0 else sinpsi)
             psi = numpy.arcsin(sinpsi)
             if vtheta > 0.0:
                 psi = numpy.pi - psi
         else:
-            psi = phi
+            # a non-inclined orbit: along the direction of rotation
+            psi = -phi if Lz < 0.0 else phi
         return psi % (2.0 * numpy.pi)
 
     def _calc_rperi_rap(self, r, vr, E, L, w=None, pot=None):
@@ -1006,8 +1000,10 @@ class actionAngleSpherical(actionAngle):
         return I * Or / 2.0 / numpy.pi
 
     def _calc_long_asc(self, z, R, vtheta, phi, Lz, L):
-        i = numpy.arccos(Lz / L)
-        sinu = z / R / numpy.tan(i)
+        # 1 / tan i from the square root, which makes an orbit in the plane
+        # of either direction of rotation the 0 / 0 that the convention below
+        # handles
+        sinu = z / R * Lz / numpy.sqrt(numpy.maximum(L**2.0 - Lz**2.0, 0.0))
         pindx = (sinu > 1.0) * (sinu < (1.0 + 10.0**-7.0))
         sinu[pindx] = 1.0
         pindx = (sinu < -1.0) * numpy.isfinite(sinu)

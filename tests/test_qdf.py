@@ -780,7 +780,7 @@ def test_sampleV():
         1.0 / 4.0, 0.2, 0.1, 1.0, 1.0, pot=MWPotential, aA=aAS, cutcounter=True
     )
     numpy.random.seed(1)
-    samples = qdf.sampleV(0.8, 0.1, n=1000)
+    samples = qdf.sampleV(0.8, 0.1, n=4000)
     # test vR
     assert numpy.fabs(numpy.mean(samples[:, 0])) < 0.02, "sampleV vR mean is not zero"
     assert (
@@ -810,6 +810,36 @@ def test_sampleV():
     return None
 
 
+def test_sampleV_innerdisk():
+    # Inside refr the dispersions grow as exp(-R/hsr); the samplers' Gaussian
+    # proposals must grow with them to bound the DF, else the samples are too
+    # cold (sigma_z^2 10 per cent low at R = 0.15 when the proposals had the
+    # widths of refr)
+    qdf = quasiisothermaldf(
+        1.0 / 4.0, 0.2, 0.1, 1.0, 1.0, pot=MWPotential, aA=aAS, cutcounter=True
+    )
+    numpy.random.seed(3)
+    n = 4000
+    R = 0.15
+    sR2, sz2 = qdf.sigmaR2(R, 0.0, ngl=20), qdf.sigmaz2(R, 0.0, ngl=20)
+    for samples in [
+        qdf.sampleV(R, 0.0, n=n),
+        qdf.sampleV_interpolate(
+            numpy.linspace(R - 0.01, R + 0.01, n),
+            numpy.linspace(0.0, 0.02, n),
+            R_pixel=0.005,
+            z_pixel=0.005,
+        ),
+    ]:
+        assert numpy.fabs(numpy.var(samples[:, 0]) / sR2 - 1.0) < 4.0 * numpy.sqrt(
+            2.0 / n
+        ), "sampleV vR dispersion in the inner disk is not equal to sigmaR"
+        assert numpy.fabs(numpy.var(samples[:, 2]) / sz2 - 1.0) < 4.0 * numpy.sqrt(
+            2.0 / n
+        ), "sampleV vz dispersion in the inner disk is not equal to sigmaz"
+    return None
+
+
 def test_sampleV_physical():
     # Test physical output of sampleV
     qdf = quasiisothermaldf(
@@ -817,7 +847,7 @@ def test_sampleV_physical():
     )
     numpy.random.seed(1)
     vo = 225.0
-    samples = qdf.sampleV(0.8, 0.1, n=1000, vo=vo)
+    samples = qdf.sampleV(0.8, 0.1, n=4000, vo=vo)
     # test vR
     assert numpy.fabs(numpy.mean(samples[:, 0])) < 0.02 * vo, (
         "sampleV vR mean is not zero"
@@ -855,15 +885,26 @@ def test_sampleV_physical():
 
 
 def test_sampleV_interpolate():
+    # the rg(Lz) table extends past the outlier's |Lz| (up to 16); the default
+    # (5 hr = 1.25) leaves it to rl
     qdf = quasiisothermaldf(
-        1.0 / 4.0, 0.2, 0.1, 1.0, 1.0, pot=MWPotential, aA=aAS, cutcounter=True
+        1.0 / 4.0,
+        0.2,
+        0.1,
+        1.0,
+        1.0,
+        pot=MWPotential,
+        aA=aAS,
+        cutcounter=True,
+        _precomputergrmax=17.0,
+        _precomputergnLz=201,
     )
     vo = 225.0
-    numpy.random.seed(3)
+    numpy.random.seed(4)
 
     def Rz_array(R_array, z_array, num_std=3, R_min=None, R_max=None, z_max=None):
-        R = numpy.hstack([i * numpy.ones(1000) for i in R_array])
-        z = numpy.hstack([i * numpy.ones(1000) for i in z_array])
+        R = numpy.hstack([i * numpy.ones(3000) for i in R_array])
+        z = numpy.hstack([i * numpy.ones(3000) for i in z_array])
         # add outlier
         R = numpy.append(R, 8.0)
         z = numpy.append(z, 5.0)
@@ -878,7 +919,7 @@ def test_sampleV_interpolate():
             R_max=R_max,
             z_max=z_max,
         )
-        samples = samples[1000:2000, :]
+        samples = samples[3000:6000, :]
         # test vR
         assert numpy.fabs(numpy.mean(samples[:, 0])) < 0.02, (
             "sampleV interpolate vR mean is not zero"
@@ -950,26 +991,54 @@ def test_sampleV_interpolate():
         R_max=1.0,
         z_max=0.3,
     )
-    # test absolute value, also test non-astropy unit-support
+    # test the symmetry under (z, vz) -> (-z, -vz), also test non-astropy
+    # unit-support
     numpy.random.seed(1)
+    zs = numpy.array([0.1, 0.2, 0.3, 0.4])
     pos = qdf.sampleV_interpolate(
         numpy.array([0.7, 0.8, 0.9, 1.0]),
-        numpy.array([0.1, 0.2, 0.3, 0.4]),
+        zs,
         R_pixel=0.07,
         z_pixel=0.07,
         vo=vo,
     )
     numpy.random.seed(1)
+    zsign = numpy.array([-1.0, -1.0, 1.0, -1.0])
     neg = qdf.sampleV_interpolate(
         numpy.array([0.7, 0.8, 0.9, 1.0]),
-        numpy.array([-0.1, -0.2, 0.3, -0.4]),
+        zsign * zs,
         R_pixel=0.07,
         z_pixel=0.07,
         vo=vo,
     )
-    assert numpy.all(numpy.fabs(pos - neg) / vo < 10.0**-8.0), (
-        "sampleV interpolate absolute value of z is incorrect"
+    assert numpy.all(numpy.fabs(pos[:, :2] - neg[:, :2]) / vo < 10.0**-8.0), (
+        "sampleV interpolate vR or vT below the plane is incorrect"
     )
+    assert numpy.all(numpy.fabs(zsign * pos[:, 2] - neg[:, 2]) / vo < 10.0**-8.0), (
+        "sampleV interpolate vz below the plane is not flipped"
+    )
+    return None
+
+
+def test_sampleV_interpolate_tilt_belowplane():
+    # The DF is symmetric under (z, vz) -> (-z, -vz), so <vR vz> changes sign
+    # across the plane: below the plane the samples must follow sigmaRz there
+    qdf = quasiisothermaldf(
+        1.0 / 4.0, 0.2, 0.1, 1.0, 1.0, pot=MWPotential, aA=aAS, cutcounter=True
+    )
+    numpy.random.seed(2)
+    n = 2000
+    R = numpy.linspace(0.75, 0.85, n)
+    for z in [0.15, -0.15]:
+        samples = qdf.sampleV_interpolate(
+            R, z * numpy.ones(n), R_pixel=0.02, z_pixel=0.03
+        )
+        vRvz = samples[:, 0] * samples[:, 2]
+        assert numpy.fabs(numpy.mean(vRvz) - qdf.sigmaRz(0.8, z)) < 4.0 * numpy.std(
+            vRvz
+        ) / numpy.sqrt(n), (
+            f"sampleV interpolate <vR vz> does not follow sigmaRz at z = {z}"
+        )
     return None
 
 
@@ -1426,6 +1495,32 @@ def test_call_diffinoutputs():
     return None
 
 
+def test_vmomentdensity_outerdisk_convergence():
+    # In the cold outer disk the vT distribution is narrow: the Gauss-Legendre
+    # nodes must resolve it, so the moments must converge with ngl there
+    qdf = quasiisothermaldf(
+        1.0 / 4.0, 0.2, 0.1, 1.0, 1.0, pot=MWPotential, aA=aAS, cutcounter=True
+    )
+    R, z = 2.0, 0.0
+    ref = (qdf.density(R, z, ngl=24), qdf.sigmaR2(R, z, ngl=24))
+    for ngl, tol in [(10, 0.01), (16, 0.002)]:
+        assert numpy.fabs(qdf.density(R, z, ngl=ngl) / ref[0] - 1.0) < tol, (
+            f"density in the outer disk does not converge with ngl = {ngl}"
+        )
+        assert numpy.fabs(qdf.sigmaR2(R, z, ngl=ngl) / ref[1] - 1.0) < tol, (
+            f"sigmaR2 in the outer disk does not converge with ngl = {ngl}"
+        )
+    # an explicit vTmax keeps the single panel [0, vTmax]
+    assert (
+        numpy.fabs(
+            qdf.density(1.0, 0.0, ngl=20, vTmax=2.0) / qdf.density(1.0, 0.0, ngl=20)
+            - 1.0
+        )
+        < 0.01
+    ), "density with an explicit vTmax differs from the default one"
+    return None
+
+
 def test_vmomentdensity_diffinoutputs():
     qdf = quasiisothermaldf(
         1.0 / 4.0, 0.2, 0.1, 1.0, 1.0, pot=MWPotential, aA=aAS, cutcounter=True
@@ -1683,4 +1778,150 @@ def test_meanjz_noaac_issue300():
     assert numpy.fabs(qdf.meanjz(1.0, 0.125, nmc=100) - 0.0157468008111) < 0.01, (
         "Mean Jz computed using MC with Python actionAngleAdiabatic integration fails"
     )
+    return None
+
+
+def test_precomputerg_false():
+    # _precomputerg=False used to raise "'NoneType' object is not callable"
+    from galpy.potential import rl
+
+    qdfnpc = quasiisothermaldf(
+        1.0 / 4.0,
+        0.2,
+        0.1,
+        1.0,
+        1.0,
+        pot=MWPotential,
+        aA=aAA,
+        cutcounter=True,
+        _precomputerg=False,
+    )
+    assert numpy.fabs(qdfnpc._rg(1.1) - rl(MWPotential, 1.1)) < 1e-14, (
+        "qdf w/ _precomputerg=False does not compute rg exactly"
+    )
+    lzs = numpy.array([0.5, 1.1])
+    assert numpy.all(
+        numpy.fabs(qdfnpc._rg(lzs) - numpy.array([rl(MWPotential, l) for l in lzs]))
+        < 1e-11  # array rl: bisection to brentq's tolerance
+    ), "qdf w/ _precomputerg=False does not compute rg exactly"
+    qdf = quasiisothermaldf(
+        1.0 / 4.0, 0.2, 0.1, 1.0, 1.0, pot=MWPotential, aA=aAA, cutcounter=True
+    )
+    assert (
+        numpy.fabs(
+            qdfnpc(0.9, 0.1, 0.95, 0.1, 0.08) / qdf(0.9, 0.1, 0.95, 0.1, 0.08) - 1.0
+        )
+        < 1e-8
+    ), "qdf w/ _precomputerg=False does not agree with _precomputerg=True"
+    assert (
+        numpy.fabs(
+            qdfnpc.density(0.9, 0.1, gl=True, ngl=6)
+            / qdf.density(0.9, 0.1, gl=True, ngl=6)
+            - 1.0
+        )
+        < 1e-7
+    ), "qdf density w/ _precomputerg=False does not agree with _precomputerg=True"
+    return None
+
+
+def test_unbound_in_array_adiabatic_python():
+    # The Python actionAngleAdiabatic raises UnboundError for a whole array when
+    # one point is unbound; qdf then returned a single scalar, which crashed
+    # moment calculations (where unbound GL nodes are common in a weak
+    # potential) with "cannot unpack non-iterable" and collapsed array calls
+    from galpy.potential import MiyamotoNagaiPotential
+
+    pot = MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.3)
+    qdfs = [
+        quasiisothermaldf(
+            1.0 / 3.0,
+            0.2,
+            0.1,
+            1.0,
+            1.0,
+            pot=pot,
+            aA=actionAngleAdiabatic(pot=pot, c=c),
+            cutcounter=True,
+            _precomputerg=pc,
+        )
+        for c, pc in [(False, True), (True, True), (False, False), (True, False)]
+    ]
+    R = numpy.array([1.1, 1.1, 0.9])
+    vR = numpy.array([0.1, 0.1, -0.05])
+    vT = numpy.array([0.5, 1.4, 0.6])  # middle one is unbound
+    z = numpy.array([0.1, 0.1, 0.0])
+    vz = numpy.array([0.02, 0.02, 0.05])
+    qdf = qdfs[0]
+    f = qdf(R, vR, vT, z, vz)
+    assert f.shape == (3,), (
+        "qdf array call with an unbound point does not return an array"
+    )
+    for ii in range(3):
+        assert numpy.fabs(f[ii] - qdf(R[ii], vR[ii], vT[ii], z[ii], vz[ii])) < 1e-10, (
+            "qdf array call with an unbound point does not agree with point-by-point calls"
+        )
+    assert f[1] == 0.0, "unbound point in qdf array call does not return zero"
+    assert numpy.fabs(f[0] / qdfs[1](R[0], vR[0], vT[0], z[0], vz[0]) - 1.0) < 1e-8, (
+        "qdf array call with an unbound point does not agree with C"
+    )
+    out, jr, lz, jz = qdf(R, vR, vT, z, vz, log=True, _return_actions=True)
+    assert out[1] == -numpy.finfo(numpy.dtype(numpy.float64)).max, (
+        "unbound point in qdf array call does not return log(0)"
+    )
+    assert numpy.isnan(jr[1]) and numpy.isnan(jz[1]), (
+        "unbound point in qdf array call does not return NaN actions"
+    )
+    assert numpy.all(
+        numpy.fabs(jr[[0, 2]] - qdfs[1]._aA(R, vR, vT, z, vz)[0][[0, 2]]) < 1e-8
+    ), "qdf array call with an unbound point does not return the correct actions"
+    out, rg, kappa, nu, Omega = qdf(R, vR, vT, z, vz, _return_freqs=True)
+    assert numpy.isnan(rg[1]) and numpy.all(numpy.fabs(out - f) < 1e-14), (
+        "qdf array call with an unbound point and _return_freqs fails"
+    )
+    # moments: the GL grid contains unbound nodes; Python and C must agree
+    for qpy, qc in [(qdfs[0], qdfs[1]), (qdfs[2], qdfs[3])]:
+        for moment in ["density", "sigmaR2"]:
+            vpy = getattr(qpy, moment)(1.1, 0.1, gl=True, ngl=6)
+            vc = getattr(qc, moment)(1.1, 0.1, gl=True, ngl=6)
+            assert numpy.fabs(vpy / vc - 1.0) < 1e-9, (
+                f"qdf {moment} with Python actionAngleAdiabatic and unbound GL nodes does not agree with C"
+            )
+    return None
+
+
+def test_rg_outofgrid_array():
+    # Out-of-grid Lz in an array used to be extrapolated with the rg(Lz) spline
+    # instead of being solved for with rl, as the scalar path does
+    from galpy.potential import rl
+
+    qdf = quasiisothermaldf(
+        1.0 / 4.0, 0.2, 0.1, 1.0, 1.0, pot=MWPotential, aA=aAA, cutcounter=True
+    )
+    lzs = numpy.array(
+        [
+            -0.3,  # in the table by |lz|
+            0.001,
+            0.5,
+            1.1,
+            qdf._precomputergLzmax * 1.5,
+            0.001,
+            -qdf._precomputergLzmax * 3.0,
+            0.0,  # rl undefined, spline value kept (DF vanishes there)
+        ]
+    )
+    rgs = qdf._rg(lzs)
+    # array rl bisects to brentq's tolerance, so the two agree to ~1e-12
+    for lz, rg in zip(lzs, rgs):
+        assert numpy.fabs(rg - qdf._rg(lz)) < 1e-11, (
+            "qdf rg for an array of Lz does not agree with the scalar path"
+        )
+        if lz != 0.0:
+            assert numpy.fabs(rg / rl(MWPotential, lz) - 1.0) < 1e-5, (
+                "qdf rg for an array of Lz does not agree with rl"
+            )
+    # out-of-grid points are solved for exactly
+    for ii in [1, 4, 5, 6]:
+        assert numpy.fabs(rgs[ii] - rl(MWPotential, lzs[ii])) < 1e-11, (
+            "qdf rg for an out-of-grid Lz in an array does not agree with rl"
+        )
     return None

@@ -842,6 +842,45 @@ def test_osipkovmerritt_hernquist_diffcalls():
     return None
 
 
+@pytest.mark.parametrize("norb", [2, 100])
+def test_anisotropic_diffcalls_multiorbit(norb):
+    # An Orbit of many orbits: each orbit gets its own L, not one L from all orbits
+    from galpy.orbit import Orbit
+
+    pot = potential.HernquistPotential(amp=2.3, a=1.3)
+    rng = numpy.random.default_rng(11)
+    vxvv = numpy.column_stack(
+        [
+            rng.uniform(0.5, 2.0, norb),
+            rng.normal(0.0, 0.2, norb),
+            rng.normal(0.2, 0.2, norb),
+            rng.normal(0.0, 0.3, norb),
+            rng.normal(0.0, 0.2, norb),
+            rng.uniform(0.0, 2.0 * numpy.pi, norb),
+        ]
+    )
+    o = Orbit(vxvv)
+    E = o.E(pot=pot)
+    L = numpy.linalg.norm(o.L(), axis=-1)
+    # the numerical osipkovmerrittdf's f(Q) spline amplifies L's last-bit rounding
+    for dfh, rtol in (
+        (constantbetaHernquistdf(pot=pot, beta=0.3), 1e-13),
+        (osipkovmerrittHernquistdf(pot=pot, ra=2.3), 1e-13),
+        (osipkovmerrittdf(pot=pot, ra=2.3), 1e-11),
+    ):
+        ref = dfh(*vxvv.T)
+        assert numpy.all(ref > 0.0)
+        numpy.testing.assert_allclose(dfh(o), ref, rtol=rtol)
+        numpy.testing.assert_allclose(dfh((E, L)), ref, rtol=rtol)
+        # a multi-dimensional Orbit keeps its shape
+        numpy.testing.assert_allclose(
+            dfh(Orbit(vxvv.reshape((2, norb // 2, 6)))),
+            ref.reshape((2, norb // 2)),
+            rtol=rtol,
+        )
+    return None
+
+
 ############################## OSIPKOV-MERRITT NFW DF #########################
 def test_osipkovmerritt_nfw_dens_spherically_symmetric():
     pot = potential.NFWPotential(amp=2.3, a=1.3)
@@ -951,6 +990,38 @@ def test_osipkovmerritt_exptruncnfw_dens_directint():
             dfh,
             pot,
             1e-3,  # the truncated profile is better-behaved than the bare NFW
+            lambda r: pot.dens(r, 0),
+            rmin=pot._scale / 10.0,
+            rmax=pot._scale * 10.0,
+            bins=6,
+        )
+    return None
+
+
+_TRUNCATED_TWOPOWER = {
+    "TruncatedNFW": lambda: potential.TruncatedNFWPotential(
+        amp=1.3, a=1.5, rc=8.0, n=1
+    ),
+    "TruncatedHernquist": lambda: potential.TruncatedHernquistPotential(
+        amp=1.3, a=0.8, rc=2.0, n=2
+    ),
+    # another outer slope (integrated by quadrature), whose untruncated mass diverges
+    "TruncatedTwoPowerBeta2.5": lambda: potential.TruncatedTwoPowerSphericalPotential(
+        amp=1.3, a=1.5, beta=2.5, rc=8.0, n=2
+    ),
+}
+
+
+def test_osipkovmerritt_truncatedtwopower_dens_directint():
+    # as for ExpTruncNFW: the generic osipkovmerrittdf uses _ddensdr and
+    # _d2densdr2 (the default rmax: these power-law tails hold ~1% of the mass
+    # beyond 10 rc, so cutting the DF there lowers the density at a few rc)
+    for pot in [mk() for mk in _TRUNCATED_TWOPOWER.values()]:
+        dfh = osipkovmerrittdf(pot=pot, ra=2.3)
+        check_dens_directint(
+            dfh,
+            pot,
+            1e-3,
             lambda r: pot.dens(r, 0),
             rmin=pot._scale / 10.0,
             rmax=pot._scale * 10.0,
@@ -1621,6 +1692,149 @@ def test_eddington_differentpotentials_dMdE_integral():
     return None
 
 
+@pytest.mark.parametrize("name", list(_TRUNCATED_TWOPOWER))
+def test_eddington_truncatedtwopower_dens_directint(name):
+    pot = _TRUNCATED_TWOPOWER[name]()
+    dfh = eddingtondf(pot=pot)
+    check_dens_directint(
+        dfh,
+        pot,
+        1e-3,
+        lambda r: pot.dens(r, 0),
+        rmin=pot._scale / 10.0,
+        rmax=pot._scale * 10.0,
+        bins=11,
+    )
+    return None
+
+
+@pytest.mark.parametrize("name", list(_TRUNCATED_TWOPOWER)[:2])
+def test_eddington_truncatedtwopower_sample(name):
+    # sampled radii follow the mass profile, and sigma_r the Jeans equation
+    # (other slopes: test_eddington_truncatedtwopower_general_beta)
+    pot = _TRUNCATED_TWOPOWER[name]()
+    numpy.random.seed(10)
+    samp = eddingtondf(pot=pot).sample(n=100000)
+    check_spherical_massprofile(
+        samp,
+        lambda r: potential.mass(pot, r) / potential.mass(pot, numpy.inf),
+        5e-3,
+        skip=1000,
+    )
+    # where the bins hold enough stars (the worst bin is at <=4.3% over 8 seeds)
+    check_sigmar_against_jeans(
+        samp,
+        pot,
+        0.06,
+        rmin=pot._scale / 3.0,
+        rmax=min(10.0 * pot._scale, 2.0 * pot.rc),
+        bins=11,
+    )
+    return None
+
+
+@pytest.mark.parametrize("name", list(_TRUNCATED_TWOPOWER))
+def test_eddington_truncatedtwopower_dMdE_integral(name):
+    check_dMdE_integral(eddingtondf(pot=_TRUNCATED_TWOPOWER[name]()), 1e-6)
+    return None
+
+
+# How an isotropic halo of free outer slope is sampled (e.g., an LMC with rc ~
+# 10-300 a, n = 2): beta = 2.5's slow tail, whose untruncated mass diverges, is
+# the hardest case for f(E) near E -> 0
+_TRUNCATED_GENERAL_EDDINGTON = {
+    "beta2.5-rc10": dict(beta=2.5, rc=10.0),
+    "beta2.5-rc30-tables": dict(beta=2.5, rc=30.0, interpolate=True),
+    "beta2.5-rc300-tables": dict(beta=2.5, rc=300.0, interpolate=True),
+    # (the default rmax = 1e4 would cut 0.2% of the mass here)
+    "beta2.5-rc3000-tables": dict(beta=2.5, rc=3000.0, interpolate=True, rmax=3e5),
+    "beta3.3-rc30": dict(beta=3.3, rc=30.0),
+}
+
+
+@pytest.mark.parametrize("name", list(_TRUNCATED_GENERAL_EDDINGTON))
+def test_eddington_truncatedtwopower_general_beta(name):
+    kw = dict(_TRUNCATED_GENERAL_EDDINGTON[name])
+    rmax = kw.pop("rmax", 1e4)
+    pot = potential.TruncatedTwoPowerSphericalPotential(amp=1.3, a=1.0, n=2, **kw)
+    dfh = eddingtondf(pot=pot, rmax=rmax)
+    # f(E) is positive and finite up to the DF's cut-off E = Phi(rmax)
+    E = dfh._potInf + (dfh._Emin - dfh._potInf) * numpy.geomspace(1e-8, 0.99, 31)
+    fE = dfh.fE(E)
+    assert numpy.all(numpy.isfinite(fE)) and numpy.all(fE > 0.0)
+    n = 100000
+    numpy.random.seed(1)
+    samp = dfh.sample(n=n)
+    Mtot = potential.mass(pot, numpy.inf)
+    check_spherical_massprofile(
+        samp, lambda r: potential.mass(pot, r) / Mtot, 5e-3, skip=1000
+    )
+    # the density: counts in logarithmic shells out to 10 rc, within 4 sigma
+    edges = numpy.geomspace(0.01, 10.0 * pot.rc, 21)
+    counts, _ = numpy.histogram(samp.r(), bins=edges)
+    expected = n * numpy.diff([potential.mass(pot, e) for e in edges]) / Mtot
+    assert numpy.all(numpy.fabs(counts - expected) < 4.0 * numpy.sqrt(expected)), (
+        f"sampled shell counts {counts} vs expected {expected}"
+    )
+    # sigma_r against the isotropic Jeans equation: <v_r^2> in 10 logarithmic
+    # shells between the radii of 5% and 95% of the stars, against sigma_r^2
+    # averaged over the same stars, within 4 standard errors
+    r = samp.r()
+    vr2 = ((samp.vR() * samp.R() + samp.vz() * samp.z()) / r) ** 2
+    edges = numpy.geomspace(*numpy.quantile(r, [0.05, 0.95]), 11)
+    rs = numpy.geomspace(edges[0], edges[-1], 41)
+    s2 = numpy.interp(
+        numpy.log(r), numpy.log(rs), [jeans.sigmar(pot, x) ** 2 for x in rs]
+    )
+    shell = numpy.digitize(r, edges)
+    for ii in range(1, len(edges)):
+        v2, js2 = vr2[shell == ii], s2[shell == ii]
+        err = numpy.std(v2) / numpy.sqrt(len(v2))
+        assert numpy.fabs(numpy.mean(v2) - numpy.mean(js2)) < 4.0 * err, (
+            f"sigma_r^2 in shell {ii} does not match Jeans"
+        )
+    return None
+
+
+def test_sample_r_steep_tail_far_out():
+    # the inverse mass profile that radii are drawn from resolves a steep tail
+    # far beyond the scale radius: its 1e-4 steps in xi = (r-a)/(r+a) alone
+    # are > 100% in r beyond ~2e4 a (sampled 12x too many stars at 25-50 rc)
+    pot = potential.TruncatedTwoPowerSphericalPotential(
+        amp=2.0, a=1.0, beta=2.5, rc=3000.0, n=2
+    )
+    dfh = eddingtondf(pot=pot, rmax=3e5)
+    dfh._rmin_sampling = 0.0
+    n = 1000000
+    numpy.random.seed(1)
+    counts, edges = numpy.histogram(
+        dfh._sample_r(n=n), bins=numpy.geomspace(300.0, 1.5e5, 10)
+    )
+    expected = (
+        n
+        * numpy.diff([potential.mass(pot, e) for e in edges])
+        / potential.mass(pot, 3e5)
+    )
+    assert numpy.all(numpy.fabs(counts - expected) < 4.0 * numpy.sqrt(expected)), (
+        f"sampled shell counts {counts} vs expected {expected}"
+    )
+    return None
+
+
+def test_eddington_truncatedtwopower_general_beta_hernquist():
+    # beta = 4 through the quadrature (+1e-10) with rc -> inf: the Hernquist DF
+    pot = potential.TruncatedTwoPowerSphericalPotential(
+        amp=1.3, a=1.0, beta=4.0 + 1e-10, rc=1e5, n=2
+    )
+    q = potential.HernquistPotential(amp=1.3, a=1.0)
+    dfe = eddingtondf(pot=pot)
+    dfi = isotropicHernquistdf(pot=q)
+    E = numpy.linspace(0.99, 0.01, 101) * q(0.0, 0.0)
+    assert numpy.all(numpy.fabs(dfe.fE(E) / dfi.fE(E) - 1.0) < 1e-5)
+    assert numpy.all(numpy.fabs(dfe.dMdE(E) / dfi.dMdE(E) - 1.0) < 1e-4)
+    return None
+
+
 ################################# KING DF #####################################
 def test_king_dens_spherically_symmetric():
     dfk = kingdf(W0=3.0, M=2.3, rt=1.76)
@@ -1640,6 +1854,26 @@ def test_king_dens_spherically_symmetric():
     # and some higher order ones
     check_spherical_symmetry(samp, 3, 1, tol)
     check_spherical_symmetry(samp, 9, -6, tol)
+    return None
+
+
+def test_king_cumul_mass_strictly_increasing():
+    # The cumulative mass -r^2 dW/dr of a King model is made strictly
+    # increasing: where the Poisson solution has a round-off decrease (as in
+    # these very shallow models on a fine grid, even at the ODE's 1e-10
+    # tolerance), the step is replaced by one of 2 eps
+    from galpy.df.kingdf import _scalefreekingdf
+
+    ndecrease = 0
+    for W0 in (0.005, 0.01, 0.015):
+        sfk = _scalefreekingdf(W0)
+        sfk.solve(2001)
+        ndecrease += numpy.sum(numpy.diff(-sfk._dWdr * sfk._r**2.0) < 0.0)
+        assert numpy.all(numpy.diff(sfk._cumul_mass) > 0.0), (
+            f"The cumulative mass of a King model with W0 = {W0} is not strictly increasing"
+        )
+        assert sfk.mass == sfk._cumul_mass[-1]
+    assert ndecrease > 0, "None of these King models has a decrease to repair"
     return None
 
 
@@ -2539,6 +2773,7 @@ def test_constantbeta_dehnencore_in_nfw_dens_directint(
     denspot = [potential.DehnenCoreSphericalPotential(amp=2.5, a=1.15)]
     betas = [0.25]
     for beta, dfh in zip(betas, constantbeta_dfs_dehnencore_in_nfw):
+        dfh._ensure_fE_interp()  # (not only when an earlier test built it)
         dfh.fE = lambda x: dfh._fE_interp(x)
         tol = 3e-4
         check_dens_directint(
@@ -2563,6 +2798,7 @@ def test_constantbeta_dehnencore_in_nfw_meanvr_directint(
     denspot = potential.DehnenCoreSphericalPotential(amp=2.5, a=1.15)
     betas = [0.25]
     for beta, dfh in zip(betas, constantbeta_dfs_dehnencore_in_nfw):
+        dfh._ensure_fE_interp()  # (not only when an earlier test built it)
         dfh.fE = lambda x: dfh._fE_interp(x)
         tol = 1e-8
         check_meanvr_directint(
@@ -2581,6 +2817,7 @@ def test_constantbeta_dehnencore_in_nfw_sigmar_directint(
     denspot = potential.DehnenCoreSphericalPotential(amp=2.5, a=1.15)
     betas = [0.25]
     for beta, dfh in zip(betas, constantbeta_dfs_dehnencore_in_nfw):
+        dfh._ensure_fE_interp()  # (not only when an earlier test built it)
         dfh.fE = lambda x: dfh._fE_interp(x)
         tol = 2e-4
         check_sigmar_against_jeans_directint(
@@ -2640,6 +2877,20 @@ def test_constantbeta_differentpotentials_dens_directint():
     return None
 
 
+def test_constantbeta_powerspherwcut_densityunderflow_dens_directint():
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    # The default PowerSphericalPotentialwCutoff's density underflows to zero
+    # far out, where f(E) = 0; the start of the f(E) integral for a
+    # non-half-integer beta was searched for until it overflowed there
+    pot = potential.PowerSphericalPotentialwCutoff()
+    dfh = constantbetadf(pot=pot, beta=0.3)
+    check_dens_directint(
+        dfh, pot, 1e-4, lambda r: pot.dens(r, 0), rmin=3.0, rmax=3.0, bins=1
+    )
+    return None
+
+
 def test_constantbeta_exptruncnfw_dens_directint():
     if WIN32:
         return None  # skip on Windows, because no JAX
@@ -2657,6 +2908,67 @@ def test_constantbeta_exptruncnfw_dens_directint():
         rmin=pot._scale / 10.0,
         rmax=pot._scale * 10.0,
         bins=11,
+    )
+    return None
+
+
+def test_twopower_family_rforce_jax():
+    # TwoPowerSphericalPotential (general and its special cases), Dehnen and
+    # Jaffe: _rforce_jax and its derivative are the radial force and -R2deriv
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    import jax
+
+    from galpy.df.constantbetadf import _enable_x64
+
+    pots = [
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.5, beta=3.5),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=0.5, beta=2.5),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.2, beta=6.0),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.0, beta=3.0),
+        # the incomplete beta's branches: q = beta - 3 = 0, near 0, near -1,
+        # p + q = beta - alpha < 0, and = 0 (a terminating series)
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.5, beta=3.0),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.5, beta=3.02),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=0.5, beta=2.01),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=2.5, beta=2.2),
+        potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.5, beta=1.5),
+        potential.DehnenSphericalPotential(amp=1.3, a=1.2, alpha=1.5),
+        potential.DehnenSphericalPotential(amp=1.3, a=1.2, alpha=2.0),
+        potential.JaffePotential(amp=1.3, a=1.2),
+    ]
+    rs = numpy.array([0.01, 0.3, 1.2, 4.0, 30.0])
+    with _enable_x64(True):
+        for pot in pots:
+            F = numpy.asarray(pot._rforce_jax(rs))
+            dF = numpy.asarray(jax.vmap(jax.grad(pot._rforce_jax))(rs))
+            Fn = numpy.array([pot.rforce(r, 0.0, use_physical=False) for r in rs])
+            dFn = numpy.array([-pot.R2deriv(r, 0.0, use_physical=False) for r in rs])
+            assert numpy.all(numpy.fabs(F / Fn - 1.0) < 1e-12), (
+                f"_rforce_jax of {pot.__class__.__name__} is not its radial force"
+            )
+            assert numpy.all(numpy.fabs(dF / dFn - 1.0) < 1e-10), (
+                f"d _rforce_jax / dr of {pot.__class__.__name__} is not -R2deriv"
+            )
+    return None
+
+
+def test_constantbeta_twopower_general_dens_directint():
+    # constantbetadf in a general TwoPowerSphericalPotential (twobeta=-1: the
+    # half-integer case's nested derivative of _rforce_jax) reproduces the
+    # density (Dehnen and Jaffe: test_twopower_family_rforce_jax)
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    pot = potential.TwoPowerSphericalPotential(amp=1.3, a=1.2, alpha=1.5, beta=3.5)
+    dfh = constantbetadf(pot=pot, twobeta=-1, rmax=100.0)
+    check_dens_directint(
+        dfh,
+        pot,
+        1e-3,
+        lambda r: pot.dens(r, 0),
+        rmin=pot.a / 5.0,
+        rmax=pot.a * 5.0,
+        bins=3,
     )
     return None
 
@@ -2691,6 +3003,190 @@ def test_exptruncnfw_ddenstwobetadr_and_rforce_jax():
         py = pot._amp * float(pot._rforce(numpy.asarray(r)))
         assert numpy.fabs(float(pot._rforce_jax(r)) - py) < 1e-4 * numpy.fabs(py), (
             "ExpTruncNFW _rforce_jax does not match amp * _rforce"
+        )
+    return None
+
+
+def test_constantbetadf_float64_without_jax_x64():
+    # constantbetadf's jax derivatives run in float64 even when jax's 64-bit
+    # mode is off (the user's default; this file turns it on): the same DF
+    # with it off, for the fE integral and the half-integer beta derivative
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    import importlib
+
+    import jax.numpy as jnp
+
+    enable_x64 = importlib.import_module("galpy.df.constantbetadf")._enable_x64
+    rE = numpy.array([1e-3, 1e-2, 0.1, 1.0, 10.0])
+    for pot, kw in (
+        (potential.NFWPotential(amp=2.0, a=1.6), {"beta": -0.6}),
+        (
+            potential.ExpTruncNFWPotential(amp=1.7, a=1.3, rc=8.0),
+            {"twobeta": -1, "rmax": 80.0},
+        ),
+    ):
+        E = potential.evaluatePotentials(pot, rE, 0.0, use_physical=False)
+        want = constantbetadf(pot=pot, **kw).fE(E)
+        with enable_x64(False):
+            got = constantbetadf(pot=pot, **kw).fE(E)
+            assert jnp.asarray(1.0).dtype == jnp.float32, "x64 not restored"
+        numpy.testing.assert_array_equal(
+            got, want, err_msg=f"{type(pot).__name__}: fE differs without x64"
+        )
+    return None
+
+
+def test_constantbeta_truncatedtwopower_dens_directint():
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    # as for ExpTruncNFW: constant-beta uses _ddenstwobetadr and _rforce_jax
+    for pot in [mk() for mk in _TRUNCATED_TWOPOWER.values()]:
+        dfh = constantbetadf(pot=pot, twobeta=-1)
+        check_dens_directint(
+            dfh,
+            pot,
+            1e-3,
+            lambda r: pot.dens(r, 0),
+            rmin=pot._scale / 10.0,
+            rmax=pot._scale * 10.0,
+            bins=11,
+        )
+    return None
+
+
+def test_truncatedtwopower_density_derivatives():
+    # _ddensdr, _d2densdr2 and _ddenstwobetadr (the derivatives the spherical
+    # DFs use) against complex-step derivatives (exact to round-off) of the
+    # density and of _ddensdr, from inside the core to far beyond the
+    # truncation, for both profiles and several n and rc
+    betas = (0.0, 0.5, -0.5, 1.0)
+    for cls in (potential.TruncatedNFWPotential, potential.TruncatedHernquistPotential):
+        for n, rc in ((1, 0.3), (3, 7.0)):
+            pot = cls(amp=1.7, a=1.3, rc=rc, n=n)
+            dens = lambda r: pot._amp * pot._rdens(r)
+            for r in (1e-4, 0.05, 0.9, 4.0, 60.0, 1e3):
+                h = 1e-30 * r
+                cstep = lambda f: f(r + 1j * h).imag / h
+                scale = dens(r) / r  # the derivatives can pass through zero
+                checks = [
+                    (pot._ddensdr(r), cstep(dens), scale),
+                    (pot._d2densdr2(r), cstep(pot._ddensdr), scale / r),
+                ] + [
+                    (
+                        pot._ddenstwobetadr(r, beta=beta),
+                        cstep(lambda x: dens(x) * x ** (2.0 * beta)),
+                        scale * r ** (2.0 * beta),
+                    )
+                    for beta in betas
+                ]
+                for got, want, sc in checks:
+                    assert numpy.fabs(got - want) < 1e-12 * sc, (
+                        f"{cls.__name__} n={n} rc={rc} r={r}: {got} vs {want}"
+                    )
+    # with a time-dependent rc, the derivatives use rc(t)
+    pt = potential.TruncatedNFWPotential(rc=[2.0, 3.0, 5.0], tgrid=[0.0, 1.0, 2.0])
+    ps = potential.TruncatedNFWPotential(rc=3.0)
+    for m in ("_ddensdr", "_d2densdr2"):
+        assert numpy.fabs(getattr(pt, m)(1.1, t=1.0) / getattr(ps, m)(1.1) - 1) < 1e-14
+    return None
+
+
+def test_truncatedtwopower_rforce_jax():
+    # the jax radial force that constantbetadf differentiates, in every regime
+    # (the small-r series included), and its jax derivatives
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    import jax
+    import jax.numpy as jnp
+
+    rs = numpy.array([1e-6, 1e-3, 0.05, 0.13, 0.9, 4.0, 60.0, 1e3, 1e5])
+    general = lambda **kw: potential.TruncatedTwoPowerSphericalPotential(beta=3.4, **kw)
+    tables = lambda **kw: general(interpolate=True, **kw)
+    # (with tables, d F_r / dr is the derivative of the interpolant and the
+    # second derivative that of the exact density)
+    for cls, rtol, rtol_grad in (
+        (potential.TruncatedNFWPotential, 1e-14, 1e-13),
+        (potential.TruncatedHernquistPotential, 1e-14, 1e-13),
+        (general, 1e-13, 1e-13),
+        (tables, 1e-13, 1e-9),
+    ):
+        for n, rc in ((1, 0.3), (3, 7.0)):
+            pot = cls(amp=1.7, a=1.3, rc=rc, n=n)
+            fj = numpy.asarray(jax.vmap(pot._rforce_jax)(jnp.asarray(rs)))
+            # (XLA orders the arithmetic differently: a few ulps)
+            numpy.testing.assert_allclose(fj, pot._amp * pot._rforce(rs), rtol=rtol)
+            # d F_r / dr = -d^2 Phi / dr^2
+            gj = numpy.asarray(jax.vmap(jax.grad(pot._rforce_jax))(jnp.asarray(rs)))
+            numpy.testing.assert_allclose(
+                gj, -pot._amp * pot._r2deriv(rs), rtol=rtol_grad
+            )
+            # constantbetadf differentiates _ddenstwobetadr with jax
+            for beta in (0.0, -0.5):
+                gd = jax.vmap(jax.grad(lambda r: pot._ddenstwobetadr(r, beta=beta)))
+                h = 1e-30 * rs
+                numpy.testing.assert_allclose(
+                    numpy.asarray(gd(jnp.asarray(rs))),
+                    pot._ddenstwobetadr(rs + 1j * h, beta=beta).imag / h,
+                    rtol=1e-12,
+                )
+    return None
+
+
+def test_rforce_jax_matches_forces():
+    # The hand-written jax radial forces that constantbetadf differentiates
+    # equal the potentials' radial force, and their jax derivatives minus the
+    # second derivative, down to r = 1e-6 (NFW and ExpTruncNFW switch to their
+    # small-r series there, where the closed forms cancel)
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    import jax
+    import jax.numpy as jnp
+
+    rs = numpy.geomspace(1e-6, 1e2, 61)
+    # (potential, rtol of F_r, rtol of dF_r/dr): differentiating NFW's
+    # -h(x)/r^2 cancels at r << a, and ExpTruncNFW's closed form cancels above
+    # its series switch (r = 1e-3 a) by ~eps (a/r)^2. Both forces use the
+    # potential's E_1(a/rc), but E_1((a+r)/rc) is scipy's in one and jax's in the
+    # other, which differ by an ulp at some arguments from jax 0.12.1 (measured
+    # 5.6e-12 in F_r; 1.2e-14 with earlier jax)
+    for pot, ftol, dtol in (
+        (potential.DehnenCoreSphericalPotential(amp=1.3, a=0.8), 5e-14, 3e-13),
+        (potential.HernquistPotential(amp=1.7, a=1.3), 5e-14, 3e-15),
+        (potential.NFWPotential(amp=2.0, a=1.6), 5e-14, 2e-9),
+        (potential.PlummerPotential(amp=1.1, b=0.7), 5e-14, 1e-14),
+        (potential.PowerSphericalPotential(amp=1.4, alpha=1.7), 5e-14, 3e-14),
+        (
+            potential.PowerSphericalPotentialwCutoff(amp=1.2, alpha=1.8, rc=1.9),
+            5e-14,
+            5e-14,
+        ),
+        (potential.ExpTruncNFWPotential(amp=1.7, a=1.3, rc=8.0), 2e-11, 2e-8),
+        (
+            potential.TruncatedNFWPotential(amp=1.7, a=1.3, rc=4.0, n=2),
+            5e-14,
+            2e-13,
+        ),
+        (
+            potential.TruncatedHernquistPotential(amp=1.7, a=1.3, rc=0.5, n=1),
+            5e-14,
+            2e-13,
+        ),
+    ):
+        name = type(pot).__name__
+        fj = numpy.asarray(jax.vmap(pot._rforce_jax)(jnp.asarray(rs)))
+        numpy.testing.assert_allclose(
+            fj,
+            potential.evaluateRforces(pot, rs, 0.0, use_physical=False),
+            rtol=ftol,
+            err_msg=f"{name}._rforce_jax does not match its radial force",
+        )
+        gj = numpy.asarray(jax.vmap(jax.grad(pot._rforce_jax))(jnp.asarray(rs)))
+        numpy.testing.assert_allclose(
+            gj,
+            -potential.evaluateR2derivs(pot, rs, 0.0, use_physical=False),
+            rtol=dtol,
+            err_msg=f"jax.grad of {name}._rforce_jax does not match -R2deriv",
         )
     return None
 
@@ -3959,6 +4455,22 @@ def check_dMdE_integral(dfi, tol, Emax=None):
     return None
 
 
+def test_eddington_sample_converged_mass_default_rmax():
+    # the mass of an exponentially truncated NFW converges well inside the
+    # default rmax, so the sampling CMF reaches 1 to round-off and stays flat;
+    # building its inverse used to raise "x must be increasing"
+    pot = potential.ExpTruncNFWPotential(amp=1.3, a=1.5, rc=8.0)
+    numpy.random.seed(10)
+    samp = eddingtondf(pot=pot).sample(n=100000)
+    check_spherical_massprofile(
+        samp,
+        lambda r: potential.mass(pot, r) / potential.mass(pot, numpy.inf),
+        5e-3,
+        skip=1000,
+    )
+    return None
+
+
 def test_eddington_sample_negative_df_regions_no_crash():
     # Regression test: sampling an isotropic Eddington DF whose reconstructed
     # DF dips slightly negative near a truncation (here a sharply
@@ -3973,8 +4485,11 @@ def test_eddington_sample_negative_df_regions_no_crash():
     rmax = 5.0
     dfe = eddingtondf(pot=pot, rmax=rmax)
     numpy.random.seed(1)
-    with pytest.warns(galpyWarning):
-        samp = dfe.sample(n=2000)
+    # f(E) used to overshoot slightly negative near the truncation (raising
+    # the negative-region galpyWarning); with f(E) exact near Emin it no longer
+    # does. A genuinely negative DF still drives that branch in
+    # test_anisotropic_hernquist_negdf.
+    samp = dfe.sample(n=2000)
     r = samp.r(use_physical=False)
     assert numpy.all(numpy.isfinite(r)), "Sampled radii are not all finite"
     assert numpy.all(r <= rmax), "Sampled radii exceed rmax"
@@ -4006,3 +4521,89 @@ def test_sphericaldf_bad_radius_error():
     with pytest.raises(RuntimeError, match="not understood"):
         dfh.vmomentdensity("foo", 0, 0)
     return None
+
+
+# --- eddingtondf f(E) near Emin ------------------------------------------------
+# NFW (amp=2.3, a=1.3) against a 40-digit mpmath Eddington integral at the
+# exact double energies passed. The numpy f(E) was NaN or large and negative
+# within ~1e-3 of Emin: NFW's small-r potential/force cancellation made
+# Phi(r) - E negative next to the turning point, and r(Phi) below the spline's
+# first knot was off (negative at x=1e-8). Tolerance: scipy quad's own epsrel
+# 1.5e-8 per piece; measured 6.9e-8 at x = 1e-8, <= 4e-9 above.
+_EDD_NFW_GOLD = [  # (E, f(E))
+    (-1.769230751559042, 1.4983431954507396e17),  # x = 1e-08
+    (-1.769229002058064, 1498343239910.5228),  # x = 1e-06
+    (-1.7690540519602862, 14983432.383219456),  # x = 0.0001
+    (-1.7515590421824891, 149.81271594972208),  # x = 0.01
+    (-1.2390789577823735, 0.02035422714067017),  # x = 0.3
+]
+
+
+@pytest.mark.parametrize("E,fref", _EDD_NFW_GOLD)
+def test_eddington_nfw_fE_near_Emin(E, fref):
+    from galpy.df import eddingtondf
+    from galpy.potential import NFWPotential
+
+    dfh = eddingtondf(pot=NFWPotential(amp=2.3, a=1.3))
+    got = float(dfh.fE(numpy.array([E]))[0])
+    tol = 1e-7 if E < -1.7692 else 1e-8
+    assert abs(got / fref - 1.0) < tol, f"E={E}: {got} vs {fref}"
+
+
+def test_eddington_rmax_inf():
+    # rmax = inf: r(Phi = E) through an expanding finite bracket (brentq was
+    # handed inf and failed); against the analytic Hernquist DF
+    from galpy.df import eddingtondf, isotropicHernquistdf
+    from galpy.potential import HernquistPotential, NFWPotential
+
+    pot = HernquistPotential(amp=2.3, a=1.3)
+    E = numpy.array([-0.8, -0.3, -0.05])
+    got = eddingtondf(pot=pot, rmax=numpy.inf).fE(E)
+    ref = isotropicHernquistdf(pot=pot).fE(E)
+    assert numpy.all(numpy.fabs(got / ref - 1.0) < 1e-10), (got, ref)
+    got = eddingtondf(pot=NFWPotential(), rmax=numpy.inf).fE(numpy.array([-0.5]))
+    assert abs(got[0] / 0.005951286 - 1.0) < 1e-6, got
+
+
+def test_eddington_fE_at_and_near_Emin():
+    # E = Emin = Phi(0) is an explicit endpoint limit: f -> inf for a cusp,
+    # finite for a core; just above Emin the integrand's bulk (r ~ scale) is
+    # integrated in log r, not in 1/r out to 1/rphi (Plummer was ~0 at 1e-12)
+    from galpy.df import eddingtondf, isotropicPlummerdf
+    from galpy.potential import HernquistPotential, PlummerPotential
+
+    dfh = eddingtondf(pot=HernquistPotential(amp=2.3, a=1.3))
+    assert dfh.fE(numpy.array([dfh._Emin]))[0] == numpy.inf
+    pot = PlummerPotential(amp=2.3, b=1.3)
+    dfp = eddingtondf(pot=pot)
+    E = dfp._Emin + numpy.array([0.0, 1e-12, 1e-10, 1e-6]) * (dfp._potInf - dfp._Emin)
+    got = dfp.fE(E)
+    ref = isotropicPlummerdf(pot=pot).fE(E)
+    assert numpy.all(numpy.fabs(got / ref - 1.0) < 1e-10), (got, ref)
+
+
+def test_eddington_fE_at_Emin_with_different_tracer():
+    # For a Hernquist potential, Phi = -1/[2(1+r)] and the Dehnen-core
+    # tracer has nu = (1+r)^-4/(4 pi) = 4 Phi^4/pi. Its Eddington inversion
+    # therefore has the finite analytic endpoint f(Phi(0)) = 16/(5 pi^3).
+    from galpy.df import eddingtondf
+    from galpy.potential import (
+        DehnenCoreSphericalPotential,
+        HernquistPotential,
+        NFWPotential,
+    )
+
+    tracer = DehnenCoreSphericalPotential()
+    dfh = eddingtondf(pot=HernquistPotential(), denspot=tracer)
+    got = dfh.fE(numpy.array([dfh._Emin]))[0]
+    assert abs(got / (16.0 / (5.0 * numpy.pi**3.0)) - 1.0) < 1e-9
+    dfn = eddingtondf(pot=NFWPotential(), denspot=tracer)
+    at_min = dfn.fE(numpy.array([dfn._Emin]))[0]
+    near_min = dfn.fE(numpy.array([dfn._Emin + 1e-8 * (dfn._potInf - dfn._Emin)]))[0]
+    assert numpy.isfinite(at_min)
+    assert abs(at_min / near_min - 1.0) < 1e-6
+
+    # A finite central density can still yield a divergent DF if the
+    # potential has a harmonic center and dnu/dr does not vanish there.
+    dfc = eddingtondf(pot=tracer)
+    assert dfc.fE(numpy.array([dfc._Emin]))[0] == numpy.inf

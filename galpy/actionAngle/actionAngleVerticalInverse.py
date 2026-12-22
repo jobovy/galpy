@@ -20,6 +20,8 @@ from ..potential import evaluatelinearForces, evaluatelinearPotentials
 from ..potential.linearPotential import _evaluatelinearx2derivs
 from ..potential.Potential import _check_potential_list_and_deprecate
 from ..util import conversion, galpyWarning
+from ..util._hermite import LinearHermite, quintic_hermite_spline
+from .actionAngleInverseUtil import _chunked, _harmonics, _sdot
 
 if conversion._APY_LOADED:
     from astropy import units
@@ -36,48 +38,15 @@ from .actionAngleVertical import actionAngleVertical
 _GLX, _GLW = numpy.polynomial.legendre.leggauss(10)
 
 
-def _slope_at_zero(js, ys, dys):
-    """Slope at J = 0 of the polynomial with value 0 there and the given
-    values and slopes at the (one or two) actions js; ys may be 2D with the
-    action along the first axis."""
-    ys = numpy.atleast_1d(ys)
-    dys = numpy.atleast_1d(dys)
-    if len(js) == 1:
-        return 2.0 * ys[0] / js[0] - dys[0]
-    # quartic c1 J + c2 J^2 + c3 J^3 + c4 J^4 through (y, y') at two actions
-    A = numpy.array(
-        [
-            [js[0], js[0] ** 2.0, js[0] ** 3.0, js[0] ** 4.0],
-            [1.0, 2.0 * js[0], 3.0 * js[0] ** 2.0, 4.0 * js[0] ** 3.0],
-            [js[1], js[1] ** 2.0, js[1] ** 3.0, js[1] ** 4.0],
-            [1.0, 2.0 * js[1], 3.0 * js[1] ** 2.0, 4.0 * js[1] ** 3.0],
-        ]
-    )
-    b = numpy.array([ys[0], dys[0], ys[1], dys[1]])
-    return numpy.linalg.solve(A, b.reshape(4, -1))[0].reshape(numpy.shape(ys[0]))
-
-
-class _linearHermite:
-    """A single node with its slope, as the value and derivative of a
-    linear function of the action: the one-torus family."""
-
-    def __init__(self, j0, y0, dy0):
-        self._j0, self._y0, self._dy0 = j0, numpy.array(y0), numpy.array(dy0)
-
-    def __call__(self, j):
-        return self._y0 + self._dy0 * (j - self._j0)
-
-    def derivative(self):
-        return _linearHermite(self._j0, self._dy0, 0.0 * self._dy0)
-
-
 class actionAngleVerticalInverse(actionAngleInverse):
     """Inverse action-angle formalism for one dimensional systems"""
 
     def __init__(
         self,
         pot=None,
-        Es=[0.1, 0.3],
+        Es=None,
+        zmax=None,
+        nE=33,
         nta=128,
         setup_interp=False,
         use_pointtransform=False,
@@ -100,8 +69,12 @@ class actionAngleVerticalInverse(actionAngleInverse):
         ----------
         pot : Potential object or a combined potential formed using addition (pot1+pot2+…)
             a linearPotential/verticalPotential or a combined potential formed using addition (pot1+pot2+…)
-        Es : numpy.ndarray
-            energies of the orbits to map the tori for, will be forcibly sorted (needs to be a dense grid when setting up the object for interpolation with setup_interp=True)
+        Es : numpy.ndarray, optional
+            energies of the orbits to map the tori for, will be forcibly sorted (needs to be a dense grid when setting up the object for interpolation with setup_interp=True); default: [0.1, 0.3] when zmax is not given
+        zmax : float or Quantity, optional
+            alternative to Es: maximum height of the largest torus; the nE tori then run from the orbit at rest at the potential's minimum to the torus that reaches zmax, spaced uniformly in the speed with which they cross the midplane (in sqrt(E - Phi(0))), so that with setup_interp=True every torus that stays below zmax is available; cannot be combined with Es
+        nE : int, optional
+            number of tori between zero and zmax (only used when zmax is given)
         nta : int
             number of auxiliary angles to sample the torus at when mapping the torus (in the momentum-matched mode this only sets the default of mm_nta)
         setup_interp : bool
@@ -140,52 +113,42 @@ class actionAngleVerticalInverse(actionAngleInverse):
         self._pot = _check_potential_list_and_deprecate(pot)
         self._aAV = actionAngleVertical(pot=self._pot)
         # Compute action, frequency, and xmax for each energy
+        if zmax is not None:
+            if Es is not None:
+                raise ValueError("Specify the tori through Es= or zmax=, not both")
+            # the tori between rest and the one that reaches zmax, uniform in
+            # the midplane speed sqrt(2 [E - Phi(0)]): several times more
+            # accurate between the tori of a disk's potential than uniform
+            # heights or energies
+            Phi0, Phimax = (
+                evaluatelinearPotentials(self._pot, z, use_physical=False)
+                for z in (0.0, conversion.parse_length(zmax, ro=self._ro))
+            )
+            Es = Phi0 + (Phimax - Phi0) * numpy.linspace(0.0, 1.0, nE) ** 2
+        elif Es is None:
+            Es = [0.1, 0.3]
         self._Es = numpy.sort(
             conversion._parse_grid_quantity(Es, conversion.parse_energy, vo=self._vo)
         )
         self._nE = len(self._Es)
-        js = numpy.empty(self._nE)
+        # the actions, frequencies and turning points of all tori at once,
+        # from the forward transformation; a torus at the potential's minimum
+        # (J = 0) takes the harmonic limit's frequency from a torus a
+        # round-off above it, which the forward transformation resolves
+        Phi0 = evaluatelinearPotentials(self._pot, 0.0, use_physical=False)
+        dE0 = self._Es - Phi0
+        zero = dE0 < 1e-14
+        js = numpy.zeros(self._nE)
         Omegas = numpy.empty(self._nE)
-        xmaxs = numpy.empty(self._nE)
-        for ii, E in enumerate(self._Es):
-            if (
-                E - evaluatelinearPotentials(self._pot, 0.0, use_physical=False)
-            ) < 1e-14:
-                # J=0, should be using vertical freq. from 2nd deriv.
-                tJ, tO = self._aAV.actionsFreqs(
-                    0.0,
-                    numpy.sqrt(
-                        2.0
-                        * (
-                            E
-                            + 1e-5
-                            - evaluatelinearPotentials(
-                                self._pot, 0.0, use_physical=False
-                            )
-                        )
-                    ),
-                )
-                js[ii] = 0.0
-                Omegas[ii] = tO[0]
-                xmaxs[ii] = 0.0
-                continue
-            tJ, tO = self._aAV.actionsFreqs(
-                0.0,
-                numpy.sqrt(
-                    2.0
-                    * (E - evaluatelinearPotentials(self._pot, 0.0, use_physical=False))
-                ),
-            )
-            js[ii] = tJ[0]
-            Omegas[ii] = tO[0]
-            xmaxs[ii] = self._aAV.calcxmax(
-                0.0,
-                numpy.sqrt(
-                    2.0
-                    * (E - evaluatelinearPotentials(self._pot, 0.0, use_physical=False))
-                ),
-                E=E,
-            )
+        xmaxs = numpy.zeros(self._nE)
+        if numpy.any(~zero):
+            vs = numpy.sqrt(2.0 * dE0[~zero])
+            js[~zero], Omegas[~zero] = self._aAV.actionsFreqs(numpy.zeros_like(vs), vs)
+            xmaxs[~zero] = self._aAV._points(numpy.zeros_like(vs), vs)[3]
+        if numpy.any(zero):
+            Omegas[zero] = self._aAV.actionsFreqs(
+                0.0, numpy.sqrt(2.0e-12 * (1.0 + numpy.fabs(Phi0)))
+            )[1][0]
         self._js = js
         self._Omegas = Omegas
         self._xmaxs = xmaxs
@@ -245,7 +208,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
                 # J(E) and E(J) at energies between the grid tori, from the
                 # same Hermite energy interpolant whose derivative is the
                 # frequency, so that E, J, and Freqs agree exactly
-                self.E = self._mm_E
+                self._E_ip = self._mm_E
                 self.J = self._mm_J_of_E
             return None
         if (
@@ -537,6 +500,16 @@ class actionAngleVerticalInverse(actionAngleInverse):
             self._pt_deriv2_coeffs[ii] = polynomial.polyder(self._pt_coeffs[ii], m=2)
         return None
 
+    def _mm_p2(self, E, xmax, x):
+        """2 [E - Phi(x)] along the torus (E, xmax) at the sampled positions x,
+        through the forward transformation's radicand, which takes the
+        integral of the force over [|x|, xmax] wherever the potential's own
+        round-off would spoil the difference of potentials: the smallest tori
+        of a vertical potential measured from the midplane are then sampled
+        to full precision and their maps converge"""
+        t2 = numpy.clip(xmax - numpy.fabs(x), 0.0, None)
+        return self._aAV._rad(t2[None, :], numpy.array([xmax]), numpy.array([E]))[0]
+
     def _mm_sweep(self, E, xmax, mm_nta):
         """
         Sample a torus in its anomaly: positions, signed momenta, action
@@ -575,13 +548,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
         tau = 2.0 * numpy.pi * numpy.arange(mm_nta) / mm_nta
         x = -xmax * numpy.cos(tau)
         sintau = numpy.sin(tau)
-        p = numpy.sign(sintau) * numpy.sqrt(
-            numpy.clip(
-                2.0 * (E - evaluatelinearPotentials(self._pot, x, use_physical=False)),
-                0.0,
-                None,
-            )
-        )
+        p = numpy.sign(sintau) * numpy.sqrt(self._mm_p2(E, xmax, x))
         g = p * xmax * sintau
         J = numpy.mean(g)
         k = numpy.fft.fftfreq(mm_nta, d=1.0 / mm_nta)
@@ -655,15 +622,20 @@ class actionAngleVerticalInverse(actionAngleInverse):
         tau, x, p, g, J, A, Om = self._mm_sweep(E, xmax, mm_nta)
         ms = 2 * numpy.arange(1, mm_npt + 1)
         S = numpy.sin(tau[:, None] * ms[None, :])
+        # the residuals in units of the action, so that the solver's
+        # tolerances, which are absolute on the gradient, mean the same for a
+        # torus of any size (a tiny torus has residuals of order J and would
+        # otherwise be declared converged at the start, with no map fitted)
+        scale = J if J > 0.0 else 1.0
 
         def _resid(D):
             eta = tau + S @ D
-            return J * (eta - numpy.sin(eta) * numpy.cos(eta)) - A
+            return (J * (eta - numpy.sin(eta) * numpy.cos(eta)) - A) / scale
 
         def _jac(D):
             # d resid / d D_m = J (1 - cos 2 eta) sin(m tau) = 2 J sin^2(eta) sin(m tau)
             eta = tau + S @ D
-            return (2.0 * J * numpy.sin(eta) ** 2.0)[:, None] * S
+            return (2.0 * J / scale * numpy.sin(eta) ** 2.0)[:, None] * S
 
         sol = optimize.least_squares(
             _resid,
@@ -769,38 +741,89 @@ class actionAngleVerticalInverse(actionAngleInverse):
                     mm_nta=mm_nta,
                 )
         # At the bottom of the grid the values are exact (D = 0, K = 2 /
-        # omega) but their slopes are anharmonic quantities the harmonic limit
-        # does not give, and the fit above degenerates as J -> 0.  They are
-        # the slope at J = 0 of the polynomial through the exact bottom value
-        # and the value AND slope of the next two tori (a quartic; with a
-        # single torus above the bottom, the quadratic through it), which is
-        # fourth (second) order in the spacing: for D_2 it reproduces the
-        # perturbative value, the fourth derivative of Phi at 0 over
-        # 96 omega^3, to ~1e-3 on a nine-node grid.
-        pos = numpy.where(self._js > 0.0)[0]
+        # omega) and so are their slopes, which are anharmonic quantities
+        # that the fit above cannot give (it degenerates as J -> 0): to
+        # first order in the quartic term of the potential, with Phi4 its
+        # fourth derivative at the minimum, dD_2/dJ = Phi4 / (96 omega^3)
+        # and dK/dJ = -5 Phi4 / (24 omega^4), and the D_m with m > 2 start
+        # at higher order in J. Phi4 comes from the second derivative,
+        # Phi2(x) - Phi2(0) = Phi4 x^2 / 2 + O(x^4), with the next two orders
+        # removed by its values at h, 2h, and 4h
         for ii in numpy.where(self._js <= 0.0)[0]:
-            if len(pos) == 0:
-                break
-            dD[ii] = _slope_at_zero(self._js[pos[:2]], D[pos[:2]] - D[ii], dD[pos[:2]])
-            dK[ii] = _slope_at_zero(self._js[pos[:2]], K[pos[:2]] - K[ii], dK[pos[:2]])
+            pos = self._xmaxs[self._xmaxs > 0.0]
+            h = 0.02 * (
+                numpy.amin(pos)
+                if len(pos)
+                else numpy.sqrt(2.0e-2 * (1.0 + numpy.fabs(self._Es[ii])))
+                / self._Omegas[ii]
+            )
+            d2 = numpy.array(
+                [
+                    2.0
+                    * (
+                        _evaluatelinearx2derivs(self._pot, k * h)
+                        - self._Omegas[ii] ** 2
+                    )
+                    / (k * h) ** 2
+                    for k in (1.0, 2.0, 4.0)
+                ]
+            )
+            Phi4 = (64.0 * d2[0] - 20.0 * d2[1] + d2[2]) / 45.0
+            dD[ii, 0] = Phi4 / (96.0 * self._Omegas[ii] ** 3)
+            dK[ii] = -5.0 * Phi4 / (24.0 * self._Omegas[ii] ** 4)
         self._mm_dD = dD
         self._mm_dK = dK
+        # The second derivatives with respect to the action, again from each
+        # torus alone (_momentum_matched_second): with them the interpolants
+        # are quintic Hermite polynomials, twice continuously differentiable
+        # in the action, so that the map (which holds the first derivative
+        # of its tables through the angle) has a continuous Jacobian across
+        # the grid tori; they also make each torus's own one-node family
+        # quadratic (_quadratic_node)
+        self._mm_d2D = numpy.zeros((self._nE, mm_npt))
+        self._mm_d2K = numpy.zeros(self._nE)
+        self._mm_dOmega = numpy.zeros(self._nE)
+        for ii in range(self._nE):
+            if self._js[ii] > 0.0:
+                (
+                    self._mm_d2D[ii],
+                    self._mm_d2K[ii],
+                    self._mm_dOmega[ii],
+                ) = self._momentum_matched_second(
+                    self._Es[ii],
+                    self._xmaxs[ii],
+                    self._js[ii],
+                    self._Omegas[ii],
+                    D[ii],
+                    dD[ii],
+                    mm_nta=mm_nta,
+                )
         if self._nE > 1:
-            self._mm_Dspl = interpolate.CubicHermiteSpline(self._js, D, dD, axis=0)
-            self._mm_Kspl = interpolate.CubicHermiteSpline(self._js, K, dK)
+            # (the torus at the bottom of the well has no second derivatives:
+            # the interpolants take those of their one cell there)
+            none = self._js <= 0.0
+            self._mm_Dspl = quintic_hermite_spline(
+                self._js, D, dD, numpy.where(none[:, None], numpy.nan, self._mm_d2D)
+            )
+            self._mm_Kspl = quintic_hermite_spline(
+                self._js, K, dK, numpy.where(none, numpy.nan, self._mm_d2K)
+            )
             # E(J) is interpolated as a Hermite spline, matching the energies
             # at the nodes AND their slopes, because those slopes are already
             # known exactly: dE/dJ is the frequency.  Fitting E alone and
             # differentiating would throw that information away and leave the
             # map's frequency disagreeing with the tabulated one.
-            self._mm_E = interpolate.CubicHermiteSpline(
-                self._js, self._Es, self._Omegas
+            self._mm_E = quintic_hermite_spline(
+                self._js,
+                self._Es,
+                self._Omegas,
+                numpy.where(none, numpy.nan, self._mm_dOmega),
             )
         else:
             # a single torus: the family is one node with its slopes
-            self._mm_Dspl = _linearHermite(self._js[0], D[0], dD[0])
-            self._mm_Kspl = _linearHermite(self._js[0], K[0], dK[0])
-            self._mm_E = _linearHermite(self._js[0], self._Es[0], self._Omegas[0])
+            self._mm_Dspl = LinearHermite(self._js[0], D[0], dD[0])
+            self._mm_Kspl = LinearHermite(self._js[0], K[0], dK[0])
+            self._mm_E = LinearHermite(self._js[0], self._Es[0], self._Omegas[0])
         self._mm_dDspl = self._mm_Dspl.derivative()
         self._mm_dKspl = self._mm_Kspl.derivative()
         self._mm_dEdj = self._mm_E.derivative()
@@ -846,13 +869,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
         ms = 2.0 * numpy.arange(1, len(D) + 1)
         tau = 2.0 * numpy.pi * numpy.arange(mm_nta) / mm_nta
         x = -xmax * numpy.cos(tau)
-        p = numpy.sign(numpy.sin(tau)) * numpy.sqrt(
-            numpy.clip(
-                2.0 * (E - evaluatelinearPotentials(self._pot, x, use_physical=False)),
-                0.0,
-                None,
-            )
-        )
+        p = numpy.sign(numpy.sin(tau)) * numpy.sqrt(self._mm_p2(E, xmax, x))
         dPhi = -evaluatelinearForces(self._pot, x, use_physical=False)
         dxmaxdJ = Om / (-evaluatelinearForces(self._pot, xmax, use_physical=False))
         dxdJ = -dxmaxdJ * numpy.cos(tau)
@@ -883,27 +900,37 @@ class actionAngleVerticalInverse(actionAngleInverse):
         Both derivatives come from differentiating the stored interpolants;
         nothing is finite-differenced and no derivative is stored separately,
         which is what makes the resulting map symplectic whatever the tables
-        happen to contain.  Outside the grid the splines extrapolate.
+        happen to contain.  The public methods do not evaluate outside the grid.
 
         Parameters
         ----------
-        j : float
-            Action.
+        j : float or numpy.ndarray
+            Action(s).
 
         Returns
         -------
         tuple
-            (D, dD/dj, K, dK/dj).
+            (D, dD/dj, K, dK/dj); for an array of actions, D and dD/dj have one
+            row per action and K and dK/dj one entry.
 
         Notes
         -----
         - 2026-08-29 - Written - Bovy (UofT)
+        - 2026-11-08 - Arrays of actions - Bovy (UofT)
         """
+        j = numpy.asarray(j, dtype="float")
+        if j.ndim == 0:
+            return (
+                self._mm_Dspl(j),
+                self._mm_dDspl(j),
+                float(self._mm_Kspl(j)),
+                float(self._mm_dKspl(j)),
+            )
         return (
             self._mm_Dspl(j),
             self._mm_dDspl(j),
-            float(self._mm_Kspl(j)),
-            float(self._mm_dKspl(j)),
+            self._mm_Kspl(j),
+            self._mm_dKspl(j),
         )
 
     def _mm_xp_of_tau(self, j, tau):
@@ -1078,12 +1105,13 @@ class actionAngleVerticalInverse(actionAngleInverse):
 
         Parameters
         ----------
-        j : float
-            Action.
+        j : float or numpy.ndarray
+            Action, one for all anomalies or one per anomaly.
         tau : numpy.ndarray
             Anomalies.
         tables : tuple
-            (D, dD/dj, K, dK/dj) as returned by _mm_tables(j).
+            (D, dD/dj, K, dK/dj) as returned by _mm_tables(j), with one row
+            per anomaly when j is an array.
         deriv : bool, optional
             If True, also return d(angle)/d(tau).
 
@@ -1095,15 +1123,19 @@ class actionAngleVerticalInverse(actionAngleInverse):
         Notes
         -----
         - 2026-09-17 - Written - Bovy (UofT)
+        - 2026-11-08 - One torus per anomaly - Bovy (UofT)
         """
         D, dDdj, K, dKdj = tables
-        ms = 2.0 * numpy.arange(1, len(D) + 1)
+        ms = 2.0 * numpy.arange(1, numpy.shape(D)[-1] + 1)
         tau = numpy.atleast_1d(numpy.array(tau, dtype="float"))
-        mt = tau[:, None] * ms[None, :]
-        smt, cmt = numpy.sin(mt), numpy.cos(mt)
-        eta = tau + smt @ D
-        deta = 1.0 + cmt @ (ms * D)
-        detadj = smt @ dDdj
+        j, K, dKdj = (
+            numpy.broadcast_to(numpy.asarray(t, dtype="float"), tau.shape)
+            for t in (j, K, dKdj)
+        )
+        smt, cmt = _harmonics(tau, ms, pointwise=True)
+        eta = tau + _sdot(smt, D)
+        deta = 1.0 + _sdot(cmt, ms * D)
+        detadj = _sdot(smt, dDdj)
         xmax = numpy.sqrt(K * j)
         dxmaxdj = (K + j * dKdj) / (2.0 * xmax)
         se, ce = numpy.sin(eta), numpy.cos(eta)
@@ -1111,7 +1143,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
         x = -xmax * ct
         p = numpy.zeros_like(tau)
         nz = st != 0.0
-        p[nz] = 2.0 * j * se[nz] ** 2.0 * deta[nz] / (xmax * st[nz])
+        p[nz] = 2.0 * j[nz] * se[nz] ** 2.0 * deta[nz] / (xmax[nz] * st[nz])
         angle = (
             eta
             - se * ce
@@ -1121,13 +1153,13 @@ class actionAngleVerticalInverse(actionAngleInverse):
         )
         if not deriv:
             return x, p, angle
-        d2eta = -smt @ (ms**2.0 * D)
-        ddetadj = cmt @ (ms * dDdj)
+        d2eta = -_sdot(smt, ms**2.0 * D)
+        ddetadj = _sdot(cmt, ms * dDdj)
         dp = numpy.zeros_like(tau)
         dp[nz] = (
             2.0
-            * j
-            / xmax
+            * j[nz]
+            / xmax[nz]
             * (
                 (2.0 * se[nz] * ce[nz] * deta[nz] ** 2.0 + se[nz] ** 2.0 * d2eta[nz])
                 / st[nz]
@@ -1137,7 +1169,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
         # exactly on a turning point the ratio's limit is finite:
         # p ~ (2 J / xmax) eta'^3 cos(tau) (tau - tau_0), so dp/dtau there is
         # its slope
-        dp[~nz] = 2.0 * j / xmax * deta[~nz] ** 3.0 * ct[~nz]
+        dp[~nz] = 2.0 * j[~nz] / xmax[~nz] * deta[~nz] ** 3.0 * ct[~nz]
         dangle = (
             2.0 * se**2.0 * deta
             + 2.0 * j * (2.0 * se * ce * deta * detadj + se**2.0 * ddetadj)
@@ -1160,13 +1192,13 @@ class actionAngleVerticalInverse(actionAngleInverse):
 
         Parameters
         ----------
-        j : float
-            Action.
+        j : float or numpy.ndarray
+            Action, one for all angles or one per angle.
         angle : float or numpy.ndarray
             Angle.
         tables : tuple
             (D, dD/dj, K, dK/dj) as returned by _mm_tables(j), already
-            in hand.
+            in hand, with one row per angle when j is an array.
 
         Returns
         -------
@@ -1235,9 +1267,18 @@ class actionAngleVerticalInverse(actionAngleInverse):
         """
         shape = numpy.shape(E)
         E = numpy.atleast_1d(numpy.array(E, dtype="float"))
+        # as for the actions (_mm_in_range): no torus beyond the family's
+        lo, hi = numpy.amin(self._Es), numpy.amax(self._Es)
+        tol = 1e-10 * (1.0 + numpy.fabs(E))
+        if numpy.any(E < lo - tol) or numpy.any(E > hi + tol):
+            raise ValueError(
+                f"Energy outside of the range [{lo}, {hi}] of the tori that this "
+                "instance was set up with"
+            )
+        E = numpy.clip(E, lo, hi)
         out = numpy.empty_like(E)
         for ii, tE in enumerate(E):
-            if isinstance(self._mm_E, _linearHermite):
+            if isinstance(self._mm_E, LinearHermite):
                 out[ii] = self._mm_E._j0 + (tE - self._mm_E._y0) / self._mm_E._dy0
                 continue
             roots = numpy.real(self._mm_E.solve(tE, extrapolate=True))
@@ -1251,6 +1292,136 @@ class actionAngleVerticalInverse(actionAngleInverse):
             ]
         return out.reshape(shape)
 
+    def _momentum_matched_second(self, E, xmax, J, Om, D, dD, mm_nta=1024):
+        """
+        The second action derivatives of the anomaly map and of the storage
+        variable on a single torus, and the action derivative of its
+        frequency, from that torus alone.
+
+        Differentiating the matching condition J F(eta) = A(tau; J), with
+        F(eta) = eta - sin eta cos eta, twice with respect to J at fixed
+        anomaly gives
+
+            J F'(eta) eta_JJ = A_JJ - 2 F'(eta) eta_J - J F''(eta) eta_J^2 ,
+
+        with F' = 2 sin^2 eta, F'' = 2 sin 2 eta, and eta_J, eta_JJ the sine
+        series of dD_m/dJ and d^2D_m/dJ^2. A_JJ is the integral of the second
+        J-derivative of the flux g = p xmax sin(tau), which follows from
+        p^2 = 2 [E - Phi(x)] at x = -xmax cos(tau):
+
+            p p_JJ = Omega_J - Phi''(x) x_J^2 - Phi'(x) x_JJ - p_J^2 ,
+            xmax_JJ = [Omega_J - Phi''(xmax) xmax_J^2] / Phi'(xmax) .
+
+        The flux's mean over the anomaly is the action, so that of its
+        second derivative vanishes: this fixes Omega_J = dOmega/dJ, on
+        which the second derivative of the flux depends linearly.
+
+        Parameters
+        ----------
+        E, xmax, J, Om : float
+            Energy, turning point, action, and frequency of the torus.
+        D, dD : numpy.ndarray
+            The torus's anomaly-map coefficients and their action derivatives.
+        mm_nta : int, optional
+            Number of anomaly samples.
+
+        Returns
+        -------
+        tuple
+            (d^2D/dJ^2, d^2K/dJ^2, dOmega/dJ) with K = xmax^2 / J.
+
+        Notes
+        -----
+        - 2026-12-07 - Written - Bovy (UofT)
+        """
+        ms = 2.0 * numpy.arange(1, len(D) + 1)
+        tau = 2.0 * numpy.pi * numpy.arange(mm_nta) / mm_nta
+        st, ct = numpy.sin(tau), numpy.cos(tau)
+        x = -xmax * ct
+        p = numpy.sign(st) * numpy.sqrt(self._mm_p2(E, xmax, x))
+        dPhi = -evaluatelinearForces(self._pot, x, use_physical=False)
+        d2Phi = numpy.array([_evaluatelinearx2derivs(self._pot, xx) for xx in x])
+        dPhim = -evaluatelinearForces(self._pot, xmax, use_physical=False)
+        d2Phim = _evaluatelinearx2derivs(self._pot, xmax)
+        xmJ = Om / dPhim
+        xJ = -xmJ * ct
+        nz = p != 0.0
+        pJ = numpy.zeros_like(tau)
+        pJ[nz] = (Om - dPhi[nz] * xJ[nz]) / p[nz]
+
+        def flux2(OmJ):
+            # the second J-derivative of the flux for a given dOmega/dJ
+            xmJJ = (OmJ - d2Phim * xmJ**2.0) / dPhim
+            pJJ = numpy.zeros_like(tau)
+            pJJ[nz] = (
+                OmJ
+                - d2Phi[nz] * xJ[nz] ** 2.0
+                + dPhi[nz] * xmJJ * ct[nz]
+                - pJ[nz] ** 2.0
+            ) / p[nz]
+            return (pJJ * xmax + 2.0 * pJ * xmJ + p * xmJJ) * st, xmJJ
+
+        g0, g1 = flux2(0.0)[0], flux2(1.0)[0]
+        OmJ = -numpy.mean(g0) / numpy.mean(g1 - g0)
+        gJJ, xmJJ = flux2(OmJ)
+        k = numpy.fft.fftfreq(mm_nta, d=1.0 / mm_nta)
+        gh = numpy.fft.fft(gJJ)
+        ah = numpy.zeros_like(gh)
+        ah[1:] = gh[1:] / (1j * k[1:])
+        AJJ = numpy.real(numpy.fft.ifft(ah))
+        AJJ = AJJ - AJJ[0]
+        S = numpy.sin(tau[:, None] * ms[None, :])
+        eta, etaJ = tau + S @ D, S @ dD
+        F1 = 2.0 * numpy.sin(eta) ** 2.0
+        rhs = AJJ - 2.0 * F1 * etaJ - 2.0 * J * numpy.sin(2.0 * eta) * etaJ**2.0
+        d2D = numpy.linalg.lstsq((J * F1)[:, None] * S, rhs, rcond=None)[0]
+        d2K = (
+            2.0 * (xmJ**2.0 + xmax * xmJJ) / J
+            - 4.0 * xmax * xmJ / J**2.0
+            + 2.0 * xmax**2.0 / J**3.0
+        )
+        return d2D, d2K, OmJ
+
+    def _quadratic_node(self, ii):
+        """The ii-th torus's one-node family to second order in the action:
+        the values and the first and second action derivatives of the
+        storage variable K = xmax^2 / J and of the anomaly-map
+        coefficients, and the frequency with its action derivative (the
+        second derivative of E(J)); the second derivatives are not set at
+        J = 0"""
+        return {
+            "K": self._mm_K[ii],
+            "dK": self._mm_dK[ii],
+            "d2K": self._mm_d2K[ii],
+            "D": self._mm_D[ii],
+            "dD": self._mm_dD[ii],
+            "d2D": self._mm_d2D[ii],
+            "Omega": self._Omegas[ii],
+            "dOmega": self._mm_dOmega[ii],
+        }
+
+    def _mm_in_range(self, j):
+        """The actions j as an array, after checking that the family holds
+        their tori: a family of several tori those between its smallest and
+        its largest action (it is not extrapolated), and a single torus only
+        itself. Actions within round-off of the range are moved onto it."""
+        j = numpy.asarray(j, dtype="float")
+        if numpy.any(j < 0.0):
+            raise ValueError("The action must be non-negative")
+        lo, hi = numpy.amin(self._js), numpy.amax(self._js)
+        tol = 1e-10 * (1.0 + numpy.fabs(j))
+        if numpy.any(j < lo - tol) or numpy.any(j > hi + tol):
+            raise ValueError(
+                f"Action outside of the range [{lo}, {hi}] of the tori that this "
+                "instance was set up with"
+                + (
+                    "; a single torus can only be evaluated at its own action"
+                    if lo == hi
+                    else ""
+                )
+            )
+        return numpy.clip(j, lo, hi)
+
     def _mm_xp_of_angle(self, j, angle):
         """
         The canonical evaluation: position and momentum at a requested
@@ -1263,27 +1434,53 @@ class actionAngleVerticalInverse(actionAngleInverse):
 
         Parameters
         ----------
-        j : float
-            Action.
+        j : float or numpy.ndarray
+            Action(s). The actions and the angles broadcast against each
+            other by numpy's rules: a scalar action with an array of angles
+            evaluates one torus at those angles; an array of actions with a
+            scalar angle evaluates that angle on every torus; arrays of the
+            same shape are paired element by element, each star on its own
+            torus at its own angle; and actions of shape (n,1) with angles
+            of shape (m,) return every angle on every torus as (n,m) arrays.
         angle : float or numpy.ndarray
-            Angle.
+            Angle(s).
 
         Returns
         -------
         tuple
-            (x, p) at the requested angles.
+            (x, p) at the requested actions and angles, in their broadcast
+            shape.
 
         Notes
         -----
         - 2026-08-29 - Written - Bovy (UofT)
+        - 2026-11-08 - Arrays of actions, broadcast against the angles - Bovy (UofT)
         """
-        if j < 0.0:
-            raise ValueError("The action must be non-negative")
-        if j == 0.0:
-            # the zero-action torus is the point at the bottom of the potential
-            zero = numpy.zeros_like(numpy.atleast_1d(numpy.array(angle, dtype="float")))
-            return zero, zero
-        tables = self._mm_tables(j)
+        j = self._mm_in_range(j)
+        angle = numpy.atleast_1d(numpy.array(angle, dtype="float"))
+        shape = numpy.broadcast_shapes(j.shape, angle.shape)
+        j = numpy.broadcast_to(j, shape).ravel()
+        angle = numpy.broadcast_to(angle, shape).ravel()
+        # the zero-action torus is the point at the bottom of the potential
+        x, p = numpy.zeros_like(j), numpy.zeros_like(j)
+        lib = j > 0.0
+        if numpy.any(lib):
+            x[lib], p[lib] = _chunked(
+                self._mm_xp_points,
+                int(lib.sum()),
+                j[lib],
+                angle[lib],
+                nharm=self._mm_npt,
+            )
+        return x.reshape(shape), p.reshape(shape)
+
+    def _mm_xp_points(self, j, angle):
+        """Position and momentum at the (action, angle) pairs j, angle, all
+        with j > 0: the tables once per distinct torus, then one row per
+        point"""
+        ju, inv = numpy.unique(j, return_inverse=True)
+        D, dD, K, dK = self._mm_tables(ju)
+        tables = (D[inv], dD[inv], K[inv], dK[inv])
         tau = self._mm_tau_of_angle(j, angle, tables=tables)
         x, p, _ = self._mm_eval_tau(j, tau, tables)
         return x, p
@@ -1526,7 +1723,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
             xgrid[unconv * (xgrid > ptxmaxgrid)] = ptxmaxgrid[
                 unconv * (xgrid > ptxmaxgrid)
             ]
-            xgrid[unconv * (xgrid < -ptxmaxgrid)] = ptxmaxgrid[
+            xgrid[unconv * (xgrid < -ptxmaxgrid)] = -ptxmaxgrid[
                 unconv * (xgrid < -ptxmaxgrid)
             ]
             newta = _anglea(
@@ -2021,6 +2218,20 @@ class actionAngleVerticalInverse(actionAngleInverse):
         return None
 
     ################### FUNCTIONS FOR INTERPOLATION BETWEEN TORI###############
+    def _E_at(self, j):
+        """The energy of the torus with action j from the interpolant E(J), held
+        within the family's energies for an action within round-off of the
+        family's range (an action one ulp above the top torus is that torus,
+        not a torus outside the tables)"""
+        tE = float(self._E_ip(j))
+        if (
+            self._js[0] - 1e-10 * (1.0 + numpy.fabs(j))
+            <= j
+            <= self._js[-1] + 1e-10 * (1.0 + numpy.fabs(j))
+        ):
+            tE = min(max(tE, self._Emin), self._Emax)
+        return tE
+
     def _setup_interp(self):
         self._Emin = self._Es[0]
         self._Emax = self._Es[-1]
@@ -2029,7 +2240,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
         self._nSnFiltered = ndimage.spline_filter(self._nSn, order=3)
         self._dSndJFiltered = ndimage.spline_filter(self._dSndJ, order=3)
         self.J = interpolate.InterpolatedUnivariateSpline(self._Es, self._js, k=3)
-        self.E = interpolate.InterpolatedUnivariateSpline(self._js, self._Es, k=3)
+        self._E_ip = interpolate.InterpolatedUnivariateSpline(self._js, self._Es, k=3)
         self.jaoffset = interpolate.InterpolatedUnivariateSpline(
             self._Es, self._jaoffset, k=3
         )
@@ -2373,6 +2584,45 @@ class actionAngleVerticalInverse(actionAngleInverse):
             )
         return self._js[indx]
 
+    @conversion.physical_conversion("energy", pop=True)
+    def E(self, j, **kwargs):
+        """
+        Return the energy of the torus with action j.
+
+        Parameters
+        ----------
+        j : float, numpy.ndarray or Quantity
+            Action.
+
+        Returns
+        -------
+        float, numpy.ndarray or Quantity
+            Energy of the torus (a float for a scalar action).
+
+        Notes
+        -----
+        - The inverse of ``J(E)``: for an interpolating instance
+          (setup_interp=True), any action within the family, from the
+          family's own interpolant E(J), which for the momentum-matched
+          construction is the Hermite interpolant that is exact at the nodes
+          and has the frequency as its slope; for an instance set up with
+          explicit tori, j must be the action of one of them.
+        - 2026-11-09 - Written - Bovy (UofT)
+        """
+        j = conversion.parse_angmom(j, ro=self._ro, vo=self._vo)
+        if not self._interp:
+            indx = numpy.nanargmin(numpy.fabs(j - self._js))
+            if numpy.fabs(j - self._js[indx]) > 1e-10 * (1.0 + numpy.fabs(j)):
+                raise ValueError(
+                    "Given action not found; please specify the action of a torus used in the initialization of the instance"
+                )
+            return self._Es[indx]
+        # a family does not extend beyond its tori, and a single torus has
+        # only its own action
+        jj = self._mm_in_range(j)
+        out = self._E_ip(jj)
+        return float(out) if jj.ndim == 0 else numpy.asarray(out)
+
     def _evaluate(self, j, angle, **kwargs):
         """
         Evaluate the phase-space coordinates (x,v) for a number of angles on a single torus
@@ -2406,35 +2656,46 @@ class actionAngleVerticalInverse(actionAngleInverse):
 
         Parameters
         ----------
-        j : float
-            Action.
-        angle : numpy.ndarray
-            Angle.
+        j : float or numpy.ndarray
+            Action(s). The actions and the angles broadcast against each
+            other by numpy's rules: a scalar action with an array of angles
+            evaluates one torus at those angles; an array of actions with a
+            scalar angle evaluates that angle on every torus; arrays of the
+            same shape are paired element by element, each star on its own
+            torus at its own angle; and actions of shape (n,1) with angles
+            of shape (m,) return every angle on every torus as (n,m) arrays.
+        angle : float or numpy.ndarray
+            Angle(s).
 
         Returns
         -------
         tuple
-            (x, v, frequency).
+            (x, v, frequency): the frequency is a float for a single action
+            and otherwise has the broadcast shape of the actions and angles.
 
         Notes
         -----
         - 2026-08-29 - Written - Bovy (UofT)
+        - 2026-11-08 - Arrays of actions - Bovy (UofT)
         """
-        # a single torus at a time: J(E) from the interpolant is a length-one array
-        j = float(numpy.asarray(j, dtype="float").item())
+        j = numpy.asarray(j, dtype="float")
         x, p = self._mm_xp_of_angle(j, angle)
-        return x, p, float(self._mm_dEdj(j))
+        if j.ndim == 0:
+            return x, p, float(self._mm_dEdj(j))
+        return x, p, numpy.array(numpy.broadcast_to(self._mm_dEdj(j), x.shape))
 
     def _xvFreqs(self, j, angle, **kwargs):
         """
-        Evaluate the phase-space coordinates (x,v) for a number of angles on a single torus as well as the frequency.
+        Evaluate the phase-space coordinates (x,v) and the frequency at the given actions and angles.
+
+        The actions and the angles broadcast against each other by numpy's rules (arrays of actions in the momentum-matched mode only): a scalar action with an array of angles evaluates one torus at those angles; an array of actions with a scalar angle evaluates that angle on every torus; arrays of the same shape are paired element by element, each star on its own torus at its own angle; and actions of shape (n,1) with angles of shape (m,) return every angle on every torus as (n,m) arrays.
 
         Parameters
         ----------
-        j : float
-            Action.
-        angle : numpy.ndarray
-            Angle.
+        j : float or numpy.ndarray
+            Action(s).
+        angle : float or numpy.ndarray
+            Angle(s).
 
         Returns
         -------
@@ -2466,7 +2727,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
             tptcoeffs = self._pt_coeffs[indx]
             tptderivcoeffs = self._pt_deriv_coeffs[indx]
         else:
-            tE = self.E(j)
+            tE = self._E_at(j)
             tjaoffset = float(self.jaoffset(tE))
             tnSn = self.nSn(tE)[0]
             tdSndJ = self.dSndJ(tE)[0]
@@ -2651,7 +2912,9 @@ class actionAngleVerticalInverse(actionAngleInverse):
             # (~4e-10) closer to the isolated true frequency between its
             # nodes, but an answer inconsistent with the returned orbits
             # is the wrong kind of accurate.
-            return float(self._mm_dEdj(float(numpy.asarray(j, dtype="float").item())))
+            j = self._mm_in_range(j)
+            out = self._mm_dEdj(j)
+            return float(out) if j.ndim == 0 else numpy.asarray(out, dtype="float")
         if not self._interp:
             indx = numpy.nanargmin(numpy.fabs(j - self._js))
             if numpy.fabs(j - self._js[indx]) > 1e-10:
@@ -2660,7 +2923,7 @@ class actionAngleVerticalInverse(actionAngleInverse):
                 )
             tOmega = self._Omegas[indx]
         else:
-            tE = self.E(j)
+            tE = self._E_at(j)
             tOmega = self.Omega(tE)
         return tOmega
 
@@ -2892,7 +3155,8 @@ def _danglea(
     v2[v2 < 1e-15] = 1e-15
     anglea = numpy.arctan2(omega * xa * piprime, vsign * numpy.sqrt(v2))
     return (
-        omega
+        vsign
+        * omega
         * numpy.cos(anglea) ** 2.0
         * v2**-1.5
         * (

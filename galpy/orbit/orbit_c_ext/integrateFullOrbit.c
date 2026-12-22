@@ -62,6 +62,8 @@ void evalRectDeriv_dxdv(double,double *, double *,
 void evalRectForce_dxdv(double, double *, double *,
 			int, struct potentialArg *, int);
 void initMovingObjectSplines(struct potentialArg *, double ** pot_args);
+void initRotateAndTiltWrapperPotentialSplines(struct potentialArg *,
+					       double ** pot_args);
 void initChandrasekharDynamicalFrictionSplines(struct potentialArg *, double ** pot_args);
 /*
   Actual functions
@@ -817,6 +819,26 @@ void parse_leapFuncArgs_Full(int npot,
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;
+    case 48: //TruncatedTwoPowerSphericalPotential (NFW, Hernquist, any outer slope)
+      potentialArgs->potentialEval= &SphericalPotentialEval;
+      potentialArgs->Rforce = &SphericalPotentialRforce;
+      potentialArgs->zforce = &SphericalPotentialzforce;
+      potentialArgs->phitorque= &ZeroForce;
+      potentialArgs->dens= &SphericalPotentialDens;
+      potentialArgs->R2deriv= &SphericalPotentialR2deriv;
+      potentialArgs->z2deriv= &SphericalPotentialz2deriv;
+      potentialArgs->Rzderiv= &SphericalPotentialRzderiv;
+      //spherical: phi2deriv, Rphideriv, zphideriv = 0 (leave NULL)
+      potentialArgs->revaluate= &TruncatedTwoPowerSphericalPotentialrevaluate;
+      potentialArgs->rforce= &TruncatedTwoPowerSphericalPotentialrforce;
+      potentialArgs->r2deriv= &TruncatedTwoPowerSphericalPotentialr2deriv;
+      potentialArgs->rdens= &TruncatedTwoPowerSphericalPotentialrdens;
+      // amp, a, k, n, Nt, then rc (Nt = 0) or tgrid and 4 (Nt-1) spline
+      // coefficients, and for k other than 2 and 3 the tables
+      potentialArgs->nargs= TruncatedTwoPowerSphericalPotential_nargs(*pot_args);
+      potentialArgs->ntfuncs= 0;
+      potentialArgs->requiresVelocity= false;
+      break;
     case 47: //OblateStaeckelWrapperPotential, tabulated (no wrapped pot in C)
       // Six natural cubic splines (house GSL style): stream is
       // [ntab, ugrid, Uy, dUy, d2Uy, vgrid, Vy, dVy, d2Vy] then the 5 scalars
@@ -972,7 +994,7 @@ void parse_leapFuncArgs_Full(int npot,
       potentialArgs->phi2deriv= &RotateAndTiltWrapperPotentialphi2deriv;
       potentialArgs->Rphideriv= &RotateAndTiltWrapperPotentialRphideriv;
       potentialArgs->zphideriv= &RotateAndTiltWrapperPotentialzphideriv;
-      potentialArgs->nargs= 32;
+      potentialArgs->nargs= 41;
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;
@@ -1038,6 +1060,7 @@ void parse_leapFuncArgs_Full(int npot,
       break;
     }
     int setupMovingObjectSplines = *(*pot_type-1) == -6 ? 1 : 0;
+    int setupRotateAndTiltWrapperPotentialSplines = *(*pot_type-1) == -8 ? 1 : 0;
     // Need to set up the same sigma_r spline for both Chandrasekhar and FDM dynamical friction
     int setupChandrasekharDynamicalFrictionSplines = (*(*pot_type-1) == -7 || *(*pot_type-1) == -11) ? 1 : 0;
     int initSCFData = *(*pot_type-1) == 24 ? 1 : 0;
@@ -1054,6 +1077,8 @@ void parse_leapFuncArgs_Full(int npot,
     }
     if (setupMovingObjectSplines)
       initMovingObjectSplines(potentialArgs, pot_args);
+    if (setupRotateAndTiltWrapperPotentialSplines)
+      initRotateAndTiltWrapperPotentialSplines(potentialArgs, pot_args);
     if (setupChandrasekharDynamicalFrictionSplines )
       initChandrasekharDynamicalFrictionSplines(potentialArgs,pot_args);
     if ( setupNonInertialFrameForceSplines )
@@ -1088,6 +1113,10 @@ EXPORT void integrateFullOrbit(int nobj,
 			       int * pot_type,
 			       double * pot_args,
              tfuncs_type_arr pot_tfuncs,
+			       int npot_args,
+			       int nindiv,
+			       int * indiv_idx,
+			       double * indiv_args,
 			       double dt,
 			       double rtol,
 			       double atol,
@@ -1102,16 +1131,28 @@ EXPORT void integrateFullOrbit(int nobj,
   int * thread_pot_type;
   double * thread_pot_args;
   tfuncs_type_arr thread_pot_tfuncs;
+  // nindiv > 0: every object has its own potential, which differs from
+  // the one in pot_args in the nindiv entries indiv_idx of pot_args alone;
+  // object ii has the values indiv_args[ii*nindiv,(ii+1)*nindiv) there
+  double * indiv_pot_args= NULL;
   max_threads= ( nobj < omp_get_max_threads() ) ? nobj : omp_get_max_threads();
   // Because potentialArgs may cache, safest to have one / thread
   struct potentialArg * potentialArgs= (struct potentialArg *) malloc ( max_threads * npot * sizeof (struct potentialArg) );
+  if ( nindiv > 0 ) {
+    // one copy of pot_args for each thread, to hold the current object's
+    indiv_pot_args= (double *) malloc ( (size_t) max_threads * npot_args * sizeof (double) );
+    for (ii=0; ii < max_threads; ii++)
+      memcpy(indiv_pot_args+(size_t) ii*npot_args,pot_args,
+	     npot_args*sizeof(double));
+  } else {
 #pragma omp parallel for schedule(static,1) private(ii,thread_pot_type,thread_pot_args,thread_pot_tfuncs) num_threads(max_threads)
-  for (ii=0; ii < max_threads; ii++) {
-    thread_pot_type= pot_type; // need to make thread-private pointers, bc
-    thread_pot_args= pot_args; // these pointers are changed in parse_...
-    thread_pot_tfuncs= pot_tfuncs; // ...
-    parse_leapFuncArgs_Full(npot,potentialArgs+ii*npot,
-			    &thread_pot_type,&thread_pot_args,&thread_pot_tfuncs);
+    for (ii=0; ii < max_threads; ii++) {
+      thread_pot_type= pot_type; // need to make thread-private pointers, bc
+      thread_pot_args= pot_args; // these pointers are changed in parse_...
+      thread_pot_tfuncs= pot_tfuncs; // ...
+      parse_leapFuncArgs_Full(npot,potentialArgs+ii*npot,
+			      &thread_pot_type,&thread_pot_args,&thread_pot_tfuncs);
+    }
   }
   //Integrate
   void (*odeint_func)(void (*func)(double, double *, double *,
@@ -1166,21 +1207,39 @@ EXPORT void integrateFullOrbit(int nobj,
     dim= 3;
     break;
   }
-#pragma omp parallel for schedule(dynamic,ORBITS_CHUNKSIZE) private(ii,jj) num_threads(max_threads)
+#pragma omp parallel for schedule(dynamic,ORBITS_CHUNKSIZE) private(ii,jj,thread_pot_type,thread_pot_args,thread_pot_tfuncs) num_threads(max_threads)
   for (ii=0; ii < nobj; ii++) {
-    cyl_to_rect_galpy(yo+6*ii);
-    odeint_func(odeint_deriv_func,dim,yo+6*ii,nt,dt,t+nt*ii*indiv_t,
+    if ( nindiv > 0 ) { // this object's own potential
+      thread_pot_type= pot_type;
+      thread_pot_args= indiv_pot_args+(size_t) omp_get_thread_num()*npot_args;
+      thread_pot_tfuncs= pot_tfuncs;
+      for (jj=0; jj < nindiv; jj++)
+	*(thread_pot_args+*(indiv_idx+jj))= *(indiv_args+(size_t) ii*nindiv+jj);
+      parse_leapFuncArgs_Full(npot,potentialArgs+omp_get_thread_num()*npot,
+			      &thread_pot_type,&thread_pot_args,
+			      &thread_pot_tfuncs);
+    }
+    // offsets in size_t, because nobj*nt*6 can exceed INT_MAX
+    cyl_to_rect_galpy(yo+6*(size_t) ii);
+    odeint_func(odeint_deriv_func,dim,yo+6*(size_t) ii,nt,dt,
+		t+(size_t) nt*ii*indiv_t,
 		npot,potentialArgs+omp_get_thread_num()*npot,rtol,atol,
-		result+6*nt*ii,err+ii);
+		result+6*(size_t) nt*ii,err+ii);
     for (jj=0; jj < nt; jj++)
-      rect_to_cyl_galpy(result+6*jj+6*nt*ii);
+      rect_to_cyl_galpy(result+6*((size_t) nt*ii+jj));
     if ( cb ) // Callback if not void
       cb();
+    if ( nindiv > 0 )
+      free_potentialArgs(npot,potentialArgs+omp_get_thread_num()*npot);
   }
   //Free allocated memory
+  if ( nindiv > 0 )
+    free(indiv_pot_args);
+  else {
 #pragma omp parallel for schedule(static,1) private(ii) num_threads(max_threads)
-  for (ii=0; ii < max_threads; ii++)
-    free_potentialArgs(npot,potentialArgs+ii*npot);
+    for (ii=0; ii < max_threads; ii++)
+      free_potentialArgs(npot,potentialArgs+ii*npot);
+  }
   free(potentialArgs);
   //Done!
 }
@@ -1251,12 +1310,14 @@ EXPORT void integrateFullOrbit_sos(
   }
 #pragma omp parallel for schedule(dynamic,ORBITS_CHUNKSIZE) private(ii,jj) num_threads(max_threads)
   for (ii=0; ii < nobj; ii++) {
-    cyl_to_sos_galpy(yo+dim*ii);
-    odeint_func(odeint_deriv_func,dim,yo+dim*ii,npsi,dpsi,psi+npsi*ii*indiv_psi,
+    // offsets in size_t, because nobj*npsi*dim can exceed INT_MAX
+    cyl_to_sos_galpy(yo+dim*(size_t) ii);
+    odeint_func(odeint_deriv_func,dim,yo+dim*(size_t) ii,npsi,dpsi,
+		psi+(size_t) npsi*ii*indiv_psi,
 		npot,potentialArgs+omp_get_thread_num()*npot,rtol,atol,
-		result+dim*npsi*ii,err+ii);
+		result+dim*(size_t) npsi*ii,err+ii);
     for (jj=0; jj < npsi; jj++)
-      sos_to_cyl_galpy(result+dim*jj+dim*npsi*ii);
+      sos_to_cyl_galpy(result+dim*((size_t) npsi*ii+jj));
     if ( cb ) // Callback if not void
       cb();
   }
@@ -1348,7 +1409,7 @@ EXPORT void integrateFullOrbit_dxdv(double *yo,
   //plain path); the 12D row is (x,y,z,vx,vy,vz | dx,dy,dz,dvx,dvy,dvz) for
   //both the symplectic and the RK dxdv steppers
   for (jj=0; jj < nt; jj++)
-    rect_to_cyl_galpy(result+12*jj);
+    rect_to_cyl_galpy(result+12*(size_t) jj);
   //Free allocated memory
   free_potentialArgs(npot,potentialArgs);
   free(potentialArgs);
@@ -1480,6 +1541,49 @@ void initMovingObjectSplines(struct potentialArg * potentialArgs,
 
   *pot_args = *pot_args + (int) (1+4*nPts);
   free(t);
+}
+
+void initRotateAndTiltWrapperPotentialSplines(struct potentialArg * potentialArgs,
+					       double ** pot_args){
+  // RotateAndTiltWrapperPotential (pot_type -8): the block at the front of
+  // pot_args is nc, no, then the center's table tc[nc], x[nc], y[nc], z[nc]
+  // (when nc > 0) and the orientation's table to[no], w[no], x[no], y[no],
+  // z[no] (when no > 0), with increasing times. Natural cubic splines in the
+  // raw time, the center's three first in spline1d (see
+  // RotateAndTiltWrapperPotential.c)
+  int nc= (int) *(*pot_args)++;
+  int no= (int) *(*pot_args)++;
+  int ii, ispline= 0;
+  int nspline= ( nc > 0 ? 3 : 0 ) + ( no > 0 ? 4 : 0 );
+  potentialArgs->nspline1d= nspline;
+  if ( nspline == 0 )
+    return;
+  potentialArgs->spline1d= (gsl_spline **) \
+    malloc ( nspline * sizeof ( gsl_spline * ) );
+  potentialArgs->acc1d= (gsl_interp_accel **) \
+    malloc ( nspline * sizeof ( gsl_interp_accel * ) );
+  if ( nc > 0 ) {
+    for (ii=0; ii < 3; ii++) {
+      *(potentialArgs->spline1d+ispline)= gsl_spline_alloc(gsl_interp_cspline,
+							    nc);
+      *(potentialArgs->acc1d+ispline)= gsl_interp_accel_alloc();
+      gsl_spline_init(*(potentialArgs->spline1d+ispline), *pot_args,
+		      *pot_args+(ii+1)*nc, nc);
+      ispline++;
+    }
+    *pot_args+= 4 * nc;
+  }
+  if ( no > 0 ) {
+    for (ii=0; ii < 4; ii++) {
+      *(potentialArgs->spline1d+ispline)= gsl_spline_alloc(gsl_interp_cspline,
+							    no);
+      *(potentialArgs->acc1d+ispline)= gsl_interp_accel_alloc();
+      gsl_spline_init(*(potentialArgs->spline1d+ispline), *pot_args,
+		      *pot_args+(ii+1)*no, no);
+      ispline++;
+    }
+    *pot_args+= 5 * no;
+  }
 }
 
 void initNonInertialFrameForceSplines(struct potentialArg * potentialArgs,

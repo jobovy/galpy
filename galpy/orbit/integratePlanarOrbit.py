@@ -1,11 +1,13 @@
 import ctypes
 import ctypes.util
+import functools
 
 import numpy
 from numpy.ctypeslib import ndpointer
 from scipy import integrate
 
 from .. import potential
+from ..potential.DissipativeForce import _isDissipative
 from ..potential.planarDissipativeForce import (
     planarDissipativeForceFromFullDissipativeForce,
 )
@@ -48,6 +50,29 @@ def _parse_pot(pot, t=None):
     pot_tfuncs = []
     npot = len(pot)
     for p in pot:
+        if isinstance(
+            p,
+            (
+                planarPotentialFromFullPotential,
+                planarDissipativeForceFromFullDissipativeForce,
+            ),
+        ) and not getattr(p._Pot, "hasC_planar", True):
+            # A 3D force without a planar C implementation of its own
+            # (RotateAndTiltWrapperPotential, a non-axisymmetric
+            # MovingObjectPotential, a wrapper of one, or
+            # ChandrasekharDynamicalFrictionForce): its 3D C implementation at
+            # z = 0, v_z = 0 (PlanarFromFullPotential)
+            from .integrateFullOrbit import _parse_pot as _parse_pot_full
+
+            pot_type.append(-13)
+            wrap_npot, wrap_pot_type, wrap_pot_args, wrap_pot_tfuncs = _parse_pot_full(
+                p._Pot, t=t
+            )
+            pot_args.append(wrap_npot)
+            pot_type.extend(wrap_pot_type)
+            pot_args.extend(wrap_pot_args)
+            pot_tfuncs.extend(wrap_pot_tfuncs)
+            continue
         # Prepare for wrappers
         if (
             (
@@ -478,6 +503,11 @@ def _parse_pot(pot, t=None):
             pot_type.append(46)
             pot_args.extend([p._Pot._amp, p._Pot.a, p._Pot.rc])
         elif isinstance(p, planarPotentialFromRZPotential) and isinstance(
+            p._Pot, potential.TruncatedTwoPowerSphericalPotential
+        ):
+            pot_type.append(48)
+            pot_args.extend(p._Pot._c_args())
+        elif isinstance(p, planarPotentialFromRZPotential) and isinstance(
             p._Pot, potential.TwoPowerSphericalPotential
         ):
             pot_type.append(42)
@@ -594,17 +624,6 @@ def _parse_pot(pot, t=None):
             pot_args.extend(p._orb.y(p._orb.t, use_physical=False))
             pot_args.extend([p._amp])
             pot_args.extend([p._orb.t[0], p._orb.t[-1]])  # t_0, t_f
-        elif (
-            (
-                isinstance(p, planarPotentialFromFullPotential)
-                or isinstance(p, planarPotentialFromRZPotential)
-            )
-            and isinstance(p._Pot, potential.RotateAndTiltWrapperPotential)
-        ) or isinstance(p, potential.RotateAndTiltWrapperPotential):  # pragma: no cover
-            raise NotImplementedError(
-                "Planar orbit integration in C for RotateAndTiltWrapperPotential not implemented; please integrate an orbit with (z,vz) = (0,0) instead"
-            )
-            # Note that potential.RotateAndTiltWrapperPotential would be -8
         elif (
             (
                 isinstance(p, planarPotentialFromFullPotential)
@@ -1304,9 +1323,16 @@ def integratePlanarOrbit(
                     vxvv[2] * numpy.cos(vxvv[3]) + vxvv[1] * numpy.sin(vxvv[3]),
                 ]
             )
+            # a dissipative force that derives from a potential (a
+            # NonInertialFrameForce without rotation) still takes a velocity
+            force = (
+                functools.partial(_planarRectForce, vx=numpy.zeros(2))
+                if _isDissipative(pot)
+                else _planarRectForce
+            )
             # integrate
             tmp_out = symplecticode.leapfrog(
-                _planarRectForce, this_vxvv, this_t, args=(pot,), rtol=rtol, atol=atol
+                force, this_vxvv, this_t, args=(pot,), rtol=rtol, atol=atol
             )
             # go back to the cylindrical frame
             R = numpy.sqrt(tmp_out[:, 0] ** 2.0 + tmp_out[:, 1] ** 2.0)

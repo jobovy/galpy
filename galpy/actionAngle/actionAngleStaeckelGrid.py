@@ -61,7 +61,7 @@ class actionAngleStaeckelGrid(actionAngle):
         numcores : int
             The number of cores to use for multi-processing.
         interpecc : bool
-            If True, also interpolate the approximate eccentricity, zmax, rperi, and rapo.
+            If True, also interpolate the approximate eccentricity, zmax, rperi, and rapo (if False, EccZmaxRperiRap computes them with actionAngleStaeckel).
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -89,6 +89,7 @@ class actionAngleStaeckelGrid(actionAngle):
         self._aA = actionAngleStaeckel.actionAngleStaeckel(
             pot=self._pot, delta=self._delta, c=self._c
         )
+        self._interpecc = interpecc
         # Build grid
         self._Lzmin = 0.01
         self._Lzs = numpy.linspace(
@@ -180,7 +181,6 @@ class actionAngleStaeckelGrid(actionAngle):
             thisLzs / thisR,  # vT
             numpy.zeros(len(thisR)),  # z
             thisv * numpy.sin(thispsi),  # vz
-            fixed_quad=True,
         )
         if interpecc:
             mecc, mzmax, mrperi, mrap = self._aA.EccZmaxRperiRap(
@@ -206,7 +206,6 @@ class actionAngleStaeckelGrid(actionAngle):
                 thisLzs[indx] / thisR[indx],  # vT
                 numpy.zeros(numpy.sum(indx)),  # z
                 thisv[indx] * numpy.sin(thispsi[indx]),  # vz
-                fixed_quad=True,
             )
             if interpecc:
                 (
@@ -482,26 +481,6 @@ class actionAngleStaeckelGrid(actionAngle):
                 )
                 jr[indx] = jrindiv
                 jz[indx] = jzindiv
-                """
-                jrindiv= numpy.empty(numpy.sum(indx))
-                jzindiv= numpy.empty(numpy.sum(indx))
-                for ii in range(numpy.sum(indx)):
-                    try:
-                        thisaA= actionAngleStaeckel.actionAngleStaeckelSingle(\
-                            R[indx][ii], #R
-                            vR[indx][ii], #vR
-                            vT[indx][ii], #vT
-                            z[indx][ii], #z
-                            vz[indx][ii], #vz
-                            pot=self._pot,delta=self._delta)
-                        jrindiv[ii]= thisaA.JR(fixed_quad=True)[0]
-                        jzindiv[ii]= thisaA.Jz(fixed_quad=True)[0]
-                    except (UnboundError,OverflowError):
-                        jrindiv[ii]= numpy.nan
-                        jzindiv[ii]= numpy.nan
-                jr[indx]= jrindiv
-                jz[indx]= jzindiv
-                """
         else:
             jr, Lz, jz = self(
                 numpy.array([R]),
@@ -601,6 +580,9 @@ class actionAngleStaeckelGrid(actionAngle):
             vT = self._eval_vT
             z = self._eval_z
             vz = self._eval_vz
+        if not self._interpecc:  # no tables: the Staeckel approximation itself
+            out = self._aA.EccZmaxRperiRap(R, vR, vT, z, vz, **kwargs)
+            return out if numpy.ndim(R) else tuple(o[0] for o in out)
         Lz = R * vT
         Phi = _evaluatePotentials(self._pot, R, z)
         E = Phi + vR**2.0 / 2.0 + vT**2.0 / 2.0 + vz**2.0 / 2.0

@@ -5,6 +5,7 @@ _PY3 = sys.version > "3"
 import copy
 import json
 import string
+import time
 import warnings
 from functools import singledispatchmethod, wraps
 from random import choice
@@ -26,6 +27,7 @@ else:
 from ..potential import (
     _INF,
     CompositePotential,
+    Force,
     LcE,
     PotentialError,
     _isNonAxi,
@@ -33,12 +35,14 @@ from ..potential import (
     evaluateplanarPotentials,
     evaluatePotentials,
     linearCompositePotential,
+    linearPotential,
     planarCompositePotential,
+    planarForce,
     rE,
     rl,
     toPlanarPotential,
 )
-from ..potential.DissipativeForce import _isDissipative
+from ..potential.DissipativeForce import _isConservative
 from ..potential.planarPotential import planarPotential
 from ..potential.Potential import (
     Potential,
@@ -55,6 +59,9 @@ from ..util._optional_deps import (
     _AQ_GT_47,
     _ASTROQUERY_LOADED,
     _NUMEXPR_LOADED,
+    _SIMBAD_BUSY_ERRORS,
+    _SIMBAD_CONNECTION_ERRORS,
+    _SIMBAD_WRAPPER_ERRORS,
 )
 from ..util.conversion import (
     physical_compatible,
@@ -84,6 +91,7 @@ from .integratePlanarOrbit import (
 )
 
 ext_loaded = _ext_loaded
+_LIST_OF_TIMES_ERROR = "Times t must be an array (numpy array or Quantity), not a list"
 if _APY_LOADED:
     from astropy import units
 # Separate like this, because coordinates don't work in Pyodide astropy (2/25/22)
@@ -478,6 +486,30 @@ class Orbit:
             self._zo = None
             self._solarmotion = None
 
+    # the named solar motions [-U, V, W] (km/s)
+    _SOLARMOTIONS = {
+        "hogg": [-10.1, 4.0, 6.7],
+        "dehnen": [-10.0, 5.25, 7.17],
+        "schoenrich": [-11.1, 12.24, 7.25],
+    }
+
+    @classmethod
+    def _parse_solarmotion(cls, solarmotion):
+        """The solar motion [-U, V, W] in km/s from 'hogg', 'dehnen',
+        'schoenrich' (None is 'schoenrich'), or a value in km/s or a Quantity
+        (also used by StreamTrack)"""
+        if solarmotion is None:
+            solarmotion = "schoenrich"
+        if isinstance(solarmotion, str) and solarmotion.lower() in cls._SOLARMOTIONS:
+            return numpy.array(cls._SOLARMOTIONS[solarmotion.lower()])
+        return numpy.array(
+            conversion.parse_velocity_kms(
+                numpy.array(solarmotion)
+                if isinstance(solarmotion, list)
+                else solarmotion
+            )
+        )
+
     def _setup_parse_coordtransform(self, vxvv, ro, vo, zo, solarmotion, radec, lb):
         # Parse coordinate-transformation inputs with units
         ro = conversion.parse_length_kpc(ro)
@@ -579,23 +611,8 @@ class Orbit:
             sc_solarmotion[1] -= vo
             if solarmotion is None:
                 solarmotion = sc_solarmotion
-        # If at this point solarmotion not set, use default
-        if solarmotion is None:
-            solarmotion = "schoenrich"
-        if isinstance(solarmotion, str) and solarmotion.lower() == "hogg":
-            vsolar = numpy.array([-10.1, 4.0, 6.7])
-        elif isinstance(solarmotion, str) and solarmotion.lower() == "dehnen":
-            vsolar = numpy.array([-10.0, 5.25, 7.17])
-        elif isinstance(solarmotion, str) and solarmotion.lower() == "schoenrich":
-            vsolar = numpy.array([-11.1, 12.24, 7.25])
-        else:
-            vsolar = numpy.array(
-                conversion.parse_velocity_kms(
-                    numpy.array(solarmotion)
-                    if isinstance(solarmotion, list)
-                    else solarmotion
-                )
-            )
+        # If at this point solarmotion not set, the default
+        vsolar = self._parse_solarmotion(solarmotion)
         # If both vxvv SkyCoord with vsun and solarmotion set, check the same
         if (
             _APY_COORD_LOADED
@@ -791,12 +808,9 @@ class Orbit:
                 X, Y, Z, vx, vy, vz = coords.sphergal_to_rectgal(
                     l, b, d, vlos, pmll, pmbb, degree=True
                 ).T
-            X /= self._ro
-            Y /= self._ro
-            Z /= self._ro
-            vx /= self._vo
-            vy /= self._vo
-            vz /= self._vo
+            # out-of-place: with uvw=True, vx, vy, vz are views of the input
+            X, Y, Z = X / self._ro, Y / self._ro, Z / self._ro
+            vx, vy, vz = vx / self._vo, vy / self._vo, vz / self._vo
             vsun = numpy.array(
                 [
                     self._solarmotion[0] / self._vo,
@@ -853,6 +867,8 @@ class Orbit:
         """
         Construct an orbit from the name of an object or a list of names.
 
+        Objects that are not in galpy's list of known objects are looked up in SIMBAD through astroquery, on the mirror configured there (``astroquery.simbad.conf.server``) or, when that one cannot be reached, on the other SIMBAD mirrors that astroquery knows.
+
         Parameters
         ----------
         name : str or list
@@ -875,6 +891,7 @@ class Orbit:
         -----
         - 2018-07-15: Written - Mathew Bub (UofT)
         - 2019-05-21: Generalized to multiple objects and incorporated into Orbits - Bovy (UofT)
+        - 2026-10-28: Fall back on the other SIMBAD mirrors when the configured one cannot be reached - Bovy (UofT)
 
         """
         if not _APY_LOADED:  # pragma: no cover
@@ -892,7 +909,7 @@ class Orbit:
             dtype="object",
         )
         if len(args) > 1:
-            name = [n for n in args]
+            name = [*args]
         elif isinstance(args[0], list):
             name = args[0]
         else:
@@ -1210,6 +1227,16 @@ class Orbit:
         physical_kwargs["_vo"] = self._vo
         physical_kwargs["_zo"] = self._zo
         physical_kwargs["_solarmotion"] = self._solarmotion
+        physical_indx = (
+            flat_indx_array[0] if indx_array.shape == () else flat_indx_array
+        )
+        for attr in ["_ro", "_vo", "_zo"]:
+            if numpy.ndim(physical_kwargs[attr]) > 0:
+                physical_kwargs[attr] = physical_kwargs[attr][physical_indx]
+        if numpy.ndim(self._solarmotion) > 1:
+            physical_kwargs["_solarmotion"] = numpy.take(
+                self._solarmotion, physical_indx, axis=1
+            )
         # Also transfer all attributes related to integration
         if hasattr(self, "orbit"):
             integrate_kwargs = {}
@@ -1392,13 +1419,15 @@ class Orbit:
 
     @staticmethod
     def _check_method_dissipative_compatible(method, pot):
-        if _isDissipative(pot) and ("leapfrog" in method or "symplec" in method):
+        # symplectic integration needs forces that derive from a potential, which
+        # some dissipative forces do (NonInertialFrameForce without rotation)
+        if not _isConservative(pot) and ("leapfrog" in method or "symplec" in method):
             if "_c" in method:
                 method = "dopr54_c"
             else:
                 method = "odeint"
             warnings.warn(
-                "Cannot use symplectic integration because some of the included forces are dissipative (using non-symplectic integrator %s instead)"
+                "Cannot use symplectic integration because some of the included forces do not derive from a potential (using non-symplectic integrator %s instead)"
                 % (method),
                 galpyWarning,
             )
@@ -2007,8 +2036,8 @@ class Orbit:
 
         Parameters
         ----------
-        t : list, numpy.ndarray, Quantity, or Potential
-            - If array-like: List of equispaced times at which to compute the orbit. The initial condition is t[0]. (note that for method='odeint', method='dop853', and method='dop853_c', the time array can be non-equispaced). If the orbit has already been integrated and the new time array continues from the end point of the previous integration (t[0] equals the last time of the previous integration), the orbit will be continued and the two integrations will be merged. Similarly, if t[0] equals the first time of a previous integration and the new time array goes in the opposite direction, the orbit will be integrated backward and prepended to the existing integration. The time array can also be per-orbit, with shape ``orbit.shape + (nt,)`` (each orbit integrated on its own grid); in this case continuation is not supported and the new integration always starts from the original initial conditions. Continuation is also disabled after a ``bruteSOS`` or ``SOS`` call, which rewrite ``self.t`` into a non-standard form.
+        t : numpy.ndarray, Quantity, or Potential
+            - If an array: equispaced times at which to compute the orbit. The initial condition is t[0]. (note that for method='odeint', method='dop853', and method='dop853_c', the time array can be non-equispaced). If the orbit has already been integrated and the new time array continues from the end point of the previous integration (t[0] equals the last time of the previous integration), the orbit will be continued and the two integrations will be merged. Similarly, if t[0] equals the first time of a previous integration and the new time array goes in the opposite direction, the orbit will be integrated backward and prepended to the existing integration. The time array can also be per-orbit, with shape ``orbit.shape + (nt,)`` (each orbit integrated on its own grid); in this case continuation is not supported and the new integration always starts from the original initial conditions. Continuation is also disabled after a ``bruteSOS`` or ``SOS`` call, which rewrite ``self.t`` into a non-standard form.
             - If Potential: Integrate for 10 dynamical times (default auto-time behavior). In this case, this parameter is the potential and the second parameter (pot) becomes method.
         pot : Potential, DissipativeForce, or a combined force/potential formed using addition (pot1+pot2+force3+…)
             Gravitational field to integrate the orbit in.
@@ -2092,7 +2121,11 @@ class Orbit:
         atol=None,
     ):
         """Handle deprecated list of potentials (auto-time with default 10 tdyn)."""
-        # Lists can only contain potentials (deprecated syntax)
+        # A list of times is not accepted (use an array)
+        if not pot or not isinstance(
+            pot[0], (Force, planarForce, linearPotential, list)
+        ):
+            raise TypeError(_LIST_OF_TIMES_ERROR)
         # This will trigger deprecation warning in _integrate_impl via
         # _check_potential_list_and_deprecate
         t_array = self._generate_auto_time_array(pot, N_tdyn=10)
@@ -2295,8 +2328,8 @@ class Orbit:
         ----------
         dxdv : numpy.ndarray
             Initial conditions for the phase-space deviation in cylindrical or rectangular coordinates. The shape of the array should be (\*input_shape, 4) for planar (4D) orbits and (\*input_shape, 6) for 3D (6D) orbits.
-        t : list, numpy.ndarray or Quantity
-            List of equispaced times at which to compute the orbit. The initial condition is t[0].  (note that for method='odeint', method='dop853', and method='dop853_c', the time array can be non-equispaced).
+        t : numpy.ndarray or Quantity
+            Equispaced times at which to compute the orbit. The initial condition is t[0].  (note that for method='odeint', method='dop853', and method='dop853_c', the time array can be non-equispaced).
         pot : Potential, DissipativeForce, or a combined force/potential formed using addition (pot1+pot2+force3+…)
             Gravitational field to integrate the orbit in.
         method : str, optional
@@ -2364,6 +2397,8 @@ class Orbit:
         - 2026-06-09 - Dissipative-force support in C (3D) - Bovy (UofT)
 
         """
+        if isinstance(t, list):
+            raise TypeError(_LIST_OF_TIMES_ERROR)
         if not (self.phasedim() == 2 or self.phasedim() == 4 or self.phasedim() == 6):
             raise AttributeError(
                 "integrate_dxdv is only implemented for 2D (linear), 4D (planar) and 6D (3D) orbits"
@@ -2379,8 +2414,9 @@ class Orbit:
         pot = _check_potential_list_and_deprecate(pot)
         _check_potential_dim(self, pot)
         _check_consistent_units(self, pot)
-        # The symplectic kick is conservative-only, so (as for plain integration)
-        # reroute symplectic+dissipative to a non-symplectic C/Python integrator.
+        # The symplectic kick needs forces that derive from a potential, so (as
+        # for plain integration) reroute symplectic + non-conservative forces to
+        # a non-symplectic C/Python integrator.
         method = self._check_method_dissipative_compatible(method, pot)
         # Parse t
         if _APY_LOADED and isinstance(t, units.Quantity):
@@ -3424,7 +3460,11 @@ class Orbit:
         if hasattr(self, "_aA"):
             if (
                 (not pot is None and pot != self._aAPot)
-                or (not type is None and type != self._aAType)
+                or (
+                    not type is None
+                    and type != self._aAType
+                    and type != getattr(self, "_aA_fallback_for", None)
+                )
                 or (
                     not delta is None
                     and hasattr(self._aA, "_delta")
@@ -3492,6 +3532,9 @@ class Orbit:
                         raise
             if numpy.all(delta == 1e-6):
                 self._setupaA(pot=pot, type="spherical")
+                # stands in for the requested type: a repeat request reuses it
+                # (else every e/rperi/rap call rebuilt it and its cached results)
+                self._aA_fallback_for = type
             else:
                 if hasattr(delta, "__len__"):
                     delta[delta < 1e-6] = 1e-6
@@ -6487,6 +6530,15 @@ class Orbit:
             )
         else:
             t = args[0]
+        # A 0-d array is a scalar time (the pure-Python dop853 integrator, for
+        # one, passes the current time as one), but it has __len__ and len()
+        # raises for it, so take its value
+        if (
+            isinstance(t, numpy.ndarray)
+            and not (_APY_LOADED and isinstance(t, units.Quantity))
+            and t.ndim == 0
+        ):
+            t = t[()]
         # If self.t is per-orbit (2D), dispatch to the per-orbit evaluator
         if numpy.asarray(self.t).ndim > 1:
             return self._call_internal_indiv_t(t)
@@ -6708,6 +6760,7 @@ class Orbit:
         out = Orbit(vxvv=vxvv, **orbSetupKwargs)
         out._roSet = self._roSet
         out._voSet = self._voSet
+        out.reshape(self.shape)
         return out
 
     def toLinear(self):
@@ -6734,6 +6787,7 @@ class Orbit:
         out = Orbit(vxvv=vxvv, **orbSetupKwargs)
         out._roSet = self._roSet
         out._voSet = self._voSet
+        out.reshape(self.shape)
         return out
 
     def _setupOrbitInterp(self):
@@ -7927,33 +7981,40 @@ class Orbit:
             setup_trace3 = ""
         return HTML(
             """
-<style>
-.galpybutton {{
-    background-color:#ffffff;
-    -moz-border-radius:16px;
-    -webkit-border-radius:16px;
-    border-radius:16px;
-    border:1px solid #1f77b4;
-    display:inline-block;
-    cursor:pointer;
-    color:#1f77b4;
-    font-family:Courier;
-    font-size:17px;
-    padding:8px 10px;
-    text-decoration:none;
-    text-shadow:0px 1px 0px #2f6627;
+<script>
+if (!document.getElementById("galpy-orbit-animations-style")) {{
+    const style = document.createElement("style");
+    style.id = "galpy-orbit-animations-style";
+    style.textContent = `
+        .galpybutton {{
+            background-color:#ffffff;
+            -moz-border-radius:16px;
+            -webkit-border-radius:16px;
+            border-radius:16px;
+            border:1px solid #1f77b4;
+            display:inline-block;
+            cursor:pointer;
+            color:#1f77b4;
+            font-family:Courier;
+            font-size:17px;
+            padding:8px 10px;
+            text-decoration:none;
+            text-shadow:0px 1px 0px #2f6627;
+        }}
+        .galpybutton:hover {{
+            background-color:#ffffff;
+        }}
+        .galpybutton:active {{
+            position:relative;
+            top:1px;
+        }}
+        .galpybutton:focus{{
+            outline:0;
+        }}
+    `;
+    document.head.appendChild(style);
 }}
-.galpybutton:hover {{
-    background-color:#ffffff;
-}}
-.galpybutton:active {{
-    position:relative;
-    top:1px;
-}}
-.galpybutton:focus{{
-    outline:0;
-}}
-</style>
+</script>
 
 <div id='galpy-{divid}' style='width:{width}px;height:{height}px;'></div>
 <div class="controlbutton" id="galpy-{divid}-play" style="margin-left:{button_margin_left}px;display: inline-block;">
@@ -8095,7 +8156,7 @@ if ( typeof window.require == 'undefined' ) {{
                 setup_trace1=setup_trace1,
                 setup_trace2=setup_trace2,
                 setup_trace3=setup_trace3,
-                trace_num_list=[ii for ii in range(self.size * len(d1s))],
+                trace_num_list=[*range(self.size * len(d1s))],
             )
         )
 
@@ -8753,7 +8814,7 @@ if ( typeof window.require == 'undefined' ) {{
                 trace_num_20_list=trace_num_20_list,
                 setup_trace1=setup_trace1,
                 traces_cumul=traces_cumul,
-                trace_num_list=[ii for ii in range(self.size * len(d1s))],
+                trace_num_list=[*range(self.size * len(d1s))],
             )
         )
 
@@ -8766,6 +8827,74 @@ class _1DInterp:
 
     def __call__(self, t, indx):
         return self._ip(t)[:, None]
+
+
+# The SIMBAD mirror that answered the last lookup in this process; it is tried
+# first, so that a process does not wait for an unreachable mirror's connection
+# timeout at every lookup
+_SIMBAD_SERVER = None
+# The SIMBAD mirrors (as CDS lists them on 2026-11-19), tried after those that
+# astroquery lists, which may lack some (astroquery <= 0.4.11 does not list the
+# IDIA one)
+_SIMBAD_MIRRORS = ("simbad.cds.unistra.fr", "simbad.harvard.edu", "simbad.idia.ac.za")
+# When a mirror was too busy to run the query, the mirrors are tried again after
+# these waits (s)
+_SIMBAD_BUSY_WAITS = (1.0, 2.0, 4.0, 8.0)
+
+
+def _simbad_servers():
+    """
+    List the SIMBAD mirrors in the order in which Orbit.from_name tries them.
+
+    Returns
+    -------
+    list
+        The mirror that answered the last lookup, astroquery's configured mirror (astroquery.simbad.conf.server), the other mirrors that astroquery knows (astroquery.simbad.conf.servers_list) and then those that galpy knows (_SIMBAD_MIRRORS), without repeats.
+
+    Notes
+    -----
+    - 2026-10-28 - Written - Bovy (UofT)
+    - 2026-11-19 - Also the mirrors that astroquery does not list - Bovy (UofT)
+
+    """
+    from astroquery.simbad import conf
+
+    servers = [
+        _SIMBAD_SERVER,
+        conf.server,
+        *getattr(conf, "servers_list", ()),
+        *_SIMBAD_MIRRORS,
+    ]
+    return [
+        s for ii, s in enumerate(servers) if s is not None and s not in servers[:ii]
+    ]
+
+
+def _simbad_connection_error(exc):
+    """
+    Decide whether an exception raised by astroquery means that the SIMBAD mirror could not be reached or could not run the query.
+
+    Parameters
+    ----------
+    exc : Exception
+        The exception.
+
+    Returns
+    -------
+    Exception or None
+        The error that means so, or None: requests' errors (OSError), pyvo's DALServiceError, pyvo's DALQueryError (the mirror reports that it could not run the query, e.g., because it is too busy) and urllib3's ProtocolError and TimeoutError (a response cut short), also when pyvo wraps one of those in a DALFormatError, as it does for any error of a TAP query (sent after the mirror's capabilities were read). Only pyvo's wrapper is looked through: Python attaches any exception that the caller is handling to a new exception as its context, which says nothing about SIMBAD.
+
+    Notes
+    -----
+    - 2026-10-28 - Written - Bovy (UofT)
+    - 2026-12-16 - Also a mirror that could not run the query; return the error - Bovy (UofT)
+
+    """
+    while not isinstance(exc, _SIMBAD_CONNECTION_ERRORS):
+        if not isinstance(exc, _SIMBAD_WRAPPER_ERRORS):
+            return None
+        exc = exc.cause
+    return exc
 
 
 def _from_name_oneobject(name, obs):
@@ -8788,8 +8917,11 @@ def _from_name_oneobject(name, obs):
     -----
     - 2018-07-15 - Written - Mathew Bub (UofT)
     - 2019-06-16 - Added named_objects - Bovy (UofT)
+    - 2026-10-28 - Fall back on the other SIMBAD mirrors when one cannot be reached - Bovy (UofT)
+    - 2026-12-16 - Also when one cannot run the query (too busy), and try again when one was too busy - Bovy (UofT)
 
     """
+    global _SIMBAD_SERVER
     # First check whether this is a named_object
     this_name = _named_objects_key_formatting(name)
     # Find the object in the file?
@@ -8820,10 +8952,102 @@ def _from_name_oneobject(name, obs):
             "Orbit.from_name when not using a known "
             "object (i.e., when querying Simbad)"
         )
+    # Look the object up on the first SIMBAD mirror that can be reached and
+    # runs the query; the mirrors hold the same data, so falling back on
+    # another one is silent. When one was too busy, try them again a little later
+    servers = _simbad_servers()
+    failure = None
+    for wait in (0.0, *_SIMBAD_BUSY_WAITS):
+        time.sleep(wait)
+        busy = False
+        for server in servers:
+            try:
+                vxvv = _from_name_simbad(name, server)
+            except Exception as exc:
+                error = _simbad_connection_error(exc)
+                if error is not None:
+                    failure = exc
+                    busy = busy or isinstance(error, _SIMBAD_BUSY_ERRORS)
+                    continue
+                # The mirror answered: remember it, then report the problem
+                _SIMBAD_SERVER = server
+                raise
+            _SIMBAD_SERVER = server
+            return vxvv
+        if not busy:
+            break
+    raise OSError(
+        f"failed to connect to SIMBAD (tried {', '.join(servers)})"
+    ) from failure
+
+
+def _simbad_set_server(simbad, server):
+    """
+    Point a SIMBAD query at a mirror, also one that astroquery does not list.
+
+    Parameters
+    ----------
+    simbad : astroquery.simbad.SimbadClass
+        The SIMBAD query.
+    server : str
+        Host name of the SIMBAD mirror.
+
+    Notes
+    -----
+    - 2026-11-19 - Written - Bovy (UofT)
+
+    """
+    from astroquery.simbad import conf
+
+    # astroquery accepts only the mirrors in its list, so a mirror that it
+    # does not list is in the list while it is set, and only then
+    unlisted = server not in conf.servers_list
+    if unlisted:
+        conf.servers_list.append(server)
+    try:
+        simbad.server = server
+    finally:
+        if unlisted:
+            conf.servers_list.remove(server)
+    return None
+
+
+def _from_name_simbad(name, server):
+    """
+    Look up the phase-space coordinates of one object on one SIMBAD mirror.
+
+    Parameters
+    ----------
+    name : str
+        Name of the object.
+    server : str
+        Host name of the SIMBAD mirror.
+
+    Returns
+    -------
+    list
+        A list of [ra, dec, dist, pmra, pmdec, vlos].
+
+    Raises
+    ------
+    ValueError
+        When the object or some of its coordinates are not in SIMBAD.
+    OSError or pyvo.dal.exceptions.DALServiceError
+        When the mirror cannot be reached.
+
+    Notes
+    -----
+    - 2026-10-28 - Split off from _from_name_oneobject - Bovy (UofT)
+    - 2026-11-19 - Also a mirror that astroquery does not list - Bovy (UofT)
+
+    """
     # setup a SIMBAD query with the appropriate fields
     simbad = Simbad()
-    # Make sure to make an HTTPS request so this code works in the browser
-    simbad.SIMBAD_URL = simbad.SIMBAD_URL.replace("http://", "https://")
+    if _AQ_GT_47:
+        if simbad.server != server:
+            _simbad_set_server(simbad, server)
+    else:  # pragma: no cover
+        simbad.SIMBAD_URL = f"https://{server}/simbad/sim-script"
     simbad.add_votable_fields(
         "ra" if _AQ_GT_47 else "ra(d)",
         "dec" if _AQ_GT_47 else "dec(d)",
@@ -8834,10 +9058,7 @@ def _from_name_oneobject(name, obs):
     if not _AQ_GT_47:  # pragma: no cover
         simbad.add_votable_fields("plx", "distance")
     # query SIMBAD for the named object
-    try:
-        simbad_table = simbad.query_object(name)
-    except OSError:  # pragma: no cover
-        raise OSError("failed to connect to SIMBAD")
+    simbad_table = simbad.query_object(name)
     if not simbad_table:
         raise ValueError(f"failed to find {name} in SIMBAD")
     if _AQ_GT_47:

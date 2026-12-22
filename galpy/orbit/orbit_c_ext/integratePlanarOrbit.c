@@ -593,6 +593,22 @@ void parse_leapFuncArgs(int npot,struct potentialArg * potentialArgs,
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;
+    case 48: //TruncatedTwoPowerSphericalPotential (NFW, Hernquist, any outer slope)
+      potentialArgs->potentialEval= &SphericalPotentialEval;
+      potentialArgs->planarRforce = &SphericalPotentialPlanarRforce;
+      potentialArgs->planarphitorque= &ZeroPlanarForce;
+      potentialArgs->planarR2deriv= &SphericalPotentialPlanarR2deriv;
+      potentialArgs->planarphi2deriv= &ZeroPlanarForce;
+      potentialArgs->planarRphideriv= &ZeroPlanarForce;
+      potentialArgs->revaluate= &TruncatedTwoPowerSphericalPotentialrevaluate;
+      potentialArgs->rforce= &TruncatedTwoPowerSphericalPotentialrforce;
+      potentialArgs->r2deriv= &TruncatedTwoPowerSphericalPotentialr2deriv;
+      // amp, a, k, n, Nt, then rc (Nt = 0) or tgrid and 4 (Nt-1) spline
+      // coefficients, and for k other than 2 and 3 the tables
+      potentialArgs->nargs= TruncatedTwoPowerSphericalPotential_nargs(*pot_args);
+      potentialArgs->ntfuncs= 0;
+      potentialArgs->requiresVelocity= false;
+      break;
     case 47: //OblateStaeckelWrapperPotential, tabulated (no wrapped pot in C)
       // Six natural cubic splines (house GSL style): stream is
       // [ntab, ugrid, Uy, dUy, d2Uy, vgrid, Vy, dVy, d2Vy] then the 5 scalars
@@ -694,7 +710,23 @@ void parse_leapFuncArgs(int npot,struct potentialArg * potentialArgs,
       potentialArgs->requiresVelocity= false;
       break;
     //ChandrasekharDynamicalFrictionForce omitted, bc no planar version
-    //RotateAndTiltWrapperPotential omitted, bc no planar version
+    //RotateAndTiltWrapperPotential: through PlanarFromFullPotential (-13)
+    case -13: //PlanarFromFullPotential: a 3D force without a planar C
+              //implementation of its own (e.g., RotateAndTiltWrapperPotential,
+              //a non-axisymmetric MovingObjectPotential, or
+              //ChandrasekharDynamicalFrictionForce) at z = 0 (and v_z = 0);
+              //velocity-dependent when a wrapped force is (set below)
+      potentialArgs->planarRforce= &PlanarFromFullPotentialPlanarRforce;
+      potentialArgs->planarphitorque= &PlanarFromFullPotentialPlanarphitorque;
+      potentialArgs->planarRforceVelocity= &PlanarFromFullPotentialPlanarRforceVelocity;
+      potentialArgs->planarphitorqueVelocity= &PlanarFromFullPotentialPlanarphitorqueVelocity;
+      potentialArgs->planarR2deriv= &PlanarFromFullPotentialPlanarR2deriv;
+      potentialArgs->planarphi2deriv= &PlanarFromFullPotentialPlanarphi2deriv;
+      potentialArgs->planarRphideriv= &PlanarFromFullPotentialPlanarRphideriv;
+      potentialArgs->nargs= 0;
+      potentialArgs->ntfuncs= 0;
+      potentialArgs->requiresVelocity= false;
+      break;
     case -9: //TimeDependentAmplitudeWrapperPotential
       potentialArgs->potentialEval= &TimeDependentAmplitudeWrapperPotentialEval;
       potentialArgs->planarRforce= &TimeDependentAmplitudeWrapperPotentialPlanarRforce;
@@ -742,9 +774,18 @@ void parse_leapFuncArgs(int npot,struct potentialArg * potentialArgs,
       potentialArgs->wrappedPotentialArg= \
 	(struct potentialArg *) malloc ( potentialArgs->nwrapped	\
 					 * sizeof (struct potentialArg) );
-      parse_leapFuncArgs(potentialArgs->nwrapped,
-			 potentialArgs->wrappedPotentialArg,
-			 pot_type,pot_args,pot_tfuncs);
+      if ( *(*pot_type-1) == -13 ) { // PlanarFromFullPotential wraps 3D ones
+	parse_leapFuncArgs_Full(potentialArgs->nwrapped,
+				potentialArgs->wrappedPotentialArg,
+				pot_type,pot_args,pot_tfuncs);
+	for (jj=0; jj < potentialArgs->nwrapped; jj++)
+	  if ( (potentialArgs->wrappedPotentialArg+jj)->requiresVelocity )
+	    potentialArgs->requiresVelocity= true;
+      }
+      else
+	parse_leapFuncArgs(potentialArgs->nwrapped,
+			   potentialArgs->wrappedPotentialArg,
+			   pot_type,pot_args,pot_tfuncs);
     }
     if (setupSplines) initPlanarMovingObjectSplines(potentialArgs, pot_args);
     if ( setupNonInertialFrameForceSplines )
@@ -859,12 +900,14 @@ EXPORT void integratePlanarOrbit(int nobj,
   }
 #pragma omp parallel for schedule(dynamic,ORBITS_CHUNKSIZE) private(ii,jj) num_threads(max_threads)
   for (ii=0; ii < nobj; ii++) {
-    polar_to_rect_galpy(yo+4*ii);
-    odeint_func(odeint_deriv_func,dim,yo+4*ii,nt,dt,t+nt*ii*indiv_t,
+    // offsets in size_t, because nobj*nt*4 can exceed INT_MAX
+    polar_to_rect_galpy(yo+4*(size_t) ii);
+    odeint_func(odeint_deriv_func,dim,yo+4*(size_t) ii,nt,dt,
+		t+(size_t) nt*ii*indiv_t,
 		npot,potentialArgs+omp_get_thread_num()*npot,rtol,atol,
-		result+4*nt*ii,err+ii);
+		result+4*(size_t) nt*ii,err+ii);
     for (jj= 0; jj < nt; jj++)
-      rect_to_polar_galpy(result+4*jj+4*nt*ii);
+      rect_to_polar_galpy(result+4*((size_t) nt*ii+jj));
     if ( cb ) // Callback if not void
       cb();
   }
@@ -951,12 +994,14 @@ EXPORT void integratePlanarOrbit_sos(
 
 #pragma omp parallel for schedule(dynamic,ORBITS_CHUNKSIZE) private(ii,jj) num_threads(max_threads)
   for (ii=0; ii < nobj; ii++) {
-    polar_to_sos_galpy(yo+dim*ii,surface);
-    odeint_func(odeint_deriv_func,dim,yo+dim*ii,npsi,dpsi,psi+npsi*ii*indiv_psi,
+    // offsets in size_t, because nobj*npsi*dim can exceed INT_MAX
+    polar_to_sos_galpy(yo+dim*(size_t) ii,surface);
+    odeint_func(odeint_deriv_func,dim,yo+dim*(size_t) ii,npsi,dpsi,
+		psi+(size_t) npsi*ii*indiv_psi,
 		npot,potentialArgs+omp_get_thread_num()*npot,rtol,atol,
-		result+dim*npsi*ii,err+ii);
+		result+dim*(size_t) npsi*ii,err+ii);
     for (jj=0; jj < npsi; jj++)
-      sos_to_polar_galpy(result+dim*jj+dim*npsi*ii,surface);
+      sos_to_polar_galpy(result+dim*((size_t) npsi*ii+jj),surface);
     if ( cb ) // Callback if not void
       cb();
   }

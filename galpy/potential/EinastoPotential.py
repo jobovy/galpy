@@ -6,6 +6,7 @@ from scipy import special
 from scipy.optimize import fsolve
 
 from ..util import conversion
+from ._smallr import power_series, radial_limits, small_r_select
 from .SphericalPotential import SphericalPotential
 
 
@@ -116,10 +117,26 @@ class EinastoPotential(SphericalPotential):
             return out
 
     def _rforce(self, r, t=0.0):
+        return small_r_select(
+            r, self.h, self._rforce_small, self._rforce_generic, 0.5 * self.h
+        )
+
+    def _rforce_generic(self, r):
         s = r / self.h
         gamma_3n = special.gamma(3 * self.n)
         gamma_lower_3n = special.gammainc(3 * self.n, (s ** (1 / self.n)))
-        return (4 * numpy.pi * self.h * self.n * gamma_3n) * (s**-2) * (-gamma_lower_3n)
+        return -(4 * numpy.pi * self.h * self.n * gamma_3n) * (s**-2) * gamma_lower_3n
+
+    def _rforce_small(self, r):
+        # r < h: with P(a, y) = y^a e^-y 1F1(1; a+1; y) / Gamma(a+1) the force is
+        # -4 pi/3 r e^-y 1F1(1; 3n+1; y), y = (r/h)^(1/n), without the generic
+        # form's division of the incomplete gamma by s^2 (1F1(1; b; y) = sum_k
+        # y^k / (b)_k: y < 1 and b = 3n+1 > 1, so 30 terms are well past double
+        # precision)
+        y = (r / self.h) ** (1 / self.n)
+        coeffs = numpy.cumprod(1.0 / (3 * self.n + 1.0 + numpy.arange(30)))
+        m11 = 1.0 + power_series(y, coeffs, 1)
+        return -4.0 * numpy.pi / 3.0 * r * numpy.exp(-y) * m11
 
     def _r2deriv(self, r, t=0.0):
         s = r / self.h
@@ -129,6 +146,18 @@ class EinastoPotential(SphericalPotential):
         return -(4 * numpy.pi * self.n * gamma_3n) * (
             (-2 * (s**-3)) * (-gamma_lower_3n)
             - ((1 / self.n) * (numpy.e ** -(s ** (1 / self.n))) / gamma_3n)
+        )
+
+    def _mass(self, R, z=None, t=0.0):
+        if z is not None:
+            raise AttributeError  # use general implementation
+        # 0 at the center, the total mass 4 pi h^3 n Gamma(3n) at infinity (both
+        # 0 * inf NaN before)
+        return radial_limits(
+            R,
+            lambda r: SphericalPotential._mass(self, r, t=t),
+            at0=0.0,
+            atinf=4 * numpy.pi * self.h**3.0 * self.n * special.gamma(3 * self.n),
         )
 
     def _rdens(self, r, t=0.0):

@@ -3009,6 +3009,62 @@ def test_slice_physical_issue385():
     return None
 
 
+@pytest.mark.parametrize("key", [(1, 2), (slice(None), 1), ([1, 0, 1], [2, 0, 1])])
+@pytest.mark.parametrize("parameter", ["ro", "vo", "zo", "solarmotion", "all"])
+def test_slice_array_physical_parameters(key, parameter):
+    from galpy.orbit import Orbit
+
+    shape = (2, 3)
+    vxvv = numpy.broadcast_to([1.1, 0.2, 0.9, 0.15, -0.1, 0.7], shape + (6,)).copy()
+    varying = {
+        "ro": numpy.arange(6).reshape(shape) * 0.2 + 8.0,
+        "vo": numpy.arange(6).reshape(shape) * 5.0 + 220.0,
+        "zo": numpy.arange(6).reshape(shape) * 0.001 + 0.02,
+        "solarmotion": numpy.arange(18).reshape((3,) + shape) + 1.0,
+    }
+    parameters = varying if parameter == "all" else {parameter: varying[parameter]}
+    orbits = Orbit(vxvv, **parameters)
+    selected = orbits[key]
+    reference = Orbit(
+        vxvv[key],
+        **{
+            name: value[(slice(None),) + key] if name == "solarmotion" else value[key]
+            for name, value in parameters.items()
+        },
+    )
+    assert selected.shape == reference.shape
+    for name in [
+        "R",
+        "vR",
+        "vT",
+        "z",
+        "vz",
+        "ra",
+        "dec",
+        "dist",
+        "pmra",
+        "pmdec",
+        "vlos",
+    ]:
+        actual = getattr(selected, name)()
+        expected = getattr(reference, name)()
+        assert numpy.shape(actual) == numpy.shape(expected)
+        numpy.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+    assert selected._roSet == orbits._roSet
+    assert selected._voSet == orbits._voSet
+    # Selecting array metadata must not let the result change the parent.
+    for name in parameters:
+        value = getattr(selected, "_" + name)
+        if numpy.ndim(value):
+            value[...] = 0.0
+        numpy.testing.assert_array_equal(
+            getattr(orbits, "_" + name),
+            parameters[name].reshape((3, -1))
+            if name == "solarmotion"
+            else parameters[name].ravel(),
+        )
+
+
 # Test that slicing in the case of individual time arrays works as expected
 # Currently, the only way individual time arrays occur is through SOS integration
 # so we implementing this test using SOS integration
@@ -6726,6 +6782,97 @@ def test_integrate_Cfallback_nonsymplec():
     return None
 
 
+# Test C integration of orbits whose (nobj,nt,6) output has more than INT_MAX
+# elements (offsets into it used to overflow int and segfault)
+def test_integrate_c_more_than_intmax_elements():
+    import os
+    import subprocess
+    import sys
+    import textwrap
+
+    import galpy
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Aliases the 17 GB output array with Linux mmap")
+    # The output takes 17 GB, more than CI has, so map it as virtual memory
+    # backed by one 64 MB buffer, except for the checked orbits, which get
+    # their own memory; run in a subprocess, because the overflow segfaults
+    script = textwrap.dedent(
+        """
+        import ctypes, mmap, os, tempfile
+        import numpy
+        from galpy.orbit.integrateFullOrbit import integrateFullOrbit_c
+        from galpy.potential import HernquistPotential
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE=0: no core dump if it crashes
+        libc.mmap.restype = ctypes.c_void_p
+        libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+                              ctypes.c_int, ctypes.c_int, ctypes.c_long]
+        MAP_FIXED, RW = 0x10, mmap.PROT_READ | mmap.PROT_WRITE
+
+        def mmap_at(addr, size, prot, flags, fd=-1):
+            out = libc.mmap(addr, size, prot, flags, fd, 0)
+            assert out == addr or (addr is None and out != ctypes.c_void_p(-1).value), (
+                os.strerror(ctypes.get_errno()))
+            return out
+
+        nt = 3600
+        ii_cross = (2**31 - 1) // (6 * nt)  # this orbit's rows straddle INT_MAX
+        nobj = ii_cross + 2  # and the last orbit's are all beyond it
+        check = [0, ii_cross, nobj - 1]
+        chunk = 2**26
+        nchunk = -(-nobj * nt * 6 * 8 // chunk)
+        base = mmap_at(None, nchunk * chunk, 0, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        buf = tempfile.TemporaryFile(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
+        buf.truncate(chunk)
+        for kk in range(nchunk):
+            mmap_at(base + kk * chunk, chunk, RW, mmap.MAP_SHARED | MAP_FIXED, buf.fileno())
+        for ii in check:
+            start = 48 * nt * ii // mmap.PAGESIZE * mmap.PAGESIZE
+            stop = -(-48 * nt * (ii + 1) // mmap.PAGESIZE) * mmap.PAGESIZE
+            mmap_at(base + start, stop - start, RW,
+                    mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | MAP_FIXED)
+
+        class Buffer:
+            __array_interface__ = {"shape": (nobj, nt, 6), "typestr": "<f8",
+                                   "data": (base, False), "version": 3}
+
+        result = numpy.asarray(Buffer())
+        empty = numpy.empty
+        numpy.empty = lambda shape, *args, **kwargs: (
+            result if shape == (nobj, nt, 6) else empty(shape, *args, **kwargs))
+        numpy.random.seed(1)
+        yo = numpy.column_stack([numpy.random.uniform(0.5, 2.0, nobj),
+                                 numpy.random.normal(0.0, 0.2, nobj),
+                                 numpy.random.uniform(0.8, 1.2, nobj),
+                                 numpy.random.uniform(-0.2, 0.2, nobj),
+                                 numpy.random.normal(0.0, 0.2, nobj),
+                                 numpy.random.uniform(0.0, 2.0 * numpy.pi, nobj)])
+        ts = numpy.linspace(0.0, 0.01, nt)
+        pot = HernquistPotential(amp=2.0, a=30.0 / 8.0)
+        out, err = integrateFullOrbit_c(pot, yo.copy(), ts, "dop853_c", progressbar=False)
+        numpy.empty = empty
+        assert out is result
+        assert numpy.all(err == 0)
+        alone, _ = integrateFullOrbit_c(pot, yo[check], ts, "dop853_c", progressbar=False)
+        assert numpy.all(out[check] == alone), "Orbits beyond INT_MAX elements are wrong"
+        """
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        # -c imports from the cwd first: make that the galpy under test
+        cwd=os.path.dirname(os.path.dirname(galpy.__file__)),
+        capture_output=True,
+        text=True,
+        timeout=3600,
+    )
+    assert proc.returncode == 0, (
+        f"C integration of orbits with more than INT_MAX output elements failed (return code {proc.returncode}):\n{proc.stderr}"
+    )
+    return None
+
+
 # Test flippingg an orbit
 def setup_orbits_flip(tp, ro, vo, zo, solarmotion, axi=False):
     from galpy.orbit import Orbit
@@ -8488,6 +8635,85 @@ def test_toLinear():
         "Linear orbit generated w/ toLinear does not have the proper physical scale and coordinate-transformation parameters associated with it"
     )
     return None
+
+
+@pytest.mark.parametrize("shape", [(), (1,), (2,), (2, 3), (1, 2, 1)])
+@pytest.mark.parametrize("phasedim", [5, 6])
+@pytest.mark.parametrize("physical", [False, True, "array"])
+def test_toPlanar_toLinear_preserve_shape(shape, phasedim, physical):
+    from galpy.orbit import Orbit
+
+    vxvv = numpy.broadcast_to(
+        [1.0, 0.1, 1.1, 0.2, -0.05, 0.7][:phasedim], shape + (phasedim,)
+    ).copy()
+    parameters = {}
+    if physical:
+        parameters = {"ro": 8.0, "vo": 220.0, "zo": 0.02}
+        if physical == "array" and shape:
+            parameters = {
+                name: numpy.full(shape, value) for name, value in parameters.items()
+            }
+    original = Orbit(vxvv, **parameters)
+    for converted, coordinates in [
+        (original.toPlanar(), [("R", "R"), ("vR", "vR"), ("vT", "vT")]),
+        (original.toLinear(), [("x", "z"), ("vx", "vz")]),
+    ]:
+        assert converted.shape == shape
+        assert converted._roSet == original._roSet
+        assert converted._voSet == original._voSet
+        for name, source_name in coordinates:
+            actual = getattr(converted, name)()
+            assert numpy.shape(actual) == shape
+            numpy.testing.assert_array_equal(actual, getattr(original, source_name)())
+
+
+@pytest.mark.parametrize("shape", [(2,), (2, 3), (1, 2, 1)])
+@pytest.mark.parametrize("quantity", [False, True])
+@pytest.mark.parametrize("dontreshape", [False, True])
+def test_array_physical_output_shape(shape, quantity, dontreshape):
+    from galpy.orbit import Orbit
+
+    size = numpy.prod(shape)
+    vxvv = numpy.broadcast_to([1.0, 0.1, 1.1, 0.2, -0.05, 0.7], shape + (6,)).copy()
+    ro = numpy.linspace(8.0, 9.0, size).reshape(shape)
+    vo = numpy.linspace(220.0, 240.0, size).reshape(shape)
+    orbits = Orbit(vxvv, ro=ro, vo=vo)
+    ts = numpy.linspace(0.0, 0.1, 5)
+    pot = potential.LogarithmicHaloPotential(normalize=True)
+    orbits.integrate(ts, pot)
+    for time in [ts[0], ts, ts[1:3]]:
+        for name in ["R", "vR", "vT", "z", "vz", "E", "L"]:
+            actual = getattr(orbits, name)(
+                time, quantity=quantity, dontreshape=dontreshape
+            )
+            expected = []
+            for i, state in enumerate(vxvv.reshape(-1, 6)):
+                single = Orbit(state, ro=ro.ravel()[i], vo=vo.ravel()[i])
+                single.integrate(ts, pot)
+                expected.append(getattr(single, name)(time, quantity=quantity))
+            expected = u.Quantity(expected) if quantity else numpy.array(expected)
+            output_shape = (size,) if dontreshape else shape
+            expected = expected.reshape(output_shape + expected.shape[1:])
+            assert actual.shape == expected.shape
+            if quantity:
+                assert actual.unit == expected.unit
+                actual, expected = actual.value, expected.value
+            numpy.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize("shape", [(1,), (2, 3)])
+def test_array_physical_time_before_integration(shape):
+    from galpy.orbit import Orbit
+
+    orbits = Orbit(
+        numpy.ones(shape + (6,)),
+        ro=numpy.full(shape, 8.0),
+        vo=numpy.full(shape, 220.0),
+    )
+    # time() returns a Python scalar before integration; keep quantity support.
+    actual = orbits.time(quantity=True)
+    assert actual.unit == u.Gyr
+    numpy.testing.assert_array_equal(actual.value, numpy.zeros(orbits.size))
 
 
 # Check that the routines that should return physical coordinates are turned off by turn_physical_off

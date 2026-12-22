@@ -27,6 +27,19 @@ if _APY_LOADED:
     from astropy import units
 
 
+def _tabulate(func, grid):
+    """A function of u or v on the grid of its table: in one call on the
+    whole grid when the wrapped potential evaluates arrays, point by point
+    otherwise"""
+    try:
+        vals = numpy.array(func(grid), dtype=float)
+    except (TypeError, ValueError):
+        vals = None
+    if vals is None or vals.shape != grid.shape:
+        vals = numpy.array([float(func(x)) for x in grid])
+    return vals
+
+
 class OblateStaeckelWrapperPotential(parentWrapperPotential):
     r"""Potential wrapper class that approximates a given axisymmetric potential as an oblate Staeckel potential by defining (see `Binney 2012 <https://ui.adsabs.harvard.edu/abs/2012MNRAS.426.1324B/abstract>`__; `Bovy 2026 <https://galaxiesbook.org/chapters/II-03.-Orbits-in-Disks_4-Action-angle-coordinates-in-and-around-disks.html#specifically-choosing-a-reference-value-u-0>`__)
 
@@ -120,12 +133,31 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
             veval = numpy.copy(vgrid)
             veval[0] = 1e-9
             uvals = [
-                numpy.array([float(func(x)) for x in ugrid])
-                for func in (self._U, self._dUdu, self._d2Udu2)
+                _tabulate(func, ugrid) for func in (self._U, self._dUdu, self._d2Udu2)
             ]
+            # the axis node of the two derivative tables by quadratic
+            # extrapolation from the next three knots: at the axis the
+            # exact d2U/du2 is the finite part of a limit that diverges for
+            # a cusped potential, and the exact dU/du vanishes there while
+            # a cusp's in-plane force does not, so the knot values would
+            # leave the splines wrong over the first intervals (a third of
+            # the tabulated Hessian at R = 0.05 delta for a smooth disc, a
+            # third of the force at R = 0.02 for a cusped bulge, at ntab =
+            # 100); extrapolated, the tables are at spline accuracy for a
+            # smooth potential and within a few percent for a cusp. Where the
+            # force vanishes at the centre (dU/du just off the axis at most
+            # linear in u), the dU/du node keeps its exact zero: extrapolated,
+            # it is off by the cubic term, which gave a smooth disc's force the
+            # wrong sign inside R ~ 1e-3 (at ntab = 100)
+            w = _lagrange_weights_at_zero(ugrid[1:4])
+            for vals in uvals[1:]:
+                vals[0] = w @ vals[1:4]
+            if numpy.fabs(float(self._dUdu(1e-9))) * ugrid[1] <= 2e-9 * numpy.fabs(
+                uvals[1][1]
+            ):
+                uvals[1][0] = 0.0
             vvals = [
-                numpy.array([float(func(x)) for x in veval])
-                for func in (self._V, self._dVdv, self._d2Vdv2)
+                _tabulate(func, veval) for func in (self._V, self._dVdv, self._d2Vdv2)
             ]
             # raw (grid, values) tables; the C side builds natural cubic
             # splines from these with the house GSL 1D machinery at parse time
@@ -451,13 +483,12 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
 
     def _evalVspline(self, v, k):
         # same semantics as evalVspline in C: tables cover v in [0, pi/2];
-        # V is even and V' odd about pi/2 (z-symmetry)
-        sgn = 1.0
-        if v > numpy.pi / 2.0:
-            v = numpy.pi - v
-            if k == 1:
-                sgn = -1.0
-        return sgn * self._splines[3 + k](numpy.clip(v, 0.0, numpy.pi / 2.0))
+        # V is even and V' odd about pi/2 (z-symmetry); for one v or an array
+        over = v > numpy.pi / 2.0
+        sgn = numpy.where(over, -1.0, 1.0) if k == 1 else 1.0
+        return sgn * self._splines[3 + k](
+            numpy.clip(numpy.where(over, numpy.pi - v, v), 0.0, numpy.pi / 2.0)
+        )
 
     def _U(self, u):
         """Approximated U(u) = cosh^2(u) Phi(u,pi/2)"""
@@ -466,48 +497,58 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
         Rz0 = coords.uv_to_Rz(u, self._v0, delta=self._delta)
         return numpy.cosh(u) ** 2.0 * _evaluatePotentials(self._pot, Rz0[0], Rz0[1])
 
+    def _dRzdu(self, u):
+        """d(R, z)/du along the U reference curve v = v0, the closed forms
+        (delta cosh u sin v0, delta sinh u cos v0); the former R/tanh(u) and
+        z tanh(u) are the same quantities, but the first needed a guard at
+        the axis that biased the force by 1e-12/tanh(u)"""
+        return (
+            self._delta * numpy.cosh(u) * numpy.sin(self._v0),
+            self._delta * numpy.sinh(u) * numpy.cos(self._v0),
+        )
+
     def _dUdu(self, u):
         if self._splines is not None:
             return self._evalUspline(u, 1)
         Rz0 = coords.uv_to_Rz(u, self._v0, delta=self._delta)
-        # 1e-12 bc force should win the 0/0 battle
+        dRdu, dzdu = self._dRzdu(u)
         return 2.0 * numpy.cosh(u) * numpy.sinh(u) * _evaluatePotentials(
             self._pot, Rz0[0], Rz0[1]
         ) - numpy.cosh(u) ** 2.0 * (
-            _evaluateRforces(self._pot, Rz0[0], Rz0[1])
-            * Rz0[0]
-            / (numpy.tanh(u) + 1e-12)
-            + _evaluatezforces(self._pot, Rz0[0], Rz0[1]) * Rz0[1] * numpy.tanh(u)
+            _evaluateRforces(self._pot, Rz0[0], Rz0[1]) * dRdu
+            + _evaluatezforces(self._pot, Rz0[0], Rz0[1]) * dzdu
         )
 
     def _d2Udu2(self, u):
         if self._splines is not None:
             return self._evalUspline(u, 2)
         Rz0 = coords.uv_to_Rz(u, self._v0, delta=self._delta)
+        dRdu, dzdu = self._dRzdu(u)
         tRforce = _evaluateRforces(self._pot, Rz0[0], Rz0[1])
         tzforce = _evaluatezforces(self._pot, Rz0[0], Rz0[1])
+        # on the axis the in-plane second derivative of a cusped potential
+        # diverges (and the formulas evaluate its on-axis limit), so the
+        # axis node of an ntab= table keeps the finite part, as it always has
+        R2term = numpy.where(
+            u > 0.0,
+            evaluateR2derivs(self._pot, Rz0[0], Rz0[1], use_physical=False) * dRdu**2.0,
+            0.0,
+        )
+        if numpy.ndim(R2term) == 0:
+            R2term = float(R2term)
         return (
             2.0 * numpy.cosh(2 * u) * _evaluatePotentials(self._pot, Rz0[0], Rz0[1])
-            - 4.0
-            * numpy.cosh(u)
-            * numpy.sinh(u)
-            * (
-                tRforce * Rz0[0] / (numpy.tanh(u) + 1e-12)
-                + tzforce * Rz0[1] * numpy.tanh(u)
-            )
+            - 4.0 * numpy.cosh(u) * numpy.sinh(u) * (tRforce * dRdu + tzforce * dzdu)
             - numpy.cosh(u) ** 2.0
             * (
-                -evaluateR2derivs(self._pot, Rz0[0], Rz0[1], use_physical=False)
-                * Rz0[0] ** 2.0
-                / (numpy.tanh(u) + 1e-12) ** 2.0
+                -R2term
                 - 2.0
                 * evaluateRzderivs(self._pot, Rz0[0], Rz0[1], use_physical=False)
-                * Rz0[0]
-                * Rz0[1]
+                * dRdu
+                * dzdu
                 + tRforce * Rz0[0]
                 - evaluatez2derivs(self._pot, Rz0[0], Rz0[1], use_physical=False)
-                * Rz0[1] ** 2.0
-                * numpy.tanh(u) ** 2.0
+                * dzdu**2.0
                 + tzforce * Rz0[1]
             )
         )
@@ -520,6 +561,33 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
         R0z = coords.uv_to_Rz(self._u0, v, delta=self._delta)
         return self._refpot - _staeckel_prefactor(self._u0, v) * _evaluatePotentials(
             self._pot, R0z[0], R0z[1]
+        )
+
+    def _dVdu0(self, v):
+        """The derivative of V(v) with respect to the reference u0 along
+        which it is built, from the wrapped potential and its forces on the
+        reference spheroid and where that crosses the midplane (exact
+        evaluations, whatever ntab is); it vanishes identically for a
+        potential of Staeckel form in these coordinates"""
+        u0, d = self._u0, self._delta
+        sh, ch = numpy.sinh(u0), numpy.cosh(u0)
+        R0z = coords.uv_to_Rz(u0, v, delta=d)
+        R0 = d * sh
+        return (
+            2.0
+            * sh
+            * ch
+            * (
+                _evaluatePotentials(self._pot, R0, 0.0)
+                - _evaluatePotentials(self._pot, R0z[0], R0z[1])
+            )
+            - ch**3 * d * _evaluateRforces(self._pot, R0, 0.0)
+            + _staeckel_prefactor(u0, v)
+            * d
+            * (
+                _evaluateRforces(self._pot, R0z[0], R0z[1]) * ch * numpy.sin(v)
+                + _evaluatezforces(self._pot, R0z[0], R0z[1]) * sh * numpy.cos(v)
+            )
         )
 
     def _dVdv(self, v):
@@ -560,6 +628,20 @@ class OblateStaeckelWrapperPotential(parentWrapperPotential):
                 - tzforce * R0z[1]
             )
         )
+
+
+def _lagrange_weights_at_zero(x):
+    """The weights that give the value at zero of the quadratic through the
+    three nodes x (none of them zero): plain arithmetic, (3, -3, 1) on a
+    uniform grid starting at zero"""
+    x1, x2, x3 = x
+    return numpy.array(
+        [
+            x2 * x3 / ((x1 - x2) * (x1 - x3)),
+            x1 * x3 / ((x2 - x1) * (x2 - x3)),
+            x1 * x2 / ((x3 - x1) * (x3 - x2)),
+        ]
+    )
 
 
 def _staeckel_prefactor(u, v):

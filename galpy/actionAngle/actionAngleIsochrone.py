@@ -301,8 +301,11 @@ class actionAngleIsochrone(actionAngle):
             sinpsi[pindx] = -1.0
             psi = numpy.arcsin(sinpsi)
             psi[vzindx] = numpy.pi - psi[vzindx]
-            # For non-inclined orbits, we set Omega=0 by convention
-            psi[True ^ numpy.isfinite(psi)] = phi[True ^ numpy.isfinite(psi)]
+            # For non-inclined orbits, we set Omega=0 by convention; psi is
+            # measured along the direction of rotation
+            psi[True ^ numpy.isfinite(psi)] = numpy.where(Lz < 0.0, -phi, phi)[
+                True ^ numpy.isfinite(psi)
+            ]
             psi = psi % (2.0 * numpy.pi)
             anglez = (
                 psi

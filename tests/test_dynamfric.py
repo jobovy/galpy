@@ -254,6 +254,8 @@ def test_dynamfric_c():
         potential.LogarithmicHaloPotential(normalize=1.3, q=0.9, b=0.7),  # nonaxi
         potential.NFWPotential(normalize=1.0, a=1.5),
         potential.ExpTruncNFWPotential(normalize=1.0, a=1.5, rc=10.0),
+        potential.TruncatedNFWPotential(normalize=1.0, a=1.5, rc=10.0, n=2),
+        potential.TruncatedHernquistPotential(normalize=1.0, a=3.5, rc=10.0),
         potential.MiyamotoNagaiPotential(normalize=0.02, a=10.0, b=10.0),
         potential.MiyamotoNagaiPotential(normalize=0.6, a=0.0, b=3.0),  # special case
         potential.PowerSphericalPotential(alpha=2.3, normalize=2.0),
@@ -477,6 +479,81 @@ def test_dynamfric_c_minr_warning():
 # hash that guards that was computed and compared but never stored, so
 # _force_hash stayed None and the cache never hit. Nothing tested it, which is
 # exactly why a dead cache stayed invisible: the values are right either way.
+def test_ChandrasekharDynamicalFrictionForce_sigmar_interpolation():
+    # sigma_r is tabulated in log r: accurate at small r, where it varies fastest
+    # (a linear grid was ~20-60% off at r < 0.03 for the default maxr)
+    from galpy.df import jeans
+
+    rs = numpy.geomspace(2e-4, 20.0, 31)
+    for pot in [
+        potential.MWPotential2014,
+        potential.HernquistPotential(amp=2.0, a=1.0),
+        potential.NFWPotential(amp=2.0, a=2.0),
+    ]:
+        cdf = potential.ChandrasekharDynamicalFrictionForce(GMs=0.01, dens=pot)
+        exact = numpy.array(
+            [jeans.sigmar(pot, r, beta=0.0, use_physical=False) for r in rs]
+        )
+        assert numpy.amax(numpy.fabs(cdf.sigmar(rs) / exact - 1.0)) < 1e-6, (
+            "ChandrasekharDynamicalFrictionForce's interpolated sigma_r is inaccurate"
+        )
+    return None
+
+
+def test_dynamfric_c_python_agree_sinking():
+    # C and Python evaluate the same natural cubic spline of sigma_r, so an orbit
+    # sinking to the center agrees (they differed by ~20% in r at r ~ 0.003)
+    from galpy.orbit import Orbit
+
+    cdf = potential.ChandrasekharDynamicalFrictionForce(
+        GMs=0.008, rhm=0.0, dens=potential.MWPotential2014, maxr=10.0
+    )
+    ts = numpy.linspace(0.0, 10.0, 1001)
+    oc = Orbit([1.0, 0.1, 1.1, 0.0, 0.05, 0.0])
+    op = oc()
+    oc.integrate(ts, potential.MWPotential2014 + cdf, method="dop853_c")
+    op.integrate(ts, potential.MWPotential2014 + cdf, method="dop853")
+    assert oc.r(ts[-1]) < 0.005, "Test orbit does not sink to small r"
+    assert numpy.amax(numpy.fabs(oc.r(ts) / op.r(ts) - 1.0)) < 1e-8, (
+        "Dynamical friction in C and Python disagree for an orbit sinking to small r"
+    )
+    return None
+
+
+def test_dynamfric_c_planar():
+    # Planar orbits with dynamical friction are integrated in C through the
+    # 3D C implementation in the plane (velocity-dependent), as in Python; also
+    # for FDM dynamical friction, which inherits it
+    import warnings
+
+    from galpy.orbit import Orbit
+
+    ts = numpy.linspace(0.0, 20.0, 1001)
+    for df in (
+        potential.ChandrasekharDynamicalFrictionForce(
+            GMs=0.5553870441722593, rhm=5.0 / 8.0, dens=potential.MWPotential2014
+        ),
+        potential.FDMDynamicalFrictionForce(
+            GMs=0.5553870441722593, rhm=5.0 / 8.0, dens=potential.MWPotential2014
+        ),
+    ):
+        oc = Orbit([1.2, 0.1, 1.0, 0.3])
+        op = oc()
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            oc.integrate(ts, potential.MWPotential2014 + df, method="dop853_c")
+        assert not any("Cannot use C" in str(x.message) for x in w), (
+            "Planar orbits with dynamical friction are not integrated in C"
+        )
+        op.integrate(ts, potential.MWPotential2014 + df, method="dop853")
+        assert oc.R(ts[-1]) < 0.5 * oc.R(0.0), "Test orbit does not sink"
+        for c in ("x", "y", "vx", "vy"):
+            assert (
+                numpy.amax(numpy.fabs(getattr(oc, c)(ts) - getattr(op, c)(ts))) < 1e-7
+            ), "Planar dynamical friction in C and Python disagree"
+    return None
+
+
 def test_dynamfric_force_factor_computed_once_per_step():
     from galpy.orbit import Orbit
 

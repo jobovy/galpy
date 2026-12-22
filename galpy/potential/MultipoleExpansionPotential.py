@@ -17,6 +17,7 @@ from scipy.interpolate import (
 )
 
 from ..util import conversion, coords
+from ..util._hermite import quintic_hermite_coeffs
 from ..util._optional_deps import _APY_LOADED
 from ..util.special import compute_legendre, sph_harm_normalization
 from .Potential import Potential
@@ -155,10 +156,7 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
             L = self._L
             M = self._M
             if rho_sin_splines is None:
-                self._rho_sin_funcs = [
-                    [lambda r, t: numpy.zeros_like(r) for _ in range(M)]
-                    for _ in range(L)
-                ]
+                self._rho_sin_funcs = [[_zero_rho for _ in range(M)] for _ in range(L)]
             else:
                 self._rho_sin_funcs = rho_sin_splines
             # Precompute 2D radial integrals and time interpolators
@@ -434,8 +432,8 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
                     # Callable f(rgrid_eval, t) that returns density on rgrid
                     # For _precompute_radial_integrals_2d, this is called with
                     # the full rgrid and a single t
-                    rho_cos_funcs[l][m] = lambda r, t, _interp=cos_t_interp: _interp(t)
-                    rho_sin_funcs[l][m] = lambda r, t, _interp=sin_t_interp: _interp(t)
+                    rho_cos_funcs[l][m] = _TimeInterpRho(cos_t_interp)
+                    rho_sin_funcs[l][m] = _TimeInterpRho(sin_t_interp)
             # Handle astropy unit detection (following SCFPotential pattern)
             if cls._density_has_units(dens):
                 ro = internal_ro
@@ -1043,40 +1041,12 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
         -----
         - 2026-03-27 - Written - Bovy (UofT)
         """
-        from math import comb
-
-        # Extract left/right values for each interval
-        f_L = vals[..., :-1]  # (..., Nr-1)
-        f_R = vals[..., 1:]
-        fp_L = derivs[..., :-1]
-        fp_R = derivs[..., 1:]
-        fpp_L = derivs2[..., :-1]
-        fpp_R = derivs2[..., 1:]
-        h = dx  # (Nr-1,); broadcasts with (..., Nr-1) batch dims via numpy rules
-        # Bernstein coefficients for quintic (degree 5) Hermite interpolant
-        b = numpy.empty(f_L.shape[:-1] + (6,) + f_L.shape[-1:])
-        b[..., 0, :] = f_L
-        b[..., 1, :] = f_L + h * fp_L / 5
-        b[..., 2, :] = f_L + 2 * h * fp_L / 5 + h**2 * fpp_L / 20
-        b[..., 3, :] = f_R - 2 * h * fp_R / 5 + h**2 * fpp_R / 20
-        b[..., 4, :] = f_R - h * fp_R / 5
-        b[..., 5, :] = f_R
-        # Convert Bernstein to power basis using the exact same accumulation
-        # as scipy's PPoly.from_bernstein_basis:
-        #   c_s = sum_{a=0}^{s} (-1)^(a+s) C(5,a) C(5-a,s-a) b_a / h^s
-        # where c_s is the coefficient of (x - x_i)^(5-s)
-        c = numpy.zeros_like(b)
-        for a in range(6):
-            sign_a = (-1) ** a * comb(5, a)
-            for s in range(a, 6):
-                sign_as = sign_a * ((-1) ** s) * comb(5 - a, s - a)
-                c[..., 5 - s, :] += sign_as * b[..., a, :] / dx**s
-        # Flatten to interval-major: (..., Nr-1, 6) -> (..., 6*(Nr-1))
-        # Move coefficient axis to last, then reshape
-        # c is (..., 6, Nr-1), need (..., Nr-1, 6) for interval-major
-        c_transposed = numpy.moveaxis(c, -2, -1)  # (..., Nr-1, 6)
-        batch_shape = c_transposed.shape[:-2]
-        return c_transposed.reshape(batch_shape + (6 * (c_transposed.shape[-2]),))
+        c = quintic_hermite_coeffs(
+            numpy, *(numpy.moveaxis(t, -1, 0) for t in (vals, derivs, derivs2)), dx
+        )  # (6, Nr-1, ...)
+        # interval-major: (..., Nr-1, 6) -> (..., 6*(Nr-1))
+        c = numpy.moveaxis(c, (0, 1), (-1, -2))
+        return c.reshape(c.shape[:-2] + (6 * c.shape[-2],))
 
     def _precompute_radial_integrals(self):
         """
@@ -2251,34 +2221,77 @@ def _scf_rho_splines(scf, rgrid):
     return rho_cos, rho_sin
 
 
+# The density-coefficient callables f(r, t) below are module-level functions
+# and classes rather than lambdas or closures, so that the potential pickles
+
+
+def _zero_rho(r, t):
+    # the sine coefficients of a time-dependent expansion given cosine ones only
+    return numpy.zeros_like(r)
+
+
+class _TimeInterpRho:
+    """f(r, t) = interp(t): a coefficient sampled on the radial grid and
+    interpolated in time (called with the full rgrid)"""
+
+    def __init__(self, interp):
+        self._interp = interp
+
+    def __call__(self, r, t):
+        return self._interp(t)
+
+
+class _SCFMultipoles:
+    """The multipole density coefficients of a time-dependent SCF at (r, t),
+    with its (time-independent) radial basis cached over r"""
+
+    def __init__(self, scf):
+        self._scf = scf
+        self._N, self._L = scf._Acos_all.shape[1:3]
+        self._cache = {}
+
+    def __getstate__(self):
+        state = _copy.copy(self.__dict__)
+        state["_cache"] = {}  # a cache, rebuilt on demand
+        return state
+
+    def __call__(self, r, t):
+        rr = numpy.atleast_1d(numpy.asarray(r, dtype=float))
+        key = rr.tobytes()
+        if key not in self._cache:
+            self._cache[key] = numpy.array(
+                [self._scf._rhoTilde(x, self._N, self._L) for x in rr]
+            )  # (Nr,N,L)
+        rhoT = self._cache[key]
+        self._scf._ensure_coeffs_for_time(t)
+        Dcos = numpy.einsum("nlm,rnl->rlm", self._scf._Acos, rhoT)
+        Dsin = numpy.einsum("nlm,rnl->rlm", self._scf._Asin, rhoT)
+        return Dcos, Dsin
+
+
+class _SCFRhoFunc:
+    """f(r, t): the (l, m) cosine or sine coefficient of _SCFMultipoles"""
+
+    def __init__(self, multipoles, l, m, sin):
+        self._multipoles = multipoles
+        self._l, self._m, self._sin = l, m, sin
+
+    def __call__(self, r, t):
+        Dcos, Dsin = self._multipoles(r, t)
+        out = (Dsin if self._sin else Dcos)[:, self._l, self._m]
+        return out if numpy.ndim(r) else out[0]
+
+
 def _scf_rho_funcs(scf):
     """Build the multipole density-coefficient callables f(r,t) [L][M] from a
     time-dependent SCF. The (time-independent) radial basis is cached over r."""
-    N, L, M = scf._Acos_all.shape[1:]
-    cache = {}
-
-    def _multipoles_at(r, t):
-        rr = numpy.atleast_1d(numpy.asarray(r, dtype=float))
-        key = rr.tobytes()
-        if key not in cache:
-            cache[key] = numpy.array([scf._rhoTilde(x, N, L) for x in rr])  # (Nr,N,L)
-        rhoT = cache[key]
-        scf._ensure_coeffs_for_time(t)
-        Dcos = numpy.einsum("nlm,rnl->rlm", scf._Acos, rhoT)
-        Dsin = numpy.einsum("nlm,rnl->rlm", scf._Asin, rhoT)
-        return Dcos, Dsin
-
-    def _make(l, m, sin):
-        def f(r, t):
-            Dcos, Dsin = _multipoles_at(r, t)
-            out = (Dsin if sin else Dcos)[:, l, m]
-            return out if numpy.ndim(r) else out[0]
-
-        return f
-
-    rho_cos = [[_make(l, m, False) for m in range(M)] for l in range(L)]
+    _, L, M = scf._Acos_all.shape[1:]
+    multipoles = _SCFMultipoles(scf)
+    rho_cos = [
+        [_SCFRhoFunc(multipoles, l, m, False) for m in range(M)] for l in range(L)
+    ]
     rho_sin = (
-        [[_make(l, m, True) for m in range(M)] for l in range(L)]
+        [[_SCFRhoFunc(multipoles, l, m, True) for m in range(M)] for l in range(L)]
         if scf.isNonAxi
         else None
     )

@@ -1,3 +1,6 @@
+import pytest
+
+
 def _liouville3d_tdep_amp(t):
     # Smooth, strictly-positive time-dependent amplitude used by the
     # TimeDependentAmplitudeWrapperPotential registry entry (module-level so it
@@ -5,6 +8,20 @@ def _liouville3d_tdep_amp(t):
     import numpy
 
     return 1.0 + 0.3 * numpy.sin(t)
+
+
+def _moving_object_orbit_3d():
+    # an object's orbit over the 3D variational tests' times
+    import numpy
+
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    o = Orbit([1.2, 0.1, 0.9, 0.1, 0.05, 0.4])
+    o.integrate(
+        numpy.linspace(-1.0, 6.0, 141), LogarithmicHaloPotential(normalize=True)
+    )
+    return o
 
 
 def pytest_generate_tests(metafunc):
@@ -432,6 +449,56 @@ def pytest_generate_tests(metafunc):
                 "RotateAndTiltWrapperPotential_norot_offset",
                 "nonaxisymmetric",
             ),
+            # moving along a tabulated path and turning with a tabulated
+            # orientation: exercises the center and orientation splines of the
+            # C Hessian (centerMode 2, orientSet)
+            (
+                potential.RotateAndTiltWrapperPotential(
+                    pot=potential.LogarithmicHaloPotential(
+                        amp=1.0, core=0.5, q=0.8, b=0.7, normalize=True
+                    ),
+                    center=(
+                        numpy.linspace(-1.0, 6.0, 71),
+                        0.05
+                        * numpy.array(
+                            [
+                                numpy.cos(numpy.linspace(-1.0, 6.0, 71)),
+                                numpy.sin(numpy.linspace(-1.0, 6.0, 71)),
+                                0.2 * numpy.linspace(-1.0, 6.0, 71),
+                            ]
+                        ).T,
+                    ),
+                    orientation=(
+                        numpy.linspace(-1.0, 6.0, 71),
+                        numpy.array(
+                            [
+                                numpy.cos(0.25 * numpy.linspace(-1.0, 6.0, 71)),
+                                0.6 * numpy.sin(0.25 * numpy.linspace(-1.0, 6.0, 71)),
+                                0.0 * numpy.linspace(-1.0, 6.0, 71),
+                                0.8 * numpy.sin(0.25 * numpy.linspace(-1.0, 6.0, 71)),
+                            ]
+                        ).T,
+                    ),
+                    offset=[0.03, -0.04, 0.02],
+                ),
+                "RotateAndTiltWrapperPotential_moving_turning",
+                "nonaxisymmetric",
+            ),
+            # a non-axisymmetric MovingObjectPotential (its general path: a
+            # RotateAndTiltWrapperPotential centered on the orbit) in a host;
+            # a bar rather than an SCF kernel, whose odeint finite-difference-
+            # of-flow error sat at 9.4e-5 of test_liouville_3d's 1e-4 bound
+            (
+                potential.LogarithmicHaloPotential(normalize=True)
+                + potential.MovingObjectPotential(
+                    _moving_object_orbit_3d(),
+                    pot=potential.SoftenedNeedleBarPotential(
+                        amp=0.02, a=0.3, b=0.0, c=0.1, pa=0.3, omegab=0.0
+                    ),
+                ),
+                "MovingObjectPotential_nonaxisymmetric",
+                "nonaxisymmetric",
+            ),
             # CorotatingRotation has an R-DEPENDENT phi-shift
             # (phi -> phi - vpo R^(beta-1) (t-to) - pa), so -- unlike the clean
             # wrappers above -- the chain rule d/dR -> d/dR - (ds/dR) d/dphi'
@@ -651,6 +718,7 @@ def pytest_generate_tests(metafunc):
             "NumericalPotentialDerivativesMixin",
             "SphericalHarmonicPotentialMixin",
             "SphericalPotential",
+            "TruncatedTwoPowerSphericalPotential",
             "interpSphericalPotential",
             "CompositePotential",
             "planarCompositePotential",
@@ -766,6 +834,7 @@ def pytest_generate_tests(metafunc):
             "NumericalPotentialDerivativesMixin",
             "SphericalHarmonicPotentialMixin",
             "SphericalPotential",
+            "TruncatedTwoPowerSphericalPotential",
             "interpSphericalPotential",
             "CompositePotential",
             "planarCompositePotential",
@@ -865,6 +934,7 @@ def pytest_generate_tests(metafunc):
             "NumericalPotentialDerivativesMixin",
             "SphericalHarmonicPotentialMixin",
             "SphericalPotential",
+            "TruncatedTwoPowerSphericalPotential",
             "interpSphericalPotential",
             "CompositePotential",
             "planarCompositePotential",
@@ -967,6 +1037,7 @@ def pytest_generate_tests(metafunc):
             "NumericalPotentialDerivativesMixin",
             "SphericalHarmonicPotentialMixin",
             "SphericalPotential",
+            "TruncatedTwoPowerSphericalPotential",
             "interpSphericalPotential",
             "CompositePotential",
             "planarCompositePotential",
@@ -1030,6 +1101,7 @@ def pytest_generate_tests(metafunc):
             "NumericalPotentialDerivativesMixin",
             "SphericalHarmonicPotentialMixin",
             "SphericalPotential",
+            "TruncatedTwoPowerSphericalPotential",
             "interpSphericalPotential",
             "CompositePotential",
             "planarCompositePotential",
@@ -1110,6 +1182,7 @@ def pytest_generate_tests(metafunc):
             "NumericalPotentialDerivativesMixin",
             "SphericalHarmonicPotentialMixin",
             "SphericalPotential",
+            "TruncatedTwoPowerSphericalPotential",
             "interpSphericalPotential",
             "CompositePotential",
             "planarCompositePotential",
@@ -1177,3 +1250,24 @@ def pytest_collection_modifyitems(config, items):
     )
     for item in items:
         item.add_marker(fork_warning)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _simbad_responses():
+    # SIMBAD's queries are answered from recorded responses, unless
+    # GALPY_TEST_SIMBAD=live (tests/simbad_replay.py)
+    import simbad_replay
+
+    uninstall = simbad_replay.install()
+    yield
+    uninstall()
+
+
+def pytest_terminal_summary(terminalreporter):
+    import simbad_replay
+
+    if simbad_replay.missed:
+        terminalreporter.write_line(
+            f"SIMBAD: {len(simbad_replay.missed)} requests were not recorded and "
+            "went to SIMBAD; record them with GALPY_TEST_SIMBAD=record"
+        )

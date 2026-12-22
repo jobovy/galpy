@@ -23,7 +23,7 @@ import numpy
 from packaging.version import Version
 from scipy import integrate, optimize
 
-from ..util import conversion, coords, galpyWarning, plot
+from ..util import conversion, coords, galpyWarning, load_pickle, plot
 from ..util._optional_deps import _APY_LOADED
 from ..util.conversion import (
     freq_in_Gyr,
@@ -75,7 +75,19 @@ def check_potential_inputs_not_arrays(func):
             )
         return func(self, R, z, phi, t)
 
+    func_wrapper._galpy_scalar_only = True
     return func_wrapper
+
+
+def _accepts_node_array(pot, *methods):
+    """Whether ``pot``'s ``methods`` broadcast over an array of positions:
+    False if any of them carries the scalar-only marker set by
+    :func:`check_potential_inputs_not_arrays`"""
+    for name in methods:
+        meth = getattr(type(pot), name, None)
+        if meth is not None and getattr(meth, "_galpy_scalar_only", False):
+            return False
+    return True
 
 
 def potential_positional_arg(func):
@@ -168,6 +180,7 @@ class Potential(Force):
         self.isRZ = True
         self.isNonAxi = False
         self.isDissipative = False
+        self.isConservative = True
         self.hasC = False
         self.hasC_dxdv = False
         # hasC_dxdv3d: the FULL 3D Hessian (R2deriv/z2deriv/Rzderiv and, for
@@ -2697,9 +2710,9 @@ def plotPotentials(
     if savefilename is not None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        potRz = pickle.load(savefile)
-        Rs = pickle.load(savefile)
-        zs = pickle.load(savefile)
+        potRz = load_pickle(savefile)
+        Rs = load_pickle(savefile)
+        zs = load_pickle(savefile)
         savefile.close()
     else:
         if effective and Lz is None:
@@ -2853,9 +2866,9 @@ def plotDensities(
     if not savefilename == None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        potRz = pickle.load(savefile)
-        Rs = pickle.load(savefile)
-        zs = pickle.load(savefile)
+        potRz = load_pickle(savefile)
+        Rs = load_pickle(savefile)
+        zs = load_pickle(savefile)
         savefile.close()
     else:
         Rs = numpy.linspace(rmin, rmax, nrs)
@@ -2990,9 +3003,9 @@ def plotSurfaceDensities(
     if not savefilename == None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        surfxy = pickle.load(savefile)
-        xs = pickle.load(savefile)
-        ys = pickle.load(savefile)
+        surfxy = load_pickle(savefile)
+        xs = load_pickle(savefile)
+        ys = load_pickle(savefile)
         savefile.close()
     else:
         xs = numpy.linspace(xmin, xmax, nxs)
@@ -3176,19 +3189,21 @@ def rl(Pot, lz, t=0.0):
     ----------
     Pot : Potential instance or a combined potential formed using addition (pot1+pot2+…)
         Potential instance or a combined potential formed using addition (pot1+pot2+…).
-    lz : float or Quantity
+    lz : float, numpy.ndarray, or Quantity
         Angular momentum (can be Quantity).
     t : float or Quantity, optional
         Time (default: 0).
 
     Returns
     -------
-    float or Quantity
+    float, numpy.ndarray, or Quantity
         Radius.
 
     Notes
     -----
     - 2012-07-30 - Written - Bovy (IAS@MPIA)
+
+    - 2026-10-14 - Array lz solved for all elements at once - Bovy (UofT)
 
     - An efficient way to call this function on many objects is provided as the Orbit method rguiding.
 
@@ -3198,6 +3213,10 @@ def rl(Pot, lz, t=0.0):
 
     """
     lz = conversion.parse_angmom(lz, **conversion.get_physical(Pot))
+    if isinstance(lz, numpy.ndarray) and lz.ndim > 0:
+        if lz.size < 4:  # a bisection's ~50 vcirc calls cost ~4 scalar solves
+            return numpy.array([rl(Pot, x, t=t, use_physical=False) for x in lz])
+        return _rl_array(Pot, numpy.fabs(lz), t)
     # Find interval
     rstart = _rlFindStart(numpy.fabs(lz), numpy.fabs(lz), Pot, t=t)  # assumes vo=1.
     try:
@@ -3229,6 +3248,30 @@ def _rlFindStart(rl, lz, pot, t=0.0, lower=False):
         else:
             rtry *= 2.0
     return rtry
+
+
+def _rl_array(pot, lz, t=0.0):
+    """rl for an array of |lz|: the scalar bracket, bisected for all elements at once"""
+    hi = 2.0 * lz
+    grow = _rlfunc(hi, lz, pot, t=t) < 0.0
+    while numpy.any(grow):
+        hi[grow] *= 2.0
+        grow[grow] = _rlfunc(hi[grow], lz[grow], pot, t=t) < 0.0
+    lo = numpy.full(lz.shape, 10.0**-5.0)
+    shrink = _rlfunc(lo, lz, pot, t=t) > 0.0
+    while numpy.any(shrink):
+        lo[shrink] /= 2.0
+        shrink[shrink] = _rlfunc(lo[shrink], lz[shrink], pot, t=t) > 0.0
+    # to brentq's default rtol (relative, so small radii are as precise as large
+    # ones); 1100 halvings span any finite bracket
+    for _ in range(1100):
+        if not numpy.any(hi - lo > 4.0 * numpy.finfo(float).eps * hi):
+            break
+        mid = 0.5 * (lo + hi)
+        below = _rlfunc(mid, lz, pot, t=t) < 0.0
+        lo = numpy.where(below, mid, lo)
+        hi = numpy.where(below, hi, mid)
+    return 0.5 * (lo + hi)
 
 
 @potential_positional_arg
@@ -3272,7 +3315,9 @@ def rE(Pot, E, t=0.0):
         )
     except ValueError:  # Probably E small and starting rE to great
         rlower = _rEFindStart(10.0**-5.0, E, Pot, t=t, lower=True)
-        return optimize.brentq(_rEfunc, rlower, rstart, args=(E, Pot, t))
+        # a relative tolerance: brentq's default absolute xtol=2e-12 is only
+        # ~1e-4 of an rE below 1e-5 (the radii this bracket is for)
+        return optimize.brentq(_rEfunc, rlower, rstart, args=(E, Pot, t), xtol=1e-300)
 
 
 def _rEfunc(rE, E, pot, t=0.0):
@@ -3745,8 +3790,8 @@ def plotRotcurve(Pot, *args, **kwargs):
     if not savefilename is None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        rotcurve = pickle.load(savefile)
-        Rs = pickle.load(savefile)
+        rotcurve = load_pickle(savefile)
+        Rs = load_pickle(savefile)
         savefile.close()
     else:
         Rs = numpy.linspace(Rrange[0], Rrange[1], grid)
@@ -3841,8 +3886,8 @@ def plotEscapecurve(Pot, *args, **kwargs):
     if not savefilename == None and os.path.exists(savefilename):
         print("Restoring savefile " + savefilename + " ...")
         savefile = open(savefilename, "rb")
-        esccurve = pickle.load(savefile)
-        Rs = pickle.load(savefile)
+        esccurve = load_pickle(savefile)
+        Rs = load_pickle(savefile)
         savefile.close()
     else:
         Rs = numpy.linspace(Rrange[0], Rrange[1], grid)

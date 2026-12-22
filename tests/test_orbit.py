@@ -6080,6 +6080,7 @@ def test_eccentricity():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -6100,6 +6101,7 @@ def test_eccentricity():
     tol["NFWPotential"] = -12.0  # these are more difficult
     tol["TriaxialNFWPotential"] = -12.0  # these are more difficult
     tol["ExpTruncNFWPotential"] = -12.0  # these are more difficult, like NFW
+    tol["TruncatedNFWPotential"] = -12.0  # these are more difficult, like NFW
     tol["MultipoleExpansionPotential"] = -15.0  # slightly more difficult
     tol["DiskMultipoleExpansionPotential"] = -6.0  # these are more difficult
     firstTest = True
@@ -6263,6 +6265,7 @@ def test_pericenter():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -6442,6 +6445,7 @@ def test_apocenter():
         "NumericalPotentialDerivativesMixin",
         "SphericalHarmonicPotentialMixin",
         "SphericalPotential",
+        "TruncatedTwoPowerSphericalPotential",
         "interpSphericalPotential",
         "CompositePotential",
         "planarCompositePotential",
@@ -6672,6 +6676,31 @@ def test_zmax(p, ttol, firstTest):
 # Test that vR of circular orbits is always zero
 
 # Test the vT of circular orbits is always vc
+
+
+# Staeckel's automagic delta falls back to the spherical actionAngle for a
+# spherical potential; repeated analytic e/rperi/rap/zmax must reuse that setup
+# (and its cached results) rather than rebuild it on every call
+def test_analytic_spherical_fallback_is_cached():
+    from galpy.orbit import Orbit
+
+    o = Orbit([1.0, 0.1, 1.1, 0.1, 0.1, 0.0])
+    o.integrate(numpy.linspace(0.0, 10.0, 101), potential.NFWPotential(normalize=1.0))
+    e = o.e(analytic=True)
+    aA = o._aA
+    assert o._aAType == "spherical"
+    rperi, rap, zmax = (
+        o.rperi(analytic=True),
+        o.rap(analytic=True),
+        o.zmax(analytic=True),
+    )
+    assert o._aA is aA, "the spherical fallback was rebuilt"
+    assert float(o.e(analytic=True)) == float(e)
+    assert 0.0 < float(rperi) < 1.0 < float(rap) and float(zmax) > 0.0
+    # an explicit, different type still rebuilds
+    o.e(analytic=True, type="adiabatic")
+    assert o._aA is not aA
+    return None
 
 
 # Test that the eccentricity, apo-, and pericenters of orbits calculated analytically agrees with the numerical calculation
@@ -12244,10 +12273,11 @@ def test_orbitint_planar_interprz_pythonfallback():
     return None
 
 
-def test_orbitint_planar_dynamfric_pythonfallback():
-    # Planar version of ChandrasekharDynamicalFrictionForce has no C
-    # implementation in the planar C integrator; used to be silently
-    # dropped by the C parser, such that the friction had no effect
+def test_orbitint_planar_dynamfric_c():
+    # Planar ChandrasekharDynamicalFrictionForce has no planar C
+    # implementation of its own; it used to be silently dropped by the C
+    # parser, such that the friction had no effect, then fell back to Python;
+    # now it is integrated in C with its 3D C implementation in the plane
     from galpy.orbit import Orbit
 
     lp = potential.LogarithmicHaloPotential(normalize=1.0, q=1.0)
@@ -12255,25 +12285,24 @@ def test_orbitint_planar_dynamfric_pythonfallback():
         GMs=0.05, rhm=0.1, dens=lp, sigmar=lambda r: 1.0 / numpy.sqrt(2.0)
     )
     pot = potential.toPlanarPotential(lp + cdf)
-    # Root cause: the planarized friction force should not advertise C support
-    assert not pot[1].hasC, (
-        "Planar ChandrasekharDynamicalFrictionForce should not advertise C support (hasC=True), because it has no planar C implementation"
+    assert pot[1].hasC, (
+        "Planar ChandrasekharDynamicalFrictionForce should advertise C support through its 3D C implementation"
     )
     o = Orbit([1.0, 0.1, 1.1, 0.1])
     ts = numpy.linspace(0.0, 10.0, 101)
-    with pytest.warns(galpyWarning) as record:
+    with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always", galpyWarning)
         o.integrate(ts, pot, method="dop853_c")
-    raisedWarning = False
-    for rec in record:
-        raisedWarning += str(rec.message.args[0]).startswith(
+    assert not any(
+        str(rec.message.args[0]).startswith(
             "Cannot use C integration because some of the potentials are not implemented in C"
         )
-    assert raisedWarning, (
-        "Integrating a planar orbit with planar dynamical friction with a C method did not raise the Python-fallback warning"
+        for rec in record
+    ), (
+        "Integrating a planar orbit with planar dynamical friction with a C method fell back to Python"
     )
     # Check that the dynamical friction was actually applied: angular
-    # momentum should decay (it was silently dropped before this fix)
+    # momentum should decay
     Lzs = o.R(ts) * o.vT(ts)
     assert Lzs[-1] < Lzs[0] - 0.05, (
         "Dynamical friction was not applied when integrating a planar orbit with planar dynamical friction"
@@ -12348,7 +12377,7 @@ def test_orbitint_dissipativefallback():
             # check that the message matches
             raisedWarning += (
                 str(rec.message.args[0])
-                == "Cannot use symplectic integration because some of the included forces are dissipative (using non-symplectic integrator odeint instead)"
+                == "Cannot use symplectic integration because some of the included forces do not derive from a potential (using non-symplectic integrator odeint instead)"
             )
         assert raisedWarning, (
             "Orbit integration with symplectic integrator for dissipative force did not raise fallback warning"
@@ -13751,6 +13780,44 @@ def test_plotBruteSOS():
     return None
 
 
+# gh#1820: Orbit.animate raised a ValueError from its HTML template
+def test_animate(monkeypatch, tmp_path):
+    import types
+
+    from galpy.orbit import Orbit
+
+    # animate returns an IPython HTML object; IPython is not a test
+    # dependency, so stub it
+    class HTML:
+        def __init__(self, data):
+            self.data = data
+
+    display = types.ModuleType("IPython.display")
+    display.HTML = HTML
+    ipython = types.ModuleType("IPython")
+    ipython.display = display
+    monkeypatch.setitem(sys.modules, "IPython", ipython)
+    monkeypatch.setitem(sys.modules, "IPython.display", display)
+    o = Orbit([[1.0, 0.1, 1.1, 0.1, 0.02, 0.0], [1.0, 0.2, 1.0, 0.1, 0.03, 1.0]])
+    o.integrate(numpy.linspace(0.0, 10.0, 101), potential.MWPotential2014)
+    for kwargs in [
+        {},
+        {"d1": ["x", "R"], "d2": ["y", "z"]},
+        {"d1": ["x", "R", "t"], "d2": ["y", "z", "vz"], "staticPlot": True},
+        {"json_filename": str(tmp_path / "orbit.json")},
+    ]:
+        html = o.animate(**kwargs).data
+        assert f"id='galpy-{o.divid}'" in html, "animate HTML lacks its div"
+        # All template fields are filled in and the JavaScript/CSS braces balance
+        assert "{{" not in html, "animate HTML has unformatted braces"
+        assert html.count("{") == html.count("}"), "animate HTML braces unbalanced"
+    html = o.animate3d().data
+    assert f"id='galpy-{o.divid3d}'" in html, "animate3d HTML lacks its div"
+    assert "{{" not in html, "animate3d HTML has unformatted braces"
+    assert html.count("{") == html.count("}"), "animate3d HTML braces unbalanced"
+    return None
+
+
 def test_from_name_values():
     from galpy.orbit import Orbit
 
@@ -13856,6 +13923,315 @@ def test_from_name_errors():
     assert str(excinfo.value) == msg, (
         f"expected message '{msg}' but got '{str(excinfo.value)}' instead"
     )
+
+
+# Tests that need one particular SIMBAD mirror to answer: when they query
+# SIMBAD itself (not its recorded responses, tests/simbad_replay.py),
+# from_name's OSError when it is down or too busy is an expected failure, any
+# other a failure
+_needs_simbad_mirror = pytest.mark.xfail(
+    os.environ.get("GALPY_TEST_SIMBAD", "replay") != "replay",
+    raises=OSError,
+    strict=False,
+    reason="needs one particular SIMBAD mirror, which may be down or too busy",
+)
+
+
+@_needs_simbad_mirror
+def test_from_name_simbad_mirror_fallback(monkeypatch):
+    # When the SIMBAD mirror tried first cannot be reached, from_name silently
+    # falls back on the next one and then keeps using the one that answered
+    from astroquery.simbad import conf
+
+    import galpy.orbit.Orbits as Orbits
+    from galpy.orbit import Orbit
+
+    unreachable = "127.0.0.1:1"  # nothing listens on port 1: refused at once
+    monkeypatch.setattr(conf, "servers_list", [unreachable, *conf.servers_list])
+    monkeypatch.setattr(Orbits, "_SIMBAD_SERVER", unreachable)
+    # Record the mirrors tried, and those that failed
+    tried, failed = [], []
+    lookup = Orbits._from_name_simbad
+
+    def recording_lookup(name, server):
+        tried.append(server)
+        try:
+            return lookup(name, server)
+        except Exception as exc:
+            if Orbits._simbad_connection_error(exc):
+                failed.append(server)
+            raise
+
+    monkeypatch.setattr(Orbits, "_from_name_simbad", recording_lookup)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        o = Orbit.from_name("Vega")
+    assert tried[0] == unreachable, (
+        "from_name did not try the remembered SIMBAD mirror first"
+    )
+    assert tried[-1] == Orbits._SIMBAD_SERVER and tried[-1] in (
+        *conf.servers_list[1:],
+        *Orbits._SIMBAD_MIRRORS,
+    ), "from_name did not remember the SIMBAD mirror that answered"
+    assert not any(
+        issubclass(w.category, galpyWarning) and "SIMBAD" in str(w.message)
+        for w in caught
+    ), "from_name warned when falling back on another SIMBAD mirror"
+    assert numpy.isclose(o.ra(), 279.23473479), "RA of Vega does not match SIMBAD value"
+    assert numpy.isclose(o.dist(), 1 / 130.23), (
+        "Parallax of Vega does not match SIMBAD value"
+    )
+    # The mirror that answered is tried first from now on, and the only one
+    # unless it fails meanwhile (SIMBAD's mirrors are at times too busy)
+    del tried[:], failed[:]
+    answered = Orbits._SIMBAD_SERVER
+    o = Orbit.from_name("Lacaille 8760")
+    assert tried[0] == answered and tried[:-1] == failed, (
+        "from_name did not go straight to the SIMBAD mirror that answered before"
+    )
+    assert numpy.isclose(o.pmra(), -3258.996), (
+        "PMRA of Lacaille 8760 does not match SIMBAD value"
+    )
+    # A mirror that answers is remembered also when the object is not in
+    # SIMBAD (Codex review of #1770; only the unreachable mirror and the one
+    # that answered are tried, so that no other mirror is contacted)
+    answering = Orbits._SIMBAD_SERVER
+    servers = Orbits._simbad_servers
+    monkeypatch.setattr(
+        Orbits,
+        "_simbad_servers",
+        lambda: [s for s in servers() if s in (unreachable, answering)],
+    )
+    monkeypatch.setattr(Orbits, "_SIMBAD_SERVER", unreachable)
+    del tried[:], failed[:]
+    with pytest.raises(ValueError, match="failed to find abc123 in SIMBAD"):
+        Orbit.from_name("abc123")
+    assert tried[0] == unreachable and tried[-1] == answering, (
+        "from_name did not fall back on the next SIMBAD mirror for a missing object"
+    )
+    assert tried[:-1] == failed and Orbits._SIMBAD_SERVER == answering, (
+        "from_name did not remember the SIMBAD mirror that answered for a missing object"
+    )
+    del tried[:], failed[:]
+    with pytest.raises(ValueError, match="failed to find abc123 in SIMBAD"):
+        Orbit.from_name("abc123")
+    assert tried[0] == tried[-1] == answering and tried[:-1] == failed, (
+        "from_name did not go straight to the SIMBAD mirror that answered before"
+    )
+    return None
+
+
+@_needs_simbad_mirror
+def test_from_name_simbad_unlisted_mirror(monkeypatch):
+    # from_name also tries the SIMBAD mirrors that astroquery does not list
+    # (astroquery <= 0.4.11 does not list the IDIA one), after those that it
+    # does; it looks objects up on them through astroquery, which keeps its
+    # own list
+    from astroquery.simbad import conf
+
+    import galpy.orbit.Orbits as Orbits
+    from galpy.orbit import Orbit
+
+    # Find a mirror that answers; astroquery then lists none of them
+    Orbit.from_name("Vega")
+    answering = Orbits._SIMBAD_SERVER
+    unreachable = "127.0.0.1:1"
+    monkeypatch.setattr(conf, "servers_list", [unreachable])
+    monkeypatch.setattr(Orbits, "_SIMBAD_SERVER", None)
+    assert Orbits._simbad_servers() == [
+        conf.server,
+        unreachable,
+        *[s for s in Orbits._SIMBAD_MIRRORS if s != conf.server],
+    ], "from_name does not try galpy's SIMBAD mirrors after astroquery's"
+    # A lookup on the mirror that answered, which astroquery is not configured
+    # for either (on it alone, which is tried again when it is too busy)
+    monkeypatch.setattr(Orbits, "_simbad_servers", lambda: [answering])
+    set_server = Orbits._simbad_set_server
+    used = []
+
+    def recording_set_server(simbad, server):
+        set_server(simbad, server)
+        used.append(simbad.server)
+
+    monkeypatch.setattr(Orbits, "_simbad_set_server", recording_set_server)
+    other = next(
+        s for s in ("simbad.cds.unistra.fr", "simbad.harvard.edu") if s != answering
+    )
+    with conf.set_temp("server", other):
+        o = Orbit.from_name("Lacaille 8760")
+    assert used and set(used) == {answering}, (
+        "from_name did not look the object up on the SIMBAD mirror that astroquery does not list"
+    )
+    assert conf.servers_list == [unreachable], (
+        "from_name left a SIMBAD mirror in astroquery's list"
+    )
+    assert numpy.isclose(o.pmra(), -3258.996), (
+        "PMRA of Lacaille 8760 does not match SIMBAD value"
+    )
+    return None
+
+
+@_needs_simbad_mirror
+@pytest.mark.parametrize("failure", ["refused", "truncated", "busy"])
+def test_from_name_simbad_mirror_fails(monkeypatch, failure):
+    # A connection lost after a mirror's capabilities were read reaches
+    # from_name wrapped in pyvo's DALFormatError: requests' ConnectionError
+    # when the TAP query cannot be sent, urllib3's ProtocolError when its
+    # response is cut short (Codex reviews of #1770); a mirror that is too busy
+    # to run the TAP query answers with an error, pyvo's DALQueryError (CDS,
+    # 2026-12-16); from_name must still fall back
+    from galpy.util._optional_deps import _AQ_GT_47
+
+    if not _AQ_GT_47:
+        pytest.skip("astroquery <= 0.4.7 does not query SIMBAD through pyvo's TAP")
+    import http.server
+    import threading
+
+    import pyvo.dal.exceptions
+    import requests
+    import urllib3.exceptions
+
+    import galpy.orbit.Orbits as Orbits
+    from galpy.orbit import Orbit
+
+    # pyvo's wrapper only means a connection failure when it wraps one
+    assert not Orbits._simbad_connection_error(
+        pyvo.dal.exceptions.DALFormatError(ValueError("malformed VOTable"))
+    ), "pyvo's DALFormatError wrapping a parse error is taken as a connection failure"
+
+    # Where the failing TAP queries go: a port that refuses connections, or a
+    # local server whose responses end before their declared length or that
+    # reports that it is too busy
+    class Failing(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if failure == "busy":
+                body = (
+                    b'<?xml version="1.0"?><VOTABLE version="1.4"><RESOURCE '
+                    b'type="results"><INFO name="QUERY_STATUS" value="ERROR">'
+                    b"TAP service too busy!</INFO></RESOURCE></VOTABLE>"
+                )
+                length = len(body)
+            else:
+                body = b'<?xml version="1.0"?><VOTABLE version="1.4"><RESOURCE>'
+                length = len(body) + 1000
+            self.send_response(200)
+            self.send_header("Content-Type", "text/xml")
+            self.send_header("Content-Length", str(length))
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Failing)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    error = pyvo.dal.exceptions.DALFormatError
+    if failure == "refused":
+        lost, cause = "http://127.0.0.1:1/sync", requests.ConnectionError
+    else:
+        lost = f"http://127.0.0.1:{server.server_address[1]}/sync"
+        cause = urllib3.exceptions.ProtocolError
+    if failure == "busy":
+        error, cause = pyvo.dal.exceptions.DALQueryError, None
+    try:
+        # Find a mirror that answers, then lose the connection of its next
+        # `times` TAP queries
+        Orbit.from_name("Vega")
+        answering = Orbits._SIMBAD_SERVER
+        monkeypatch.setattr(Orbits, "_simbad_servers", lambda: [answering, answering])
+        post = requests.Session.post
+        redirected = []
+
+        def lose_connection(times):
+            def lossy_post(self, url, *args, **kwargs):
+                if "/sim-tap/sync" in url and len(redirected) < times:
+                    redirected.append(url)
+                    url = lost
+                return post(self, url, *args, **kwargs)
+
+            return lossy_post
+
+        # The error is recognized as the mirror's failure...
+        monkeypatch.setattr(requests.Session, "post", lose_connection(1))
+        with pytest.raises(error) as excinfo:
+            Orbits._from_name_simbad("Vega", answering)
+        assert cause is None or isinstance(excinfo.value.cause, cause), (
+            f"pyvo did not wrap the lost connection's {cause.__name__}"
+        )
+        assert Orbits._simbad_connection_error(excinfo.value), (
+            f"pyvo's {error.__name__} ({failure}) is not recognized as the mirror's failure"
+        )
+        assert len(redirected) == 1 and answering in redirected[0], (
+            "the connection of the mirror's TAP query was not lost"
+        )
+        # ... so from_name falls back on the next mirror...
+        del redirected[:]
+        o = Orbit.from_name("Lacaille 8760")
+        assert len(redirected) == 1, "the connection was not lost exactly once"
+        assert numpy.isclose(o.pmra(), -3258.996), (
+            "PMRA of Lacaille 8760 does not match SIMBAD value"
+        )
+        # ... and reports a connection failure, caused by the last mirror's,
+        # when it happens on every mirror, after trying them all again when one
+        # was too busy
+        monkeypatch.setattr(Orbits, "_SIMBAD_BUSY_WAITS", (0.0,))
+        monkeypatch.setattr(requests.Session, "post", lose_connection(float("inf")))
+        del redirected[:]
+        with pytest.raises(OSError, match="failed to connect to SIMBAD") as excinfo:
+            Orbit.from_name("Vega")
+        assert isinstance(excinfo.value.__cause__, error), (
+            "from_name did not report the last SIMBAD mirror's failure as the cause"
+        )
+        assert len(redirected) == (4 if failure == "busy" else 2), (
+            "from_name did not try the SIMBAD mirrors again exactly when one was too busy"
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    return None
+
+
+def test_from_name_simbad_not_found_inside_handler():
+    # An object that is not in SIMBAD raises the "not found" ValueError also
+    # when from_name runs while the caller handles an OSError, which Python
+    # attaches to the ValueError as its context (Codex review of #1770)
+    from galpy.orbit import Orbit
+
+    try:
+        raise OSError("an unrelated error that the caller is handling")
+    except OSError:
+        with pytest.raises(ValueError) as excinfo:
+            Orbit.from_name("abc123")
+    assert isinstance(excinfo.value.__context__, OSError), (
+        "the test does not reproduce an exception context from the caller"
+    )
+    msg = "failed to find abc123 in SIMBAD"
+    assert str(excinfo.value) == msg, (
+        f"expected message '{msg}' but got '{str(excinfo.value)}' instead"
+    )
+    return None
+
+
+def test_from_name_simbad_unreachable(monkeypatch):
+    # When no SIMBAD mirror can be reached, from_name raises an OSError that
+    # names the mirrors it tried
+    from astroquery.simbad import conf
+
+    import galpy.orbit.Orbits as Orbits
+    from galpy.orbit import Orbit
+
+    unreachable = ["127.0.0.1:1", "127.0.0.1:2"]
+    monkeypatch.setattr(conf, "servers_list", unreachable)
+    monkeypatch.setattr(Orbits, "_simbad_servers", lambda: unreachable)
+    with pytest.raises(OSError) as excinfo:
+        Orbit.from_name("Vega")
+    msg = "failed to connect to SIMBAD (tried 127.0.0.1:1, 127.0.0.1:2)"
+    assert str(excinfo.value) == msg, (
+        f"expected message '{msg}' but got '{str(excinfo.value)}' instead"
+    )
+    return None
 
 
 def test_from_name_named():
@@ -14293,6 +14669,27 @@ def test_orbit_call_single_time_as_int():
     return None
 
 
+def test_orbit_call_single_time_as_0d_array():
+    # A 0-d array time (the pure-Python dop853 integrator passes its current
+    # time to the potential as one) evaluates exactly like the scalar, on and off
+    # the integration grid, for one orbit and for several
+    from galpy import orbit, potential
+
+    times = numpy.linspace(0.0, 3.0, 31)
+    for vxvv in (
+        [1.0, 0.1, 1.1, 0.1, 0.2, 0.3],
+        [[1.0, 0.1, 1.1, 0.1, 0.2, 0.3], [0.8, -0.1, 0.9, 0.0, 0.1, 1.3]],
+    ):
+        o = orbit.Orbit(vxvv)
+        o.integrate(times, potential.MWPotential2014)
+        for t in (times[7], 1.234):
+            for f in ("R", "vR", "vT", "z", "vz", "phi", "x", "vx", "E"):
+                numpy.testing.assert_array_equal(
+                    getattr(o, f)(numpy.array(t)), getattr(o, f)(t)
+                )
+    return None
+
+
 # Test related to issue #415: calling an Orbit with a single Quantity time
 # does not work properly
 # Test from @jamesmlane
@@ -14639,6 +15036,88 @@ def test_MovingObjectPotential_orbit():
     assert numpy.fabs(oc.vz(tmax) - op.vz(tmax)) < 10.0**-3.0, (
         "Final orbit velocity between C and Python integration in a MovingObjectPotential is too large"
     )
+    return None
+
+
+def test_MovingObjectPotential_orbit_dop853():
+    # The pure-Python dop853 integrator passes its current time to the potential
+    # as a 0-d array, which MovingObjectPotential's lookup of its object's orbit
+    # used to reject (TypeError: len() of unsized object). It now agrees with
+    # odeint and with dop853_c (which interpolates the object's track with its
+    # own spline, hence the looser agreement)
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        MovingObjectPotential,
+        PlummerPotential,
+    )
+
+    host = LogarithmicHaloPotential(normalize=1.0, q=0.9)
+    sat = Orbit([1.5, 0.0, 0.9, 0.2, 0.1, 0.0])
+    sat.integrate(numpy.linspace(0.0, 3.5, 801), host, method="dop853_c")
+    pot = host + MovingObjectPotential(sat, pot=PlummerPotential(amp=0.05, b=0.1))
+    ts = numpy.linspace(0.0, 3.0, 301)
+    res = {}
+    for method in ("dop853", "dop853_c", "odeint"):
+        o = Orbit([1.2, 0.1, 1.0, 0.1, 0.0, 0.3])
+        o.integrate(ts, pot, method=method, rtol=1e-12, atol=1e-12)
+        res[method] = numpy.array(
+            [o.x(ts), o.y(ts), o.z(ts), o.vx(ts), o.vy(ts), o.vz(ts)]
+        )
+    assert numpy.amax(numpy.fabs(res["dop853"] - res["odeint"])) < 1e-9, (
+        "dop853 and odeint orbits in a MovingObjectPotential disagree"
+    )
+    assert numpy.amax(numpy.fabs(res["dop853"] - res["dop853_c"])) < 1e-8, (
+        "dop853 and dop853_c orbits in a MovingObjectPotential disagree"
+    )
+    return None
+
+
+def test_MovingObjectPotential_static_object_dop853():
+    # An object that stays put: the dop853 orbit in MovingObjectPotential(obj,
+    # pot) is the orbit in pot shifted to the object's position
+    from galpy.orbit import Orbit
+    from galpy.potential import MovingObjectPotential, NullPotential, PlummerPotential
+
+    R0, z0, phi0 = 0.8, 0.3, 0.6
+    x0, y0 = R0 * numpy.cos(phi0), R0 * numpy.sin(phi0)
+    obj = Orbit([R0, 0.0, 0.0, z0, 0.0, phi0])
+    obj.integrate(numpy.linspace(0.0, 3.5, 351), NullPotential(), method="dop853_c")
+    kern = PlummerPotential(amp=0.5, b=0.3)
+    ts = numpy.linspace(0.0, 3.0, 301)
+    o = Orbit([1.2, 0.1, 0.6, 0.1, 0.05, 0.3])
+    o.integrate(
+        ts,
+        MovingObjectPotential(obj, pot=kern),
+        method="dop853",
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    # the same initial condition relative to the object, in the bare potential
+    xs, ys = o.x() - x0, o.y() - y0
+    Rs = numpy.hypot(xs, ys)
+    os = Orbit(
+        [
+            Rs,
+            (o.vx() * xs + o.vy() * ys) / Rs,
+            (-o.vx() * ys + o.vy() * xs) / Rs,
+            o.z() - z0,
+            o.vz(),
+            numpy.arctan2(ys, xs),
+        ]
+    )
+    os.integrate(ts, kern, method="dop853", rtol=1e-12, atol=1e-12)
+    for got, want in (
+        (o.x(ts), os.x(ts) + x0),
+        (o.y(ts), os.y(ts) + y0),
+        (o.z(ts), os.z(ts) + z0),
+        (o.vx(ts), os.vx(ts)),
+        (o.vy(ts), os.vy(ts)),
+        (o.vz(ts), os.vz(ts)),
+    ):
+        assert (
+            numpy.amax(numpy.fabs(numpy.asarray(got) - numpy.asarray(want))) < 1e-9
+        ), "dop853 orbit around a static object differs from the shifted orbit"
     return None
 
 
@@ -16053,6 +16532,25 @@ def test_integrate_auto_deprecated_list():
     return None
 
 
+def test_integrate_list_of_times_raises():
+    # Times must be an array: a list of times raises a TypeError, in
+    # integrate and integrate_dxdv
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    o = Orbit([1.0, 0.1, 1.1, 0.0, 0.1, 0.0])
+    with pytest.raises(TypeError, match="Times t must be an array"):
+        o.integrate([0.0, 0.5, 1.0], MWPotential2014)
+    with pytest.raises(TypeError, match="Times t must be an array"):
+        o.integrate_dxdv(
+            [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.5, 1.0],
+            MWPotential2014,
+            method="dopr54_c",
+        )
+    return None
+
+
 def test_integrate_auto_tdyn_filtering_consistency_3D():
     # Test that dynamical time is the same whether using MWPotential2014 alone
     # or MWPotential2014 + DehnenBarPotential (which doesn't support tdyn)
@@ -16276,3 +16774,100 @@ def test_orbit_phi1phi2_multi_shape_and_time():
         assert numpy.allclose(multi.phi2(ts)[i], single.phi2(ts))
         assert numpy.allclose(multi.pmphi1(ts)[i], single.pmphi1(ts))
         assert numpy.allclose(multi.pmphi2(ts)[i], single.pmphi2(ts))
+
+
+# Setting up an Orbit in sky coordinates must not modify the input array: with
+# uvw=True the velocities were divided by vo in place (views of the input)
+def test_orbit_setup_sky_does_not_modify_input():
+    from galpy.orbit import Orbit
+
+    for kw in (
+        {"lb": True, "uvw": True},
+        {"radec": True, "uvw": True},
+        {"radec": True},
+        {"lb": True},
+    ):
+        sky = numpy.array(
+            [[20.0, 30.0, 2.0, -10.0, 5.0, 40.0], [120.0, -30.0, 0.5, 3.0, -2.0, -40.0]]
+        )
+        before = sky.copy()
+        o = Orbit(sky, **kw)
+        numpy.testing.assert_array_equal(sky, before, err_msg=str(kw))
+        # and the orbit is the one set up from a private copy
+        numpy.testing.assert_array_equal(o.vxvv, Orbit(before.copy(), **kw).vxvv)
+
+
+def test_integrateFullOrbit_c_indiv_pot():
+    # integrateFullOrbit_c with a potential for each orbit (potentials that
+    # differ in the values of their parameters alone) agrees with integrating
+    # each orbit in its own potential
+    from galpy.orbit.integrateFullOrbit import integrateFullOrbit_c
+    from galpy.potential import (
+        DehnenSmoothWrapperPotential,
+        LogarithmicHaloPotential,
+        MiyamotoNagaiPotential,
+        NFWPotential,
+    )
+
+    def pot(a, q, tsteady):
+        # (a time-dependent wrapper and a combination of potentials)
+        return DehnenSmoothWrapperPotential(
+            pot=MiyamotoNagaiPotential(amp=0.6, a=a, b=0.05),
+            tform=0.0,
+            tsteady=tsteady,
+        ) + LogarithmicHaloPotential(normalize=0.4, q=q)
+
+    rng = numpy.random.default_rng(1)
+    nobj = 7
+    yo = numpy.array(
+        [
+            rng.uniform(0.8, 1.2, nobj),
+            rng.uniform(-0.2, 0.2, nobj),
+            rng.uniform(0.8, 1.1, nobj),
+            rng.uniform(-0.2, 0.2, nobj),
+            rng.uniform(-0.2, 0.2, nobj),
+            rng.uniform(0.0, 2.0 * numpy.pi, nobj),
+        ]
+    ).T
+    pots = [
+        pot(a, q, tsteady)
+        for a, q, tsteady in zip(
+            rng.uniform(0.3, 0.6, nobj),
+            rng.uniform(0.7, 1.0, nobj),
+            rng.uniform(1.0, 5.0, nobj),
+        )
+    ]
+    ts = numpy.linspace(0.0, 10.0, 11)
+    for method in ("dop853_c", "symplec4_c"):
+        out, err = integrateFullOrbit_c(
+            pots, numpy.copy(yo), ts, method, indiv_pot=True, progressbar=False
+        )
+        assert out.shape == (nobj, len(ts), 6) and numpy.all(err == 0)
+        for ii in range(nobj):
+            ref = integrateFullOrbit_c(pots[ii], numpy.copy(yo[ii]), ts, method)[0]
+            assert numpy.all(numpy.fabs(out[ii] - ref) < 1e-12), (
+                "integrateFullOrbit_c with indiv_pot=True does not agree with "
+                "integrating each orbit in its own potential"
+            )
+    # One potential for each orbit, all of the same structure
+    with pytest.raises(ValueError, match="one potential for each object"):
+        integrateFullOrbit_c(pots[:3], numpy.copy(yo), ts, "dop853_c", indiv_pot=True)
+    with pytest.raises(ValueError, match="values of their parameters alone"):
+        integrateFullOrbit_c(
+            pots[:-1] + [NFWPotential(normalize=1.0)],
+            numpy.copy(yo),
+            ts,
+            "dop853_c",
+            indiv_pot=True,
+        )
+    # Potentials that are all the same are integrated like a single one
+    out = integrateFullOrbit_c(
+        [pots[0]] * nobj, numpy.copy(yo), ts, "dop853_c", indiv_pot=True
+    )[0]
+    assert numpy.all(
+        numpy.fabs(
+            out - integrateFullOrbit_c(pots[0], numpy.copy(yo), ts, "dop853_c")[0]
+        )
+        < 1e-12
+    ), "integrateFullOrbit_c with the same potential for each orbit fails"
+    return None

@@ -1,5 +1,6 @@
 import ctypes
 import ctypes.util
+import functools
 import warnings
 
 import numpy
@@ -7,6 +8,7 @@ from numpy.ctypeslib import ndpointer
 from scipy import integrate
 
 from .. import potential
+from ..potential.DissipativeForce import _isDissipative
 from ..potential.Potential import (
     _evaluatephitorques,
     _evaluateRforces,
@@ -38,6 +40,45 @@ if _TQDM_LOADED:
     import tqdm
 
 _lib, _ext_loaded = _load_extension_libs.load_libgalpy()
+
+
+def _RotateAndTiltWrapper_c_args(p, amp, t=None):
+    """The C arguments of a RotateAndTiltWrapperPotential p with amplitude
+    amp after its wrapped potentials: the spline block read by
+    initRotateAndTiltWrapperPotentialSplines followed by the arguments laid
+    out in RotateAndTiltWrapperPotential.c (t: the integration times, over
+    which a center or orientation that is a function of time is tabulated)"""
+    center, orient = p._c_tables(t)
+    out = []
+    # spline block: nc, no, then the center's and the orientation's tables
+    out.append(0 if center is None else len(center[0]))
+    out.append(0 if orient is None else len(orient[0]))
+    if center is not None:
+        out.extend(center[0])
+        for ii in range(3):
+            out.extend(center[1][:, ii])
+    if orient is not None:
+        out.extend(orient[0])
+        for ii in range(4):
+            out.extend(orient[1][:, ii])
+    out.append(amp)
+    # for caching: x,y,z,t key + Fx,Fy,Fz
+    out.extend([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    out.extend(list(p._rot.flatten()))
+    out.append(not p._norot and not p._orientation)
+    out.append(not p._offset is None)
+    out.extend(list(p._offset) if not p._offset is None else [0.0, 0.0, 0.0])
+    # 3D-Hessian cache for the variational equations: (x,y,z,t) key
+    # (NaN = empty) + the 6 unique Cartesian Hessian components (see
+    # RotateAndTiltWrapperPotential.c)
+    out.extend([numpy.nan] * 4 + [0.0] * 6)
+    # the center and the orientation's time ranges
+    out.append({None: 0, "constant": 1}.get(p._center_type, 2))
+    out.extend(p._center_xyz if p._center_type == "constant" else [0.0, 0.0, 0.0])
+    out.append(p._orientation)
+    out.extend([0.0, 0.0] if center is None else [center[0][0], center[0][-1]])
+    out.extend([0.0, 0.0] if orient is None else [orient[0][0], orient[0][-1]])
+    return out
 
 
 def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
@@ -128,7 +169,7 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
                 pot_args.extend([p._rgrid[ii] for ii in range(len(p._rgrid))])
             pot_args.extend([p._zgrid[ii] for ii in range(len(p._zgrid))])
             if hasattr(p, "_potGrid_splinecoeffs"):
-                pot_args.extend([x for x in p._potGrid_splinecoeffs.flatten(order="C")])
+                pot_args.extend([*p._potGrid_splinecoeffs.flatten(order="C")])
             else:  # pragma: no cover
                 warnings.warn(
                     "You are attempting to use the C implementation of interpRZPotential, but have not interpolated the potential itself; if you think this is needed for what you want to do, initialize the interpRZPotential instance with interpPot=True",
@@ -136,9 +177,7 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
                 )
                 pot_args.extend(list(numpy.ones(len(p._rgrid) * len(p._zgrid))))
             if hasattr(p, "_rforceGrid_splinecoeffs"):
-                pot_args.extend(
-                    [x for x in p._rforceGrid_splinecoeffs.flatten(order="C")]
-                )
+                pot_args.extend([*p._rforceGrid_splinecoeffs.flatten(order="C")])
             else:  # pragma: no cover
                 warnings.warn(
                     "You are attempting to use the C implementation of interpRZPotential, but have not interpolated the Rforce; if you think this is needed for what you want to do, initialize the interpRZPotential instance with interpRforce=True",
@@ -146,9 +185,7 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
                 )
                 pot_args.extend(list(numpy.ones(len(p._rgrid) * len(p._zgrid))))
             if hasattr(p, "_zforceGrid_splinecoeffs"):
-                pot_args.extend(
-                    [x for x in p._zforceGrid_splinecoeffs.flatten(order="C")]
-                )
+                pot_args.extend([*p._zforceGrid_splinecoeffs.flatten(order="C")])
             else:  # pragma: no cover
                 warnings.warn(
                     "You are attempting to use the C implementation of interpRZPotential, but have not interpolated the zforce; if you think this is needed for what you want to do, initialize the interpRZPotential instance with interpzforce=True",
@@ -160,17 +197,11 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
             # C side leaves the corresponding 2nd-derivative NULL and the 3D
             # variational C path is gated on hasC_dxdv3d (all three present)
             if hasattr(p, "_r2derivGrid_splinecoeffs"):
-                pot_args.extend(
-                    [x for x in p._r2derivGrid_splinecoeffs.flatten(order="C")]
-                )
+                pot_args.extend([*p._r2derivGrid_splinecoeffs.flatten(order="C")])
             if hasattr(p, "_z2derivGrid_splinecoeffs"):
-                pot_args.extend(
-                    [x for x in p._z2derivGrid_splinecoeffs.flatten(order="C")]
-                )
+                pot_args.extend([*p._z2derivGrid_splinecoeffs.flatten(order="C")])
             if hasattr(p, "_rzderivGrid_splinecoeffs"):
-                pot_args.extend(
-                    [x for x in p._rzderivGrid_splinecoeffs.flatten(order="C")]
-                )
+                pot_args.extend([*p._rzderivGrid_splinecoeffs.flatten(order="C")])
             pot_args.extend([p._amp, int(p._logR)])
         elif isinstance(p, potential.IsochronePotential):
             pot_type.append(14)
@@ -388,6 +419,9 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
         elif isinstance(p, potential.ExpTruncNFWPotential):
             pot_type.append(46)
             pot_args.extend([p._amp, p.a, p.rc])
+        elif isinstance(p, potential.TruncatedTwoPowerSphericalPotential):
+            pot_type.append(48)
+            pot_args.extend(p._c_args())
         elif isinstance(p, potential.TwoPowerSphericalPotential):
             pot_type.append(42)
             pot_args.extend([p._amp, p.a, p.alpha, p.beta])
@@ -454,6 +488,18 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
             pot_args.extend(wrap_pot_args)
             pot_tfuncs.extend(wrap_pot_tfuncs)
             pot_args.extend([p._amp, p._to, p._sigma2])
+        elif isinstance(p, potential.MovingObjectPotential) and p._general:
+            # the general path: a RotateAndTiltWrapperPotential with the
+            # object's orbit as its center
+            pot_type.append(-8)
+            wrap_npot, wrap_pot_type, wrap_pot_args, wrap_pot_tfuncs = _parse_pot(
+                p._pot, potforactions=potforactions, potfortorus=potfortorus, t=t
+            )
+            pot_args.append(wrap_npot)
+            pot_type.extend(wrap_pot_type)
+            pot_args.extend(wrap_pot_args)
+            pot_tfuncs.extend(wrap_pot_tfuncs)
+            pot_args.extend(_RotateAndTiltWrapper_c_args(p._gen, p._amp, t=t))
         elif isinstance(p, potential.MovingObjectPotential):
             pot_type.append(-6)
             wrap_npot, wrap_pot_type, wrap_pot_args, wrap_pot_tfuncs = _parse_pot(
@@ -561,19 +607,7 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
             pot_type.extend(wrap_pot_type)
             pot_args.extend(wrap_pot_args)
             pot_tfuncs.extend(wrap_pot_tfuncs)
-            pot_args.extend([p._amp])
-            # for caching: x,y,z,t key + Fx,Fy,Fz
-            pot_args.extend([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-            pot_args.extend(list(p._rot.flatten()))
-            pot_args.append(not p._norot)
-            pot_args.append(not p._offset is None)
-            pot_args.extend(
-                list(p._offset) if not p._offset is None else [0.0, 0.0, 0.0]
-            )
-            # 3D-Hessian cache for the variational equations: (x,y,z,t) key
-            # (NaN = empty) + the 6 unique Cartesian Hessian components (see
-            # RotateAndTiltWrapperPotential.c)
-            pot_args.extend([numpy.nan] * 4 + [0.0] * 6)
+            pot_args.extend(_RotateAndTiltWrapper_c_args(p, p._amp, t=t))
         elif isinstance(p, potential.TimeDependentAmplitudeWrapperPotential):
             pot_type.append(-9)
             # Not sure how to easily avoid this duplication
@@ -621,8 +655,50 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
     return (npot, pot_type, pot_args, pot_tfuncs)
 
 
+def _parse_indiv_pot(pot, t=0.0):
+    """_parse_pot for a sequence of potentials that differ in the values of
+    their parameters alone: (npot, pot_type, pot_args, pot_tfuncs) of the
+    first, the entries of pot_args in which the potentials differ, and the
+    values [len(pot),number of entries] of those entries for each potential"""
+    npot, pot_type, pot_args, pot_tfuncs = _parse_pot(pot[0], t=t)
+    diffs = []
+    for p in pot:
+        this_npot, this_type, this_args, this_tfuncs = _parse_pot(p, t=t)
+        if (
+            this_npot != npot
+            or not numpy.array_equal(this_type, pot_type)
+            or len(this_args) != len(pot_args)
+            or len(this_tfuncs) > 0
+        ):
+            raise ValueError(
+                "indiv_pot=True requires potentials that differ in the "
+                "values of their parameters alone (and that have no "
+                "parameters that are functions of time)"
+            )
+        idx = numpy.flatnonzero(
+            (this_args != pot_args) & ~(numpy.isnan(this_args) & numpy.isnan(pot_args))
+        )
+        diffs.append((idx, this_args[idx]))
+    indiv_idx = numpy.unique(numpy.concatenate([d[0] for d in diffs])).astype(
+        numpy.int32
+    )
+    indiv_args = numpy.tile(pot_args[indiv_idx], (len(pot), 1))
+    for ii, (idx, vals) in enumerate(diffs):
+        indiv_args[ii, numpy.searchsorted(indiv_idx, idx)] = vals
+    return npot, pot_type, pot_args, pot_tfuncs, indiv_idx, indiv_args
+
+
 def integrateFullOrbit_c(
-    pot, yo, t, int_method, rtol=None, atol=None, progressbar=True, dt=None
+    pot,
+    yo,
+    t,
+    int_method,
+    rtol=None,
+    atol=None,
+    progressbar=True,
+    dt=None,
+    indiv_pot=False,
+    indiv_args=None,
 ):
     """
     Integrate an ode for a FullOrbit.
@@ -645,6 +721,11 @@ def integrateFullOrbit_c(
         If True, display a tqdm progress bar when integrating multiple orbits (requires tqdm to be installed!).
     dt : float, optional
         Force integrator to use this stepsize (default is to automatically determine one; only for C-based integrators).
+    indiv_pot : bool, optional
+        If True, pot is a sequence of N potentials, one for each object, that differ in the values of their parameters alone (the same potentials combined in the same order, without parameters that are functions of time); the objects are integrated in parallel, each in its own potential. Only the first potential is passed to C in full, and the others as the parameters in which they differ from it, such that the memory use does not grow with the size of the potentials.
+
+    indiv_args : tuple, optional
+        Instead of indiv_pot=True: (idx, values) with the entries idx of the potential's parsed arguments (as _parse_indiv_pot returns them) in which the objects' potentials differ from pot and their values [N,len(idx)] for each object.
 
     Returns
     -------
@@ -660,6 +741,7 @@ def integrateFullOrbit_c(
     - 2011-11-13 - Written - Bovy (IAS)
     - 2018-12-21 - Adapted to allow multiple objects - Bovy (UofT)
     - 2022-04-12 - Add progressbar - Bovy (UofT)
+    - 2026-11-24 - Add indiv_pot - Bovy (UofT)
     """
     if len(yo.shape) == 1:
         single_obj = True
@@ -668,7 +750,19 @@ def integrateFullOrbit_c(
     yo = numpy.atleast_2d(yo)
     nobj = len(yo)
     rtol, atol = _parse_tol(rtol, atol)
-    npot, pot_type, pot_args, pot_tfuncs = _parse_pot(pot, t=t)
+    indiv_idx = numpy.zeros(0, dtype=numpy.int32)
+    if indiv_pot:
+        if len(pot) != nobj:
+            raise ValueError("indiv_pot=True requires one potential for each object")
+        npot, pot_type, pot_args, pot_tfuncs, indiv_idx, indiv_args = _parse_indiv_pot(
+            pot, t=t
+        )
+    else:
+        npot, pot_type, pot_args, pot_tfuncs = _parse_pot(pot, t=t)
+        if indiv_args is not None:
+            indiv_idx, indiv_args = indiv_args
+    if not indiv_pot and indiv_args is None:
+        indiv_args = numpy.zeros((nobj, 0))
     pot_tfuncs = _prep_tfuncs(pot_tfuncs)
     int_method_c = _parse_integrator(int_method)
     if dt is None:
@@ -703,6 +797,10 @@ def integrateFullOrbit_c(
         ndpointer(dtype=numpy.int32, flags=ndarrayFlags),
         ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ndpointer(dtype=numpy.int32, flags=ndarrayFlags),
+        ndpointer(dtype=numpy.float64, flags=ndarrayFlags),
         ctypes.c_double,
         ctypes.c_double,
         ctypes.c_double,
@@ -730,6 +828,10 @@ def integrateFullOrbit_c(
         pot_type,
         pot_args,
         pot_tfuncs,
+        ctypes.c_int(len(pot_args)),
+        ctypes.c_int(len(indiv_idx)),
+        numpy.require(indiv_idx, dtype=numpy.int32, requirements=["C", "W"]),
+        numpy.require(indiv_args, dtype=numpy.float64, requirements=["C", "W"]),
         ctypes.c_double(dt),
         ctypes.c_double(rtol),
         ctypes.c_double(atol),
@@ -1147,9 +1249,16 @@ def integrateFullOrbit(
                     vxvv[4],
                 ]
             )
+            # a dissipative force that derives from a potential (a
+            # NonInertialFrameForce without rotation) still takes a velocity
+            force = (
+                functools.partial(_rectForce, vx=numpy.zeros(3))
+                if _isDissipative(pot)
+                else _rectForce
+            )
             # integrate
             out = symplecticode.leapfrog(
-                _rectForce, this_vxvv, this_t, args=(pot,), rtol=rtol, atol=atol
+                force, this_vxvv, this_t, args=(pot,), rtol=rtol, atol=atol
             )
             # go back to the cylindrical frame
             R = numpy.sqrt(out[:, 0] ** 2.0 + out[:, 1] ** 2.0)
