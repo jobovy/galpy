@@ -159,7 +159,7 @@ from ..potential.TwoPowerTriaxialPotential import (
     TriaxialNFWPotential,
 )
 from ..util import galpyWarning
-from .projection import _DEFAULT_RMIN, _parse_lengths, _parse_xy
+from .projection import _DEFAULT_RMIN, _parse_lengths, _parse_xy, _physical_output
 
 _DEFAULT_NU = 64
 _DEFAULT_NLOS = 64
@@ -567,7 +567,7 @@ def _clamp(x, y, rmin):
     return x, y
 
 
-def surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
+def _surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None):
     r"""
     Surface density of an ellipsoidal potential projected along the line of sight (the z axis), from the projection of its ellipsoids.
 
@@ -581,6 +581,10 @@ def surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+    ro : float or Quantity, optional
+        Distance scale for translation into internal units (default: that of the potential).
+    vo : float or Quantity, optional
+        Velocity scale for translation into internal units (default: that of the potential).
 
     Returns
     -------
@@ -589,13 +593,15 @@ def surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
 
     Notes
     -----
+    Output in physical units. When ro and vo are set for the potential (or given as keywords), the output is in physical units, Msun/pc^2, as a float or as a Quantity when galpy's astropy-units setting is on, as for galpy's potentials; ``use_physical=False`` gives internal units.
+
     Computes :math:`\Sigma(x,y) = \sqrt{\det C/\det P}\,\int \mathrm{d}s\,\rho\left(\sqrt{\xi^2+s^2}\right)` with :math:`\xi^2 = \mathbf{r}^T P^{-1} \mathbf{r}`; see the header of ``galpy/lensing/ellipsoidal.py`` for the definition of the matrices and the references (Contopoulos 1956; Stark 1977; Binney 1985).
 
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
     _check_ellipsoidal(pot)
-    x, y, rmin = _parse_lengths(pot, x, y, rmin)
+    x, y, rmin = _parse_lengths(pot, x, y, rmin, ro=ro, vo=vo)
     x, y, scalar = _parse_xy(x, y)
     x, y = _clamp(x, y, rmin)
     P, prefac = _projected_shape(pot)
@@ -788,7 +794,9 @@ def _checked(pot, x, y, nu, n, hess):
     return out
 
 
-def deflection(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
+def _deflection(
+    pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None
+):
     r"""
     Deflection by an ellipsoidal potential in internal units, from a one-dimensional integral over its projected surface density.
 
@@ -804,6 +812,10 @@ def deflection(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+    ro : float or Quantity, optional
+        Distance scale for translation into internal units (default: that of the potential).
+    vo : float or Quantity, optional
+        Velocity scale for translation into internal units (default: that of the potential).
 
     Returns
     -------
@@ -812,20 +824,24 @@ def deflection(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
 
     Notes
     -----
+    Output in physical units. When ro and vo are set for the potential (or given as keywords), the output is in physical units, km^2/s^2, as a float or as a Quantity when galpy's astropy-units setting is on, as for galpy's potentials; ``use_physical=False`` gives internal units.
+
     Implements the one-dimensional integral for the deflection of a surface density on similar ellipses of Schramm (1990) and Keeton (2001; arXiv:astro-ph/0102341, eqs. 6-8), written for a general projected shape matrix; see the header of ``galpy/lensing/ellipsoidal.py``.
 
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
     _check_ellipsoidal(pot)
-    x, y, rmin = _parse_lengths(pot, x, y, rmin)
+    x, y, rmin = _parse_lengths(pot, x, y, rmin, ro=ro, vo=vo)
     x, y, scalar = _parse_xy(x, y)
     x, y = _clamp(x, y, rmin)
     ax, ay = _checked(pot, x, y, nu, n, False)
     return (ax[()], ay[()]) if scalar else (ax, ay)
 
 
-def hessian(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
+def _hessian(
+    pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None
+):
     r"""
     Hessian of the lensing potential of an ellipsoidal potential in internal units, from one-dimensional integrals over its projected surface density.
 
@@ -841,6 +857,10 @@ def hessian(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+    ro : float or Quantity, optional
+        Distance scale for translation into internal units (default: that of the potential).
+    vo : float or Quantity, optional
+        Velocity scale for translation into internal units (default: that of the potential).
 
     Returns
     -------
@@ -849,14 +869,26 @@ def hessian(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
 
     Notes
     -----
+    Output in physical units. When ro and vo are set for the potential (or given as keywords), the output is in physical units, km/s/Myr (a velocity squared per length), as a float or as a Quantity when galpy's astropy-units setting is on, as for galpy's potentials; ``use_physical=False`` gives internal units.
+
     The derivative with respect to position of the deflection integral of ``galpy.lensing.ellipsoidal.deflection``, taken under the integral sign (equivalent to the K integrals of Keeton 2001; arXiv:astro-ph/0102341, eqs. 9-11, for an axis-aligned ellipse); it uses the derivative of the density with respect to m.
 
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
     _check_ellipsoidal(pot)
-    x, y, rmin = _parse_lengths(pot, x, y, rmin)
+    x, y, rmin = _parse_lengths(pot, x, y, rmin, ro=ro, vo=vo)
     x, y, scalar = _parse_xy(x, y)
     x, y = _clamp(x, y, rmin)
     pxx, pxy, pyy = _checked(pot, x, y, nu, n, True)
     return (pxx[()], pxy[()], pyy[()]) if scalar else (pxx, pxy, pyy)
+
+
+#
+# Public functions: the above with galpy's handling of physical output
+#
+surface_density = _physical_output("surfacedensity", name="surface_density")(
+    _surface_density
+)
+deflection = _physical_output("velocity2", "velocity2", name="deflection")(_deflection)
+hessian = _physical_output("force", "force", "force", name="hessian")(_hessian)

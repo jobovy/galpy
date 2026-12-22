@@ -286,6 +286,62 @@ def _ellipsoidal_kwargs(rmin, nu=None, n_ellipsoidal=None):
     return kwargs
 
 
+def _physical_output(*quantities, name):
+    """
+    Decorator that turns a function with output in internal units into the public function with galpy's handling of physical output.
+
+    Parameters
+    ----------
+    *quantities : str
+        Quantity of galpy.util.conversion.physical_conversion of the output, or of each element of a tuple output.
+    name : str
+        Name of the public function.
+
+    Returns
+    -------
+    function
+        Decorator. The decorated function takes the potential as its first argument and the additional keywords use_physical and quantity; ro and vo are also passed on to the function, which uses them to convert inputs with units.
+
+    Notes
+    -----
+    The computations of this module are in undecorated functions (with a leading underscore) that call each other, so that no intermediate result is converted. The conversion itself is that of galpy.util.conversion.physical_conversion.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+
+    def wrapper(func):
+        @functools.wraps(func)
+        def wrapped(Pot, *args, **kwargs):
+            phys = {
+                key: kwargs.pop(key)
+                for key in ("use_physical", "quantity")
+                if key in kwargs
+            }
+            phys.update(
+                {
+                    key: kwargs[key]
+                    for key in ("ro", "vo")
+                    if kwargs.get(key) is not None
+                }
+            )
+            out = func(Pot, *args, **kwargs)
+            converted = tuple(
+                conversion.physical_conversion(quantity)(lambda obj, o=o, **kw: o)(
+                    Pot, **phys
+                )
+                for quantity, o in zip(
+                    quantities, out if isinstance(out, tuple) else (out,)
+                )
+            )
+            return converted if isinstance(out, tuple) else converted[0]
+
+        wrapped.__name__ = wrapped.__qualname__ = name
+        return wrapped
+
+    return wrapper
+
+
 def _parse_lengths(Pot, *lengths, ro=None, vo=None):
     """
     Convert lengths that may be astropy Quantities to internal units.
@@ -296,9 +352,9 @@ def _parse_lengths(Pot, *lengths, ro=None, vo=None):
         Potential that sets the default ro and vo.
     *lengths : float, numpy.ndarray, or Quantity
         Lengths; those without units are in internal units and returned as they are.
-    ro : float, optional
+    ro : float or Quantity, optional
         Distance scale in kpc (default: that of Pot).
-    vo : float, optional
+    vo : float or Quantity, optional
         Velocity scale in km/s (default: that of Pot).
 
     Returns
@@ -311,10 +367,9 @@ def _parse_lengths(Pot, *lengths, ro=None, vo=None):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    if ro is None or vo is None:
-        phys = conversion.get_physical(Pot)
-        ro = phys["ro"] if ro is None else ro
-        vo = phys["vo"] if vo is None else vo
+    phys = conversion.get_physical(Pot)
+    ro = phys["ro"] if ro is None else conversion.parse_length_kpc(ro)
+    vo = phys["vo"] if vo is None else conversion.parse_velocity_kms(vo)
     # Only Quantities: parse_length does not accept, e.g., lists
     return tuple(
         conversion.parse_length(length, ro=ro, vo=vo)
@@ -331,8 +386,17 @@ def _parse_xy(x, y):
     return x, y, x.ndim == 0
 
 
-def surface_density(
-    Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN, method=None, n_ellipsoidal=None
+def _surface_density(
+    Pot,
+    x,
+    y,
+    t=0.0,
+    n=_DEFAULT_N,
+    rmin=_DEFAULT_RMIN,
+    method=None,
+    n_ellipsoidal=None,
+    ro=None,
+    vo=None,
 ):
     r"""
     Surface density of a potential projected along the line of sight (the z axis).
@@ -353,6 +417,10 @@ def surface_density(
         None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
     n_ellipsoidal : int, optional
         Number of nodes of the line-of-sight integral of the density for ellipsoidal components without a closed-form projection (default: that of ``galpy.lensing.ellipsoidal``); ``n`` only affects the components that use the line-of-sight projection.
+    ro : float or Quantity, optional
+        Distance scale for translation into internal units (default: that of the potential).
+    vo : float or Quantity, optional
+        Velocity scale for translation into internal units (default: that of the potential).
 
     Returns
     -------
@@ -361,6 +429,8 @@ def surface_density(
 
     Notes
     -----
+    Output in physical units. When ro and vo are set for the potential (or given as keywords), the output is in physical units, Msun/pc^2, as a float or as a Quantity when galpy's astropy-units setting is on, as for galpy's potentials; ``use_physical=False`` gives internal units.
+
     Computes
 
     .. math::
@@ -372,7 +442,7 @@ def surface_density(
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    x, y, rmin = _parse_lengths(Pot, x, y, rmin)
+    x, y, rmin = _parse_lengths(Pot, x, y, rmin, ro=ro, vo=vo)
     x, y, scalar = _parse_xy(x, y)
     fast, Pot = _split_components(Pot, method)
     sigma = numpy.zeros(x.shape)
@@ -383,13 +453,13 @@ def surface_density(
         from . import ellipsoidal
 
         for pot in fast:
-            sigma = sigma + ellipsoidal.surface_density(
+            sigma = sigma + ellipsoidal._surface_density(
                 pot, x, y, **_ellipsoidal_kwargs(rmin, None, n_ellipsoidal)
             )
     return sigma[()] if scalar else sigma
 
 
-def deflection(
+def _deflection(
     Pot,
     x,
     y,
@@ -399,6 +469,8 @@ def deflection(
     method=None,
     nu=None,
     n_ellipsoidal=None,
+    ro=None,
+    vo=None,
 ):
     r"""
     Deflection of a light ray by a potential, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the transverse gradient of the potential.
@@ -421,6 +493,10 @@ def deflection(
         Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
     n_ellipsoidal : int, optional
         Number of nodes of the line-of-sight integral of the density for ellipsoidal components without a closed-form projection (default: that of ``galpy.lensing.ellipsoidal``); ``n`` only affects the components that use the line-of-sight projection.
+    ro : float or Quantity, optional
+        Distance scale for translation into internal units (default: that of the potential).
+    vo : float or Quantity, optional
+        Velocity scale for translation into internal units (default: that of the potential).
 
     Returns
     -------
@@ -429,6 +505,8 @@ def deflection(
 
     Notes
     -----
+    Output in physical units. When ro and vo are set for the potential (or given as keywords), the output is in physical units, km^2/s^2, as a float or as a Quantity when galpy's astropy-units setting is on, as for galpy's potentials; ``use_physical=False`` gives internal units.
+
     Computes
 
     .. math::
@@ -440,7 +518,7 @@ def deflection(
     - 2026-12-21 - Written, vectorized version of the function in the book - Bovy (UofT)
 
     """
-    x, y, rmin = _parse_lengths(Pot, x, y, rmin)
+    x, y, rmin = _parse_lengths(Pot, x, y, rmin, ro=ro, vo=vo)
     x, y, scalar = _parse_xy(x, y)
     fast, Pot = _split_components(Pot, method)
     ax, ay = numpy.zeros(x.shape), numpy.zeros(x.shape)
@@ -455,14 +533,14 @@ def deflection(
         from . import ellipsoidal
 
         for pot in fast:
-            fx, fy = ellipsoidal.deflection(
+            fx, fy = ellipsoidal._deflection(
                 pot, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
             )
             ax, ay = ax + fx, ay + fy
     return (ax[()], ay[()]) if scalar else (ax, ay)
 
 
-def hessian(
+def _hessian(
     Pot,
     x,
     y,
@@ -472,6 +550,8 @@ def hessian(
     method=None,
     nu=None,
     n_ellipsoidal=None,
+    ro=None,
+    vo=None,
 ):
     r"""
     Lens-plane Hessian of the projected potential, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the transverse second derivatives of the potential.
@@ -494,6 +574,10 @@ def hessian(
         Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
     n_ellipsoidal : int, optional
         Number of nodes of the line-of-sight integral of the density for ellipsoidal components without a closed-form projection (default: that of ``galpy.lensing.ellipsoidal``); ``n`` only affects the components that use the line-of-sight projection.
+    ro : float or Quantity, optional
+        Distance scale for translation into internal units (default: that of the potential).
+    vo : float or Quantity, optional
+        Velocity scale for translation into internal units (default: that of the potential).
 
     Returns
     -------
@@ -502,6 +586,8 @@ def hessian(
 
     Notes
     -----
+    Output in physical units. When ro and vo are set for the potential (or given as keywords), the output is in physical units, km/s/Myr (a velocity squared per length), as a float or as a Quantity when galpy's astropy-units setting is on, as for galpy's potentials; ``use_physical=False`` gives internal units.
+
     Computes
 
     .. math::
@@ -513,7 +599,7 @@ def hessian(
     - 2026-12-21 - Written, vectorized version of the function in the book - Bovy (UofT)
 
     """
-    x, y, rmin = _parse_lengths(Pot, x, y, rmin)
+    x, y, rmin = _parse_lengths(Pot, x, y, rmin, ro=ro, vo=vo)
     x, y, scalar = _parse_xy(x, y)
     fast, Pot = _split_components(Pot, method)
     hxx, hxy, hyy = numpy.zeros(x.shape), numpy.zeros(x.shape), numpy.zeros(x.shape)
@@ -564,14 +650,14 @@ def hessian(
         from . import ellipsoidal
 
         for pot in fast:
-            fxx, fxy, fyy = ellipsoidal.hessian(
+            fxx, fxy, fyy = ellipsoidal._hessian(
                 pot, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
             )
             hxx, hxy, hyy = hxx + fxx, hxy + fxy, hyy + fyy
     return (hxx[()], hxy[()], hyy[()]) if scalar else (hxx, hxy, hyy)
 
 
-def lensing_potential(
+def _lensing_potential(
     Pot,
     x,
     y,
@@ -583,6 +669,8 @@ def lensing_potential(
     method=None,
     nu=None,
     n_ellipsoidal=None,
+    ro=None,
+    vo=None,
 ):
     r"""
     Projected potential that gives the lensing potential, relative to its value at a reference position, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the potential.
@@ -609,6 +697,10 @@ def lensing_potential(
         Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
     n_ellipsoidal : int, optional
         Number of nodes of the line-of-sight integral of the density for ellipsoidal components without a closed-form projection (default: that of ``galpy.lensing.ellipsoidal``); ``n`` only affects the components that use the line-of-sight projection.
+    ro : float or Quantity, optional
+        Distance scale for translation into internal units (default: that of the potential).
+    vo : float or Quantity, optional
+        Velocity scale for translation into internal units (default: that of the potential).
 
     Returns
     -------
@@ -617,6 +709,8 @@ def lensing_potential(
 
     Notes
     -----
+    Output in physical units. When ro and vo are set for the potential (or given as keywords), the output is in physical units, km^2/s^2 kpc, as a float or as a Quantity when galpy's astropy-units setting is on, as for galpy's potentials; ``use_physical=False`` gives internal units.
+
     Computes
 
     .. math::
@@ -632,7 +726,9 @@ def lensing_potential(
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    x, y, rmin, xref, yref = _parse_lengths(Pot, x, y, rmin, ref[0], ref[1])
+    x, y, rmin, xref, yref = _parse_lengths(
+        Pot, x, y, rmin, ref[0], ref[1], ro=ro, vo=vo
+    )
     ref = (xref, yref)
     x, y, scalar = _parse_xy(x, y)
     R = numpy.sqrt(x**2.0 + y**2.0)
@@ -646,7 +742,7 @@ def lensing_potential(
     # Leg 1: along the circle R=Rref from phiref to phi, the short way around
     dphi = numpy.arctan2(numpy.sin(phi - phiref), numpy.cos(phi - phiref))
     phis = phiref + dphi[..., None] * glx
-    ax, ay = deflection(
+    ax, ay = _deflection(
         Pot,
         Rref * numpy.cos(phis),
         Rref * numpy.sin(phis),
@@ -664,7 +760,7 @@ def lensing_potential(
     dlnR = numpy.log(R / Rref)
     Rs = Rref * numpy.exp(dlnR[..., None] * glx)
     cp, sp = numpy.cos(phi)[..., None], numpy.sin(phi)[..., None]
-    ax, ay = deflection(
+    ax, ay = _deflection(
         Pot,
         Rs * cp,
         Rs * sp,
@@ -677,3 +773,16 @@ def lensing_potential(
     )
     out = out + numpy.sum(glw * (ax * cp + ay * sp) * Rs, axis=-1) * dlnR
     return out[()] if scalar else out
+
+
+#
+# Public functions: the above with galpy's handling of physical output
+#
+surface_density = _physical_output("surfacedensity", name="surface_density")(
+    _surface_density
+)
+deflection = _physical_output("velocity2", "velocity2", name="deflection")(_deflection)
+hessian = _physical_output("force", "force", "force", name="hessian")(_hessian)
+lensing_potential = _physical_output("velocity2distance", name="lensing_potential")(
+    _lensing_potential
+)

@@ -1125,10 +1125,11 @@ def test_critical_surface_density():
         .to(units.Msun / units.pc**2)
         .value
     )
+    # physical output (Msun/pc^2), because ro and vo are set for pot
     out = lensing.critical_surface_density(pot, Dd, Ds, Dds)
-    assert (
-        numpy.fabs(out * conversion.surfdens_in_msolpc2(vo, ro) / ref - 1.0) < 1e-10
-    ), "Critical surface density does not agree with that from astropy constants"
+    assert numpy.fabs(out / ref - 1.0) < 1e-10, (
+        "Critical surface density does not agree with that from astropy constants"
+    )
     # distances as floats are in units of ro
     assert (
         numpy.fabs(
@@ -1138,17 +1139,23 @@ def test_critical_surface_density():
         < 1e-13
     )
     # ro and vo can be given, also as Quantities; Sigma_cr in physical units
-    # does not depend on them
+    # does not depend on them, in internal units it does
+    assert (
+        numpy.fabs(
+            lensing.critical_surface_density(pot, Dd, Ds, Dds, use_physical=False)
+            * conversion.surfdens_in_msolpc2(vo, ro)
+            / ref
+            - 1.0
+        )
+        < 1e-10
+    )
     for kw in [
         {"ro": 5.0, "vo": 180.0},
         {"ro": 5.0 * units.kpc, "vo": 180.0 * units.km / units.s},
     ]:
         assert (
             numpy.fabs(
-                lensing.critical_surface_density(pot, Dd, Ds, Dds, **kw)
-                * conversion.surfdens_in_msolpc2(180.0, 5.0)
-                / ref
-                - 1.0
+                lensing.critical_surface_density(pot, Dd, Ds, Dds, **kw) / ref - 1.0
             )
             < 1e-10
         )
@@ -1187,7 +1194,8 @@ def test_singular_isothermal_sphere_with_distances():
     assert numpy.all(numpy.fabs(kappa / (thetaE / 2.0 / theta) - 1.0) < 1e-8), (
         "Convergence of the singular isothermal sphere is wrong"
     )
-    ax, ay = lensing.reduced_deflection(pot, x, y, Dd, Ds, Dds)
+    # radians in internal units
+    ax, ay = lensing.reduced_deflection(pot, x, y, Dd, Ds, Dds, use_physical=False)
     assert numpy.all(numpy.fabs(ax / (thetaE * x / Dd / theta) - 1.0) < 1e-8)
     assert numpy.all(numpy.fabs(ay / (thetaE * y / Dd / theta) - 1.0) < 1e-8)
     g1, g2 = lensing.shear(pot, x, y, Dd, Ds, Dds)
@@ -1338,14 +1346,171 @@ def test_positions_with_units():
         )
         < 1e-12
     )
-    # an angle is not a length
+    # an angle is not a length (the functions that take the distances convert
+    # angles, see test_physical_output_and_angles)
     with pytest.raises(units.UnitConversionError):
         lensing.surface_density(pot, 1.0 * units.arcsec, 1.0 * units.arcsec)
-    with pytest.raises(units.UnitConversionError):
-        lensing.convergence(pot, 1.0 * units.arcsec, 1.0 * units.arcsec, Dd, Ds, Dds)
     # lists are still fine
     assert same(
         lensing.surface_density(pot, [0.8, -0.3], [0.1, 0.6]),
         lensing.surface_density(pot, x, y),
+    )
+    return None
+
+
+def test_physical_output_and_angles():
+    # galpy's physical output for every public function: with ro and vo set
+    # for the potential the output is the internal one times the conversion
+    # factor; use_physical=False, ro= and vo=, and quantity=True work as
+    # elsewhere in galpy; and positions can be angles where the distance to
+    # the deflector is known
+    from astropy import units
+
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    kw = {"amp": 2.0, "a": 1.2, "b": 0.8, "c": 0.6}
+    tri = potential.TriaxialHernquistPotential(ro=ro, vo=vo, **kw)
+    tri_int = potential.TriaxialHernquistPotential(**kw)
+    disk = potential.MiyamotoNagaiPotential(amp=0.7, a=0.5, b=0.3, ro=ro, vo=vo)
+    disk_int = potential.MiyamotoNagaiPotential(amp=0.7, a=0.5, b=0.3)
+    pot, pot_int = tri + disk, tri_int + disk_int
+    x, y = numpy.array([0.8, -0.3]), numpy.array([0.1, 0.6])
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    dist = (Dd, Ds, Dds)
+    kms2 = (units.km / units.s) ** 2
+
+    def factors(r, v):
+        return {
+            "surfdens": (
+                conversion.surfdens_in_msolpc2(v, r),
+                units.Msun / units.pc**2,
+            ),
+            "v2": (v**2.0, kms2),
+            "force": (conversion.force_in_kmsMyr(v, r), units.km / units.s / units.Myr),
+            "v2d": (v**2.0 * r, kms2 * units.kpc),
+            "arcsec": (180.0 * 3600.0 / numpy.pi, units.arcsec),
+            "none": (1.0, units.dimensionless_unscaled),
+        }
+
+    cases = [
+        (lensing.surface_density, pot, pot_int, (), "surfdens"),
+        (lensing.deflection, pot, pot_int, (), "v2"),
+        (lensing.hessian, pot, pot_int, (), "force"),
+        (lensing.lensing_potential, pot, pot_int, (), "v2d"),
+        (lensing.ellipsoidal.surface_density, tri, tri_int, (), "surfdens"),
+        (lensing.ellipsoidal.deflection, tri, tri_int, (), "v2"),
+        (lensing.ellipsoidal.hessian, tri, tri_int, (), "force"),
+        (lensing.convergence, pot, pot_int, dist, "none"),
+        (lensing.reduced_deflection, pot, pot_int, dist, "arcsec"),
+        (lensing.shear, pot, pot_int, dist, "none"),
+        (lensing.magnification, pot, pot_int, dist, "none"),
+    ]
+
+    def close(a, b):
+        a, b = numpy.array(a), numpy.array(b)
+        return numpy.all(numpy.fabs(a - b) <= 1e-14 * numpy.fabs(b))
+
+    for func, p, p_int, extra, kind in cases:
+        name = func.__name__
+        assert not name.startswith("_"), "Public function has a private name"
+        # distances as Quantities need ro: give it for the potential without
+        internal = numpy.array(
+            func(p_int, x, y, *extra, ro=ro, vo=vo, use_physical=False)
+            if extra
+            else func(p_int, x, y)
+        )
+        fac, unit = factors(ro, vo)[kind]
+        out = func(p, x, y, *extra)
+        assert not isinstance(numpy.array(out).flat[0], units.Quantity)
+        assert close(out, internal * fac), f"Physical output of {name} is wrong"
+        assert close(func(p, x, y, *extra, use_physical=False), internal), (
+            f"use_physical=False of {name} does not give internal units"
+        )
+        # quantity=True
+        outq = func(p, x, y, *extra, quantity=True)
+        for q, o in zip(
+            outq if isinstance(outq, tuple) else (outq,),
+            out if isinstance(out, tuple) else (out,),
+        ):
+            assert isinstance(q, units.Quantity), f"quantity=True of {name} failed"
+            assert close(q.to(unit).value, o)
+        # ro and vo as keywords, for a potential without them set
+        if not extra:
+            fac2, _ = factors(4.0, 110.0)[kind]
+            assert close(
+                func(p_int, x, y, ro=4.0, vo=110.0 * units.km / units.s),
+                internal * fac2,
+            ), f"Physical output of {name} with ro and vo keywords is wrong"
+            # nothing set: internal units
+            assert close(func(p_int, x, y), internal)
+    # the critical surface density, tested against astropy constants in
+    # test_critical_surface_density
+    assert isinstance(
+        lensing.critical_surface_density(pot, *dist, quantity=True), units.Quantity
+    )
+    # without ro and vo set, the reduced deflection is in radians
+    Dd_int, Ds_int, Dds_int = 1e5, 1.75e5, 1.1e5
+    rad = lensing.reduced_deflection(pot_int, x, y, Dd_int, Ds_int, Dds_int)
+    arcsec = lensing.reduced_deflection(pot, x, y, Dd_int, Ds_int, Dds_int)
+    assert close(arcsec, numpy.array(rad) * 180.0 * 3600.0 / numpy.pi)
+
+    # Positions as angles: the same as the lengths D_d theta
+    theta_x = (x * ro * units.kpc / Dd).to(
+        units.arcsec, equivalencies=units.dimensionless_angles()
+    )
+    theta_y = (y * ro * units.kpc / Dd).to(
+        units.mas, equivalencies=units.dimensionless_angles()
+    )
+    for func in [
+        lensing.convergence,
+        lensing.reduced_deflection,
+        lensing.shear,
+        lensing.magnification,
+    ]:
+        a = numpy.array(func(pot, theta_x, theta_y, *dist))
+        b = numpy.array(func(pot, x, y, *dist))
+        assert numpy.all(numpy.fabs(a - b) <= 1e-12 * numpy.fabs(b)), (
+            f"{func.__name__} with positions as angles differs from that with lengths"
+        )
+    # rmin as an angle
+    assert close(
+        lensing.convergence(pot, theta_x, theta_y, *dist, rmin=1e-3 * units.arcsec),
+        lensing.convergence(
+            pot,
+            theta_x,
+            theta_y,
+            *dist,
+            rmin=(1e-3 * units.arcsec).to(units.rad).value * Dd,
+        ),
+    )
+
+    # Einstein radius of a singular isothermal sphere in arcsec: the reduced
+    # deflection has magnitude theta_E = 4 pi (sigma/c)^2 D_ds / D_s
+    from astropy import constants
+
+    sis = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
+    sigma = vo / numpy.sqrt(2.0) * units.km / units.s
+    thetaE = (
+        (4.0 * numpy.pi * (sigma / constants.c) ** 2.0 * Dds / Ds)
+        .to(units.dimensionless_unscaled)
+        .value
+        * 180.0
+        * 3600.0
+        / numpy.pi
+    )
+    ax, ay = lensing.reduced_deflection(
+        sis, 0.3 * units.arcsec, -0.7 * units.arcsec, *dist
+    )
+    assert numpy.fabs(numpy.hypot(ax, ay) / thetaE - 1.0) < 1e-10, (
+        "Einstein radius of the singular isothermal sphere in arcsec is wrong"
+    )
+    # and the convergence is one half at the Einstein radius
+    assert (
+        numpy.fabs(
+            lensing.convergence(sis, thetaE * units.arcsec, 0.0 * units.arcsec, *dist)
+            - 0.5
+        )
+        < 1e-10
     )
     return None
