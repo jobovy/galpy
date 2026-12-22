@@ -56,15 +56,21 @@
 #   The computations are in functions of this module that take all inputs
 #   explicitly; the methods of Lens only parse units and call them.
 ###############################################################################
+import functools
+
 import numpy
 
 from ..util import conversion
+from ..util._optional_deps import _APY_LOADED
 from ..util.conversion import (
     physical_compatible,
     physical_conversion,
     physical_conversion_tuple,
 )
 from . import distances, projection
+
+if _APY_LOADED:
+    from astropy import units
 
 
 def _convergence(Pot, tx, ty, Dd, strength, kappa_ext, **kwargs):
@@ -127,6 +133,19 @@ def _fermat_potential(
     return 0.5 * ((tx - bx) ** 2.0 + (ty - by) ** 2.0) - _lensing_potential(
         Pot, tx, ty, Dd, strength, shear, kappa_ext, ref, **kwargs
     )
+
+
+def _quantity_in_days(method):
+    # Times as a Quantity are returned in days, the natural unit of lensing
+    # time delays; plain numbers stay in Gyr like every other time in galpy
+    @functools.wraps(method)
+    def wrapped(*args, **kwargs):
+        out = method(*args, **kwargs)
+        if _APY_LOADED and isinstance(out, units.Quantity):
+            return out.to(units.day)
+        return out
+
+    return wrapped
 
 
 def _time_delay_distance(Dd, Ds, Dds, zd, vo):
@@ -854,6 +873,7 @@ class Lens:
         """
         return self._fermat_potential(x, y, xs, ys, kwargs)
 
+    @_quantity_in_days
     @physical_conversion("time")
     def arrival_time(self, x, y, xs=None, ys=None, **kwargs):
         """
@@ -875,7 +895,7 @@ class Lens:
         Returns
         -------
         float or numpy.ndarray
-            Arrival time in internal units, or in Gyr when ro and vo are set, up to a constant: only differences between the images of one source have a meaning (see Lens.time_delays).
+            Arrival time in internal units, in Gyr when ro and vo are set, or as a Quantity in days with ``quantity=True``, up to a constant: only differences between the images of one source have a meaning (see Lens.time_delays).
 
         Notes
         -----
@@ -895,6 +915,7 @@ class Lens:
             )
         return _time_delay_distance(self._Dd, self._Ds, self._Dds, self._zd, self._vo)
 
+    @_quantity_in_days
     @physical_conversion("time")
     def time_delays(self, x, y, xs=None, ys=None, **kwargs):
         """
@@ -916,7 +937,7 @@ class Lens:
         Returns
         -------
         numpy.ndarray
-            Arrival time of each image minus that of the first one, in internal units, or in Gyr when ro and vo are set; positive for images that arrive later. With ``quantity=True``, use ``.to("day")`` for days.
+            Arrival time of each image minus that of the first one, in internal units, in Gyr when ro and vo are set, or as a Quantity in days with ``quantity=True``; positive for images that arrive later.
 
         Notes
         -----

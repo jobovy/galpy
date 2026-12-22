@@ -21124,6 +21124,30 @@ def test_lensing_Lens_critical_curves_quantity_output_by_default():
     return None
 
 
+def test_lensing_Lens_times_quantity_output_by_default():
+    # As test_lensing_quantity_output_by_default, for arrival times and time
+    # delays: days
+    from galpy import lensing, potential
+
+    pot = potential.TriaxialNFWPotential(
+        amp=20.0, a=2.0, b=0.8, c=0.6, ro=8.0, vo=220.0
+    )
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.03, -0.02), zd=0.5)
+    tx = numpy.array([0.4, -0.7]) * units.arcsec
+    ty = numpy.array([0.3, 0.9]) * units.arcsec
+    bx, by = 0.05 * units.arcsec, 0.02 * units.arcsec
+    # the float output is in Gyr
+    for func in [lens.arrival_time, lens.time_delays]:
+        out = func(tx, ty, bx, by)
+        assert isinstance(out, units.Quantity) and out.unit == units.day
+        ref = func(tx, ty, bx, by, quantity=False)
+        assert numpy.all(
+            numpy.fabs(out.to_value(units.Gyr) - ref) <= 1e-12 * numpy.fabs(ref)
+        )
+    return None
+
+
 def test_lensing_critical_surface_density_units(monkeypatch):
     _lensing_float_output(monkeypatch)
     # Distances and scales as Quantities, against astropy's constants
@@ -21585,7 +21609,16 @@ def test_lensing_Lens_potential_and_time_delays(monkeypatch):
     x = numpy.array([beta + thetaE, beta - thetaE]) * units.arcsec
     y = numpy.zeros(2) * units.arcsec
     ref = (tdist * 2.0 * thetaE * beta / arcsec**2.0 * units.Gyr).to(units.day).value
-    delays = lens.time_delays(x, y, quantity=True).to(units.day).value
+    # As a Quantity, times are in days; as plain numbers, in Gyr
+    delays = lens.time_delays(x, y, quantity=True)
+    assert delays.unit == units.day and (
+        lens.arrival_time(x, y, quantity=True).unit == units.day
+    ), "Time delays as a Quantity are not in days"
+    assert numpy.all(
+        numpy.fabs(delays.value - lens.time_delays(x, y) * units.Gyr.to(units.day))
+        <= 1e-13 * numpy.fabs(delays.value)
+    ), "Time delays as plain numbers are not in Gyr"
+    delays = delays.value
     assert delays[0] == 0.0
     assert numpy.fabs(delays[1] / ref - 1.0) < 1e-10, (
         "Time delay of the singular isothermal sphere is wrong"
