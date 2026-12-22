@@ -19122,6 +19122,45 @@ def test_actionAngleStaeckelTriaxialInverse_interp_canonical():
     return None
 
 
+# Test that the frequencies of an interpolated family are close to those of the
+# integrated orbits in a potential that is not of Staeckel form
+def test_actionAngleStaeckelTriaxialInverse_interp_orbits():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=pot,
+        delta1=0.4,
+        delta2=0.46,
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        Rmin=0.6,
+        Rmax=1.6,
+        nR=5,
+        nshape=6,
+        shape_max=0.5,
+        mm_npt=16,
+    )
+    rng = numpy.random.RandomState(2)
+    js = numpy.array([0.02, 0.85, 0.02])[:, None] * rng.uniform(0.8, 1.2, (3, 50))
+    angles = rng.uniform(0.0, 2.0 * numpy.pi, size=(3, 50))
+    ts = numpy.linspace(0.0, 10.0, 101)
+    o = Orbit(numpy.array(aAI(*js, *angles)).T.copy())
+    o.integrate(ts, pot, method="dop853_c", progressbar=False)
+    R, _, _, z, _, phi = aAI(*js, *(angles + ts[-1] * numpy.array(aAI.Freqs(*js))))
+    distance = numpy.sqrt(
+        (R * numpy.cos(phi) - o.x(ts[-1])) ** 2.0
+        + (R * numpy.sin(phi) - o.y(ts[-1])) ** 2.0
+        + (z - o.z(ts[-1])) ** 2.0
+    )
+    assert numpy.median(distance) < 0.1, (
+        "Family of tori does not follow the integrated orbits"
+    )
+    return None
+
+
 # Test the errors of the interpolated family
 def test_actionAngleStaeckelTriaxialInverse_interp_errors():
     from galpy.actionAngle import actionAngleStaeckelTriaxialInverse

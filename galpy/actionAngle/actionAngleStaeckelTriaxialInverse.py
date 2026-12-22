@@ -36,7 +36,10 @@ import numpy
 from numpy.polynomial import chebyshev
 from scipy.interpolate import PPoly
 
-from ..potential.Potential import _check_potential_list_and_deprecate
+from ..potential.Potential import (
+    _check_potential_list_and_deprecate,
+    _evaluatePotentials,
+)
 from ..util import conversion
 from ..util._hermite import quintic_hermite_coeffs
 from .actionAngleInverse import actionAngleInverse
@@ -742,6 +745,41 @@ class _Family:
         )
         # for its coordinates
         self._torus = torus
+        # The frequencies are the derivatives of the energy, so it has to be accurate
+        # between tori: replace that of the Staeckel model of each torus, of which the
+        # error varies from torus to torus, by the mean of the Hamiltonian over the torus
+        self._coeffs[:, 3] = numpy.linalg.solve(
+            chebyshev.chebvander3d(*grid, [n - 1 for n in self._n]),
+            self._mean_energy(aA._pot, grid),
+        )
+
+    def _mean_energy(self, pot, grid, n=12):
+        """The mean of the Hamiltonian over the angles of the tori of the grid"""
+        x = 0.5 * (self._lo + self._hi + (self._hi - self._lo) * grid.T).T
+        js, out, deriv = self._tables(numpy.exp(self._interpolate(x)[0][:, :3].T))
+        # (all but the radial librations repeat after half a period by symmetry)
+        half = numpy.pi * (numpy.arange(n // 2) + 0.5) / (n // 2)
+        full = 2.0 * numpy.pi * (numpy.arange(n) + 0.5) / n
+        phases = numpy.meshgrid(
+            *(full if m == "radial" else half for m in self._motions), indexing="ij"
+        )
+        psi = numpy.array([p.ravel() for p in phases])
+        energy = numpy.empty(js.shape[1])
+        for i in range(len(energy)):
+            _, matrix, y, p = self._angles(
+                numpy.repeat(js[:, i : i + 1], psi.shape[1], axis=1),
+                numpy.split(out[i : i + 1], self._split, axis=1)[1:],
+                numpy.split(deriv[:, i : i + 1], self._split, axis=2)[1:],
+                psi,
+            )
+            R, vR, vT, z, vz, phi = self._torus._xv(y, p)
+            H = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0 + _evaluatePotentials(
+                pot, R, z, phi=phi
+            )
+            # d(angles) = det(matrix) d(phases)
+            weight = numpy.linalg.det(matrix.transpose((2, 0, 1)))
+            energy[i] = numpy.sum(weight * H) / numpy.sum(weight)
+        return energy
 
     def _shapes(self, x):
         """The two shapes and their derivatives with respect to their labels"""
