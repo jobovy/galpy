@@ -814,33 +814,53 @@ class _Family:
             )
         return None
 
-    def _mean_energy(self, pot, grid, n=24):
+    def _mean_energy(self, pot, grid):
         """The mean of the Hamiltonian over the angles of the tori of the grid"""
         x = 0.5 * (self._lo + self._hi + (self._hi - self._lo) * grid.T).T
         js, out, deriv = self._tables(numpy.exp(self._interpolate(x)[0][:, :3].T))
-        # (all but the radial librations repeat after half a period by symmetry)
-        half = numpy.pi * (numpy.arange(n // 2) + 0.5) / (n // 2)
-        full = 2.0 * numpy.pi * (numpy.arange(n) + 0.5) / n
-        phases = numpy.meshgrid(
-            *(full if m == "radial" else half for m in self._motions), indexing="ij"
-        )
-        psi = numpy.array([p.ravel() for p in phases])
         energy = numpy.empty(js.shape[1])
         for i in range(len(energy)):
-            _, matrix, y, p = self._angles(
-                numpy.repeat(js[:, i : i + 1], psi.shape[1], axis=1),
-                numpy.split(out[i : i + 1], self._split, axis=1)[1:],
-                numpy.split(deriv[:, i : i + 1], self._split, axis=2)[1:],
-                psi,
-            )
-            R, vR, vT, z, vz, phi = self._torus._xv(y, p)
-            H = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0 + _evaluatePotentials(
-                pot, R, z, phi=phi
-            )
-            # d(angles) = det(matrix) d(phases)
-            weight = numpy.linalg.det(matrix.transpose((2, 0, 1)))
-            energy[i] = numpy.sum(weight * H) / numpy.sum(weight)
+            torus = (js[:, i : i + 1], out[i : i + 1], deriv[:, i : i + 1])
+            # double the number of points in each phase until the mean converges:
+            # close to a boundary between orbit classes, some phases need many
+            n = numpy.array([12, 12, 12])
+            last = self._torus_energy(pot, *torus, n)[0]
+            for k in range(3):
+                change, kinetic = numpy.inf, 0.0
+                while change > 1e-6 * kinetic and n[k] < 192:
+                    n[k] *= 2
+                    energy[i], kinetic = self._torus_energy(pot, *torus, n)
+                    change, last = numpy.fabs(energy[i] - last), energy[i]
+                # (the number before the last doubling was sufficient)
+                n[k] //= 2
         return energy
+
+    def _torus_energy(self, pot, js, out, deriv, n):
+        """The means of the Hamiltonian and of the kinetic energy over the angles
+        of a torus, with n[k] points per period of phase k"""
+        # (all but the radial librations repeat after half a period by symmetry)
+        size = [
+            nk if motion == "radial" else nk // 2
+            for nk, motion in zip(n, self._motions)
+        ]
+        psi = 2.0 * numpy.pi * (numpy.arange(max(size)) + 0.5) / n[:, None]
+        # each coordinate and its derivatives only depend on its own phase
+        _, matrix, y, p = self._angles(
+            numpy.repeat(js, max(size), axis=1),
+            numpy.split(out, self._split, axis=1)[1:],
+            numpy.split(deriv, self._split, axis=2)[1:],
+            psi,
+        )
+        grid = [g.ravel() for g in numpy.indices(size)]
+        y, p = ([v[k][grid[k]] for k in range(3)] for v in (y, p))
+        matrix = numpy.array([matrix[:, k, grid[k]] for k in range(3)])
+        R, vR, vT, z, vz, phi = self._torus._xv(y, p)
+        K = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
+        # d(angles) = det(matrix) d(phases)
+        weight = numpy.linalg.det(matrix.transpose((2, 1, 0)))
+        weight /= numpy.sum(weight)
+        H = K + _evaluatePotentials(pot, R, z, phi=phi)
+        return numpy.sum(weight * H), numpy.sum(weight * K)
 
     def _shapes(self, x):
         """The two shapes and their derivatives with respect to their labels"""
