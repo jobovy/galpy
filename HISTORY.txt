@@ -516,7 +516,9 @@ at release.]
   the median and largest error, and the worst torus instead of listing them
   all; the new method unconverged_tori returns them with their errors.
 
-- [slot 64]
+- Fixed the radial angle of actionAngleAdiabaticApprox(calibrate_angles=True)
+  and of its inverse, which was half a turn off close to the pericenter of
+  eccentric orbits.
 
 - [slot 65]
 
