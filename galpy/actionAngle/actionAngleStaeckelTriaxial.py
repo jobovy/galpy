@@ -70,6 +70,8 @@ _MIN_DELTA = 1e-4
 # iterations to find the one of the torus through a point
 _FLAMBDA, _FMU = 0.05, 0.3
 _NMODEL = 40
+# and to find the torus of a family through a point
+_NFAMILY = 40
 # scan for turning points: steps between a point and the symmetry plane, and
 # size and number of the outward steps in u (~ln r) before an orbit is unbound
 _NSCAN = 24
@@ -172,7 +174,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             )
         self._order = kwargs.get("order", 20)
         # set by from_inverse
-        self._model = None
+        self._model, self._family = None, None
         self._vectorized = _vectorizes(self._pot)
         self._check_symmetry()
         self._c = (
@@ -198,7 +200,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         Parameters
         ----------
         aAI : actionAngleStaeckelTriaxialInverse instance
-            The inverse transformation, for tori with given actions; it supplies the potential and the focal lengths. Each phase-space point is transformed in the Staeckel potential of the torus of the inverse that passes through it, also if that torus is not one of those that were set up or is one of another orbit class.
+            The inverse transformation; it supplies the potential and the focal lengths. For tori with given actions, each phase-space point is transformed in the Staeckel potential of the torus of the inverse that passes through it, also if that torus is not one of those that were set up or is one of another orbit class.
         **kwargs
             Other keywords of actionAngleStaeckelTriaxial (order=, ro=, vo=); the calculation is always in Python.
 
@@ -209,14 +211,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
         Notes
         -----
-        - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point.
-        - Not implemented for families of tori (setup_interp=True).
+        - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point; one of the orbit class of the inverse is then preferred over one on the other side of the boundary between long-axis tubes and other orbits.
+        - For a family of tori (setup_interp=True), the actions, frequencies, and angles are those of the family: they are found by iteration, starting from those of the Staeckel potential of the torus through each point, until the family returns the point. Points that are of another orbit class or outside the range of the family are NaN, with a warning. EccZmaxRperiRap and orbit_class use the Staeckel potential of the torus.
         - 2026-12-22 - Written - Bovy (UofT)
         """
-        if aAI._interp:
-            raise NotImplementedError(
-                "from_inverse is not implemented for a family of tori (setup_interp=True)"
-            )
         for name in ("pot", "delta1", "delta2"):
             if name in kwargs:
                 raise TypeError(
@@ -235,6 +233,9 @@ class actionAngleStaeckelTriaxial(actionAngle):
             delta1=max(out._delta1, _MIN_DELTA),
             delta2=max(out._delta2, _MIN_DELTA),
         )
+        out._class = aAI._class
+        if aAI._interp:
+            out._family = aAI._family
         return out
 
     def _check_symmetry(self):
@@ -283,6 +284,11 @@ class actionAngleStaeckelTriaxial(actionAngle):
     def _setup(self, args, kwargs):
         """The ellipsoidal coordinates, their momenta, and the functions
         G(tau) of every phase-space point"""
+        if self._model is not None and ("delta1" in kwargs or "delta2" in kwargs):
+            raise TypeError(
+                "delta1= and delta2= cannot be given for an instance set up with "
+                "from_inverse: the inverse supplies them"
+            )
         if len(args) == 5 or (len(args) < 3 and args[0].phasedim() in (3, 5)):
             raise OSError(
                 "Must specify phi for actionAngleStaeckelTriaxial, because the "
@@ -378,23 +384,42 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _set_models(self, s):
         """Give each point the Staeckel potential of the torus of the inverse that
-        passes through it, by iterating its reference point (see from_inverse)"""
+        passes through it (see from_inverse)"""
+        # First with q0 that of the class of the inverse; if the torus is not of
+        # a class with this q0, with that of the class of each iteration
+        ref, change = self._iterate_reference(s, "long-axis" in self._class)
+        redo = numpy.flatnonzero(~(change < 1e-7))
+        if len(redo) > 0:
+            ref[:, redo], change[redo] = self._iterate_reference(_take(s, redo))
+        s["model"] = self._with_reference(ref)
+        self._separate_model(s)
+        # (the turning points of a very small libration are less precise)
+        s["bad"] = change > 1e-7
+        if numpy.any(s["bad"]):
+            warnings.warn(
+                f"No torus of the inverse was found through {numpy.sum(s['bad'])} of "
+                f"the {len(change)} points, for which the output is NaN",
+                galpyWarning,
+            )
+        return None
+
+    def _iterate_reference(self, s, long_axis=None):
+        """The reference points of the Staeckel potentials of the tori through the
+        points, by iteration, and their last change, which is infinite for a torus
+        that is not a long-axis tube or not, as long_axis if that is given"""
         n = len(s["v2"])
         ref, change = numpy.empty((3, n)), numpy.full(n, numpy.inf)
         last, step = numpy.zeros((2, n)), numpy.ones(n)
         todo = numpy.arange(n)
         for ii in range(_NMODEL):
-            sub = {
-                key: numpy.asarray(s[key])[..., todo]
-                for key in ("Dx", "Dy", "d1", "coords", "momenta", "v2", "vLv")
-            }
+            sub = _take(s, todo)
             if ii > 0:
                 sub["model"] = self._with_reference(ref[:, todo])
             self._separate_model(sub)
             limits = self._limits(sub)
-            new = numpy.array(
-                _reference(limits[0][:2], limits[1][:2], limits[2][3]), dtype=float
-            )
+            is_long = limits[2][3] if long_axis is None else long_axis
+            new = numpy.empty((3, len(todo)))
+            new[0], new[1], new[2] = _reference(limits[0][:2], limits[1][:2], is_long)
             if ii > 0:
                 diff = new - ref[:, todo]
                 change[todo] = numpy.max(numpy.fabs(diff), axis=0)
@@ -418,20 +443,13 @@ class actionAngleStaeckelTriaxial(actionAngle):
                     new[1], ref[1, todo] / 2.0, (ref[1, todo] + numpy.pi / 2.0) / 2.0
                 )
             ref[:, todo] = new
-            todo = todo[change[todo] > 1e-10]
+            done = change[todo] <= 1e-10
+            if long_axis is not None:
+                change[todo[done & (limits[2][3] != long_axis)]] = numpy.inf
+            todo = todo[~done]
             if len(todo) == 0:
                 break
-        s["model"] = self._with_reference(ref)
-        self._separate_model(s)
-        # (the turning points of a very small libration are less precise)
-        s["bad"] = change > 1e-7
-        if numpy.any(s["bad"]):
-            warnings.warn(
-                f"No torus of the inverse was found through {numpy.sum(s['bad'])} of "
-                f"the {n} points, for which the output is NaN",
-                galpyWarning,
-            )
-        return None
+        return ref, change
 
     def _with_reference(self, ref):
         """The Staeckel potentials with reference points ref [3,n]"""
@@ -639,6 +657,64 @@ class actionAngleStaeckelTriaxial(actionAngle):
     def _integrate(self, args, kwargs, freqs=False, angles=False):
         """The actions and, optionally, the frequencies and angles"""
         s = self._setup(args, kwargs)
+        if self._family is not None:
+            return self._invert_family(s, kwargs)[: 3 * (1 + freqs + angles)]
+        return self._integrate_setup(s, kwargs, freqs, angles)
+
+    def _invert_family(self, s, kwargs):
+        """The actions, frequencies, and angles of a family of tori of the inverse:
+        w = (J,theta) is corrected by the difference between the transformations T
+        in the Staeckel potentials of the tori through the point and through the
+        family's point at w, until these are the same point"""
+        wrap = lambda angle: (angle + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        transform = lambda s: numpy.array(self._integrate_setup(s, kwargs, True, True))[
+            [0, 1, 2, 6, 7, 8]
+        ]
+        target = transform(s)
+        same = self._classes(self._limits(s)) == self._class
+        w = numpy.where(same, target, numpy.nan)
+        change = numpy.full(w.shape[1], numpy.inf)
+        todo = numpy.flatnonzero(numpy.all(numpy.isfinite(w), axis=0))
+        with warnings.catch_warnings():
+            # (there is a single warning for all of the points below)
+            warnings.simplefilter("ignore", galpyWarning)
+            for _ in range(_NFAMILY):
+                if len(todo) == 0:
+                    break
+                xv = self._family.evaluate(w[:3, todo], w[3:, todo])
+                inside = numpy.all(numpy.isfinite(xv), axis=0)
+                todo, xv = todo[inside], xv[:, inside]
+                if len(todo) == 0:
+                    break
+                diff = target[:, todo] - transform(self._setup(tuple(xv), {}))
+                diff[3:] = wrap(diff[3:])
+                inside = numpy.all(numpy.isfinite(diff), axis=0)
+                todo, diff = todo[inside], diff[:, inside]
+                old = w[:, todo]
+                new = old + diff
+                # actions do not change sign
+                new[:3] = numpy.where(new[:3] * old[:3] > 0.0, new[:3], old[:3] / 2.0)
+                w[:, todo] = new
+                diff[:3] /= numpy.sum(numpy.fabs(old[:3]), axis=0)
+                change[todo] = numpy.max(numpy.fabs(diff), axis=0)
+                todo = todo[change[todo] > 1e-11]
+        # points that left the range of the family still have a large change
+        bad = ~(change < 1e-7)
+        if numpy.any(bad):
+            warnings.warn(
+                f"{numpy.sum(bad)} of the {len(bad)} points are not on a torus of the "
+                "family of the inverse, so the output for these is NaN",
+                galpyWarning,
+            )
+        out = numpy.full((9, len(bad)), numpy.nan)
+        good = ~bad
+        out[:3, good], out[6:, good] = w[:3, good], w[3:, good] % (2.0 * numpy.pi)
+        if numpy.any(good):
+            out[3:6, good] = self._family.Freqs(w[:3, good])
+        return tuple(out)
+
+    def _integrate_setup(self, s, kwargs, freqs, angles):
+        """_integrate for points that are set up"""
         order = min(kwargs.get("order", self._order), _ORDERS[-1])
         if "points" in s:
             mode = 1 + freqs + angles
@@ -866,7 +942,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
         if "points" in s:
             oclass = self._evaluate_c(s, 0, 1)[9].astype(int)
             return _CLASSES[oclass % 2, oclass // 2]
-        limits = self._limits(s)
+        return self._classes(self._limits(s))
+
+    def _classes(self, limits):
+        """The orbit classes from the ranges of the coordinates"""
         return _CLASSES[limits[0][2].astype(int), limits[2][3].astype(int)]
 
 
@@ -898,6 +977,14 @@ def _reference(u, p, long_axis):
         # (not exactly at the z axis, where the line of varying mu is a point)
         numpy.where(long_axis, numpy.pi / 2.0 - 3e-5, 0.0)[()],
     )
+
+
+def _take(s, indx):
+    """The set-up of the points indx"""
+    return {
+        key: numpy.asarray(s[key])[..., indx]
+        for key in ("Dx", "Dy", "d1", "coords", "momenta", "v2", "vLv")
+    }
 
 
 def _mask_bad(s, out):

@@ -19431,11 +19431,68 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse():
     for name in ("pot", "delta1", "delta2"):
         with pytest.raises(TypeError, match=f"{name}= cannot be given"):
             actionAngleStaeckelTriaxial.from_inverse(aAI, **{name: kw[name]})
-    family = actionAngleStaeckelTriaxialInverse(
-        orbit_class="short-axis tube", setup_interp=True, nR=2, nshape=3, mm_npt=4, **kw
+    for name in ("delta1", "delta2"):
+        with pytest.raises(TypeError, match="cannot be given for an instance"):
+            aA(*xv, **{name: kw[name]})
+    return None
+
+
+# Test the forward transformation that an interpolated family inverts
+@pytest.mark.parametrize("orbit_class", ["box", "short-axis tube"])
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_family(orbit_class):
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
     )
-    with pytest.raises(NotImplementedError, match="family of tori"):
-        actionAngleStaeckelTriaxial.from_inverse(family)
+    from galpy.potential import LogarithmicHaloPotential
+
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.33,
+        "delta2": 0.46,
+    }
+    aAI = actionAngleStaeckelTriaxialInverse(
+        orbit_class=orbit_class,
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.5,
+        nR=3,
+        nshape=4,
+        shape_max=0.7,
+        mm_npt=8,
+        **kw,
+    )
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    # actions and angles from points and back
+    angles = numpy.random.RandomState(8).uniform(0.0, 2.0 * numpy.pi, size=(3, 6))
+    j = {"box": (0.59, 0.1, 0.2), "short-axis tube": (0.1, -0.78, 0.28)}[orbit_class]
+    xv = numpy.array(aAI(*j, *angles))
+    # and one point that is not in the range of the family, and one of another class
+    other = {
+        "box": [1.0, 0.0, 1.0, 0.1, 0.1, 0.3],
+        "short-axis tube": [0.8, 0.1, 0.1, 0.3, 0.2, 0.4],
+    }[orbit_class]
+    far = numpy.array(xv[:, 0])
+    far[[0, 3]] *= 5.0
+    points = numpy.vstack((xv.T, far, other)).T
+    with pytest.warns(galpyWarning, match="2 of the 8 points are not on a torus"):
+        jfa = numpy.array(aA.actionsFreqsAngles(*points))
+    assert numpy.all(numpy.isnan(jfa) == (numpy.arange(8) > 5))
+    jfa = jfa[:, :6]
+    assert numpy.all(numpy.fabs(jfa[:3].T - j) < 1e-8), (
+        f"from_inverse does not give the actions of the family of {orbit_class}"
+    )
+    assert numpy.all(numpy.fabs(jfa[3:6].T - numpy.ravel(aAI.Freqs(*j))) < 1e-7), (
+        f"from_inverse does not give the frequencies of the family of {orbit_class}"
+    )
+    dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(dangle) < 1e-6), (
+        f"from_inverse does not give the angles of the family of {orbit_class}"
+    )
+    # no point on the family
+    for point in (far, other):
+        with pytest.warns(galpyWarning, match="1 of the 1 points"):
+            assert numpy.all(numpy.isnan(aA(*point)))
     return None
 
 
