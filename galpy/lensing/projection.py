@@ -532,11 +532,11 @@ def _deflection(
     if len(fast) > 0:
         from . import ellipsoidal
 
-        for pot in fast:
-            fx, fy = ellipsoidal._deflection(
-                pot, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
-            )
-            ax, ay = ax + fx, ay + fy
+        # All ellipsoidal components in one call: Gaussians are batched
+        fx, fy = ellipsoidal._deflection(
+            fast, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
+        )
+        ax, ay = ax + fx, ay + fy
     return (ax[()], ay[()]) if scalar else (ax, ay)
 
 
@@ -649,11 +649,11 @@ def _hessian(
     if len(fast) > 0:
         from . import ellipsoidal
 
-        for pot in fast:
-            fxx, fxy, fyy = ellipsoidal._hessian(
-                pot, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
-            )
-            hxx, hxy, hyy = hxx + fxx, hxy + fxy, hyy + fyy
+        # All ellipsoidal components in one call: Gaussians are batched
+        fxx, fxy, fyy = ellipsoidal._hessian(
+            fast, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
+        )
+        hxx, hxy, hyy = hxx + fxx, hxy + fxy, hyy + fyy
     return (hxx[()], hxy[()], hyy[()]) if scalar else (hxx, hxy, hyy)
 
 

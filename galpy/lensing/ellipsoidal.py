@@ -781,6 +781,176 @@ def _deflection_and_hessian(pot, x, y, nu, n, hess):
     )
 
 
+# Largest number of elements of the (components x nodes, positions) arrays
+# of the Gaussian kernel; positions are processed in blocks of this size
+# over the number of rows
+_GAUSSIAN_BLOCK = 2**20
+
+
+def _gaussian_rows(pots, nu):
+    """
+    The quantities of the Gaussian kernel that depend on the component and the node, but not on the position.
+
+    Parameters
+    ----------
+    pots : list of TriaxialGaussianPotential
+        Gaussian components.
+    nu : int
+        Number of nodes of the integral over u.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        (expo, W, absW, f, i00, i01, i11): expo has shape (M, 3) and the others (M,), with M = len(pots) x nu rows. The integrand of row k at (x,y) is W_k exp(-expo_k . [x^2, x y, y^2]) times B_k^-1 r for the deflection, with B_k^-1 = [[i00, i01], [i01, i11]]; f = 2 u / (2 sigma^2) is the factor of the derivative of the exponential; absW is W for the absolute value of the amplitude.
+
+    Notes
+    -----
+    This is the integrand of the header of this file for kappa(xi) = norm sqrt(2 pi) sigma exp(-xi^2 / [2 sigma^2]), for which xi(u)^2 = u r^T B^-1 r is a quadratic form in the position.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    us, ws = _u_rule(nu)
+    rows = []
+    for pot in pots:
+        P, prefac = _projected_shape(pot)
+        detP = numpy.linalg.det(P)
+        s = numpy.sqrt(detP)
+        B00 = us * P[0, 0] + s * (1.0 - us)
+        B11 = us * P[1, 1] + s * (1.0 - us)
+        B01 = us * P[0, 1]
+        detB = B00 * B11 - B01**2.0
+        i00, i01, i11 = B11 / detB, -B01 / detB, B00 / detB
+        # weight of the node times kappa at xi = 0 without the amplitude
+        w = (
+            ws
+            * detP
+            / numpy.sqrt(detB)
+            * 4.0
+            * numpy.pi
+            * prefac
+            * numpy.sqrt(numpy.pi * pot._twosigma2)
+        )
+        f = 2.0 * us / pot._twosigma2
+        rows.append(
+            (
+                numpy.stack((0.5 * f * i00, f * i01, 0.5 * f * i11), axis=-1),
+                pot._amp * w,
+                numpy.fabs(pot._amp) * w,
+                f,
+                i00,
+                i01,
+                i11,
+            )
+        )
+    return tuple(numpy.concatenate([row[ii] for row in rows]) for ii in range(7))
+
+
+def _gaussian_kernel(pots, x, y, nu, hess):
+    """
+    The deflection or the Hessian of a sum of Gaussian components, for all components and nodes at once.
+
+    Parameters
+    ----------
+    pots : list of TriaxialGaussianPotential
+        Gaussian components.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+    nu : int
+        Number of nodes of the integral over u.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    tuple
+        (list of the components of the deflection or of the Hessian, norm for the convergence check).
+
+    Notes
+    -----
+    With E the (rows, positions) array of exp(-expo . [x^2, x y, y^2]) (see _gaussian_rows), every output is a polynomial in x and y whose coefficients are products of a (rows,) weight vector with E, so that the sums over components and nodes are matrix products.
+
+    The norm of the convergence check is not the integral of the absolute value of the integrand, which is not such a product. For the deflection it is the length of the deflection computed with the absolute values of the amplitudes: every row then contributes a vector with r . (B^-1 r) > 0, so rows cannot cancel along r. For the Hessian it is the sum, with the absolute values of the amplitudes, of the traces of its two terms, B^-1 and f (B^-1 r)(B^-1 r)^T, which are each positive semi-definite but of opposite sign. Both are at most the integral of the size of the integrand, so the check is slightly stricter than that of the other profiles (form suggested by the galpy-backends session).
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    expo, W, absW, f, i00, i01, i11 = _gaussian_rows(pots, nu)
+    if not hess:
+        weights = numpy.stack(
+            (W * i00, W * i01, W * i11, absW * i00, absW * i01, absW * i11)
+        )
+    else:
+        weights = numpy.stack(
+            (
+                # constant, x^2, x y, and y^2 coefficients of H_xx, H_xy, H_yy
+                W * i00,
+                W * i01,
+                W * i11,
+                -W * f * i00**2.0,
+                -W * f * i00 * i01,
+                -W * f * i01**2.0,
+                -2.0 * W * f * i00 * i01,
+                -W * f * (i00 * i11 + i01**2.0),
+                -2.0 * W * f * i01 * i11,
+                -W * f * i01**2.0,
+                -W * f * i01 * i11,
+                -W * f * i11**2.0,
+                # norm: tr(B^-1) + f |B^-1 r|^2
+                absW * (i00 + i11),
+                absW * f * (i00**2.0 + i01**2.0),
+                2.0 * absW * f * i01 * (i00 + i11),
+                absW * f * (i01**2.0 + i11**2.0),
+            )
+        )
+    shape = x.shape
+    x, y = x.ravel(), y.ravel()
+    block = max(_GAUSSIAN_BLOCK // expo.shape[0], 1)
+    parts = []
+    for start in range(0, x.shape[0], block):
+        xb, yb = x[start : start + block], y[start : start + block]
+        E = numpy.exp(-numpy.dot(expo, numpy.stack((xb**2.0, xb * yb, yb**2.0))))
+        parts.append(numpy.dot(weights, E))
+    A = (
+        numpy.concatenate(parts, axis=-1)
+        if len(parts) > 0
+        else numpy.zeros((weights.shape[0], 0))
+    )
+    if not hess:
+        out = [x * A[0] + y * A[1], x * A[1] + y * A[2]]
+        norm = numpy.sqrt((x * A[3] + y * A[4]) ** 2.0 + (x * A[4] + y * A[5]) ** 2.0)
+    else:
+        x2, xy, y2 = x**2.0, x * y, y**2.0
+        out = [
+            A[ii] + x2 * A[3 + ii] + xy * A[6 + ii] + y2 * A[9 + ii] for ii in range(3)
+        ]
+        norm = A[12] + x2 * A[13] + xy * A[14] + y2 * A[15]
+    return [o.reshape(shape) for o in out], norm.reshape(shape)
+
+
+def _checked_gaussians(pots, x, y, nu, hess):
+    out, norm = _gaussian_kernel(pots, x, y, nu, hess)
+    half, _ = _gaussian_kernel(pots, x, y, nu // 2, hess)
+    _warn_if_not_converged(out, [norm], {"nu": half})
+    return out
+
+
+def _checked_sum(pots, x, y, nu, n, hess):
+    # All Gaussian components in one call of the Gaussian kernel (a single
+    # Gaussian is a batch of one), every other component by itself; grouped
+    # by class only
+    gaussians = [pot for pot in pots if type(pot) is TriaxialGaussianPotential]
+    others = [pot for pot in pots if type(pot) is not TriaxialGaussianPotential]
+    out = [numpy.zeros(x.shape) for _ in range(3 if hess else 2)]
+    if len(gaussians) > 0:
+        out = [
+            o + g for o, g in zip(out, _checked_gaussians(gaussians, x, y, nu, hess))
+        ]
+    for pot in others:
+        out = [o + c for o, c in zip(out, _checked(pot, x, y, nu, n, hess))]
+    return out
+
+
 def _checked(pot, x, y, nu, n, hess):
     if isinstance(pot, PowerTriaxialPotential):
         # Closed form: nothing to check
@@ -831,11 +1001,13 @@ def _deflection(
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    _check_ellipsoidal(pot)
-    x, y, rmin = _parse_lengths(pot, x, y, rmin, ro=ro, vo=vo)
+    pots = pot if isinstance(pot, list) else [pot]
+    for component in pots:
+        _check_ellipsoidal(component)
+    x, y, rmin = _parse_lengths(pots[0], x, y, rmin, ro=ro, vo=vo)
     x, y, scalar = _parse_xy(x, y)
     x, y = _clamp(x, y, rmin)
-    ax, ay = _checked(pot, x, y, nu, n, False)
+    ax, ay = _checked_sum(pots, x, y, nu, n, False)
     return (ax[()], ay[()]) if scalar else (ax, ay)
 
 
@@ -876,11 +1048,13 @@ def _hessian(
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    _check_ellipsoidal(pot)
-    x, y, rmin = _parse_lengths(pot, x, y, rmin, ro=ro, vo=vo)
+    pots = pot if isinstance(pot, list) else [pot]
+    for component in pots:
+        _check_ellipsoidal(component)
+    x, y, rmin = _parse_lengths(pots[0], x, y, rmin, ro=ro, vo=vo)
     x, y, scalar = _parse_xy(x, y)
     x, y = _clamp(x, y, rmin)
-    pxx, pxy, pyy = _checked(pot, x, y, nu, n, True)
+    pxx, pxy, pyy = _checked_sum(pots, x, y, nu, n, True)
     return (pxx[()], pxy[()], pyy[()]) if scalar else (pxx, pxy, pyy)
 
 
