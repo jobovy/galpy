@@ -1896,6 +1896,57 @@ def test_kuzminlike_dxdv_3d_c_vs_miyamotonagai():
     return None
 
 
+# Test the C implementation of TriaxialStaeckelWrapperPotential
+def test_triaxialstaeckelwrapper_c():
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        MiyamotoNagaiPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    setup = {"delta1": 0.33, "delta2": 0.46}
+    ts = numpy.linspace(0.0, 1.0, 6)
+    for pot in (halo, MiyamotoNagaiPotential(a=0.4, b=0.1, normalize=0.6) + halo):
+        wrap = TriaxialStaeckelWrapperPotential(amp=1.1, pot=pot, q0=0.3, **setup)
+        # a tube, a box, and an orbit in the plane
+        for vxvv in (
+            [1.0, 0.2, 0.9, 0.1, 0.2, 0.3],
+            [0.8, 0.05, 0.05, 0.3, 0.6, 1.4],
+            [1.0, 0.1, 0.7, 0.3],
+        ):
+            o, op = Orbit(vxvv), Orbit(vxvv)
+            o.integrate(ts, wrap, method="dop853_c")
+            op.integrate(ts, wrap, method="dop853")
+            assert numpy.all(numpy.fabs(o.x(ts) - op.x(ts)) < 1e-8), (
+                "Orbits in C and Python differ for TriaxialStaeckelWrapperPotential"
+            )
+            assert numpy.all(numpy.fabs(o.y(ts) - op.y(ts)) < 1e-8), (
+                "Orbits in C and Python differ for TriaxialStaeckelWrapperPotential"
+            )
+            assert numpy.all(numpy.fabs(o.vR(ts) - op.vR(ts)) < 1e-8), (
+                "Orbits in C and Python differ for TriaxialStaeckelWrapperPotential"
+            )
+        # the actions are conserved over many periods
+        tl = numpy.linspace(0.0, 100.0, 101)
+        o = Orbit([1.0, 0.2, 0.9, 0.1, 0.2, 0.3])
+        o.integrate(tl, wrap, method="dop853_c")
+        args = (o.R(tl), o.vR(tl), o.vT(tl), o.z(tl), o.vz(tl), o.phi(tl))
+        js = [
+            numpy.array(actionAngleStaeckelTriaxial(pot=wrap, c=c, **setup)(*args))
+            for c in (True, False)
+        ]
+        assert numpy.all(numpy.std(js[0], axis=1) < 1e-8), (
+            "Actions are not conserved in a TriaxialStaeckelWrapperPotential in C"
+        )
+        assert numpy.all(numpy.fabs(js[0] - js[1]) < 1e-10), (
+            "Actions in C and Python differ for TriaxialStaeckelWrapperPotential"
+        )
+    return None
+
+
 # ---- "Staeckel-approximation" wrappers (OblateStaeckelWrapperPotential and
 # CylindricallySeparablePotentialWrapper): dedicated C-vs-Python parity tests
 # for the newly enabled planar (hasC_dxdv) and 3D (hasC_dxdv3d) C variational

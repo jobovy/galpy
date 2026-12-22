@@ -134,6 +134,11 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         ):
             slope = sign * (slope + self._corr_mu)
             self._corr.append((focus, sign, L, jump, slope + 4.0 / L * jump))
+        self.hasC = True
+        # (planar orbits use the 3D implementation at z = 0)
+        self.hasC_planar = False
+        self.hasC_dxdv = False
+        self.hasC_dxdv3d = False
         return None
 
     def _check_symmetry(self):
