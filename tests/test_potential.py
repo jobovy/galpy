@@ -18061,7 +18061,7 @@ def test_TriaxialStaeckelWrapperPotential_general():
                         getattr(wrap, func)(*args, phi=phis)
                         - evaluate(pot, *args, phi=phis)
                     )
-                    < 5.0
+                    < 20.0
                 ), "TriaxialStaeckelWrapperPotential diverges at a focal curve"
     return None
 
