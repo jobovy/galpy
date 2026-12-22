@@ -1,0 +1,266 @@
+###############################################################################
+#   TriaxialStaeckelWrapperPotential.py: Wrapper to turn a triaxial potential
+#                                        into a triaxial Staeckel potential
+#
+#   A Staeckel potential in ellipsoidal coordinates (lambda,mu,nu) with foci at
+#   Dx = delta1^2 + delta2^2 and Dy = delta2^2 is
+#
+#      Phi = sum_a F(a) / [(a-b) (a-c)],   a = lambda, mu, nu; (b,c) = the others
+#
+#   F for a = lambda, mu, and nu is that of the wrapped potential along the three
+#   lines through a reference point on which only a varies. These three functions
+#   differ in value and slope where they meet, at lambda = mu = Dx and at
+#   mu = nu = Dy, unless the potential is of Staeckel form, and Phi would then
+#   diverge there: smooth corrections to F(lambda) and F(nu) remove the jumps.
+###############################################################################
+import numpy
+
+from ..util import conversion
+from .Potential import (
+    _evaluatephitorques,
+    _evaluatePotentials,
+    _evaluateRforces,
+    _evaluatezforces,
+)
+from .WrapperPotential import parentWrapperPotential
+
+
+def _call(func, pot, R, z, phi, t=0.0):
+    """A function of the wrapped potential for arrays, point by point for
+    potentials that only accept scalars"""
+    try:
+        return func(pot, R, z, phi=phi, t=t)
+    except (TypeError, ValueError):
+        args = numpy.broadcast_arrays(R, z, phi)
+        return numpy.reshape(
+            [
+                float(func(pot, *a[:2], phi=a[2], t=t))
+                for a in zip(*(a.ravel() for a in args))
+            ],
+            args[0].shape,
+        )
+
+
+class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
+    r"""Potential wrapper class that approximates a given triaxial potential as a triaxial Staeckel potential
+
+    .. math::
+
+        \Phi(\lambda,\mu,\nu) = {F_\lambda(\lambda) \over (\lambda-\mu)\,(\lambda-\nu)}+{F_\mu(\mu) \over (\mu-\lambda)\,(\mu-\nu)}+{F_\nu(\nu) \over (\nu-\lambda)\,(\nu-\mu)}
+
+    in the ellipsoidal coordinate system :math:`(\lambda,\mu,\nu)` with focal lengths :math:`\Delta_1` in the (x,y) plane and :math:`\Delta_2` in the (y,z) plane. Without corrections, the three functions are such that the potential is equal to the wrapped potential along the three lines through a reference point on which only one of the coordinates varies, as in the triaxial Staeckel approximation of `Sanders & Binney (2015) <https://ui.adsabs.harvard.edu/abs/2015MNRAS.447.2479S/abstract>`__, but :math:`F_\lambda` and :math:`F_\nu` are corrected close to the foci such that the three functions join smoothly there; the correction of :math:`F_\lambda` is zero from slightly outside the reference ellipsoid. This is the triaxial version of OblateStaeckelWrapperPotential. The potential has to be static and symmetric about the planes x=0, y=0, and z=0, with x the long and z the short axis.
+    """
+
+    def __init__(
+        self,
+        amp=1.0,
+        pot=None,
+        delta1=0.3,
+        delta2=0.4,
+        u0=None,
+        p0=None,
+        q0=0.0,
+        ro=None,
+        vo=None,
+    ):
+        """Initialize a TriaxialStaeckelWrapperPotential.
+
+        Parameters
+        ----------
+        amp : float, optional
+            Amplitude to be applied to the potential. Default is 1.0.
+        pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+            Potential instance or a combined potential formed using addition (pot1+pot2+…); this potential is made into a triaxial Staeckel potential.
+        delta1 : float or Quantity, optional
+            Focal length in the (x,y) plane, as for actionAngleStaeckelTriaxial. Default is 0.3.
+        delta2 : float or Quantity, optional
+            Focal length in the (y,z) plane, as for actionAngleStaeckelTriaxial. Default is 0.4.
+        u0 : float, optional
+            Reference value of u, with lambda = delta1^2 cosh^2(u) + delta2^2; the reference ellipsoid crosses the x axis at x = delta1 sinh(u0). Default is that for x = 1. The approximation is best close to this ellipsoid, so it should be close to the orbits of interest.
+        p0 : float, optional
+            Reference value of p between 0 and pi/2, with mu = delta1^2 sin^2(p) + delta2^2. Default is that for sin^2(p) = 0.3.
+        q0 : float, optional
+            Reference value of q between 0 and pi/2, with nu = delta2^2 sin^2(q). Default is 0, which is the (x,y) plane.
+        ro : float or Quantity, optional
+            Distance scale for translation into internal units (default from configuration file).
+        vo : float or Quantity, optional
+            Velocity scale for translation into internal units (default from configuration file).
+
+        Notes
+        -----
+        - 2026-12-22 - Started - Bovy (UofT)
+        """
+        self._delta1 = conversion.parse_length(delta1, ro=self._ro)
+        self._delta2 = conversion.parse_length(delta2, ro=self._ro)
+        if not (self._delta1 > 0.0 and self._delta2 > 0.0):
+            raise ValueError("delta1 and delta2 have to be positive")
+        self._check_symmetry()
+        self._u0 = numpy.arcsinh(1.0 / self._delta1) if u0 is None else u0
+        self._p0 = numpy.arcsin(numpy.sqrt(0.3)) if p0 is None else p0
+        self._q0 = q0
+        d1, Dy = self._delta1**2.0, self._delta2**2.0
+        self._foci = (d1 + Dy, Dy, 0.0)
+        self._ref = (
+            Dy + d1 * numpy.cosh(self._u0) ** 2.0,
+            Dy + d1 * numpy.sin(self._p0) ** 2.0,
+            Dy * numpy.sin(self._q0) ** 2.0,
+        )
+        if not self._foci[0] > self._ref[1] > Dy > self._ref[2]:
+            raise ValueError("p0 has to be between 0 and pi/2 and q0 less than pi/2")
+        # F(lambda0) without the terms of the gauge F(mu0) = F(nu0) = 0
+        self._F0 = 0.0
+        self._F0 = self._line(0, numpy.array([self._ref[0]]))[0][0]
+        # Corrections (a+b*x)*(1-x/L)^4 at a distance x < L from a focus
+        self._corr = []
+        for k, focus, sign, L in (
+            (0, self._foci[0], 1.0, self._ref[0] - Dy),
+            (2, Dy, -1.0, Dy),
+        ):
+            jump, slope = (
+                m[0] - f[0]
+                for m, f in zip(
+                    self._line(1, numpy.array([focus])),
+                    self._line(k, numpy.array([focus])),
+                )
+            )
+            self._corr.append((focus, sign, L, jump, sign * slope + 4.0 / L * jump))
+        return None
+
+    def _check_symmetry(self):
+        """Check that the wrapped potential is static and has the symmetry"""
+        R, z = numpy.array([0.7, 1.3]), numpy.array([0.4, 0.2])
+        phi = numpy.array([0.4, 1.1])
+        ref = _call(_evaluatePotentials, self._pot, R, z, phi)
+        for zz, pp, t in (
+            (-z, phi, 0.0),
+            (z, -phi, 0.0),
+            (z, numpy.pi - phi, 0.0),
+            (z, phi, 1.3),
+        ):
+            if not numpy.allclose(
+                _call(_evaluatePotentials, self._pot, R, zz, pp, t=t), ref, rtol=1e-8
+            ):
+                raise ValueError(
+                    "TriaxialStaeckelWrapperPotential requires a static potential that "
+                    "is symmetric about the planes x=0, y=0, and z=0"
+                )
+        return None
+
+    def _line(self, k, tau):
+        """F and dF/dtau from the wrapped potential on the line on which
+        coordinate k varies, without the corrections"""
+        # the squares of (x,y,z) are linear in tau
+        others = [self._ref[i] for i in range(3) if i != k]
+        x, slope = [], []
+        for i, e in enumerate(self._foci):
+            e1, e2 = (self._foci[j] for j in range(3) if j != i)
+            slope.append((others[0] - e) * (others[1] - e) / (e1 - e) / (e2 - e))
+            # (not exactly zero, because of the division by x below)
+            x.append(numpy.maximum(numpy.sqrt(numpy.fabs(slope[i] * (tau - e))), 1e-6))
+        R, phi = numpy.hypot(x[0], x[1]), numpy.arctan2(x[1], x[0])
+        Phi = _call(_evaluatePotentials, self._pot, R, x[2], phi)
+        FR = _call(_evaluateRforces, self._pot, R, x[2], phi)
+        Fphi = _call(_evaluatephitorques, self._pot, R, x[2], phi) / R
+        Fz = _call(_evaluatezforces, self._pot, R, x[2], phi)
+        c, s = x[0] / R, x[1] / R
+        dPhi = -0.5 * (
+            slope[0] * (c * FR - s * Fphi) / x[0]
+            + slope[1] * (s * FR + c * Fphi) / x[1]
+            + slope[2] * Fz / x[2]
+        )
+        a, b = tau - others[0], tau - others[1]
+        F, dF = a * b * Phi, (a + b) * Phi + a * b * dPhi
+        if k > 0:
+            # others[0] is lambda0
+            fac = self._F0 / (others[0] - others[1])
+            F, dF = F + b * fac, dF + fac
+        return F, dF
+
+    def _F(self, k, tau):
+        """F_k and its derivative"""
+        F, dF = self._line(k, tau)
+        if k != 1:
+            focus, sign, L, a, b = self._corr[k // 2]
+            x = sign * (tau - focus)
+            y = numpy.maximum(1.0 - x / L, 0.0)
+            F = F + (a + b * x) * y**4.0
+            dF = dF + sign * (b * y - 4.0 / L * (a + b * x)) * y**3.0
+        return F, dF
+
+    def _coords(self, R, z, phi):
+        """(x,y,z) and (lambda,mu,nu)"""
+        x = (R * numpy.cos(phi), R * numpy.sin(phi), z)
+        x2, y2, z2 = (y**2.0 for y in x)
+        Dx, Dy, _ = self._foci
+        # tau^3 - b tau^2 + c tau - d = 0
+        b = Dx + Dy + x2 + y2 + z2
+        c = Dx * Dy + x2 * Dy + y2 * Dx + z2 * (Dx + Dy)
+        d = z2 * Dx * Dy
+        q = (b**2.0 - 3.0 * c) / 9.0
+        r = (2.0 * b**3.0 - 9.0 * b * c + 27.0 * d) / 54.0
+        angle = numpy.arccos(numpy.clip(r / q**1.5, -1.0, 1.0)) / 3.0
+        lam, nu, mu = (
+            b / 3.0 + 2.0 * numpy.sqrt(q) * numpy.cos(angle + k * 2.0 * numpy.pi / 3.0)
+            for k in range(3)
+        )
+        # keep coordinates apart where they meet at a focus
+        eps = 1e-7 * Dx
+        return x, (
+            numpy.maximum(lam, Dx + eps),
+            numpy.clip(mu, Dy + eps, Dx - eps),
+            numpy.clip(nu, 0.0, Dy - eps),
+        )
+
+    def _setup(self, R, z, phi):
+        """Coordinates as arrays, (lambda,mu,nu), and (F,dF) for each"""
+        R, z, phi = numpy.broadcast_arrays(*(numpy.atleast_1d(a) for a in (R, z, phi)))
+        x, tau = self._coords(R, z, phi)
+        return x, tau, [self._F(k, tau[k]) for k in range(3)]
+
+    def _evaluate(self, R, z, phi=0.0, t=0.0):
+        shape = numpy.broadcast(R, z, phi).shape
+        _, tau, F = self._setup(R, z, phi)
+        return numpy.reshape(
+            sum(
+                F[k][0] / (tau[k] - tau[k - 1]) / (tau[k] - tau[k - 2])
+                for k in range(3)
+            ),
+            shape,
+        )[()]
+
+    def _gradient(self, R, z, phi):
+        """dPhi/dx, dPhi/dy, and dPhi/dz"""
+        x, tau, F = self._setup(R, z, phi)
+        den = [(tau[k] - tau[k - 1]) * (tau[k] - tau[k - 2]) for k in range(3)]
+        out = numpy.zeros((3, *x[0].shape))
+        for k in range(3):
+            dPhi = F[k][1] / den[k]
+            for j in (k - 1, k - 2):
+                diff = tau[j] - tau[k]
+                dPhi = dPhi + (F[j][0] / den[j] + F[k][0] / den[k]) / diff
+            for i in range(3):
+                # dtau_k/dx_i, from its product form
+                e1, e2 = self._foci[i - 1], self._foci[i - 2]
+                out[i] += dPhi * 2.0 * x[i] * (tau[k] - e1) * (tau[k] - e2) / den[k]
+        return out
+
+    def _force(self, component, R, z, phi):
+        """The force in R, phi (torque), or z"""
+        shape = numpy.broadcast(R, z, phi).shape
+        dx, dy, dz = self._gradient(R, z, phi)
+        c, s = numpy.cos(phi), numpy.sin(phi)
+        out = {
+            "R": lambda: -c * dx - s * dy,
+            "phi": lambda: R * (s * dx - c * dy),
+            "z": lambda: -dz,
+        }[component]()
+        return numpy.reshape(out, shape)[()]
+
+    def _Rforce(self, R, z, phi=0.0, t=0.0):
+        return self._force("R", R, z, phi)
+
+    def _zforce(self, R, z, phi=0.0, t=0.0):
+        return self._force("z", R, z, phi)
+
+    def _phitorque(self, R, z, phi=0.0, t=0.0):
+        return self._force("phi", R, z, phi)
