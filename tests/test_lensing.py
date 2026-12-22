@@ -1785,7 +1785,16 @@ def test_Lens_potential_and_time_delays():
     x = numpy.array([beta + thetaE, beta - thetaE]) * units.arcsec
     y = numpy.zeros(2) * units.arcsec
     ref = (tdist * 2.0 * thetaE * beta / arcsec**2.0 * units.Gyr).to(units.day).value
-    delays = lens.time_delays(x, y, quantity=True).to(units.day).value
+    # As a Quantity, times are in days; as plain numbers, in Gyr
+    delays = lens.time_delays(x, y, quantity=True)
+    assert delays.unit == units.day and (
+        lens.arrival_time(x, y, quantity=True).unit == units.day
+    ), "Time delays as a Quantity are not in days"
+    assert numpy.all(
+        numpy.fabs(delays.value - lens.time_delays(x, y) * units.Gyr.to(units.day))
+        <= 1e-13 * numpy.fabs(delays.value)
+    ), "Time delays as plain numbers are not in Gyr"
+    delays = delays.value
     assert delays[0] == 0.0
     assert numpy.fabs(delays[1] / ref - 1.0) < 1e-10, (
         "Time delay of the singular isothermal sphere is wrong"
