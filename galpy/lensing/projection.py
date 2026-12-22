@@ -111,6 +111,7 @@ _DEFAULT_N = 400
 _DEFAULT_RMIN = 1e-8
 # Warn when the rule with half the nodes differs by more than this
 _HALF_RULE_TOL = 1e-6
+_DEFAULT_NPATH = 32
 
 
 @untraceable_setup
@@ -260,10 +261,10 @@ def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
     return out, R, phi
 
 
-def _parse_xy(Pot, x, y, t):
-    # The namespace (that of the data or of backend parameters of Pot), the
-    # positions broadcast against each other, and whether they are scalars
-    xp = _pot_data_namespace((Pot,), x, y, t)
+def _parse_xy(Pot, x, y, *others):
+    # The namespace (that of x, y, and others or of backend parameters of Pot),
+    # the positions broadcast against each other, and whether they are scalars
+    xp = _pot_data_namespace((Pot,), x, y, *others)
     if xp is numpy:
         x, y = numpy.asarray(x, dtype="float64"), numpy.asarray(y, dtype="float64")
     else:
@@ -437,3 +438,86 @@ def hessian(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
         + int_phitorque * (cp2 - sp2) / R**2.0
     )
     return (hxx[()], hxy[()], hyy[()]) if scalar else (hxx, hxy, hyy)
+
+
+def lensing_potential(
+    Pot,
+    x,
+    y,
+    ref=(1.0, 0.0),
+    t=0.0,
+    n=_DEFAULT_N,
+    rmin=_DEFAULT_RMIN,
+    npath=_DEFAULT_NPATH,
+):
+    r"""
+    Projected potential that gives the lensing potential, relative to its value at a reference position, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the potential.
+
+    Parameters
+    ----------
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
+    x, y : float or array
+        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    ref : tuple of float, optional
+        Lens-plane position (x,y) in internal units where the result is zero; cannot be the center (default: (1.0, 0.0)).
+    t : float, optional
+        Time (default: 0.0).
+    n : int, optional
+        Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
+    rmin : float, optional
+        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+    npath : int, optional
+        Order of the two Gauss-Legendre quadratures along the lens-plane path from the reference position (default: 32); there is no convergence check on this quadrature, see the Notes for its measured accuracy.
+
+    Returns
+    -------
+    float or numpy.ndarray
+        Projected potential in internal units, minus its value at ref.
+
+    Notes
+    -----
+    Computes
+
+    .. math::
+
+        \Psi(x,y) = 2\int_{-\infty}^{\infty} \mathrm{d}z\,\left[\Phi(x,y,z)-\Phi(x_\mathrm{ref},y_\mathrm{ref},z)\right]\,,
+
+    which gives the lensing potential :math:`\psi` of galaxiesbook.org, Sec. 15.2.1 ("The lensing potential") after multiplying by :math:`D_\mathrm{LS}/(D_\mathrm{S}\,D_\mathrm{L}\,c^2)`. The line-of-sight integral of the potential itself diverges logarithmically for any mass distribution with non-zero total mass, so only differences are defined; these are all that is observable, because only differences of the Fermat potential between images enter time delays (Sec. 15.2.2), and the reference position drops out of them.
+
+    The difference is computed as the line integral of the deflection returned by :func:`deflection`, of which :math:`\Psi` is the potential, along a path in the lens plane from the reference position that does not cross the center: first along the circle through the reference position to the azimuth of (x,y), then radially. The radial leg is integrated in :math:`\ln R`, in which the integrand is smooth for cusps and power-law tails. This also holds for potentials that do not go to zero at infinity (e.g., LogarithmicHaloPotential), for which subtracting the potential at the two positions along the line of sight loses all precision at large distances.
+
+    The path quadrature has a fixed order and, unlike the line-of-sight quadrature, no error estimate. Measured (with the exp-sinh line-of-sight rule used before the Gauss-Legendre rule; not repeated since) error relative to the largest value, against ``npath=96``, with ``ref=(1,0)`` and positions at radii 0.03 to 2.5: for a Miyamoto-Nagai disk (a=0.5, b=0.3) at an inclination of 63 degrees and for a perfect ellipsoid with axis ratios 1:0.3:0.2, 2e-5 (``npath=8``), 7e-10 (16), and < 1e-14 (32); for a thin Miyamoto-Nagai disk (a=0.5, b=0.05) seen edge-on, 2e-3 (8), 4e-5 (16), 3e-8 (32), and 1e-11 (48). Increase ``npath`` for strongly flattened lenses seen close to edge-on; the line-of-sight quadrature of each deflection along the path still issues its own warning.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    xp, x, y, scalar = _parse_xy(Pot, x, y, t, *ref)
+    R, phi = _polar(xp, x, y, rmin)
+    xref, yref = ref if xp is numpy else coerce_coords(xp, x, y, *ref)[2:]
+    Rref, phiref = xp.sqrt(xref**2.0 + yref**2.0), xp.arctan2(yref, xref)
+    # Gauss-Legendre nodes on [0,1] along the trailing axis
+    glx, glw = gauss_legendre_01(npath)
+    if xp is not numpy:
+        glx, glw = (as_backend_constant(xp, v, R) for v in (glx, glw))
+    # Leg 1: along the circle R=Rref from phiref to phi, the short way around
+    dphi = xp.arctan2(xp.sin(phi - phiref), xp.cos(phi - phiref))
+    phis = phiref + dphi[..., None] * glx
+    ax, ay = deflection(
+        Pot,
+        Rref * xp.cos(phis),
+        Rref * xp.sin(phis),
+        t=t,
+        n=n,
+        rmin=rmin,
+    )
+    out = xp.sum(glw * (-ax * xp.sin(phis) + ay * xp.cos(phis)), axis=-1) * (
+        Rref * dphi
+    )
+    # Leg 2: radially from Rref to R at fixed phi, in ln R
+    dlnR = xp.log(R / Rref)
+    Rs = Rref * xp.exp(dlnR[..., None] * glx)
+    cp, sp = xp.cos(phi)[..., None], xp.sin(phi)[..., None]
+    ax, ay = deflection(Pot, Rs * cp, Rs * sp, t=t, n=n, rmin=rmin)
+    out = out + xp.sum(glw * (ax * cp + ay * sp) * Rs, axis=-1) * dlnR
+    return out[()] if scalar else out
