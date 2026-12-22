@@ -2,13 +2,12 @@
 #   SoftenedNeedleBarPotential.py: class that implements the softened needle
 #                                  bar potential from Long & Murali (1992)
 ###############################################################################
-import hashlib
 import math
 
 import numpy
 
 from ..backend import coerce_coords, get_namespace, is_backend_array
-from ..util import conversion
+from ..util import _array_cache_key, conversion
 from .Potential import Potential, _normalize_requested
 
 
@@ -187,7 +186,7 @@ class SoftenedNeedleBarPotential(Potential):
         # so the traced path never reads/writes self-state (illegal under tracing).
         if xp is not numpy:
             return self._xyzforces(R, z, phi, t)
-        new_hash = hashlib.md5(numpy.array([R, phi, z, t])).hexdigest()
+        new_hash = _array_cache_key(numpy.array([R, phi, z, t]))
         if new_hash != self._force_hash:
             self._cached_Fx, self._cached_Fy, self._cached_Fz = self._xyzforces(
                 R, z, phi, t
@@ -202,7 +201,7 @@ class SoftenedNeedleBarPotential(Potential):
         # tracer is illegal too). Mirrors _cached_xyzforces.
         if xp is not numpy:
             return self._compute_cylhess(R, z, phi, t, xp)
-        new_hash = hashlib.md5(numpy.array([R, phi, z, t])).hexdigest()
+        new_hash = _array_cache_key(numpy.array([R, phi, z, t]))
         if new_hash != self._hess_hash:
             self._cached_hess = self._compute_cylhess(R, z, phi, t, numpy)
             self._hess_hash = new_hash

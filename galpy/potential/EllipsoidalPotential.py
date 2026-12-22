@@ -8,7 +8,6 @@
 #                            with m^2 = x^2+y^2/b^2+z^2/c^2
 #
 ###############################################################################
-import hashlib
 import math
 
 import numpy
@@ -27,7 +26,7 @@ from ..backend._namespaces import (
     under_trace,
 )
 from ..backend.quadrature import quad as bquad
-from ..util import _zvec_pa_rotation, conversion
+from ..util import _array_cache_key, _zvec_pa_rotation, conversion
 from .Potential import Potential
 
 
@@ -234,9 +233,7 @@ class EllipsoidalPotential(Potential):
         single quadrature, exactly as before. Eager jax/torch reuse it through
         ``eager_value_memo``; the traced path never touches state."""
         if xp is numpy:
-            new_hash = hashlib.md5(
-                numpy.array(numpy.broadcast_arrays(x, y, z))
-            ).hexdigest()
+            new_hash = _array_cache_key(numpy.array(numpy.broadcast_arrays(x, y, z)))
             if new_hash == self._force_hash:
                 return self._cached_Fx, self._cached_Fy, self._cached_Fz
         else:
@@ -309,9 +306,7 @@ class EllipsoidalPotential(Potential):
         touches state. Only used for the aligned case (the public methods raise
         for rotated frames)."""
         if xp is numpy:
-            new_hash = hashlib.md5(
-                numpy.array(numpy.broadcast_arrays(x, y, z))
-            ).hexdigest()
+            new_hash = _array_cache_key(numpy.array(numpy.broadcast_arrays(x, y, z)))
             if new_hash == self._2ndderiv_hash:
                 return (
                     self._cached_2nd_xx,
