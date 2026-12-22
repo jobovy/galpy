@@ -19032,6 +19032,8 @@ def test_actionAngleStaeckelTriaxialInverse_nonstaeckel():
         ("short-axis tube", (0.03, 1.0, 0.05), 0.23, 0.3, 0.01, 0.04),
         ("outer long-axis tube", (0.03, 0.05, 1.0), 0.33, 0.46, 0.03, 0.04),
         ("box", (0.07, 0.05, 0.13), 0.33, 0.46, 0.06, 0.25),
+        # close to the boundary with the boxes
+        ("short-axis tube", (0.038, 0.174, 0.176), 0.23, 0.3, 0.2, 0.3),
     ):
         setup = {"pot": pot, "delta1": delta1, "delta2": delta2}
         aAI = actionAngleStaeckelTriaxialInverse(
