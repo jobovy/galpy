@@ -18488,6 +18488,38 @@ def test_estimateDeltaStaeckelTriaxial():
     return None
 
 
+def test_estimateDeltaStaeckelTriaxial_weight_power():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        estimateDeltaStaeckelTriaxial,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    # Exact in a Staeckel potential for any weights, also for separate orbits
+    pot, _ = _setup_actionAngleStaeckelTriaxial()
+    R = numpy.array([[0.5, 0.9, 1.4], [0.3, 2.0, 1.0]])
+    est = estimateDeltaStaeckelTriaxial(pot, R, 0.3, phi=0.4, weight_power=1.0)
+    assert numpy.all(numpy.fabs(est.T - [0.6, numpy.sqrt(0.28)]) < 1e-5)
+    # A box that passes close to the center: giving less weight to that part
+    # keeps its class the same along the orbit and its actions better conserved
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.95, q=0.85, core=0.1)
+    ts = numpy.linspace(0.0, 60.0, 101)
+    o = Orbit([1.0, 0.3, 0.05, 0.1, 0.3, 0.2])
+    o.integrate(ts, pot)
+    x = [getattr(o, c)(ts) for c in ("R", "vR", "vT", "z", "vz", "phi")]
+    scatter = []
+    for weight_power in (0.0, 1.0):
+        delta1, delta2 = estimateDeltaStaeckelTriaxial(
+            pot, x[0], x[3], phi=x[5], weight_power=weight_power
+        )
+        aA = actionAngleStaeckelTriaxial(pot=pot, delta1=delta1, delta2=delta2)
+        scatter.append(numpy.std(aA(*x)[0]))
+    assert numpy.all(aA.orbit_class(*x) == "box")
+    assert scatter[1] < scatter[0] / 2.0
+    return None
+
+
 @pytest.mark.parametrize("c", [True, False])
 def test_actionAngleStaeckelTriaxial_linear_angles(c):
     # In a Staeckel potential, the angles increase linearly at the rate given
