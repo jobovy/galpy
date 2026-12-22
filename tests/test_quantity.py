@@ -21865,3 +21865,23 @@ def test_lensing_Lens_critical_curves_and_caustics(monkeypatch):
             < 1e-9
         ), "Inverse magnification is not zero on a critical curve"
     return None
+
+
+def test_lensing_deflection_of_light_grazing_the_Sun(monkeypatch):
+    _lensing_float_output(monkeypatch)
+    # 1.75 arcsec, with the default rmin: only the position exactly at the
+    # center is replaced, so a solar radius seen from 8 kpc is evaluated as
+    # given
+    from galpy import lensing, potential
+
+    sun = potential.KeplerPotential(amp=1.0 * units.Msun, ro=8.0, vo=220.0)
+    ax, ay = lensing.deflection(sun, 1.0 * units.Rsun, 0.0 * units.Rsun)
+    arcsec = (
+        ax
+        / constants.c.to_value(units.km / units.s) ** 2.0
+        * units.rad.to(units.arcsec)
+    )
+    assert numpy.fabs(arcsec - 1.7512) < 1e-4 and ay == 0.0, (
+        "Deflection of light grazing the Sun is not 1.75 arcsec"
+    )
+    return None

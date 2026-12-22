@@ -159,7 +159,13 @@ from ..potential.TwoPowerTriaxialPotential import (
     TriaxialNFWPotential,
 )
 from ..util import galpyWarning
-from .projection import _DEFAULT_RMIN, _parse_lengths, _parse_xy, _physical_output
+from .projection import (
+    _DEFAULT_RMIN,
+    _parse_lengths,
+    _parse_xy,
+    _physical_output,
+    _replace_center,
+)
 
 _DEFAULT_NU = 64
 # For Gaussian components: far outside a Gaussian only u < ~40 sigma^2 / R^2
@@ -564,11 +570,8 @@ def _u_rule(nu):
 
 
 def _clamp(x, y, rmin):
-    R = numpy.sqrt(x**2.0 + y**2.0)
-    scale = numpy.where(R < rmin, rmin / numpy.where(R > 0.0, R, 1.0), 1.0)
-    x = numpy.where(R > 0.0, x * scale, rmin)
-    y = numpy.where(R > 0.0, y * scale, 0.0)
-    return x, y
+    # Only the position exactly at the center is moved, to (rmin, 0)
+    return _replace_center(x, y, rmin)
 
 
 def _surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None):
@@ -584,7 +587,7 @@ def _surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional
-        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+        The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     ro : float or Quantity, optional
         Distance scale for translation into internal units (default: that of the potential).
     vo : float or Quantity, optional
@@ -1004,7 +1007,7 @@ def _deflection(
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional
-        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+        The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     ro : float or Quantity, optional
         Distance scale for translation into internal units (default: that of the potential).
     vo : float or Quantity, optional
@@ -1049,7 +1052,7 @@ def _hessian(pot, x, y, nu=None, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, v
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional
-        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+        The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     ro : float or Quantity, optional
         Distance scale for translation into internal units (default: that of the potential).
     vo : float or Quantity, optional
