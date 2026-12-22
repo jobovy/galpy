@@ -21039,6 +21039,32 @@ def test_lensing_Lens_quantity_output_by_default():
     return None
 
 
+def test_lensing_Lens_potentials_quantity_output_by_default():
+    # As test_lensing_quantity_output_by_default, for the lensing and Fermat
+    # potentials
+    from galpy import lensing, potential
+
+    pot = potential.TriaxialNFWPotential(
+        amp=20.0, a=2.0, b=0.8, c=0.6, ro=8.0, vo=220.0
+    )
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.03, -0.02), kappa_ext=0.02)
+    tx = numpy.array([0.4, -0.7]) * units.arcsec
+    ty = numpy.array([0.3, 0.9]) * units.arcsec
+    bx, by = 0.05 * units.arcsec, 0.02 * units.arcsec
+    _lensing_same_as_float_output(
+        lens.lensing_potential(tx, ty),
+        lens.lensing_potential(tx, ty, quantity=False),
+        units.arcsec**2,
+    )
+    _lensing_same_as_float_output(
+        lens.fermat_potential(tx, ty, bx, by),
+        lens.fermat_potential(tx, ty, bx, by, quantity=False),
+        units.arcsec**2,
+    )
+    return None
+
+
 def test_lensing_critical_surface_density_units(monkeypatch):
     _lensing_float_output(monkeypatch)
     # Distances and scales as Quantities, against astropy's constants
@@ -21397,4 +21423,139 @@ def test_lensing_Lens_units(monkeypatch):
         lensing.Lens(pot, Dd, Ds, Dds, ro=9.0)
     with pytest.raises(ValueError, match="must be positive"):
         lensing.Lens(pot, Dd, -Ds, Dds)
+    return None
+
+
+def test_lensing_Lens_potential_and_time_delays(monkeypatch):
+    _lensing_float_output(monkeypatch)
+    from galpy import lensing, potential
+
+    ro, vo = 8.0, 220.0
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    # The gradient of the lensing potential is the reduced deflection, with
+    # external shear and convergence, for a triaxial halo plus a disk
+    pot = potential.TriaxialNFWPotential(
+        amp=4e6, a=2.0, b=0.8, c=0.6, zvec=[0.3, -0.5, 0.8], pa=0.7, ro=ro, vo=vo
+    ) + potential.MiyamotoNagaiPotential(amp=3e5, a=0.5, b=0.3, ro=ro, vo=vo)
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.04, 0.03), kappa_ext=-0.02, zd=0.3)
+    tx, ty = (
+        numpy.array([0.9, -0.5, 0.2]) / arcsec,
+        numpy.array([0.3, 1.1, -0.4]) / arcsec,
+    )
+    h = 1e-4 / arcsec
+    kw = {"use_physical": False}
+    ax, ay = lens.deflection(tx, ty, **kw)
+    dx = (
+        lens.lensing_potential(tx + h, ty, **kw)
+        - lens.lensing_potential(tx - h, ty, **kw)
+    ) / (2.0 * h)
+    dy = (
+        lens.lensing_potential(tx, ty + h, **kw)
+        - lens.lensing_potential(tx, ty - h, **kw)
+    ) / (2.0 * h)
+    assert numpy.all(numpy.hypot(dx - ax, dy - ay) < 1e-7 * numpy.hypot(ax, ay)), (
+        "Gradient of the lensing potential of a Lens is not its reduced deflection"
+    )
+    # zero at the reference position, which can be an angle or a length
+    ref = (0.5 * units.arcsec, 0.2 * units.arcsec)
+    assert numpy.fabs(lens.lensing_potential(*ref, ref=ref)) < 1e-15
+    # differences do not depend on the reference
+    psi = lens.lensing_potential(tx, ty)
+    psi_ref = lens.lensing_potential(tx, ty, ref=ref)
+    assert numpy.all(
+        numpy.fabs((psi - psi[0]) - (psi_ref - psi_ref[0]))
+        < 1e-9 * numpy.amax(numpy.fabs(psi - psi[0]))
+    )
+    # physical output: arcsec^2
+    assert numpy.all(
+        numpy.fabs(psi - lens.lensing_potential(tx, ty, **kw) * arcsec**2.0)
+        < 1e-13 * numpy.fabs(psi)
+    )
+    assert lens.lensing_potential(tx, ty, quantity=True).unit == units.arcsec**2
+    # Fermat potential: |theta - beta|^2 / 2 - psi, for a given source and
+    # for the source of each ray
+    bx, by = 0.1 / arcsec, -0.05 / arcsec
+    fermat = lens.fermat_potential(tx, ty, bx, by, **kw)
+    assert numpy.all(
+        numpy.fabs(
+            fermat
+            - 0.5 * ((tx - bx) ** 2.0 + (ty - by) ** 2.0)
+            + lens.lensing_potential(tx, ty, **kw)
+        )
+        < 1e-13 * numpy.fabs(fermat)
+    )
+    sx, sy = lens.source_position(tx, ty, **kw)
+    own = lens.fermat_potential(tx, ty, **kw)
+    each = numpy.array(
+        [
+            lens.fermat_potential(tx[ii], ty[ii], sx[ii], sy[ii], **kw)
+            for ii in range(len(tx))
+        ]
+    )
+    assert numpy.all(numpy.fabs(own - each) < 1e-12 * numpy.fabs(each))
+    # the source position can be given with units
+    assert numpy.all(
+        numpy.fabs(
+            lens.fermat_potential(tx, ty, 0.1 * units.arcsec, -50.0 * units.mas, **kw)
+            - fermat
+        )
+        < 1e-12 * numpy.fabs(fermat)
+    )
+    # arrival time = (1 + zd) Dd Ds / (c Dds) x Fermat potential
+    tdist = ((1.0 + 0.3) * Dd * Ds / Dds / constants.c).to(units.Gyr).value
+    assert numpy.all(
+        numpy.fabs(lens.arrival_time(tx, ty, bx, by) - tdist * fermat)
+        < 1e-10 * numpy.fabs(tdist * fermat)
+    ), "Arrival time is not the time-delay distance times the Fermat potential"
+    # no deflector redshift: everything but the times works
+    nozd = lensing.Lens(pot, Dd, Ds, Dds)
+    nozd.fermat_potential(tx, ty)
+    with pytest.raises(ValueError, match="require the deflector redshift"):
+        nozd.arrival_time(tx, ty)
+    with pytest.raises(ValueError, match="require the deflector redshift"):
+        nozd.time_delays(tx, ty)
+
+    # Singular isothermal sphere: images of a source at beta < theta_E are
+    # at beta + theta_E and beta - theta_E, with delay
+    # (1 + zd) Dd Ds / (c Dds) 2 theta_E beta, the nearer image later
+    sis = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
+    lens = lensing.Lens(sis, Dd, Ds, Dds, zd=0.3)
+    thetaE = numpy.hypot(*lens.deflection(1.0 * units.arcsec, 0.0 * units.arcsec))
+    beta = 0.3 * thetaE
+    x = numpy.array([beta + thetaE, beta - thetaE]) * units.arcsec
+    y = numpy.zeros(2) * units.arcsec
+    ref = (tdist * 2.0 * thetaE * beta / arcsec**2.0 * units.Gyr).to(units.day).value
+    delays = lens.time_delays(x, y, quantity=True).to(units.day).value
+    assert delays[0] == 0.0
+    assert numpy.fabs(delays[1] / ref - 1.0) < 1e-10, (
+        "Time delay of the singular isothermal sphere is wrong"
+    )
+    # the same for the source given explicitly, in Gyr as plain output, and
+    # independent of the zero point of the potential
+    assert (
+        numpy.fabs(
+            lens.time_delays(x, y, beta * units.arcsec, 0.0 * units.arcsec)[1]
+            * units.Gyr.to(units.day)
+            / ref
+            - 1.0
+        )
+        < 1e-10
+    )
+    assert (
+        numpy.fabs(
+            lens.time_delays(x, y, ref=(0.7 * units.arcsec, -0.3 * units.arcsec))[1]
+            * units.Gyr.to(units.day)
+            / ref
+            - 1.0
+        )
+        < 1e-9
+    )
+    # several sources at once: images along the last axis
+    xx = numpy.array(
+        [[beta + thetaE, beta - thetaE], [2.0 * beta + thetaE, 2.0 * beta - thetaE]]
+    )
+    out = lens.time_delays(xx * units.arcsec, 0.0 * xx * units.arcsec)
+    assert out.shape == (2, 2)
+    assert numpy.fabs(out[1, 1] / out[0, 1] - 2.0) < 1e-9
     return None
