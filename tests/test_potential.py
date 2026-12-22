@@ -18030,9 +18030,8 @@ def test_TriaxialStaeckelWrapperPotential_general():
             assert numpy.isclose(
                 getattr(wrap, func)(R[0], z[0], phi=phi[0]), force[0], rtol=1e-12
             )
-        # equal to the wrapped potential on the reference ellipsoid at z=0 for
-        # mu > delta2^2 and outside it on the line with mu = mu0, except for the
-        # end of the correction of F(lambda)
+        # close to the wrapped potential on the reference ellipsoid at z=0 for
+        # mu > delta2^2 and outside it on the line with mu = mu0, up to the corrections
         u = numpy.array([u0, u0, u0, 1.8, 2.5])
         p = numpy.array([0.2, 0.7, 1.4, p0, p0])
         x = delta1 * numpy.sinh(u) * numpy.cos(p)
@@ -18042,8 +18041,8 @@ def test_TriaxialStaeckelWrapperPotential_general():
         assert numpy.allclose(
             wrap(*args, phi=phis),
             evaluatePotentials(pot, *args, phi=phis),
-            atol=5e-4,
-        ), "TriaxialStaeckelWrapperPotential is not exact on its reference lines"
+            atol=1e-2,
+        ), "TriaxialStaeckelWrapperPotential is not close on its reference lines"
         # does not diverge where two coordinates meet at a focus
         # (x = 0, on y^2/delta1^2 + z^2/(delta1^2 + delta2^2) = 1)
         t = numpy.linspace(0.1, 1.4, 8)
@@ -18064,6 +18063,33 @@ def test_TriaxialStaeckelWrapperPotential_general():
                     )
                     < 5.0
                 ), "TriaxialStaeckelWrapperPotential diverges at a focal curve"
+    return None
+
+
+# Test the axisymmetric limit: OblateStaeckelWrapperPotential, except for the
+# correction at the focus, which is only zero for a potential of Staeckel form
+def test_TriaxialStaeckelWrapperPotential_oblate():
+    from galpy.potential import (
+        KuzminKutuzovStaeckelPotential,
+        LogarithmicHaloPotential,
+        OblateStaeckelWrapperPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    R, z, phi = _triaxial_staeckel_points(100)
+    for pot, delta1, tol in (
+        (KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.5), 1e-2, 1e-4),
+        (KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.5), 1e-3, 1e-6),
+        (LogarithmicHaloPotential(normalize=1.0, q=0.75, core=0.2), 1e-3, 1e-3),
+    ):
+        oblate = OblateStaeckelWrapperPotential(pot=pot, delta=0.5)
+        wrap = TriaxialStaeckelWrapperPotential(pot=pot, delta1=delta1, delta2=0.5)
+        diff = numpy.array(
+            [wrap(*x[:2], phi=x[2]) - oblate(*x[:2]) for x in zip(R, z, phi)]
+        )
+        assert numpy.median(numpy.fabs(diff)) < tol, (
+            "TriaxialStaeckelWrapperPotential does not go to OblateStaeckelWrapperPotential"
+        )
     return None
 
 

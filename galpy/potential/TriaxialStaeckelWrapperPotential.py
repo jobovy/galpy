@@ -11,7 +11,7 @@
 #   lines through a reference point on which only a varies. These three functions
 #   differ in value and slope where they meet, at lambda = mu = Dx and at
 #   mu = nu = Dy, unless the potential is of Staeckel form, and Phi would then
-#   diverge there: smooth corrections to F(lambda) and F(nu) remove the jumps.
+#   diverge there: smooth corrections remove the jumps.
 ###############################################################################
 import numpy
 
@@ -48,7 +48,7 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
 
         \Phi(\lambda,\mu,\nu) = {F_\lambda(\lambda) \over (\lambda-\mu)\,(\lambda-\nu)}+{F_\mu(\mu) \over (\mu-\lambda)\,(\mu-\nu)}+{F_\nu(\nu) \over (\nu-\lambda)\,(\nu-\mu)}
 
-    in the ellipsoidal coordinate system :math:`(\lambda,\mu,\nu)` with focal lengths :math:`\Delta_1` in the (x,y) plane and :math:`\Delta_2` in the (y,z) plane. Without corrections, the three functions are such that the potential is equal to the wrapped potential along the three lines through a reference point on which only one of the coordinates varies, as in the triaxial Staeckel approximation of `Sanders & Binney (2015) <https://ui.adsabs.harvard.edu/abs/2015MNRAS.447.2479S/abstract>`__, but :math:`F_\lambda` and :math:`F_\nu` are corrected close to the foci such that the three functions join smoothly there; the correction of :math:`F_\lambda` is zero from slightly outside the reference ellipsoid. This is the triaxial version of OblateStaeckelWrapperPotential. The potential has to be static and symmetric about the planes x=0, y=0, and z=0, with x the long and z the short axis.
+    in the ellipsoidal coordinate system :math:`(\lambda,\mu,\nu)` with focal lengths :math:`\Delta_1` in the (x,y) plane and :math:`\Delta_2` in the (y,z) plane. Without corrections, the three functions are such that the potential is equal to the wrapped potential along the three lines through a reference point on which only one of the coordinates varies, as in the triaxial Staeckel approximation of `Sanders & Binney (2015) <https://ui.adsabs.harvard.edu/abs/2015MNRAS.447.2479S/abstract>`__, but the functions are corrected such that they join smoothly at the foci, where the potential would diverge otherwise; the correction of :math:`F_\lambda` is zero from slightly outside the reference ellipsoid. There are no corrections for a potential of Staeckel form. This is the triaxial version of OblateStaeckelWrapperPotential, which it approaches for an axisymmetric potential and small delta1, except for the correction close to the focus. The potential has to be static and symmetric about the planes x=0, y=0, and z=0, with x the long and z the short axis.
     """
 
     def __init__(
@@ -110,20 +110,30 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         # F(lambda0) without the terms of the gauge F(mu0) = F(nu0) = 0
         self._F0 = 0.0
         self._F0 = self._line(0, numpy.array([self._ref[0]]))[0][0]
-        # Corrections (a+b*x)*(1-x/L)^4 at a distance x < L from a focus
-        self._corr = []
-        for k, focus, sign, L in (
-            (0, self._foci[0], 1.0, self._ref[0] - Dy),
-            (2, Dy, -1.0, Dy),
-        ):
-            jump, slope = (
-                m[0] - f[0]
+        # Corrections that remove the jumps in F and dF/dtau at the foci. The part
+        # of the jump in the slope that is the same at both is that of F(mu), which
+        # is not well determined for small delta1; it is removed with a cubic that
+        # is zero at both foci and that vanishes for delta1 -> 0. The rest is removed
+        # from F(lambda) and F(nu) by (a+b*x)*(1-x/L)^4 at distances x < L from the
+        # focus
+        jumps = [
+            [
+                (m - f)[0]
                 for m, f in zip(
                     self._line(1, numpy.array([focus])),
                     self._line(k, numpy.array([focus])),
                 )
-            )
-            self._corr.append((focus, sign, L, jump, sign * slope + 4.0 / L * jump))
+            ]
+            for k, focus in ((0, self._foci[0]), (2, Dy))
+        ]
+        self._corr_mu = -0.5 * (jumps[0][1] + jumps[1][1])
+        self._corr = []
+        for (jump, slope), focus, sign, L in (
+            (jumps[0], self._foci[0], 1.0, self._ref[0] - Dy),
+            (jumps[1], Dy, -1.0, Dy),
+        ):
+            slope = sign * (slope + self._corr_mu)
+            self._corr.append((focus, sign, L, jump, slope + 4.0 / L * jump))
         return None
 
     def _check_symmetry(self):
@@ -179,7 +189,12 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
     def _F(self, k, tau):
         """F_k and its derivative"""
         F, dF = self._line(k, tau)
-        if k != 1:
+        if k == 1:
+            d1 = self._foci[0] - self._foci[1]
+            x = (tau - self._foci[1]) / d1
+            F = F + self._corr_mu * d1 * x * (1.0 - x) * (1.0 - 2.0 * x)
+            dF = dF + self._corr_mu * (1.0 - 6.0 * x * (1.0 - x))
+        else:
             focus, sign, L, a, b = self._corr[k // 2]
             x = sign * (tau - focus)
             y = numpy.maximum(1.0 - x / L, 0.0)
