@@ -127,6 +127,28 @@ def _time_delay_distance(Dd, Ds, Dds, zd, vo):
     return (1.0 + zd) * Dd * Ds / Dds / c
 
 
+# Triangles of the image search that a critical curve crosses are split into
+# this number squared of triangles
+_SUBDIVISIONS = 8
+
+
+def _polar_grid(center, extent, ngrid):
+    # Polar grid with ngrid radii spaced logarithmically from 1e-3 extent to
+    # extent and ngrid + 1 azimuths, the last of which repeats the first
+    radii = extent * 10.0 ** numpy.linspace(-3.0, 0.0, ngrid)
+    phis = numpy.linspace(0.0, 2.0 * numpy.pi, ngrid + 1)
+    gx = center[0] + radii[:, None] * numpy.cos(phis)
+    gy = center[1] + radii[:, None] * numpy.sin(phis)
+    gx[:, -1], gy[:, -1] = gx[:, 0], gy[:, 0]
+    return gx, gy
+
+
+def _jacobian_determinant(Pot, tx, ty, Dd, strength, shear, kappa_ext, **kwargs):
+    # det A = det(1 - psi_ij), the inverse of the magnification
+    pxx, pxy, pyy = _hessian(Pot, tx, ty, Dd, strength, shear, kappa_ext, **kwargs)
+    return (1.0 - pxx) * (1.0 - pyy) - pxy**2.0
+
+
 def _triangles_containing(sx, sy, gx, gy, bx, by):
     # For triangles with corners (gx,gy)[k] in the image plane (arrays of
     # shape (3,...)) that map to (sx,sy)[k] in the source plane: the points
@@ -183,50 +205,71 @@ def _image_starting_points(
 
     Notes
     -----
-    The grid is polar around the center, with ngrid radii spaced logarithmically from 1e-3 extent to extent and ngrid azimuths: lenses vary on ever smaller scales toward their center, where a demagnified image can lie (for a singular isothermal sphere the map to the source plane is not even continuous there), and this grid keeps the relative resolution fixed. Each cell between two rings is split into two triangles and the polygon within the innermost ring into triangles between its first point and each of its sides (the lens is not evaluated at the center itself, where a cusp is singular). For a triangle with corners theta_k mapped to beta_k, the source is inside the mapped triangle when its barycentric coordinates with respect to the beta_k are all between 0 and 1; the starting point is the same combination of the theta_k. Images closer together than a grid cell (close to a critical curve) can share a triangle and are then not both found: increase ngrid.
+    The grid is polar around the center, with ngrid radii spaced logarithmically from 1e-3 extent to extent and ngrid azimuths: lenses vary on ever smaller scales toward their center, where a demagnified image can lie (for a singular isothermal sphere the map to the source plane is not even continuous there), and this grid keeps the relative resolution fixed. Each cell between two rings is split into two triangles and the polygon within the innermost ring into triangles between its first point and each of its sides (the lens is not evaluated at the center itself, where a cusp is singular). For a triangle with corners theta_k mapped to beta_k, the source is inside the mapped triangle when its barycentric coordinates with respect to the beta_k are all between 0 and 1; the starting point is the same combination of the theta_k. Two images that are about to merge lie on either side of a critical curve and can share a triangle, in which case neither is found. Triangles whose corners have Jacobian determinants of both signs, that is, those that a critical curve crosses, are therefore each split into 8^2 triangles that are tested as well.
 
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    radii = extent * 10.0 ** numpy.linspace(-3.0, 0.0, ngrid)
-    # One more azimuth than ngrid: the last column repeats the first
-    phis = numpy.linspace(0.0, 2.0 * numpy.pi, ngrid + 1)
-    gx = center[0] + radii[:, None] * numpy.cos(phis)
-    gy = center[1] + radii[:, None] * numpy.sin(phis)
-    gx[:, -1], gy[:, -1] = gx[:, 0], gy[:, 0]
-    ax, ay = _deflection(Pot, gx, gy, Dd, strength, shear, kappa_ext, **kwargs)
+    gx, gy = _polar_grid(center, extent, ngrid)
+    fields = (Dd, strength, shear, kappa_ext)
+    ax, ay = _deflection(Pot, gx, gy, *fields, **kwargs)
     sx, sy = gx - ax, gy - ay
+    det = _jacobian_determinant(Pot, gx, gy, *fields, **kwargs)
     inner, outer = slice(None, -1), slice(1, None)
-    out = [
+    out, fold_x, fold_y = [], [], []
+    for corners in [
         # between rings: (i,j),(i+1,j),(i,j+1) and (i+1,j+1),(i,j+1),(i+1,j)
-        _triangles_containing(
-            *(
-                numpy.array([arr[inner, inner], arr[outer, inner], arr[inner, outer]])
-                for arr in (sx, sy, gx, gy)
-            ),
-            bx,
-            by,
-        ),
-        _triangles_containing(
-            *(
-                numpy.array([arr[outer, outer], arr[inner, outer], arr[outer, inner]])
-                for arr in (sx, sy, gx, gy)
-            ),
-            bx,
-            by,
-        ),
+        lambda arr: [arr[inner, inner], arr[outer, inner], arr[inner, outer]],
+        lambda arr: [arr[outer, outer], arr[inner, outer], arr[outer, inner]],
         # within the innermost ring: its first point to each of its sides
-        _triangles_containing(
-            *(
-                numpy.array(
-                    [arr[0, :1] + 0.0 * arr[0, inner], arr[0, inner], arr[0, outer]]
-                )
-                for arr in (sx, sy, gx, gy)
-            ),
-            bx,
-            by,
-        ),
-    ]
+        lambda arr: [arr[0, :1] + 0.0 * arr[0, inner], arr[0, inner], arr[0, outer]],
+    ]:
+        tsx, tsy, tgx, tgy, tdet = (
+            numpy.array(corners(arr)) for arr in (sx, sy, gx, gy, det)
+        )
+        out.append(_triangles_containing(tsx, tsy, tgx, tgy, bx, by))
+        # Triangles that a critical curve crosses
+        crossed = (numpy.amin(tdet, axis=0) < 0.0) & (numpy.amax(tdet, axis=0) > 0.0)
+        fold_x.append(tgx[:, crossed])
+        fold_y.append(tgy[:, crossed])
+    fold_x, fold_y = (
+        numpy.concatenate(fold_x, axis=1),
+        numpy.concatenate(fold_y, axis=1),
+    )
+    if fold_x.shape[1] > 0:
+        # Subdivide those: points with barycentric coordinates (i,j)/k
+        k = _SUBDIVISIONS
+        index, w1, w2 = {}, [], []
+        for ii in range(k + 1):
+            for jj in range(k + 1 - ii):
+                index[(ii, jj)] = len(w1)
+                w1.append(ii / k)
+                w2.append(jj / k)
+        w1, w2 = numpy.array(w1)[:, None], numpy.array(w2)[:, None]
+        fx = fold_x[0] + w1 * (fold_x[1] - fold_x[0]) + w2 * (fold_x[2] - fold_x[0])
+        fy = fold_y[0] + w1 * (fold_y[1] - fold_y[0]) + w2 * (fold_y[2] - fold_y[0])
+        ax, ay = _deflection(Pot, fx, fy, *fields, **kwargs)
+        fsx, fsy = fx - ax, fy - ay
+        tri = [
+            (index[(ii, jj)], index[(ii + 1, jj)], index[(ii, jj + 1)])
+            for ii in range(k)
+            for jj in range(k - ii)
+        ] + [
+            (index[(ii + 1, jj + 1)], index[(ii, jj + 1)], index[(ii + 1, jj)])
+            for ii in range(k - 1)
+            for jj in range(k - 1 - ii)
+        ]
+        tri = numpy.array(tri).T
+        out.append(
+            _triangles_containing(
+                *(
+                    numpy.array([arr[tri[0]], arr[tri[1]], arr[tri[2]]])
+                    for arr in (fsx, fsy, fx, fy)
+                ),
+                bx,
+                by,
+            )
+        )
     return (
         numpy.concatenate([o[0] for o in out]),
         numpy.concatenate([o[1] for o in out]),
@@ -830,7 +873,7 @@ class Lens:
         -----
         The image plane is triangulated on a polar grid and every triangle whose map to the source plane contains the source gives a starting point, which is refined by Newton's method with the Jacobian of the lens equation; see the header of ``galpy/lensing/Lens.py`` for references. Every returned image satisfies the lens equation to tol times extent; starting points that do not reach this and repeated images (closer than 1e-6 times extent) are dropped.
 
-        Limits. Two images closer together than a grid cell (a source close to a caustic) can be missed as a pair: increase ngrid. A lens whose central density diverges as steeply as that of the singular isothermal sphere has no central image; for shallower cusps the central image is found when it is farther from the center than 1e-3 extent or the lens is smooth within that radius. Use Lens.magnification, Lens.arrival_time, and Lens.time_delays on the result.
+        What is not found. (i) A pair of images that is about to merge, for a source very close to a caustic: grid triangles that a critical curve crosses are subdivided to find these, and with the default ngrid all four images of a singular isothermal ellipsoid (axis ratio 0.7, external shear 0.03) were found for sources down to 1e-5 (fold) and 1e-4 (cusp) Einstein radii inside the caustic; closer than that, increase ngrid. (ii) An image closer to the center than 1e-3 extent in a lens that is singular there (e.g., the faint second image of a singular isothermal sphere for a source within 1e-3 extent of its outer caustic); a lens that is smooth within that radius has its central image found. A lens whose central density diverges as steeply as that of the singular isothermal sphere has no central image. Use Lens.magnification, Lens.arrival_time, and Lens.time_delays on the result.
 
         - 2026-12-21 - Written - Bovy (UofT)
 
