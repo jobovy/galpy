@@ -931,3 +931,170 @@ def test_ellipsoidal_convergence_warning():
         pot = potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.8, c=0.6)
         lensing.ellipsoidal.hessian(pot, 1e-6, 0.0)
     return None
+
+
+# Choice of method in the top-level functions
+def test_method_default_vs_los_each_class():
+    # Each ellipsoidal class, aligned and rotated: the default (fast) method
+    # agrees with the line-of-sight projection
+    x = numpy.array([0.05, 0.6, -1.3, 4.0])
+    y = numpy.array([0.02, -0.4, 0.9, 2.5])
+    rot = {"zvec": [0.3, -0.5, 0.8], "pa": 0.7}
+    for kw in [{}, rot]:
+        for pot in [
+            potential.TriaxialNFWPotential(
+                amp=1.3, a=1.5, b=0.8, c=0.6, glorder=400, **kw
+            ),
+            potential.TriaxialHernquistPotential(
+                amp=2.0, a=1.2, b=0.5, c=0.3, glorder=400, **kw
+            ),
+            potential.TriaxialJaffePotential(
+                amp=1.0, a=2.0, b=0.9, c=0.4, glorder=400, **kw
+            ),
+            # glorder: galpy's own force quadrature converges slowly for a
+            # half-integer cusp (5e-8 at glorder=400, 8e-10 at 1600)
+            potential.TwoPowerTriaxialPotential(
+                amp=1.0, a=1.0, alpha=1.5, beta=3.5, b=0.7, c=0.5, glorder=1600, **kw
+            ),
+            potential.PerfectEllipsoidPotential(
+                amp=1.0, a=0.7, b=0.6, c=0.3, glorder=400, **kw
+            ),
+            potential.TriaxialGaussianPotential(
+                amp=1.0, sigma=1.3, b=0.8, c=0.5, glorder=400, **kw
+            ),
+            # alpha=2: for other slopes galpy's own force quadrature limits the
+            # line-of-sight side (alpha=2.2: 9e-6 at glorder=400, 1e-7 at 6400)
+            potential.PowerTriaxialPotential(
+                amp=1.0, alpha=2.0, b=0.8, c=0.6, glorder=400, **kw
+            ),
+        ]:
+            name = type(pot).__name__
+            assert numpy.all(
+                numpy.fabs(
+                    lensing.surface_density(pot, x, y)
+                    / lensing.surface_density(pot, x, y, method="los")
+                    - 1.0
+                )
+                < 1e-9
+            ), f"Default and line-of-sight surface density of {name} do not agree"
+            ax, ay = lensing.deflection(pot, x, y)
+            rx, ry = lensing.deflection(pot, x, y, method="los")
+            assert numpy.all(
+                numpy.sqrt((ax - rx) ** 2.0 + (ay - ry) ** 2.0)
+                / numpy.sqrt(rx**2.0 + ry**2.0)
+                < 1e-8
+            ), f"Default and line-of-sight deflection of {name} do not agree"
+            if not kw:
+                # galpy has second derivatives for aligned ellipsoids only
+                fast = numpy.array(lensing.hessian(pot, x, y))
+                ref = numpy.array(lensing.hessian(pot, x, y, method="los"))
+                assert numpy.all(
+                    numpy.sqrt(numpy.sum((fast - ref) ** 2.0, axis=0))
+                    / numpy.sqrt(numpy.sum(ref**2.0, axis=0))
+                    < 1e-8
+                ), f"Default and line-of-sight Hessian of {name} do not agree"
+    return None
+
+
+def test_method_sum_with_disk_and_wrapper():
+    # In a sum, ellipsoidal components use the fast method and everything
+    # else the line-of-sight projection
+    x, y = numpy.array([0.3, -1.3]), numpy.array([-0.4, 0.9])
+    tri = potential.TriaxialNFWPotential(
+        amp=1.3, a=1.5, b=0.8, c=0.6, zvec=[0.3, -0.5, 0.8], pa=0.7, glorder=400
+    )
+    hern = potential.TriaxialHernquistPotential(
+        amp=2.0, a=1.2, b=0.9, c=0.7, glorder=400
+    )
+    disk = potential.MiyamotoNagaiPotential(amp=0.7, a=0.5, b=0.3)
+    wrap = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(amp=0.4, a=1.0, b=0.4),
+        inclination=0.6,
+        galaxy_pa=0.3,
+        sky_pa=0.1,
+    )
+    pot = tri + disk + wrap + hern
+    assert numpy.all(
+        numpy.fabs(
+            lensing.surface_density(pot, x, y)
+            / lensing.surface_density(pot, x, y, method="los")
+            - 1.0
+        )
+        < 1e-9
+    )
+    ax, ay = lensing.deflection(pot, x, y)
+    rx, ry = lensing.deflection(pot, x, y, method="los")
+    assert numpy.all(
+        numpy.sqrt((ax - rx) ** 2.0 + (ay - ry) ** 2.0) / numpy.sqrt(rx**2.0 + ry**2.0)
+        < 1e-8
+    )
+    # the sum is the sum of its parts
+    px, py = lensing.deflection(tri + hern, x, y, method="ellipsoidal")
+    qx, qy = lensing.deflection(disk + wrap, x, y)
+    assert numpy.all(numpy.fabs(ax - px - qx) < 1e-12 * numpy.fabs(ax))
+    assert numpy.all(numpy.fabs(ay - py - qy) < 1e-12 * numpy.fabs(ay))
+    # also for the lensing potential and for scalars
+    assert numpy.all(
+        numpy.fabs(
+            lensing.lensing_potential(tri + disk, x, y)
+            - lensing.lensing_potential(tri + disk, x, y, method="los")
+        )
+        < 1e-8 * numpy.amax(numpy.fabs(lensing.lensing_potential(tri + disk, x, y)))
+    )
+    assert isinstance(lensing.surface_density(tri + disk, 1.0, 0.5), float)
+    return None
+
+
+def test_method_choice_and_errors():
+    from galpy.lensing.projection import _split_components
+
+    tri = potential.TriaxialNFWPotential(amp=1.3, a=1.5, b=0.8, c=0.6)
+    disk = potential.MiyamotoNagaiPotential(amp=0.7, a=0.5, b=0.3)
+    wrapped = potential.RotateAndTiltWrapperPotential(
+        pot=tri, inclination=0.6, galaxy_pa=0.3, sky_pa=0.1
+    )
+    # the choice is by class: bare ellipsoids only
+    fast, rest = _split_components(tri + disk + wrapped, None)
+    assert fast == [tri] and len(list(rest)) == 2
+    assert _split_components(tri, None) == ([tri], None)
+    assert _split_components(tri + disk, "los")[0] == []
+
+    # a subclass that overrides the density is not the ellipsoid of its _mdens
+    class NotAnEllipsoid(potential.TriaxialNFWPotential):
+        def _dens(self, R, z, phi=0.0, t=0.0):
+            return 2.0 * super()._dens(R, z, phi=phi, t=t)
+
+    odd = NotAnEllipsoid(amp=1.3, a=1.5, b=0.8, c=0.6)
+    assert _split_components(odd, None) == ([], odd)
+    assert (
+        numpy.fabs(
+            lensing.surface_density(odd, 1.0, 0.5)
+            / lensing.surface_density(tri, 1.0, 0.5)
+            - 2.0
+        )
+        < 1e-9
+    )
+    with pytest.raises(TypeError, match="single EllipsoidalPotential"):
+        lensing.ellipsoidal.surface_density(odd, 1.0, 0.5)
+    # errors
+    with pytest.raises(TypeError, match="other components: MiyamotoNagaiPotential"):
+        lensing.deflection(tri + disk, 1.0, 0.5, method="ellipsoidal")
+    with pytest.raises(
+        ValueError, match="method must be None, 'los', or 'ellipsoidal'"
+    ):
+        lensing.deflection(tri, 1.0, 0.5, method="fast")
+    # a power law without a finite projection raises by default, it does
+    # not fall back to the line-of-sight projection
+    bad = potential.PowerTriaxialPotential(amp=1.0, alpha=0.8)
+    with pytest.raises(ValueError, match="diverges for alpha <= 1"):
+        lensing.surface_density(bad + disk, 1.0, 0.5)
+    # and the line-of-sight projection, for which it diverges too, warns
+    with pytest.warns(galpyWarning, match="not converged"):
+        lensing.surface_density(bad, 1.0, 0.5, method="los")
+    # nu and n_ellipsoidal reach the ellipsoidal components
+    jaffe = potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.8, c=0.6)
+    with pytest.warns(galpyWarning, match=r"density \(n\) is not converged"):
+        lensing.surface_density(jaffe, 1e-6, 0.0, n_ellipsoidal=6)
+    with pytest.warns(galpyWarning, match=r"surface density \(nu\) is not converged"):
+        lensing.deflection(jaffe + disk, 10.0, 3.0, nu=8)
+    return None
