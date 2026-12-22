@@ -65,6 +65,9 @@ _MOTIONS = {
 }
 # numbers of samples of a period, doubled until the Fourier series is resolved
 _NMIN, _NMAX = 128, 4096
+# Estimated relative error of the frequencies of a family above which there is a warning,
+# and the typical ratio of successive orders of the interpolation in the size
+_MAXERROR, _SIZE_RATIO = 0.1, 0.15
 # number of starting points tried in the search for a torus with given actions
 _NSTART = 4
 
@@ -110,7 +113,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         nshape : int, optional
             Number of values of each of the two labels of the shape of the tori of a family; 1.5 times as many are used for the second label of inner long-axis tubes, which is between two boundaries. Default is 9.
         shape_max : float, optional
-            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes, where the interpolation is singular. Default is 0.9. Values close to 1 need more harmonics and more shapes, for example mm_npt=96 for 0.997 for short-axis tubes; there is a warning if these are clearly not sufficient. With the default grid, the frequencies are then accurate to about 0.1% in Staeckel potentials and to 1% to 10% at worst, close to the largest shape.
+            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes, where the interpolation is singular. Default is 0.9. With the default grid, the frequencies are then typically accurate to 0.1% to 0.3% in Staeckel potentials and to about 2% at worst, close to the largest shape; the actions are accurate to 1e-4. Values closer to 1 need more shapes and harmonics, for example nshape=9 and mm_npt=64: the largest errors of the frequencies are then about 1% for short-axis tubes at 0.99, but 10% to 30% for boxes and outer long-axis tubes at 0.97 to 0.99, and those of inner long-axis tubes are not reliable close to the largest shape above 0.9. There is a warning if the frequencies are estimated to have errors of more than 10% for 1% of the tori.
         mm_npt : int, optional
             Highest harmonic of the anomaly maps of the tori of a family. Default is 32.
         maxiter : int, optional
@@ -122,7 +125,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
 
         Notes
         -----
-        - The actions and angles are those of actionAngleStaeckelTriaxial. In a Staeckel potential, for which delta1 and delta2 are its focal lengths, the transformation is exact. In other potentials, every torus is that of a TriaxialStaeckelWrapperPotential of the potential, with a reference point that follows the torus.
+        - The actions and angles are those of actionAngleStaeckelTriaxial. In a Staeckel potential, for which delta1 and delta2 are its focal lengths, the transformation is exact. In other potentials, every torus is that of a TriaxialStaeckelWrapperPotential of the potential, with a reference point that follows the torus. The actions are then not exactly those that actionAngleStaeckelTriaxial(pot=...) gives, because its approximation is that at each phase-space point: there can be no torus with such actions, especially for inner long-axis tubes, for which the range of possible actions is small. Actions for which there is a torus are those of actionAngleStaeckelTriaxial.from_inverse, which are exactly those of this class.
         - Tori with given actions reproduce actionAngleStaeckelTriaxial point by point, each in its own approximation of the potential. Outside Staeckel potentials, the transformation is therefore not canonical across tori. That of a family (setup_interp=True) is canonical in any potential, with the frequencies the derivatives of the mean energy of its tori, but its angles and frequencies then differ from those of actionAngleStaeckelTriaxial.
         - Points for which the solution for the phases does not converge in maxiter iterations are NaN, with a warning.
         - All actions have to be non-zero.
@@ -767,11 +770,12 @@ class _Family:
             chebyshev.chebvander3d(*grid, [n - 1 for n in self._n]),
             self._mean_energy(aA._pot, grid),
         )
-        self._check_folds()
+        self._check_grid()
 
-    def _check_folds(self):
+    def _check_grid(self):
         """Warn if, at or between the tori of the grid, an anomaly map folds, a
-        rotation reverses, or two tori have the same actions"""
+        rotation reverses, or two tori have the same actions, or if the frequencies
+        are not accurate"""
         z = [
             numpy.cos(numpy.pi * (numpy.arange(2 * n) + 0.5) / (2 * n)) for n in self._n
         ]
@@ -799,7 +803,56 @@ class _Family:
                 "tori are wrong; increase mm_npt, nR, and nshape or decrease shape_max",
                 galpyWarning,
             )
+            return None
+        # (a grid with fewer than 3 tori in one direction is always too coarse)
+        error = 1.0
+        if min(self._n) > 2:
+            error = min(numpy.percentile(self._frequency_error(x), 99), 1.0)
+        if error > _MAXERROR:
+            warnings.warn(
+                "The frequencies of the family are estimated to have errors of "
+                f"{100 * error:.0f}% or more for 1% of its tori, from the "
+                "interpolation between the tori that were set up, typically close to "
+                "the largest shapes; "
+                "increase nshape and nR or decrease shape_max",
+                galpyWarning,
+            )
         return None
+
+    def _frequency_error(self, x):
+        """An estimate of the relative error of the frequencies at the labels x, from
+        the change without the highest orders of the interpolation"""
+        coeffs = self._coeffs[:, :4].reshape((*self._n, 4))
+
+        def frequencies(axis=0, drop=0):
+            """dE/dJ without the highest orders for one of the labels"""
+            c = numpy.moveaxis(coeffs.copy(), axis, 0)
+            c[len(c) - drop :] = 0.0
+            out, deriv = self._interpolate(
+                x, numpy.moveaxis(c, 0, axis).reshape((-1, 4))
+            )
+            dEdlnJ = numpy.linalg.solve(
+                deriv[:, :, :3].transpose((1, 0, 2)), deriv[:, :, 3].T[:, :, None]
+            )[:, :, 0]
+            return dEdlnJ / numpy.exp(out[:, :3])
+
+        change = lambda a, b: numpy.max(numpy.fabs(a / b - 1.0), axis=1)
+        full = frequencies()
+        errors = []
+        for axis in range(3):
+            lower = frequencies(axis, 1)
+            errors.append(change(lower, full))
+            # the next order is smaller by about the ratio of the last two (if there are
+            # enough to determine it)
+            if axis == 0:
+                errors[axis] *= _SIZE_RATIO
+            elif self._n[axis] > 3:
+                lowest = change(frequencies(axis, 2), lower)
+                ratio = numpy.percentile(errors[axis], 95) / numpy.percentile(
+                    lowest, 95
+                )
+                errors[axis] *= min(1.0, ratio)
+        return numpy.max(errors, axis=0)
 
     def _mean_energy(self, pot, grid):
         """The mean of the Hamiltonian over the angles of the tori of the grid"""
@@ -871,8 +924,10 @@ class _Family:
             x = [numpy.log((high - low) ** 2.0 / (4.0 * low * high)), logit(high)]
         return numpy.array([0.5 * logm, *x])
 
-    def _interpolate(self, x):
-        """(ln J, E, tables) at the labels x and their derivatives [3,...]"""
+    def _interpolate(self, x, coeffs=None):
+        """(ln J, E, tables) at the labels x and their derivatives [3,...]; or only
+        the first of these, with other coefficients of the interpolation"""
+        coeffs = self._coeffs if coeffs is None else coeffs
         z = (2.0 * x - (self._lo + self._hi)[:, None]) / (self._hi - self._lo)[:, None]
         basis, dbasis = [], []
         for zz, n, width in zip(z, self._n, self._hi - self._lo):
@@ -881,7 +936,7 @@ class _Family:
                 2.0 / width * chebyshev.chebval(zz, chebyshev.chebder(numpy.eye(n))).T
             )
         evaluate = lambda b: (
-            numpy.einsum("pi,pj,pk->pijk", *b).reshape((x.shape[1], -1)) @ self._coeffs
+            numpy.einsum("pi,pj,pk->pijk", *b).reshape((x.shape[1], -1)) @ coeffs
         )
         out = evaluate(basis)
         deriv = numpy.array(
