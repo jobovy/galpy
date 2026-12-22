@@ -915,7 +915,7 @@ at release.]
   ``glorder=50`` left relative errors in the potential, forces, and second
   derivatives of 3e-4, 0.9 per cent, and 16 per cent for central density slopes
   of 2.2, 2.5, and 2.8, of 0.3 per cent at 1000 scale radii of a triaxial NFW,
-  and of up to 20 per cent for axis ratios of 0.02. Other values change at the
+  and of up to 24 per cent for axis ratios of 0.02. Other values change at the
   level of the previous quadrature error. The potential of a
   ``TwoPowerTriaxialPotential`` with ``alpha=2`` is no longer infinite at very
   small radii. Subclasses of
