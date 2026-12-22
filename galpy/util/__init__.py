@@ -1,3 +1,4 @@
+import hashlib
 import os
 import pickle
 import pickletools
@@ -278,6 +279,12 @@ def _zvec_pa_rotation(zvec, pa):
             numpy.array([[0.0, 0.0, 1.0]]), zvec, inv=True
         )[0]
     return pa_rot @ zvec_rot
+
+
+def _array_cache_key(arr):
+    """Key identifying a (C-contiguous) array, for caches of values computed at
+    it: its bytes alone do not tell apart the same points in different shapes"""
+    return arr.shape, arr.dtype.str, hashlib.md5(arr).hexdigest()
 
 
 def _rotate_to_arbitrary_vector(v, a, inv=False, _dontcutsmall=False):

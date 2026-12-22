@@ -6153,6 +6153,164 @@ def test_EllipsoidalPotential_array_R_scalar_z():
     return None
 
 
+def _check_cache_shapes(pot, methods, shapes, **kwargs):
+    # Evaluate each method at the same points in one shape and then in another,
+    # with the same instance, and compare to point-by-point evaluation
+    n = numpy.prod(shapes[0], dtype=int)
+    coords = [
+        numpy.linspace(0.6, 1.9, n),
+        numpy.linspace(0.3, 0.1, n),
+        numpy.linspace(0.2, 2.5, n),
+        numpy.linspace(0.1, 0.7, n),
+    ]
+    for method in methods:
+        func = getattr(pot, method)
+        expected = numpy.array(
+            [
+                as_numpy(func(R, z, phi=phi, t=t, use_physical=False, **kwargs))
+                for R, z, phi, t in zip(*(c.tolist() for c in coords))
+            ]
+        )
+        for first, second in (shapes, shapes[::-1]):
+            # Somewhere else first, such that the cache holds none of the points
+            func(3.0, 0.4, phi=0.1, t=0.0, use_physical=False, **kwargs)
+            for shape in (first, second):
+                R, z, phi, t = (c.reshape(shape)[()] for c in coords)
+                val = as_numpy(func(R, z, phi=phi, t=t, use_physical=False, **kwargs))
+                assert numpy.shape(val) == shape, (
+                    f"{method} of {type(pot).__name__} at points of shape {shape} "
+                    f"has shape {numpy.shape(val)} when evaluated at the same points "
+                    f"in shapes {first} and then {second}"
+                )
+                assert numpy.all(
+                    numpy.fabs(val - expected.reshape(shape)) < 10.0**-12.0
+                ), (
+                    f"{method} of {type(pot).__name__} at points of shape {shape} "
+                    "disagrees with its values at each point when evaluated at the "
+                    f"same points in shapes {first} and then {second}"
+                )
+    return None
+
+
+_CACHE_SHAPES = [
+    ((4,), (4, 1)),
+    ((60,), (6, 10)),
+    ((2, 3), (3, 2)),
+    ((), (1,)),
+]
+_CACHE_FORCES = ["Rforce", "zforce", "phitorque"]
+_CACHE_2NDDERIVS = [
+    "R2deriv",
+    "z2deriv",
+    "phi2deriv",
+    "Rzderiv",
+    "Rphideriv",
+    "phizderiv",
+]
+
+
+# Regression tests: the caches of the forces and second derivatives were keyed on
+# the bytes of the input points only, so evaluating at the same points in a
+# different shape returned the cached values in the old shape
+@pytest.mark.parametrize("shapes", _CACHE_SHAPES)
+@pytest.mark.parametrize("methods", [_CACHE_FORCES, _CACHE_2NDDERIVS])
+@pytest.mark.parametrize(
+    "potname",
+    [
+        "TriaxialNFWPotential",
+        "TriaxialHernquistPotential",
+        "PerfectEllipsoidPotential",
+        "TwoPowerTriaxialPotential",
+    ],
+)
+def test_EllipsoidalPotential_cache_shape(potname, methods, shapes):
+    pot = getattr(potential, potname)(amp=1.3, a=1.1, b=0.7, c=0.5)
+    _check_cache_shapes(pot, methods, shapes)
+    return None
+
+
+@pytest.mark.parametrize("shapes", _CACHE_SHAPES)
+@pytest.mark.parametrize("methods", [_CACHE_FORCES, _CACHE_2NDDERIVS])
+def test_SoftenedNeedleBarPotential_cache_shape(methods, shapes):
+    pot = potential.SoftenedNeedleBarPotential(amp=1.3, omegab=1.2, pa=0.2)
+    _check_cache_shapes(pot, methods, shapes)
+    return None
+
+
+def test_ChandrasekharDynamicalFrictionForce_cache_shape():
+    # Only supports a single point, as scalars or as arrays of size one
+    dens = potential.LogarithmicHaloPotential(normalize=1.0)
+    point = numpy.array([1.1, 0.2, 0.4, 0.1, 0.1, 0.9, 0.2])
+    for cdf in (
+        potential.ChandrasekharDynamicalFrictionForce(GMs=0.1, dens=dens),
+        potential.FDMDynamicalFrictionForce(GMs=0.1, m=1e-3, dens=dens),
+    ):
+        for method in _CACHE_FORCES:
+            func = getattr(cdf, method)
+            for shapes in (((), (1,)), ((1,), ())):
+                # Somewhere else first, such that the cache does not hold the point
+                func(3.0, 0.4, phi=0.1, t=0.0, v=[0.2, 0.8, 0.1], use_physical=False)
+                vals = []
+                for shape in shapes:
+                    R, z, phi, t, *v = (c.reshape(shape)[()] for c in point)
+                    vals.append(func(R, z, phi=phi, t=t, v=v, use_physical=False))
+                    assert numpy.shape(vals[-1]) == shape, (
+                        f"{method} of {type(cdf).__name__} at a point of shape {shape} "
+                        f"has shape {numpy.shape(vals[-1])} when evaluated at the same "
+                        f"point in shapes {shapes[0]} and then {shapes[1]}"
+                    )
+                assert numpy.fabs(numpy.squeeze(vals[0] - vals[1])) < 10.0**-12.0, (
+                    f"{method} of {type(cdf).__name__} depends on the shape of its input"
+                )
+    return None
+
+
+@pytest.mark.parametrize("shape", [(3, 3), (3, 4), (4, 3), (2, 5), (4, 1)])
+def test_EllipsoidalPotential_rotated_2d_input(shape):
+    # rotated ellipsoidal potentials (non-trivial zvec and/or pa) evaluated at 2D
+    # arrays agree with those at each point alone
+    rng = numpy.random.default_rng(1)
+    Rs = rng.uniform(0.5, 2.0, shape)
+    zs = rng.uniform(-1.0, 1.0, shape)
+    phis = rng.uniform(0.0, 2.0 * numpy.pi, shape)
+    for cls in (
+        potential.TriaxialNFWPotential,
+        potential.TriaxialHernquistPotential,
+        potential.PerfectEllipsoidPotential,
+        potential.TwoPowerTriaxialPotential,
+    ):
+        for rot in (
+            {"zvec": [0.2, 0.1, 0.9], "pa": 0.3},
+            {"zvec": [0.2, 0.1, 0.9]},
+            {"pa": 0.3},
+        ):
+            # (not the same instance: the forces are cached)
+            pot, pot1 = cls(b=0.8, c=0.6, **rot), cls(b=0.8, c=0.6, **rot)
+            for func in (
+                potential.evaluatePotentials,
+                potential.evaluateDensities,
+                potential.evaluateRforces,
+                potential.evaluatezforces,
+                potential.evaluatephitorques,
+            ):
+                arr = as_numpy(func(pot, Rs, zs, phi=phis))
+                one = numpy.array(
+                    [
+                        as_numpy(func(pot1, R, z, phi=phi))
+                        for R, z, phi in zip(Rs.flat, zs.flat, phis.flat)
+                    ]
+                ).reshape(shape)
+                assert numpy.shape(arr) == shape, (
+                    f"{func.__name__} of a rotated {cls.__name__} at input of shape "
+                    f"{shape} has shape {numpy.shape(arr)}"
+                )
+                assert numpy.all(numpy.fabs(arr - one) <= 1e-12 * numpy.fabs(one)), (
+                    f"{func.__name__} of a rotated {cls.__name__} at input of shape "
+                    f"{shape} disagrees with its values at each point"
+                )
+    return None
+
+
 def test_TriaxialNFW_virialsetup_wrtmeanmatter():
     H, Om, overdens, wrtcrit = 71.0, 0.32, 201.0, False
     ro, vo = 220.0, 8.0

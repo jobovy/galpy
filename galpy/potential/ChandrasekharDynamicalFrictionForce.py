@@ -3,7 +3,6 @@
 #                                        Chandrasekhar dynamical friction
 ###############################################################################
 import copy
-import hashlib
 
 import numpy
 from scipy import interpolate, special
@@ -26,7 +25,7 @@ from ..backend._namespaces import (
     under_trace,
 )
 from ..backend.interpolate import Spline1D
-from ..util import conversion
+from ..util import _array_cache_key, conversion
 from .DissipativeForce import DissipativeForce
 from .Potential import (
     _check_c,
@@ -418,9 +417,7 @@ class ChandrasekharDynamicalFrictionForce(DissipativeForce):
         ``_calc_force_backend`` branch first, which is uncached by design (traced
         arrays are unhashable).
         """
-        new_hash = hashlib.md5(
-            numpy.array([R, phi, z, v[0], v[1], v[2], t])
-        ).hexdigest()
+        new_hash = _array_cache_key(numpy.array([R, phi, z, v[0], v[1], v[2], t]))
         if new_hash != self._force_hash:
             self._calc_force(R, phi, z, v, t)
             self._force_hash = new_hash
