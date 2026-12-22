@@ -260,3 +260,37 @@ def test_estimateDelta(backend):
     out = total(_arr(backend, q), arr=numpy.array)
     assert type(out) is type(val)
     assert numpy.fabs(as_numpy(out) - as_numpy(val)) < 1e-12
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_notfinite_and_inconsistent(backend):
+    # Points that are not finite only affect their own output and derivatives,
+    # also when the values are not known (jax)
+    good = numpy.column_stack((_ORBITS[:4], numpy.full(4, 0.55)))
+    x = good.copy()
+    x[1, 0] = x[3, 6] = numpy.nan  # a position and a focal length
+
+    def actions(x):
+        return _aA()(*(x[:, ii] for ii in range(6)), delta1=x[:, 6])
+
+    expected = numpy.array(actions(x))
+    assert numpy.all(numpy.isnan(expected) == [False, True, False, True])
+    # value and derivative along one direction
+    if backend == "jax":
+        ones = jnp.ones((4, 7))
+        jvp = jax.jit(lambda x: jax.jvp(actions, (x,), (ones,)))
+        runs = [jvp(jnp.asarray(y)) for y in (x, good)]
+    else:
+        ones = torch.ones((4, 7))
+        runs = [torch.func.jvp(actions, (torch.tensor(y),), (ones,)) for y in (x, good)]
+    (out, deriv), (_, ref) = (
+        [numpy.array([as_numpy(o) for o in part]) for part in run] for run in runs
+    )
+    numpy.testing.assert_allclose(out, expected, rtol=1e-9, atol=1e-9)
+    numpy.testing.assert_allclose(deriv[:, ::2], ref[:, ::2], rtol=1e-9, atol=1e-12)
+    # classes; in the first orbit, the second coordinate reaches both planes
+    y = numpy.array([0.3611, 0.3747, -0.2588, 1.398, 0.1231, -2.8372])
+    pot = PerfectEllipsoidPotential(normalize=1.0, a=1.0, b=0.8, c=0.6)
+    aA = actionAngleStaeckelTriaxial(pot=pot, delta1=0.4, delta2=0.45, c=False)
+    points = _arr(backend, numpy.stack([y, x[1, :6], _ORBITS[0]]).T)
+    assert list(aA.orbit_class(*points)) == ["inconsistent", "none", "box"]
