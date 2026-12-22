@@ -310,8 +310,10 @@ def test_cotangent_cut(backend_name):
         numpy.asarray(jax.vmap(jax.grad(g))(ys)),
         rtol=1e-15,
     )
-    hlo = jax.jit(jax.grad(f)).lower(y).compile().as_text()
-    assert "scatter(" in hlo
+    # (XLA would remove the gather of a single element)
+    for yy in (y, y[:1]):
+        hlo = jax.jit(jax.grad(f)).lower(yy).compile().as_text()
+        assert "scatter(" in hlo
 
 
 @pytest.mark.parametrize("backend_name", ["jax", "torch"])
