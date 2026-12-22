@@ -1127,7 +1127,7 @@ def test_critical_surface_density():
     )
     out = lensing.critical_surface_density(pot, Dd, Ds, Dds)
     assert (
-        numpy.fabs(out * conversion.surfdens_in_msolpc2(vo, ro) / ref - 1.0) < 1e-4
+        numpy.fabs(out * conversion.surfdens_in_msolpc2(vo, ro) / ref - 1.0) < 1e-10
     ), "Critical surface density does not agree with that from astropy constants"
     # distances as floats are in units of ro
     assert (
@@ -1150,7 +1150,7 @@ def test_critical_surface_density():
                 / ref
                 - 1.0
             )
-            < 1e-4
+            < 1e-10
         )
     # the default scales are those of the potential, also in a sum
     assert (
@@ -1260,5 +1260,92 @@ def test_distance_quantities_consistency():
             - 1.0
         )
         < 1e-8
+    )
+    return None
+
+
+def test_positions_with_units():
+    # Positions (and rmin, ref) given as Quantities with units of length
+    # give the same as the same lengths in internal units
+    from astropy import units
+
+    ro, vo = 8.0, 220.0
+    tri = potential.TriaxialHernquistPotential(
+        amp=2.0, a=1.2, b=0.8, c=0.6, ro=ro, vo=vo
+    )
+    disk = potential.MiyamotoNagaiPotential(amp=0.7, a=0.5, b=0.3, ro=ro, vo=vo)
+    pot = tri + disk
+    x, y = numpy.array([0.8, -0.3]), numpy.array([0.1, 0.6])
+    xq, yq = x * ro * units.kpc, (y * ro * 1e3) * units.pc
+    rmin, rminq = 1e-6, 1e-6 * ro * units.kpc
+
+    def same(a, b):
+        return numpy.all(numpy.array(a) == numpy.array(b))
+
+    for func in [lensing.surface_density, lensing.deflection, lensing.hessian]:
+        assert same(func(pot, xq, yq), func(pot, x, y)), (
+            f"galpy.lensing.{func.__name__} with positions with units differs"
+        )
+        assert same(func(pot, xq, yq, rmin=rminq), func(pot, x, y, rmin=rmin))
+        # scalars remain scalars
+        assert same(func(pot, xq[0], yq[0]), func(pot, x[0], y[0]))
+    for func in [
+        lensing.ellipsoidal.surface_density,
+        lensing.ellipsoidal.deflection,
+        lensing.ellipsoidal.hessian,
+    ]:
+        assert same(func(tri, xq, yq, rmin=rminq), func(tri, x, y, rmin=rmin)), (
+            f"galpy.lensing.ellipsoidal.{func.__name__} with positions with units differs"
+        )
+    assert same(
+        lensing.lensing_potential(
+            pot, xq, yq, ref=(0.5 * ro * units.kpc, 500.0 * ro * units.pc), rmin=rminq
+        ),
+        lensing.lensing_potential(pot, x, y, ref=(0.5, 0.5), rmin=rmin),
+    )
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    for func in [
+        lensing.convergence,
+        lensing.reduced_deflection,
+        lensing.shear,
+        lensing.magnification,
+    ]:
+        assert same(func(pot, xq, yq, Dd, Ds, Dds), func(pot, x, y, Dd, Ds, Dds)), (
+            f"galpy.lensing.{func.__name__} with positions with units differs"
+        )
+        assert same(
+            func(pot, xq, yq, Dd, Ds, Dds, rmin=rminq),
+            func(pot, x, y, Dd, Ds, Dds, rmin=rmin),
+        )
+        # with ro given, lengths with units are converted with that ro
+        assert same(
+            func(pot, xq, yq, Dd, Ds, Dds, ro=4.0, rmin=rminq),
+            func(pot, 2.0 * x, 2.0 * y, Dd, Ds, Dds, ro=4.0, rmin=2.0 * rmin),
+        )
+    # the physical result does not depend on the length scale: the same
+    # lens with ro = 16 kpc at the same physical position
+    tri16 = potential.TriaxialHernquistPotential(
+        amp=2.0, a=0.6, b=0.8, c=0.6, ro=16.0, vo=vo
+    )
+    tri8 = potential.TriaxialHernquistPotential(
+        amp=2.0 * 2.0, a=1.2, b=0.8, c=0.6, ro=ro, vo=vo
+    )
+    assert numpy.all(
+        numpy.fabs(
+            lensing.convergence(tri16, xq, yq, Dd, Ds, Dds)
+            / lensing.convergence(tri8, xq, yq, Dd, Ds, Dds)
+            - 1.0
+        )
+        < 1e-12
+    )
+    # an angle is not a length
+    with pytest.raises(units.UnitConversionError):
+        lensing.surface_density(pot, 1.0 * units.arcsec, 1.0 * units.arcsec)
+    with pytest.raises(units.UnitConversionError):
+        lensing.convergence(pot, 1.0 * units.arcsec, 1.0 * units.arcsec, Dd, Ds, Dds)
+    # lists are still fine
+    assert same(
+        lensing.surface_density(pot, [0.8, -0.3], [0.1, 0.6]),
+        lensing.surface_density(pot, x, y),
     )
     return None
