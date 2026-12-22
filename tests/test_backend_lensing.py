@@ -353,3 +353,112 @@ def test_ellipsoidal_convergence_warning(name):
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
         lensing.ellipsoidal.hessian(pot, x, y)
+
+
+def _halo_and_disk(p):
+    # an ellipsoidal component and one that is integrated along the line of sight
+    return TriaxialNFWPotential(
+        amp=p[0], a=1.5, b=p[1], c=0.6, zvec=_ZVEC, pa=0.7
+    ) + MiyamotoNagaiPotential(amp=0.7, a=p[2], b=0.3)
+
+
+@pytest.mark.parametrize("func", _FUNCS)
+@pytest.mark.parametrize("name", BACKENDS)
+def test_sum_of_ellipsoidal_and_other(name, func):
+    # both ways to compute the parts of a sum, eager and compiled, and its
+    # parameter derivatives at Python-float positions
+    params = (1.3, 0.8, 0.5)
+    pot = _halo_and_disk(params)
+    ref = _np(func(pot, _X, _Y))
+
+    def f(x, y):
+        return _stacked(name, func(pot, x, y))
+
+    compiled = jax.jit(f) if name == "jax" else torch.compile(f, backend="eager")
+    for g in (f, compiled):
+        got = as_numpy(g(_arr(name, _X), _arr(name, _Y)))
+        numpy.testing.assert_allclose(
+            got, ref, rtol=1e-12, atol=1e-13 * numpy.amax(numpy.fabs(ref))
+        )
+
+    def fnp(p):
+        return _np(func(_halo_and_disk(p), 0.4, 0.7))
+
+    h = 1e-3 * numpy.eye(3)
+    fd = numpy.stack(
+        [
+            (
+                8.0 * (fnp(params + d) - fnp(params - d))
+                - (fnp(params + 2 * d) - fnp(params - 2 * d))
+            )
+            / 12e-3
+            for d in h
+        ],
+        axis=-1,
+    )
+    for jac in _jacobians(
+        name,
+        lambda p: _stacked(name, func(_halo_and_disk(p), 0.4, 0.7)),
+        _arr(name, params),
+    ):
+        numpy.testing.assert_allclose(
+            as_numpy(jac), fd, rtol=0.0, atol=1e-8 * numpy.amax(numpy.fabs(fd))
+        )
+
+
+@pytest.mark.parametrize(
+    "func",
+    (
+        lensing.convergence,
+        lensing.reduced_deflection,
+        lensing.shear,
+        lensing.magnification,
+    ),
+)
+@pytest.mark.parametrize("name", BACKENDS)
+def test_distances(name, func):
+    # values and derivatives with respect to position (an array) and the
+    # distances, also at NumPy positions and under a trace
+    pot = TriaxialNFWPotential(amp=5.0, a=1.5, b=0.8, c=0.6)
+    q0 = numpy.array([0.4, 1.0, 1.8, 1.3])
+    unit = 1e5  # of the distances: close to critical
+
+    def f(q):
+        x = q[0] * _arr(name, [1.0, -0.5])
+        return _stacked(name, func(pot, x, 0.7, *(unit * q[1:])))
+
+    def fnp(q):
+        return _np(func(pot, q[0] * numpy.array([1.0, -0.5]), 0.7, *(unit * q[1:])))
+
+    ref = fnp(q0)
+    numpy.testing.assert_allclose(as_numpy(f(_arr(name, q0))), ref, rtol=1e-12)
+    at_numpy = func(
+        pot, q0[0] * numpy.array([1.0, -0.5]), 0.7, *(unit * _arr(name, q0[1:]))
+    )
+    numpy.testing.assert_allclose(_np(at_numpy), ref, rtol=1e-12)
+    traced = (
+        jax.jit(f)(_arr(name, q0))
+        if name == "jax"
+        else torch.func.vmap(f)(_arr(name, q0)[None])[0]
+    )
+    numpy.testing.assert_allclose(as_numpy(traced), ref, rtol=1e-12)
+    h = 1e-3 * numpy.eye(4)
+    fd = numpy.stack(
+        [
+            (8.0 * (fnp(q0 + d) - fnp(q0 - d)) - (fnp(q0 + 2 * d) - fnp(q0 - 2 * d)))
+            / 12e-3
+            for d in h
+        ],
+        axis=-1,
+    )
+    for jac in _jacobians(name, f, _arr(name, q0)):
+        numpy.testing.assert_allclose(
+            as_numpy(jac), fd, rtol=0.0, atol=1e-8 * numpy.amax(numpy.fabs(fd))
+        )
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_distances_must_be_positive(name):
+    pot = NFWPotential(amp=1.3, a=2.0)
+    with pytest.raises(ValueError, match="must be positive"):
+        lensing.critical_surface_density(pot, _arr(name, -1.0), 2.0, 1.0)
