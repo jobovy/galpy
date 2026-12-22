@@ -1,3 +1,4 @@
+import hashlib
 import os
 import pickle
 import pickletools
@@ -220,6 +221,12 @@ def fast_cholesky_invert(A, logdet=False, tiny=_TINY):
         )
     else:
         return linalg.cho_solve(L, numpy.eye(A.shape[0]))
+
+
+def _array_cache_key(arr):
+    """Key identifying a (C-contiguous) array, for caches of values computed at
+    it: its bytes alone do not tell apart the same points in different shapes"""
+    return arr.shape, arr.dtype.str, hashlib.md5(arr).hexdigest()
 
 
 def _rotate_to_arbitrary_vector(v, a, inv=False, _dontcutsmall=False):
