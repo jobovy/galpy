@@ -1,5 +1,6 @@
 from . import distances, projection
 from . import ellipsoidal as ellipsoidal
+from .Lens import Lens as Lens
 
 #
 # Functions
