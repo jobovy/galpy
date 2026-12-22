@@ -3425,7 +3425,7 @@ class Orbit:
                 2) 'staeckel'
                 3) 'isochroneApprox'
                 4) 'spherical'
-                5) 'staeckelTriaxial', which requires delta1= and delta2= (see actionAngleStaeckelTriaxial)
+                5) 'staeckelTriaxial', which requires delta1= and delta2=, unless the potential supplies them (see actionAngleStaeckelTriaxial)
 
         Returns
         -------
