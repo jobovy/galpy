@@ -25,11 +25,15 @@
 #define NSCAN 24
 #define USTEP 0.1
 #define NUSTEP 250
+#define SMALL 1.e-4
+#define HCURV 3.e-3
+#define MINCOS 1.e-3
 #define MAXITER 100
 //Columns of the input: coordinates (u,p,q), their momenta, signs of (x,y,z),
-//delta1^2, delta2^2, v^2, v^T L v; and of the output: actions, class
+//delta1^2, delta2^2, v^2, v^T L v; and of the output: actions, frequencies,
+//angles, class
 #define NCOLIN 13
-#define NCOLOUT 4
+#define NCOLOUT 10
 //Macros to export functions in DLL on different OS
 #if defined(_WIN32)
 #define EXPORT __declspec(dllexport)
@@ -142,8 +146,8 @@ static double turningPoint(double x0,double end,struct triaxialArg * p,
 }
 //y = center + ampl sin(psi), or psi for a rotation
 struct motion{
-  double center, ampl;
-  bool rot;
+  double center, ampl, omega;
+  bool rot, tiny;
 };
 static double actionIntegral(double psi1,double psi2,struct motion * o,
 			     struct triaxialArg * p,int order,
@@ -159,13 +163,40 @@ static double actionIntegral(double psi1,double psi2,struct motion * o,
   }
   return half * out;
 }
-//Everything for a single point; mode: 0 = class, 1 = also actions. Returns 1
-//for an unbound orbit
+//Derivatives with respect to E and the two other integrals
+static void derivIntegrals(double psi1,double psi2,struct motion * o,
+			   struct triaxialArg * p,int order,
+			   double * glx,double * glw,double * out){
+  int ii;
+  double psi, y, sn, cs, dt, tau;
+  double half= 0.5 * (psi2 - psi1);
+  *out= *(out+1)= *(out+2)= 0.;
+  for (ii=0; ii < order; ii++) {
+    psi= psi1 + half * (1. + *(glx+ii));
+    // smooth, but 0/0 at the turning points: evaluate slightly away from them
+    cs= fabs(cos(psi));
+    sn= sin(psi);
+    if ( cs < MINCOS ) {
+      cs= MINCOS;
+      sn= copysign(sqrt(1. - cs * cs),sn);
+    }
+    y= o->rot ? psi : o->center + o->ampl * sn;
+    tau= tauOf(p->mirror ? 0.5 * M_PI - y : y,p);
+    dt= o->tiny ? 1. / o->omega
+      : (o->rot ? 1. : o->ampl * cs) / root0(momentum2(y,p));
+    dt*= half * *(glw+ii) * weight(tau,p);
+    *out+= dt * (tau - p->Dx) * (tau - p->Dy);
+    *(out+1)+= dt * (tau - p->Dy);
+    *(out+2)+= dt;
+  }
+}
+//Everything for a single point; mode: 0 = class, 1 = actions, 2 = also
+//frequencies, 3 = also angles. Returns 1 for an unbound orbit
 static int evalPoint(double * in,double * out,int npot,
 		     struct potentialArg * pots,int mode,int order,
 		     double * glx,double * glw,gsl_root_fsolver * s){
-  int ii, k;
-  double coords[3], qmin[3], qmax[3];
+  int ii, jj, k;
+  double coords[3], qmin[3], qmax[3], M[3][3], W[3]= {0.,0.,0.};
   bool at_min[3], at_max[3];
   double * mom= in+3;
   double * signs= in+6;
@@ -208,7 +239,7 @@ static int evalPoint(double * in,double * out,int npot,
     qmax[k]= turningPoint(coords[k],qend,p,s,at_max+k);
     if ( k == 0 ) at_max[0]= false;
   }
-  *(out+3)= at_min[0] + 2 * at_max[2];
+  *(out+9)= at_min[0] + 2 * at_max[2];
   if ( mode == 0 ) return 0;
   for (k=0; k < 3; k++) {
     struct triaxialArg * p= par+k;
@@ -225,6 +256,60 @@ static int evalPoint(double * in,double * out,int npot,
     double sign= o.rot && sense < 0. ? -1. : 1.;
     *(out+k)= sign / period * actionIntegral(start,start+period,&o,p,order,
 					     glx,glw);
+    if ( mode == 1 ) continue;
+    // Small oscillations are harmonic
+    o.tiny= o.ampl < SMALL;
+    o.omega= 1.;
+    if ( o.tiny )
+      o.omega= root0(-0.5 * (16. * (momentum2(o.center+HCURV,p)
+				    + momentum2(o.center-HCURV,p))
+			     - momentum2(o.center+2.*HCURV,p)
+			     - momentum2(o.center-2.*HCURV,p)
+			     - 30. * momentum2(o.center,p))
+		     / (12. * HCURV * HCURV));
+    double full[3], part[3];
+    derivIntegrals(start,start+period,&o,p,order,glx,glw,full);
+    for (jj=0; jj < 3; jj++) M[k][jj]= sign / period * full[jj];
+    if ( mode == 2 ) continue;
+    // y, its momentum, and the phase at the point, not just in the octant
+    double y= p->mirror ? 0.5 * M_PI - coords[k] : coords[k];
+    double py= p->mirror ? -mom[k] : mom[k];
+    double psi;
+    if ( o.rot )
+      psi= sign * atan2(signs[k] * sin(y),signs[k-1] * cos(y));
+    else {
+      if ( plane ) {
+	double refl= p->mirror ? signs[0] : signs[k];
+	y*= refl;
+	py*= refl;
+      }
+      if ( o.tiny )
+	psi= atan2(o.omega * (y - o.center),py);
+      else {
+	psi= asin(fmax(-1.,fmin(1.,(y - o.center) / o.ampl)));
+	if ( py < 0. ) psi= M_PI - psi;
+      }
+    }
+    double nper= floor((psi - start) / period);
+    derivIntegrals(start+nper*period,psi,&o,p,order,glx,glw,part);
+    for (jj=0; jj < 3; jj++) W[jj]+= nper * full[jj] + part[jj];
+  }
+  if ( mode == 1 ) return 0;
+  // Omega_j = (M^-1)_{0j}, theta_j = W_i (M^-1)_{ij}
+  double det= 0.;
+  double inv[3][3];
+  for (ii=0; ii < 3; ii++)
+    for (jj=0; jj < 3; jj++)
+      inv[jj][ii]= M[(ii+1)%3][(jj+1)%3] * M[(ii+2)%3][(jj+2)%3]
+	- M[(ii+1)%3][(jj+2)%3] * M[(ii+2)%3][(jj+1)%3];
+  for (jj=0; jj < 3; jj++) det+= M[0][jj] * inv[jj][0];
+  for (jj=0; jj < 3; jj++) {
+    *(out+3+jj)= inv[0][jj] / det;
+    if ( mode == 3 ) {
+      double angle= (W[0] * inv[0][jj] + W[1] * inv[1][jj]
+		     + W[2] * inv[2][jj]) / det;
+      *(out+6+jj)= angle - 2. * M_PI * floor(0.5 * angle / M_PI);
+    }
   }
   return 0;
 }
@@ -232,12 +317,12 @@ static int evalPoint(double * in,double * out,int npot,
 NAME:
    actionAngleStaeckelTriaxial_eval
 PURPOSE:
-   evaluate the orbit class and the actions
+   evaluate the orbit class, actions, frequencies, and angles
 INPUT:
    ndata - number of phase-space points
    in - [ndata,NCOLIN] array, see above
    npot, pot_type, pot_args, pot_tfuncs - the potential
-   mode - 0 = class, 1 = also actions
+   mode - 0 = class, 1 = actions, 2 = also frequencies, 3 = also angles
    order - order of the Gauss-Legendre integration
 OUTPUT:
    out - [ndata,NCOLOUT] array, see above

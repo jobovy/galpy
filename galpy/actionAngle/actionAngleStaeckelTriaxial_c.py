@@ -8,12 +8,12 @@ from ..util import _load_extension_libs
 _lib, _ext_loaded = _load_extension_libs.load_libgalpy()
 
 # columns of the input and output arrays of the C code
-_NCOLIN, _NCOLOUT = 13, 4
+_NCOLIN, _NCOLOUT = 13, 10
 
 
 def actionAngleStaeckelTriaxial_c(pot, points, mode, order):
     """
-    Use C to calculate the orbit class and the actions in the triaxial Staeckel approximation
+    Use C to calculate the orbit class, actions, frequencies, and angles in the triaxial Staeckel approximation
 
     Parameters
     ----------
@@ -22,7 +22,7 @@ def actionAngleStaeckelTriaxial_c(pot, points, mode, order):
     points : numpy.ndarray
         Array of shape [N,13] with the coordinates (u,p,q), their momenta, the signs of (x,y,z), delta1^2, delta2^2, v^2, and v^T L v
     mode : int
-        0: only the class, 1: also the actions
+        0: only the class, 1: also the actions, 2: also the frequencies, 3: also the angles
     order : int
         Order of the Gauss-Legendre integration
 
@@ -30,7 +30,7 @@ def actionAngleStaeckelTriaxial_c(pot, points, mode, order):
     -------
     tuple
         (out,err) where:
-           * out: array of shape [N,4] with the actions and the class (1 if u reaches 0, plus 2 if q reaches pi/2)
+           * out: array of shape [N,10] with the actions, frequencies, angles, and the class (1 if u reaches 0, plus 2 if q reaches pi/2)
            * err: number of unbound orbits, or -1 if the potential cannot be evaluated in C
 
     Notes

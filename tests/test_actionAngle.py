@@ -18419,9 +18419,14 @@ def test_actionAngleStaeckelTriaxial_c_vs_python():
         MWPotential2014 + TriaxialNFWPotential(a=2.0, b=0.9, c=0.8, normalize=0.3),
     ):
         aA = actionAngleStaeckelTriaxial(pot=pot, delta1=0.4, delta2=0.5)
-        c = numpy.array(aA(*x, **kwargs))
-        python = numpy.array(aA(*x, c=False, **kwargs))
-        assert numpy.all(numpy.fabs(c - python) < 1e-12)
+        c = numpy.array(aA.actionsFreqsAngles(*x, **kwargs))
+        python = numpy.array(aA.actionsFreqsAngles(*x, c=False, **kwargs))
+        assert numpy.all(numpy.fabs(c - python)[:3] < 1e-12)
+        assert numpy.all(numpy.fabs(c - python)[3:6] < 1e-7)
+        dangle = (c - python)[6:]
+        assert numpy.all(numpy.fabs(numpy.sin(dangle / 2.0)) < 1e-7)
+        assert numpy.all(numpy.array(aA(*x, **kwargs)) == c[:3])
+        assert numpy.all(numpy.array(aA.actionsFreqs(*x, **kwargs)) == c[:6])
         assert numpy.all(
             aA.orbit_class(*x, **kwargs) == aA.orbit_class(*x, c=False, **kwargs)
         )
@@ -18483,12 +18488,13 @@ def test_estimateDeltaStaeckelTriaxial():
     return None
 
 
-def test_actionAngleStaeckelTriaxial_linear_angles():
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_linear_angles(c):
     # In a Staeckel potential, the angles increase linearly at the rate given
     # by the frequencies, for orbits of each class in both directions
     from galpy.orbit import Orbit
 
-    pot, aA = _setup_actionAngleStaeckelTriaxial(order=50)
+    pot, aA = _setup_actionAngleStaeckelTriaxial(c=c, order=50)
     ts = numpy.linspace(0.0, 60.0, 201)
     reverse = numpy.array([1.0, 1.0, -1.0, 1.0, -1.0, 1.0])
     for name, vxvv in _TRIAXIAL_ORBITS.items():
@@ -18535,9 +18541,10 @@ def test_actionAngleStaeckelTriaxial_freqs_actionDerivative():
     return None
 
 
-def test_actionAngleStaeckelTriaxial_planar_freqs():
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_planar_freqs(c):
     # Without vertical motion, the frequencies are the limit of small actions
-    _, aA = _setup_actionAngleStaeckelTriaxial()
+    _, aA = _setup_actionAngleStaeckelTriaxial(c=c)
     for x in ([0.7, 0.2, 0.15, 0.0, 0.0, 0.5], [1.2, 0.05, 0.62, 0.0, 0.0, 0.3]):
         planar = numpy.array(aA.actionsFreqsAngles(*x))
         x[4] = 1e-3
