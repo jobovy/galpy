@@ -259,11 +259,9 @@ def _split_components(Pot, method):
     # Here rather than at the top: ellipsoidal imports from this module
     from .ellipsoidal import _is_bare_ellipsoidal
 
-    flat = flatten(Pot)
-    try:
-        components = list(flat)
-    except TypeError:
-        components = [flat]
+    # flatten returns a single potential or a combination; both iterate
+    # over their components
+    components = list(flatten(Pot))
     fast = [pot for pot in components if _is_bare_ellipsoidal(pot)]
     rest = [pot for pot in components if not _is_bare_ellipsoidal(pot)]
     if method == "ellipsoidal" and len(rest) > 0:

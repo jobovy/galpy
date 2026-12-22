@@ -379,6 +379,31 @@ def test_no_convergence_warning_when_converged():
     return None
 
 
+def test_scalar_only_potential_is_evaluated_point_by_point():
+    # A potential whose forces do not accept arrays is projected one node
+    # at a time, with the same result as position by position
+    pot = potential.DoubleExponentialDiskPotential(amp=1.0, hr=0.5, hz=0.2)
+    # (if this stops raising, this test no longer exercises the fallback)
+    with pytest.raises(TypeError, match="do not accept array inputs"):
+        potential.evaluateRforces(pot, numpy.ones(2), numpy.ones(2))
+    xs, ys = numpy.array([0.3, 1.0, -0.4]), numpy.array([0.1, -0.5, 0.8])
+    with warnings.catch_warnings():
+        # 100 nodes, to be fast: a convergence warning is allowed
+        warnings.simplefilter("ignore", galpyWarning)
+        together = lensing.deflection(pot, xs, ys, n=100)
+        for ii, (x, y) in enumerate(zip(xs, ys)):
+            single = lensing.deflection(pot, x, y, n=100)
+            assert numpy.fabs(single[0] / together[0][ii] - 1.0) < 1e-13
+            assert numpy.fabs(single[1] / together[1][ii] - 1.0) < 1e-13
+    # A disk seen face-on: alpha = 4 M(<R) / R outward, with
+    # M(<R) = 2 pi Sigma_0 hr^2 [1 - (1 + R/hr) exp(-R/hr)], Sigma_0 = 2 hz amp
+    R = numpy.hypot(xs, ys)
+    mass = 2.0 * numpy.pi * 0.4 * 0.25 * (1.0 - (1.0 + R / 0.5) * numpy.exp(-R / 0.5))
+    assert numpy.all(numpy.fabs(together[0] / (4.0 * mass * xs / R**2.0) - 1.0) < 1e-11)
+    assert numpy.all(numpy.fabs(together[1] / (4.0 * mass * ys / R**2.0) - 1.0) < 1e-11)
+    return None
+
+
 def test_only_scalar_only_potentials_fall_back_to_loop():
     # Other TypeErrors are not hidden by the fallback for scalar-only potentials
     from galpy.lensing import projection
