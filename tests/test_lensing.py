@@ -792,7 +792,7 @@ def test_ellipsoidal_closed_form_profiles():
     # The closed forms of the line-of-sight integral of the density and of
     # its derivative agree with the quadrature, from far inside to far
     # outside the scale radius and around the scale radius, where the NFW
-    # and Hernquist forms are 0/0 and a series is used
+    # Hernquist, and Jaffe forms are 0/0 and a series is used
     from galpy.lensing.ellipsoidal import _abel
 
     es = numpy.array(
@@ -815,6 +815,7 @@ def test_ellipsoidal_closed_form_profiles():
     for pot, scale, ximax in [
         (potential.TriaxialNFWPotential(amp=1.0, a=1.5), 1.5, 1e4),
         (potential.TriaxialHernquistPotential(amp=1.0, a=1.2), 1.2, 1e4),
+        (potential.TriaxialJaffePotential(amp=1.0, a=2.0), 2.0, 1e6),
         (potential.PerfectEllipsoidPotential(amp=1.0, a=0.7), 0.7, 1e4),
         (potential.TriaxialGaussianPotential(amp=1.0, sigma=1.3), 1.3, 30.0),
     ]:
@@ -822,6 +823,12 @@ def test_ellipsoidal_closed_form_profiles():
             (
                 10.0 ** numpy.linspace(-8.0, numpy.log10(ximax), 97),
                 scale * numpy.sqrt(1.0 + es),
+                # around the switch to the expansion at large radii of the
+                # Jaffe form (not for the Gaussian, which is zero there)
+                scale
+                * numpy.array([29.0, 29.999, 30.0, 30.001, 31.0])[
+                    : 5 * (ximax > 100.0)
+                ],
             )
         )
         for deriv in [False, True]:
@@ -904,7 +911,9 @@ def test_ellipsoidal_convergence_warning():
     # integral, the size of the change, and the number of positions
     # Too few line-of-sight nodes, for a profile without a closed-form
     # projection
-    pot = potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.8, c=0.6)
+    pot = potential.TwoPowerTriaxialPotential(
+        amp=1.0, a=2.0, alpha=1.5, beta=3.5, b=0.8, c=0.6
+    )
     with pytest.warns(
         galpyWarning,
         match=r"line-of-sight integral of the density \(n\) is not converged at \d of 4 positions.*by up to \d\.\de-0\d",
@@ -1092,9 +1101,11 @@ def test_method_choice_and_errors():
     with pytest.warns(galpyWarning, match="not converged"):
         lensing.surface_density(bad, 1.0, 0.5, method="los")
     # nu and n_ellipsoidal reach the ellipsoidal components
-    jaffe = potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.8, c=0.6)
+    twopower = potential.TwoPowerTriaxialPotential(
+        amp=1.0, a=2.0, alpha=1.5, beta=3.5, b=0.8, c=0.6
+    )
     with pytest.warns(galpyWarning, match=r"density \(n\) is not converged"):
-        lensing.surface_density(jaffe, 1e-6, 0.0, n_ellipsoidal=6)
+        lensing.surface_density(twopower, 1e-6, 0.0, n_ellipsoidal=6)
     with pytest.warns(galpyWarning, match=r"surface density \(nu\) is not converged"):
-        lensing.deflection(jaffe + disk, 10.0, 3.0, nu=8)
+        lensing.deflection(twopower + disk, 10.0, 3.0, nu=8)
     return None
