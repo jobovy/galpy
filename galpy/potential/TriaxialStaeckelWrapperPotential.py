@@ -110,12 +110,11 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         # F(lambda0) without the terms of the gauge F(mu0) = F(nu0) = 0
         self._F0 = 0.0
         self._F0 = self._line(0, numpy.array([self._ref[0]]))[0][0]
-        # Corrections that remove the jumps in F and dF/dtau at the foci. The part
-        # of the jump in the slope that is the same at both is that of F(mu), which
-        # is not well determined for small delta1; it is removed with a cubic that
-        # is zero at both foci and that vanishes for delta1 -> 0. The rest is removed
-        # from F(lambda) and F(nu) by (a+b*x)*(1-x/L)^4 at distances x < L from the
-        # focus
+        # Corrections that remove the jumps in F and dF/dtau at the foci, from
+        # F(lambda) and F(nu) by (a+b*x)*(1-x/L)^4 at distances x < L from the focus.
+        # For small delta1, the slope of F(mu) is not well determined; the part of
+        # the jump in the slope that is the same at both foci is then removed from
+        # F(mu) instead, by a cubic that is zero at both and vanishes for delta1 -> 0
         jumps = [
             [
                 (m - f)[0]
@@ -126,7 +125,7 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             ]
             for k, focus in ((0, self._foci[0]), (2, Dy))
         ]
-        self._corr_mu = -0.5 * (jumps[0][1] + jumps[1][1])
+        self._corr_mu = -0.5 * (jumps[0][1] + jumps[1][1]) / (1.0 + 10.0 * d1 / Dy)
         self._corr = []
         for (jump, slope), focus, sign, L in (
             (jumps[0], self._foci[0], 1.0, self._ref[0] - Dy),
