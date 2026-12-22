@@ -32,6 +32,8 @@
 # S_k = J_k y_k + sum_n s_n sin(2 n y_k) for a rotation. (c,a^2/J_k,m_n) and s_n
 # are interpolated in labels of the turning points. The angles use the derivatives
 # of the interpolants, so that the transformation is canonical for any tables.
+import warnings
+
 import numpy
 from numpy.polynomial import chebyshev
 from scipy.interpolate import PPoly
@@ -40,7 +42,7 @@ from ..potential.Potential import (
     _check_potential_list_and_deprecate,
     _evaluatePotentials,
 )
-from ..util import conversion
+from ..util import conversion, galpyWarning
 from ..util._hermite import quintic_hermite_coeffs
 from .actionAngleInverse import actionAngleInverse
 from .actionAngleStaeckelTriaxial import _MIN_DELTA, actionAngleStaeckelTriaxial
@@ -104,7 +106,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         nshape : int, optional
             Number of values of each of the two labels of the shape of the tori of a family. Default is 9.
         shape_max : float, optional
-            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes, where the interpolation is singular. Default is 0.95.
+            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes, where the interpolation is singular. Default is 0.9; with the default grid, the frequencies are then accurate to about 0.1% in Staeckel potentials and to 1% to 10% at worst, close to the largest shape.
         mm_npt : int, optional
             Highest harmonic of the anomaly maps of the tori of a family. Default is 32.
         maxiter : int, optional
@@ -117,6 +119,8 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         Notes
         -----
         - The actions and angles are those of actionAngleStaeckelTriaxial. In a Staeckel potential, for which delta1 and delta2 are its focal lengths, the transformation is exact. In other potentials, every torus is that of a Staeckel potential that approximates the potential along three lines.
+        - Tori with given actions reproduce actionAngleStaeckelTriaxial point by point, each in its own approximation of the potential. Outside Staeckel potentials, the transformation is therefore not canonical across tori. That of a family (setup_interp=True) is canonical in any potential, with the frequencies the derivatives of the mean energy of its tori, but its angles and frequencies then differ from those of actionAngleStaeckelTriaxial.
+        - Points for which the solution for the phases does not converge in maxiter iterations are NaN, with a warning.
         - All actions have to be non-zero.
         - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
         - 2026-12-22 - Started - Bovy (UofT).
@@ -153,7 +157,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
                 ),
                 kwargs.get("nR", 6),
                 kwargs.get("nshape", 9),
-                kwargs.get("shape_max", 0.95),
+                kwargs.get("shape_max", 0.9),
                 kwargs.get("mm_npt", 32),
             )
             return None
@@ -247,6 +251,19 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
             [self._torus(numpy.array(t)).Omega for t in zip(*(a.ravel() for a in j))]
         ).T
         return tuple(o.reshape(j[0].shape) if j[0].ndim > 0 else o[0] for o in out)
+
+
+def _mask_unconverged(xv, bad):
+    """Set the phase-space points for which the solution for the phases did not
+    converge to NaN, with a warning"""
+    if numpy.any(bad):
+        warnings.warn(
+            f"The solution for the phases did not converge for {numpy.sum(bad)} of "
+            f"the {len(bad)} points, which are set to NaN; increase maxiter",
+            galpyWarning,
+        )
+        xv[:, bad] = numpy.nan
+    return xv
 
 
 class _Torus:
@@ -600,7 +617,8 @@ class _Torus:
             new = numpy.where((new < lo) | (new > hi), 0.5 * (lo + hi), new)
             change = numpy.max(numpy.fabs(new - psi) / (1.0 + numpy.fabs(psi)))
             psi = new
-            # (Newton's method converges quadratically)
+            # (Newton's method converges quadratically; the angles are computed from
+            # the phases, so any error left here is part of the residual in __call__)
             if change < 1e-9:
                 break
         return psi
@@ -621,10 +639,13 @@ class _Torus:
         x = self._sign[:, None] * theta
         psi, res = residual(x)
         size = numpy.full(theta.shape[1], numpy.inf)
-        for _ in range(maxiter):
+        for ii in range(maxiter + 1):
             last, size = size, numpy.max(numpy.fabs(res), axis=0)
             # to 1e-12, or until it no longer improves because of round-off
-            if numpy.all((size < 1e-12) | ((size < 1e-9) & (size > 0.5 * last))):
+            bad = ~((size < 1e-12) | ((size < 1e-9) & (size > 0.5 * last)))
+            if not numpy.any(bad):
+                break
+            if ii == maxiter:
                 break
             matrix = []
             for k in range(3):
@@ -655,7 +676,7 @@ class _Torus:
             if motion != "rotation":
                 mom = mom * numpy.cos(psi[k])
             p.append(-mom if motion == "mirror" else mom)
-        return self._xv(y, p)
+        return _mask_unconverged(self._xv(y, p), bad)
 
     def _xv(self, y, p):
         """(R,vR,vT,z,vz,phi) at the coordinates y = (u,p,q) with momenta p"""
@@ -721,19 +742,28 @@ class _Family:
         self._n = (nR, nshape, nshape)
         nodes = [numpy.cos(numpy.pi * (numpy.arange(n) + 0.5) / n) for n in self._n]
         grid = numpy.array(numpy.meshgrid(*nodes, indexing="ij")).reshape((3, -1))
-        values = []
-        for z in grid.T:
-            x = 0.5 * (self._lo + self._hi + (self._hi - self._lo) * z)
-            a = self._shapes(x[:, None])[0][:, 0]
-            torus = _Torus(aA, orbit_class, numpy.ones(3))
+        x = 0.5 * (self._lo + self._hi + (self._hi - self._lo) * grid.T).T
+        shapes = self._shapes(x)[0]
+        tori, missing = [], []
+        for ii in range(x.shape[1]):
+            tori.append(_Torus(aA, orbit_class, numpy.ones(3)))
             try:
-                torus._set_labels(self._torus_labels(x[0], *a))
+                tori[ii]._set_labels(self._torus_labels(x[0, ii], *shapes[:, ii]))
             except _FAILURES:
-                raise RuntimeError(
-                    f"There is no {orbit_class} for some of the family's tori of size "
-                    f"{numpy.sqrt(d1 * numpy.exp(x[0])):g}: change the range of sizes "
-                    "Rmin to Rmax or decrease shape_max"
-                ) from None
+                missing.append(ii)
+        if missing:
+            size = numpy.sqrt(d1 * numpy.exp(x[0, missing]))
+            largest = numpy.max(shapes, axis=0)
+            exist = largest[largest < numpy.min(largest[missing])]
+            raise RuntimeError(
+                f"There is no {orbit_class} for {len(missing)} of the family's "
+                f"{len(tori)} tori, of sizes {numpy.min(size):.3g} to "
+                f"{numpy.max(size):.3g}; all tori of which both labels of the shape "
+                f"are at most {numpy.max(exist, initial=0.0):.3g} exist: decrease "
+                "shape_max to about that or change the range of sizes Rmin to Rmax"
+            )
+        values = []
+        for torus, a in zip(tori, shapes.T):
             lead = [1.0 if v is None else a[v] for v in self._vanish]
             tables = torus.tables(nmax)
             values.append(
@@ -752,8 +782,39 @@ class _Family:
             chebyshev.chebvander3d(*grid, [n - 1 for n in self._n]),
             self._mean_energy(aA._pot, grid),
         )
+        self._check_folds()
 
-    def _mean_energy(self, pot, grid, n=12):
+    def _check_folds(self):
+        """Warn if an anomaly map folds or a rotation reverses at or between the
+        tori of the grid"""
+        z = [
+            numpy.cos(numpy.pi * (numpy.arange(2 * n) + 0.5) / (2 * n)) for n in self._n
+        ]
+        z = numpy.array(numpy.meshgrid(*z, indexing="ij")).reshape((3, -1))
+        x = 0.5 * (self._lo + self._hi + (self._hi - self._lo) * z.T).T
+        out = self._interpolate(x)[0]
+        phase = numpy.pi * numpy.linspace(0.0, 1.0, 4 * self._nmax + 1)
+        folds = numpy.zeros(len(out), dtype=bool)
+        tables = numpy.split(out, self._split, axis=1)[1:]
+        for k, (motion, t) in enumerate(zip(self._motions, tables)):
+            if motion == "rotation":
+                n = 2.0 * numpy.arange(1, self._nmax + 1)
+                slope = numpy.exp(out[:, k : k + 1]) + (t * n) @ numpy.cos(
+                    numpy.outer(n, phase)
+                )
+            else:
+                slope = 1.0 + t[:, 2:] @ _harmonics(motion, self._nmax, phase)[1].T
+            folds |= numpy.min(slope, axis=1) <= 0.0
+        if numpy.any(folds):
+            warnings.warn(
+                f"The map to the auxiliary torus folds for {numpy.sum(folds)} of the "
+                f"{len(folds)} tori at which the family was checked, so points on such "
+                "tori are wrong; increase mm_npt, nR, and nshape or decrease shape_max",
+                galpyWarning,
+            )
+        return None
+
+    def _mean_energy(self, pot, grid, n=24):
         """The mean of the Hamiltonian over the angles of the tori of the grid"""
         x = 0.5 * (self._lo + self._hi + (self._hi - self._lo) * grid.T).T
         js, out, deriv = self._tables(numpy.exp(self._interpolate(x)[0][:, :3].T))
@@ -896,10 +957,11 @@ class _Family:
         )
         wrap = lambda x: (x + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
         angles, matrix, y, p = self._angles(js, tables, dtables, psi)
-        for _ in range(maxiter):
+        for ii in range(maxiter + 1):
             res = wrap(angles - theta)
             size = numpy.max(numpy.fabs(res), axis=0)
-            if numpy.all(size < 1e-11):
+            bad = ~(size < 1e-11)
+            if not numpy.any(bad) or ii == maxiter:
                 break
             step = numpy.linalg.solve(matrix.transpose((2, 0, 1)), res.T[:, :, None])[
                 :, :, 0
@@ -914,7 +976,7 @@ class _Family:
                 frac = numpy.where(worse, frac / 2.0, frac)
             psi = psi - frac * step
             angles, matrix, y, p = new
-        xv = self._torus._xv(y, p)
+        xv = _mask_unconverged(self._torus._xv(y, p), bad)
         # the other sense of rotation: (y,vy) -> -(y,vy) for short-axis tubes and
         # (z,vz) -> -(z,vz) for long-axis tubes
         xv[[2, 5]] *= sign[1]

@@ -19187,12 +19187,111 @@ def test_actionAngleStaeckelTriaxialInverse_interp_errors():
     # there are no tubes in the core
     with pytest.raises(RuntimeError, match="change the range of sizes"):
         actionAngleStaeckelTriaxialInverse(Rmin=0.05, Rmax=0.1, **kw)
+    # only the rounder tubes exist at smaller sizes, the error gives which
+    with pytest.raises(RuntimeError, match="exist: decrease shape_max") as err:
+        actionAngleStaeckelTriaxialInverse(Rmin=0.6, Rmax=2.0, **kw)
+    shape_max = float(str(err.value).split("are at most ")[1].split()[0])
+    actionAngleStaeckelTriaxialInverse(
+        Rmin=0.6, Rmax=2.0, shape_max=shape_max, mm_npt=8, **kw
+    )
     aAI = actionAngleStaeckelTriaxialInverse(Rmin=1.5, Rmax=2.0, mm_npt=8, **kw)
     with pytest.raises(ValueError, match="outside the range of the family"):
         aAI(0.1, 30.0, 0.1, 0.1, 0.2, 0.3)
     for js in ((-0.1, 1.5, 0.1), (0.1, 0.0, 0.1), (0.1, 1.5, 0.0)):
         with pytest.raises(ValueError, match="actions have to be positive"):
             aAI.Freqs(*js)
+    return None
+
+
+# Test the warnings for phases that do not converge and for maps that fold
+def test_actionAngleStaeckelTriaxialInverse_warnings():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import PerfectEllipsoidPotential
+
+    kw = {
+        "pot": PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6),
+        "delta1": 0.6,
+        "delta2": numpy.sqrt(0.28),
+    }
+    angles = numpy.random.RandomState(3).uniform(0.0, 2.0 * numpy.pi, size=(3, 200))
+    family = {"setup_interp": True, "nR": 2, "nshape": 5, "mm_npt": 4}
+    for setup, maxiter, js in (
+        ({"jrs": 0.1, "jphis": -0.37, "jzs": 0.067}, 8, (0.1, -0.37, 0.067)),
+        (family, 4, (0.1, -0.4, 0.05)),
+    ):
+        setup = dict(kw, orbit_class="short-axis tube", **setup)
+        ref = numpy.array(actionAngleStaeckelTriaxialInverse(**setup)(*js, *angles))
+        aAI = actionAngleStaeckelTriaxialInverse(maxiter=maxiter, **setup)
+        with pytest.warns(galpyWarning, match="phases did not converge"):
+            xv = numpy.array(aAI(*js, *angles))
+        bad = numpy.isnan(xv[0])
+        assert 0 < numpy.sum(bad) < 200, "Unconverged points are not NaN"
+        assert numpy.all(numpy.isnan(xv[:, bad])), "Unconverged points are not NaN"
+        assert numpy.all(numpy.fabs(xv - ref)[:, ~bad] < 1e-8), (
+            "Points that are not flagged as unconverged are wrong"
+        )
+    with pytest.warns(galpyWarning, match="auxiliary torus folds"):
+        actionAngleStaeckelTriaxialInverse(
+            orbit_class="inner long-axis tube", shape_max=0.99, **family, **kw
+        )
+    return None
+
+
+# Test tori close to the boundaries of their class and with very small actions
+def test_actionAngleStaeckelTriaxialInverse_extreme():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import PerfectEllipsoidPotential
+
+    setup = {
+        "pot": PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6),
+        "delta1": 0.6,
+        "delta2": numpy.sqrt(0.28),
+    }
+    aA = actionAngleStaeckelTriaxial(order=100, **setup)
+    angles = numpy.random.RandomState(4).uniform(0.0, 2.0 * numpy.pi, size=(3, 20))
+    for orbit_class, j in (
+        ("short-axis tube", (7.70827040e-07, 2.59312992e-01, 4.86106268e-04)),
+        ("short-axis tube", (6.63565518e-04, 1.60004875e-01, 1.60236938e-05)),
+        ("short-axis tube", (1.44830909e-09, 3.71862860e-01, 3.29773338e-01)),
+        ("box", (5.40726090e-01, 3.26350664e-07, 1.89941150e-01)),
+    ):
+        aAI = actionAngleStaeckelTriaxialInverse(
+            orbit_class=orbit_class, jrs=j[0], jphis=j[1], jzs=j[2], **setup
+        )
+        js = numpy.array(aA(*aAI(*j, *angles)))
+        assert numpy.all(numpy.fabs(js.T - j) < 1e-8 * numpy.sum(j)), (
+            f"Actions of the {orbit_class} with actions {j} are wrong"
+        )
+    return None
+
+
+# Test that the axisymmetric Staeckel inverse is the limit of small delta1
+def test_actionAngleStaeckelTriaxialInverse_axisymmetric():
+    from galpy.actionAngle import (
+        actionAngleStaeckelInverse,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+
+    pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=1.0)
+    j = (0.2, -1.2, 0.1)
+    kw = {"pot": pot, "jrs": j[0], "jzs": j[2]}
+    axi = actionAngleStaeckelInverse(Lzs=j[1], **kw)
+    tri = actionAngleStaeckelTriaxialInverse(
+        delta1=1e-3, delta2=1.0, orbit_class="short-axis tube", jphis=j[1], **kw
+    )
+    angles = numpy.random.RandomState(5).uniform(0.0, 2.0 * numpy.pi, size=(3, 50))
+    diff = numpy.array(tri(*j, *angles)) - numpy.array(axi(*j, *angles))
+    diff[5] = (diff[5] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(diff) < 1e-5), (
+        "Small-delta1 limit does not agree with the axisymmetric inverse"
+    )
+    assert numpy.allclose(
+        numpy.squeeze(tri.Freqs(*j)), numpy.squeeze(axi.Freqs(*j)), rtol=1e-5
+    ), "Small-delta1 limit does not agree with the axisymmetric inverse"
     return None
 
 
