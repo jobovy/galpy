@@ -27,12 +27,13 @@
 #   p_u^2 = 2 G(lambda)/lambda, p_p^2 = -2 G(mu)/mu, p_q^2 = 2 G(nu)/(Dx-nu)
 #
 # with G(tau) = E tau^2 - a tau + b + f(tau) in a Staeckel potential.
+import copy
 import functools
 import warnings
 
 import numpy
 
-from ..potential import CompositePotential
+from ..potential import CompositePotential, TriaxialStaeckelWrapperPotential
 from ..potential.Potential import (
     PotentialError,
     _accepts_node_array,
@@ -62,6 +63,13 @@ from .actionAngleStaeckelTriaxial_c import actionAngleStaeckelTriaxial_c, potent
 # smallest focal length used: the axisymmetric limit delta1 -> 0 is approached
 # as delta1^2, while the ellipsoidal coordinates degenerate at delta1 = 0
 _MIN_DELTA = 1e-4
+# reference values of lambda and mu for the Staeckel potential of a torus of
+# actionAngleStaeckelTriaxialInverse, as fractions of the torus's extent in each
+# from its lower end; that of nu is zero (in the plane z = 0), or for long-axis
+# tubes, which rotate in q, that at the z axis; and the largest number of
+# iterations to find the one of the torus through a point
+_FLAMBDA, _FMU = 0.05, 0.3
+_NMODEL = 40
 # scan for turning points: steps between a point and the symmetry plane, and
 # size and number of the outward steps in u (~ln r) before an orbit is unbound
 _NSCAN = 24
@@ -163,6 +171,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 "TriaxialStaeckelWrapperPotential)"
             )
         self._order = kwargs.get("order", 20)
+        # set by from_inverse
+        self._model = None
         self._vectorized = _vectorizes(self._pot)
         self._check_symmetry()
         self._c = (
@@ -179,6 +189,53 @@ class actionAngleStaeckelTriaxial(actionAngle):
         # Check the units
         self._check_consistent_units()
         return None
+
+    @classmethod
+    def from_inverse(cls, aAI, **kwargs):
+        """
+        Set up the transformation (x,v) -> (J,theta) that an actionAngleStaeckelTriaxialInverse instance inverts.
+
+        Parameters
+        ----------
+        aAI : actionAngleStaeckelTriaxialInverse instance
+            The inverse transformation, for tori with given actions; it supplies the potential and the focal lengths. Each phase-space point is transformed in the Staeckel potential of the torus of the inverse that passes through it, also if that torus is not one of those that were set up or is one of another orbit class.
+        **kwargs
+            Other keywords of actionAngleStaeckelTriaxial (order=, ro=, vo=); the calculation is always in Python.
+
+        Returns
+        -------
+        actionAngleStaeckelTriaxial instance
+            Such that aAI(J,theta) returns (x,v) for its (J,theta) at (x,v).
+
+        Notes
+        -----
+        - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point.
+        - Not implemented for families of tori (setup_interp=True).
+        - 2026-12-22 - Written - Bovy (UofT)
+        """
+        if aAI._interp:
+            raise NotImplementedError(
+                "from_inverse is not implemented for a family of tori (setup_interp=True)"
+            )
+        for name in ("pot", "delta1", "delta2"):
+            if name in kwargs:
+                raise TypeError(
+                    f"{name}= cannot be given to from_inverse: the inverse supplies it"
+                )
+        if aAI._roSet:
+            kwargs.setdefault("ro", aAI._ro)
+        if aAI._voSet:
+            kwargs.setdefault("vo", aAI._vo)
+        kwargs.update(
+            pot=aAI._pot, delta1=aAI._aA._delta1, delta2=aAI._aA._delta2, c=False
+        )
+        out = cls(**kwargs)
+        out._model = TriaxialStaeckelWrapperPotential(
+            pot=out._pot,
+            delta1=max(out._delta1, _MIN_DELTA),
+            delta2=max(out._delta2, _MIN_DELTA),
+        )
+        return out
 
     def _check_symmetry(self):
         """Raise an error for a potential without the required symmetry"""
@@ -211,6 +268,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _potential_ellipsoidal(self, lam, mu, nu, s):
         """The potential at arrays of ellipsoidal positions"""
+        if "model" in s:
+            shape = lam.shape
+            tau = (a.reshape((shape[0], -1)) for a in (lam, mu, nu))
+            return s["model"]._potential_tau(*tau).reshape(shape)
         Dx, Dy, d1 = (_expand(s[k], lam) for k in ("Dx", "Dy", "d1"))
         root = lambda a: numpy.sqrt(numpy.maximum(a, 0.0))
         return self._potential(
@@ -303,7 +364,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
         s["momenta"] = (pu, pp, pq)
         v2 = numpy.sum(v**2.0, axis=0)
         vLv = numpy.sum(x * v, axis=0) ** 2.0 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
-        if not self._c or not kwargs.get("c", True):
+        if self._model is not None:
+            s.update(v2=v2, vLv=vLv)
+            self._set_models(s)
+        elif not self._c or not kwargs.get("c", True):
             E = v2 / 2.0 + self._potential(*x)
             s["G"] = self._separate(E, (lam, mu, nu), v2, vLv, s)
         else:
@@ -311,6 +375,97 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 (s["coords"], s["momenta"], signs, d1, Dy, v2, vLv)
             ).T
         return s
+
+    def _set_models(self, s):
+        """Give each point the Staeckel potential of the torus of the inverse that
+        passes through it, by iterating its reference point (see from_inverse)"""
+        n = len(s["v2"])
+        ref, change = numpy.empty((3, n)), numpy.full(n, numpy.inf)
+        last, step = numpy.zeros((2, n)), numpy.ones(n)
+        todo = numpy.arange(n)
+        for ii in range(_NMODEL):
+            sub = {
+                key: numpy.asarray(s[key])[..., todo]
+                for key in ("Dx", "Dy", "d1", "coords", "momenta", "v2", "vLv")
+            }
+            if ii > 0:
+                sub["model"] = self._with_reference(ref[:, todo])
+            self._separate_model(sub)
+            limits = self._limits(sub)
+            new = numpy.array(
+                _reference(limits[0][:2], limits[1][:2], limits[2][3]), dtype=float
+            )
+            if ii > 0:
+                diff = new - ref[:, todo]
+                change[todo] = numpy.max(numpy.fabs(diff), axis=0)
+                # The step follows from how much the last one changed the
+                # difference (secant method; q0 only has two values); without it
+                # some points jump back and forth around their solution
+                if ii > 3:
+                    dd = last[:, todo] - diff[:2]
+                    with numpy.errstate(divide="ignore", invalid="ignore"):
+                        step[todo] *= numpy.sum(last[:, todo] * dd, axis=0) / numpy.sum(
+                            dd**2.0, axis=0
+                        )
+                    # (if it goes the wrong way or is very large, smaller steps)
+                    good = (step[todo] > 0.02) & (step[todo] < 5.0)
+                    step[todo] = numpy.where(good, step[todo], 0.3)
+                last[:, todo] = diff[:2]
+                new[:2] = ref[:2, todo] + step[todo] * diff[:2]
+                # (inside the ranges of u and p, for a step larger than one)
+                new[0] = numpy.maximum(new[0], ref[0, todo] / 2.0)
+                new[1] = numpy.clip(
+                    new[1], ref[1, todo] / 2.0, (ref[1, todo] + numpy.pi / 2.0) / 2.0
+                )
+            ref[:, todo] = new
+            todo = todo[change[todo] > 1e-10]
+            if len(todo) == 0:
+                break
+        s["model"] = self._with_reference(ref)
+        self._separate_model(s)
+        # (the turning points of a very small libration are less precise)
+        s["bad"] = change > 1e-7
+        if numpy.any(s["bad"]):
+            warnings.warn(
+                f"No torus of the inverse was found through {numpy.sum(s['bad'])} of "
+                f"the {n} points, for which the output is NaN",
+                galpyWarning,
+            )
+        return None
+
+    def _with_reference(self, ref):
+        """The Staeckel potentials with reference points ref [3,n]"""
+        model = copy.copy(self._model)
+        model._set_reference(*ref[:, :, None])
+        return model
+
+    def _separate_model(self, s):
+        """_separate in the points' Staeckel potentials, or in the approximation
+        at each point if there are none yet"""
+        taus = [_tau(k, s["coords"][k], s) for k in range(3)]
+        E = s["v2"] / 2.0 + self._potential_ellipsoidal(*taus, s)
+        s["G"] = self._separate(E, taus, s["v2"], s["vLv"], s)
+        if "model" in s:
+            # F of _momentum2 is that of the potential up to a linear function
+            for k, (E, a, _, tau0, m, ref, G0) in enumerate(s["G"]):
+                km, kref = ((1, 2), (0, 2), (0, 1))[k]
+                far = numpy.maximum(m - ref, 1e-7 * s["Dx"])
+                linear = (
+                    self._model_F(km, m, s) / far,
+                    -self._model_F(kref, ref, s) / far,
+                )
+                F0 = (
+                    self._model_F(k, tau0, s)
+                    - linear[0] * (tau0 - ref)
+                    - linear[1] * (tau0 - m)
+                )
+                s["G"][k] = (E, a, F0, tau0, m, ref, G0, *linear)
+        return None
+
+    def _model_F(self, k, t, s):
+        """F_k of the points' Staeckel potentials"""
+        tau = t.reshape((t.shape[0], -1))
+        return s["model"]._F(k, tau, deriv=False)[0].reshape(t.shape)
 
     def _evaluate_c(self, s, mode, order):
         """The orbit class, actions, frequencies, and angles using C"""
@@ -354,8 +509,11 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """The squared momentum of u, p, or q for k = 0, 1, or 2, and optionally
         its rounding error"""
         t = _tau(k, x, s)
-        E, a, F0, tau0, m, ref, G0 = (_expand(arr, t) for arr in s["G"][k])
-        F = (t - m) * (t - ref) * self._profile(k, t, s["G"][k][4], s["G"][k][5], s)
+        E, a, F0, tau0, m, ref, G0, *linear = (_expand(arr, t) for arr in s["G"][k])
+        if "model" in s:
+            F = self._model_F(k, t, s) - linear[0] * (t - ref) - linear[1] * (t - m)
+        else:
+            F = (t - m) * (t - ref) * self._profile(k, t, *s["G"][k][4:6], s)
         G = E * (t**2.0 - tau0**2.0) - a * (t - tau0) - (F - F0) + G0
         weight = 2.0 / (t, -t, _expand(s["Dx"], t) - t)[k]
         if not rounding:
@@ -512,6 +670,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 for n in (order,) + tuple(n for n in _ORDERS if n > order):
                     sub = {key: s[key][todo] for key in ("Dx", "Dy", "d1")}
                     sub["G"] = {k: tuple(arr[todo] for arr in s["G"][k])}
+                    if "model" in s:
+                        sub["model"] = s["model"]._select(todo)
                     out[todo], converged = self._quadrature(
                         k,
                         psi1[todo],
@@ -577,7 +737,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             out += tuple(dIdJ[:, 0].T)
         if angles:
             out += tuple(numpy.einsum("ni,nij->jn", W, dIdJ) % (2.0 * numpy.pi))
-        return out
+        return _mask_bad(s, out)
 
     def _EccZmaxRperiRap(self, *args, **kwargs):
         """
@@ -618,7 +778,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         )
         lam, mu = (_tau(k, limits[1, k], s) for k in range(2))
         zmax = numpy.sqrt(lam * mu / s["Dx"]) * numpy.sin(q[1])
-        return ((rap - rperi) / (rap + rperi), zmax, rperi, rap)
+        return _mask_bad(s, ((rap - rperi) / (rap + rperi), zmax, rperi, rap))
 
     def _quadrature(self, k, psi1, psi2, action, order, motion, s):
         """The integrals of the momentum (action) or of its derivatives with
@@ -725,6 +885,26 @@ def _focal_lengths_of(pot):
         return (pot._delta1, pot._delta2)
     # an axisymmetric Staeckel potential
     return (0.0, pot._delta) if hasattr(pot, "_delta") else (None, None)
+
+
+def _reference(u, p, long_axis):
+    """The reference point (u0,p0,q0) of the Staeckel potential of a torus of
+    actionAngleStaeckelTriaxialInverse, from its ranges in u and p and whether it is
+    a long-axis tube"""
+    between = lambda s2, frac: numpy.sqrt(s2[0] + frac * (s2[1] - s2[0]))
+    return (
+        numpy.arcsinh(between(numpy.sinh(u) ** 2.0, _FLAMBDA)),
+        numpy.arcsin(between(numpy.sin(p) ** 2.0, _FMU)),
+        # (not exactly at the z axis, where the line of varying mu is a point)
+        numpy.where(long_axis, numpy.pi / 2.0 - 3e-5, 0.0)[()],
+    )
+
+
+def _mask_bad(s, out):
+    """Set the output for points without a torus of the inverse to NaN"""
+    if "bad" in s:
+        out = tuple(numpy.where(s["bad"], numpy.nan, o) for o in out)
+    return out
 
 
 def _vectorizes(pot):

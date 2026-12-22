@@ -13,6 +13,8 @@
 #   mu = nu = Dy, unless the potential is of Staeckel form, and Phi would then
 #   diverge there: smooth corrections remove the jumps.
 ###############################################################################
+import copy
+
 import numpy
 
 from ..util import conversion
@@ -108,8 +110,10 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         return None
 
     def _set_reference(self, u0, p0, q0):
-        """Set up the functions F for the reference point (u0,p0,q0)"""
+        """Set up the functions F for the reference point (u0,p0,q0); arrays of
+        shape (n,1) give each row of the coordinates in _potential_tau its own"""
         self._u0, self._p0, self._q0 = u0, p0, q0
+        first = (lambda a: a[0]) if numpy.ndim(u0) == 0 else (lambda a: a)
         d1, Dy = self._delta1**2.0, self._delta2**2.0
         self._foci = (d1 + Dy, Dy, 0.0)
         self._ref = (
@@ -117,25 +121,24 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             Dy + d1 * numpy.sin(self._p0) ** 2.0,
             Dy * numpy.sin(self._q0) ** 2.0,
         )
-        if not self._foci[0] > self._ref[1] > Dy > self._ref[2]:
+        if not numpy.all(
+            (self._foci[0] > self._ref[1]) & (self._ref[1] > Dy) & (Dy > self._ref[2])
+        ):
             raise ValueError("p0 has to be between 0 and pi/2 and q0 less than pi/2")
         # F(lambda0) without the terms of the gauge F(mu0) = F(nu0) = 0
         self._F0 = 0.0
-        self._F0 = self._line(0, numpy.array([self._ref[0]]))[0][0]
+        self._F0 = first(self._line(0, numpy.atleast_1d(self._ref[0]))[0])
         # Corrections that remove the jumps in F and dF/dtau at the foci, from
         # F(lambda) and F(nu) by (a+b*x)*(1-x/L)^4 at distances x < L from the focus.
         # For small delta1, the slope of F(mu) is not well determined; the part of
         # the jump in the slope that is the same at both foci is then removed from
         # F(mu) instead, by a cubic that is zero at both and vanishes for delta1 -> 0
         jumps = [
-            [
-                (m - f)[0]
-                for m, f in zip(
-                    self._line(1, numpy.array([focus])),
-                    self._line(k, numpy.array([focus])),
-                )
-            ]
-            for k, focus in ((0, self._foci[0]), (2, Dy))
+            [first(m - f) for m, f in zip(self._line(1, focus), self._line(k, focus))]
+            for k, focus in (
+                (0, numpy.full(numpy.shape(numpy.atleast_1d(u0)), self._foci[0])),
+                (2, numpy.full(numpy.shape(numpy.atleast_1d(u0)), Dy)),
+            )
         ]
         self._corr_mu = -0.5 * (jumps[0][1] + jumps[1][1]) / (1.0 + 10.0 * d1 / Dy)
         self._corr = []
@@ -146,6 +149,17 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             slope = sign * (slope + self._corr_mu)
             self._corr.append((focus, sign, L, jump, slope + 4.0 / L * jump))
         return None
+
+    def _select(self, indx):
+        """The potential with the rows indx of its arrays of reference points"""
+        out = copy.copy(self)
+        out._ref = tuple(a[indx] for a in self._ref)
+        out._F0, out._corr_mu = self._F0[indx], self._corr_mu[indx]
+        out._corr = [
+            (*c[:2], *(a[indx] if numpy.ndim(a) > 0 else a for a in c[2:]))
+            for c in self._corr
+        ]
+        return out
 
     def _check_symmetry(self):
         """Check that the wrapped potential is static and has the symmetry"""
@@ -234,12 +248,26 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             b / 3.0 + 2.0 * numpy.sqrt(q) * numpy.cos(angle + k * 2.0 * numpy.pi / 3.0)
             for k in range(3)
         )
-        # keep coordinates apart where they meet at a focus
+        return x, self._apart(lam, mu, nu)
+
+    def _apart(self, lam, mu, nu):
+        """The coordinates, kept apart where they meet at a focus"""
+        Dx, Dy, _ = self._foci
         eps = 1e-7 * Dx
-        return x, (
+        return (
             numpy.maximum(lam, Dx + eps),
             numpy.clip(mu, Dy + eps, Dx - eps),
             numpy.clip(nu, 0.0, Dy - eps),
+        )
+
+    def _potential_tau(self, lam, mu, nu):
+        """The potential, without its amplitude, at (lambda,mu,nu)"""
+        tau = self._apart(lam, mu, nu)
+        return sum(
+            self._F(k, tau[k], deriv=False)[0]
+            / (tau[k] - tau[k - 1])
+            / (tau[k] - tau[k - 2])
+            for k in range(3)
         )
 
     def _setup(self, R, z, phi):
@@ -250,14 +278,10 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
 
     def _evaluate(self, R, z, phi=0.0, t=0.0):
         shape = numpy.broadcast(R, z, phi).shape
-        _, tau, F = self._setup(R, z, phi)
-        return numpy.reshape(
-            sum(
-                F[k][0] / (tau[k] - tau[k - 1]) / (tau[k] - tau[k - 2])
-                for k in range(3)
-            ),
-            shape,
-        )[()]
+        R, z, phi = numpy.broadcast_arrays(*(numpy.atleast_1d(a) for a in (R, z, phi)))
+        return numpy.reshape(self._potential_tau(*self._coords(R, z, phi)[1]), shape)[
+            ()
+        ]
 
     def _gradient(self, R, z, phi):
         """dPhi/dx, dPhi/dy, and dPhi/dz"""
