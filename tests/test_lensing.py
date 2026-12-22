@@ -8,7 +8,7 @@ from scipy import integrate
 
 from galpy import lensing as galpy_lensing
 from galpy import potential
-from galpy.backend import as_numpy, use
+from galpy.backend import as_numpy, get_namespace, use
 from galpy.util import galpyWarning
 
 
@@ -17,7 +17,9 @@ def _numpy_output(func):
     @functools.wraps(func)
     def wrapped(*args, **kwargs):
         out = func(*args, **kwargs)
-        return tuple(map(as_numpy, out)) if isinstance(out, tuple) else as_numpy(out)
+        if isinstance(out, (tuple, list)):
+            return type(out)(as_numpy(o)[()] for o in out)
+        return as_numpy(out)[()]
 
     return wrapped
 
@@ -27,6 +29,27 @@ class lensing:
     deflection = staticmethod(_numpy_output(galpy_lensing.deflection))
     hessian = staticmethod(_numpy_output(galpy_lensing.hessian))
     lensing_potential = staticmethod(_numpy_output(galpy_lensing.lensing_potential))
+
+    class ellipsoidal:
+        surface_density = staticmethod(
+            _numpy_output(galpy_lensing.ellipsoidal.surface_density)
+        )
+        deflection = staticmethod(_numpy_output(galpy_lensing.ellipsoidal.deflection))
+        hessian = staticmethod(_numpy_output(galpy_lensing.ellipsoidal.hessian))
+
+
+def _abel(pot, xi, *args, **kwargs):
+    # galpy.lensing.ellipsoidal._abel in the namespace that is being tested
+    xi = get_namespace(xi).asarray(xi)
+    return as_numpy(galpy_lensing.ellipsoidal._abel(pot, xi, *args, **kwargs))
+
+
+def _deflection_and_hessian(pot, x, y, *args):
+    xp = get_namespace(x, y)
+    out, _ = galpy_lensing.ellipsoidal._deflection_and_hessian(
+        pot, xp.asarray(x), xp.asarray(y), *args
+    )
+    return [as_numpy(o) for o in out]
 
 
 # Positions used throughout: a range of radii and all four quadrants
@@ -536,4 +559,442 @@ def test_lensing_potential_shapes_and_reference():
     one = lensing.lensing_potential(hp, X, Y)
     two = lensing.lensing_potential(hp, X, Y, ref=(-2.0, 1.5))
     assert numpy.all(numpy.fabs((one - one[0, 0]) - (two - two[0, 0])) < 1e-10)
+    return None
+
+
+# Fast path for ellipsoidal potentials (galpy.lensing.ellipsoidal)
+def _ellipsoidal_test_potentials(glorder=200):
+    kw = {"zvec": [0.3, -0.5, 0.8], "pa": 0.7, "glorder": glorder}
+    return [
+        potential.TriaxialNFWPotential(amp=1.3, a=1.5, b=0.8, c=0.6, glorder=glorder),
+        potential.TriaxialNFWPotential(amp=1.3, a=1.5, b=0.8, c=0.6, **kw),
+        potential.TriaxialHernquistPotential(amp=2.0, a=1.2, b=0.5, c=0.2, **kw),
+        potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.9, c=0.4, **kw),
+        potential.PerfectEllipsoidPotential(amp=1.0, a=0.7, b=0.6, c=0.3, **kw),
+    ]
+
+
+def _ellipsoidal_test_positions():
+    Rs = numpy.array([0.03, 0.2, 0.7, 1.5, 4.0, 12.0])
+    phis = numpy.array([0.3, 1.9, 3.3, 4.1, 5.5, 0.9])
+    return Rs * numpy.cos(phis), Rs * numpy.sin(phis)
+
+
+def test_ellipsoidal_surface_density_and_deflection_vs_projection():
+    # The fast path agrees with the line-of-sight projection, for aligned
+    # and rotated ellipsoids
+    # glorder: the forces of the ellipsoidal potentials themselves limit the
+    # projection to 3e-8 at the outer positions with glorder=200
+    x, y = _ellipsoidal_test_positions()
+    for pot in _ellipsoidal_test_potentials(glorder=400):
+        assert numpy.all(
+            numpy.fabs(
+                lensing.ellipsoidal.surface_density(pot, x, y)
+                / lensing.surface_density(pot, x, y)
+                - 1.0
+            )
+            < 1e-10
+        ), (
+            f"Fast surface density of {type(pot).__name__} does not agree with the projection"
+        )
+        ax, ay = lensing.ellipsoidal.deflection(pot, x, y)
+        rx, ry = lensing.deflection(pot, x, y)
+        assert numpy.all(
+            numpy.sqrt((ax - rx) ** 2.0 + (ay - ry) ** 2.0)
+            / numpy.sqrt(rx**2.0 + ry**2.0)
+            < 1e-8
+        ), f"Fast deflection of {type(pot).__name__} does not agree with the projection"
+    return None
+
+
+def test_ellipsoidal_hessian_vs_projection():
+    # Second derivatives exist in galpy only for aligned ellipsoids
+    x, y = _ellipsoidal_test_positions()
+    pot = _ellipsoidal_test_potentials(glorder=400)[0]
+    fast = numpy.array(lensing.ellipsoidal.hessian(pot, x, y))
+    ref = numpy.array(lensing.hessian(pot, x, y))
+    assert numpy.all(
+        numpy.sqrt(numpy.sum((fast - ref) ** 2.0, axis=0))
+        / numpy.sqrt(numpy.sum(ref**2.0, axis=0))
+        < 1e-8
+    ), "Fast Hessian does not agree with the projection"
+    return None
+
+
+def test_ellipsoidal_hessian_is_derivative_of_deflection_and_poisson():
+    # For rotated ellipsoids: the Hessian is the (fourth-order) finite
+    # difference of the fast deflection and its trace is 8 pi Sigma
+    x, y = _ellipsoidal_test_positions()
+    h = 1e-3 * numpy.sqrt(x**2.0 + y**2.0)
+
+    for pot in _ellipsoidal_test_potentials()[1:]:
+
+        def defl(dx, dy, pot=pot):
+            return numpy.array(lensing.ellipsoidal.deflection(pot, x + dx, y + dy))
+
+        ddx = (
+            8.0 * (defl(h, 0) - defl(-h, 0)) - (defl(2 * h, 0) - defl(-2 * h, 0))
+        ) / (12.0 * h)
+        ddy = (
+            8.0 * (defl(0, h) - defl(0, -h)) - (defl(0, 2 * h) - defl(0, -2 * h))
+        ) / (12.0 * h)
+        pxx, pxy, pyy = lensing.ellipsoidal.hessian(pot, x, y)
+        norm = numpy.sqrt(pxx**2.0 + 2.0 * pxy**2.0 + pyy**2.0)
+        for fast, fd in zip((pxx, pxy, pxy, pyy), (ddx[0], ddx[1], ddy[0], ddy[1])):
+            assert numpy.all(numpy.fabs(fast - fd) / norm < 1e-8), (
+                f"Fast Hessian of {type(pot).__name__} is not the derivative of the fast deflection"
+            )
+        assert numpy.all(
+            numpy.fabs(
+                pxx
+                + pyy
+                - 8.0 * numpy.pi * lensing.ellipsoidal.surface_density(pot, x, y)
+            )
+            / norm
+            < 1e-10
+        ), f"Trace of the fast Hessian of {type(pot).__name__} is not 8 pi Sigma"
+    return None
+
+
+def test_ellipsoidal_node_doubling():
+    # Doubling both sets of nodes does not change the results
+    x, y = _ellipsoidal_test_positions()
+    for pot in _ellipsoidal_test_potentials(glorder=50)[1:]:
+        for func, kw in [
+            (lensing.ellipsoidal.surface_density, {"n": 200}),
+            (lensing.ellipsoidal.deflection, {"n": 200, "nu": 128}),
+            (lensing.ellipsoidal.hessian, {"n": 200, "nu": 128}),
+        ]:
+            coarse = numpy.atleast_2d(func(pot, x, y))
+            fine = numpy.atleast_2d(func(pot, x, y, **kw))
+            assert numpy.all(
+                numpy.sqrt(numpy.sum((coarse - fine) ** 2.0, axis=0))
+                / numpy.sqrt(numpy.sum(fine**2.0, axis=0))
+                < 1e-8
+            ), (
+                f"{func.__name__} of {type(pot).__name__} changes when doubling the nodes"
+            )
+    return None
+
+
+def test_ellipsoidal_shapes_and_input_checks():
+    pot = _ellipsoidal_test_potentials(glorder=50)[1]
+    assert isinstance(lensing.ellipsoidal.surface_density(pot, 1.0, 0.5), float)
+    assert all(
+        isinstance(a, float) for a in lensing.ellipsoidal.deflection(pot, 1.0, 0.5)
+    )
+    assert all(isinstance(a, float) for a in lensing.ellipsoidal.hessian(pot, 1.0, 0.5))
+    xs = numpy.linspace(-1.0, 1.0, 12).reshape((3, 4))
+    assert lensing.ellipsoidal.surface_density(pot, xs, 0.3).shape == (3, 4)
+    assert lensing.ellipsoidal.deflection(pot, xs, 0.3)[1].shape == (3, 4)
+    assert lensing.ellipsoidal.hessian(pot, xs, 0.3)[2].shape == (3, 4)
+    # array and scalar evaluation agree
+    assert (
+        numpy.fabs(
+            lensing.ellipsoidal.deflection(pot, xs, 0.3)[0][1, 2]
+            / lensing.ellipsoidal.deflection(pot, xs[1, 2], 0.3)[0]
+            - 1.0
+        )
+        < 1e-13
+    )
+    # the center is evaluated at rmin and is finite
+    assert numpy.all(numpy.isfinite(lensing.ellipsoidal.deflection(pot, 0.0, 0.0)))
+    # only single ellipsoidal potentials
+    for notell in [potential.NFWPotential(amp=1.0, a=2.0), pot + pot]:
+        with pytest.raises(TypeError, match="single EllipsoidalPotential"):
+            lensing.ellipsoidal.deflection(notell, 1.0, 0.5)
+    return None
+
+
+def test_ellipsoidal_power_law_closed_form():
+    # rho = r^-alpha: Sigma = sqrt(pi) Gamma([alpha-1]/2) / Gamma(alpha/2) R^(1-alpha)
+    # and, for a spherical model, alpha_R = 8 pi Sigma R / (3-alpha); also
+    # for alpha close to one, for which the line-of-sight integral
+    # converges slowly
+    from scipy import special
+
+    R = numpy.array([1e-3, 0.1, 1.0, 20.0])
+    for alpha in [1.1, 1.2, 1.8, 2.3, 2.9]:
+        pot = potential.PowerTriaxialPotential(amp=1.0, alpha=alpha)
+        exact = (
+            pot._amp
+            * numpy.sqrt(numpy.pi)
+            * special.gamma(0.5 * (alpha - 1.0))
+            / special.gamma(0.5 * alpha)
+            * R ** (1.0 - alpha)
+        )
+        assert numpy.all(
+            numpy.fabs(lensing.ellipsoidal.surface_density(pot, R, 0.0) / exact - 1.0)
+            < 1e-12
+        ), f"Surface density of a power law with alpha={alpha} is not the closed form"
+        ax, ay = lensing.ellipsoidal.deflection(pot, 0.6 * R, 0.8 * R)
+        assert numpy.all(
+            numpy.fabs(
+                numpy.sqrt(ax**2.0 + ay**2.0)
+                / (8.0 * numpy.pi * exact * R / (3.0 - alpha))
+                - 1.0
+            )
+            < 1e-12
+        ), f"Deflection of a power law with alpha={alpha} is not the closed form"
+        # psi ~ R^(3-alpha): psi_xx + psi_yy = 8 pi Sigma and
+        # psi_xy = (1-alpha) alpha_R / R x y / R^2
+        pxx, pxy, pyy = lensing.ellipsoidal.hessian(pot, 0.6 * R, 0.8 * R)
+        assert numpy.all(
+            numpy.fabs((pxx + pyy) / (8.0 * numpy.pi * exact) - 1.0) < 1e-9
+        ), (
+            f"Hessian of a power law with alpha={alpha} does not have the closed-form trace"
+        )
+        assert numpy.all(
+            numpy.fabs(
+                pxy / ((1.0 - alpha) * 8.0 * numpy.pi * exact / (3.0 - alpha) * 0.48)
+                - 1.0
+            )
+            < 1e-9
+        ), f"Hessian of a power law with alpha={alpha} is not the closed form"
+    return None
+
+
+def test_ellipsoidal_power_law_triaxial_closed_form():
+    # The closed-form deflection and Hessian of a triaxial, rotated power
+    # law agree with the one-dimensional integrals that are used for all
+    # other profiles, and the Hessian with the derivative of the deflection
+    Rs = numpy.array([0.03, 0.4, 1.5, 12.0])
+    phis = numpy.array([0.3, 1.9, 3.3, 5.5])
+    x, y = Rs * numpy.cos(phis), Rs * numpy.sin(phis)
+    h = 1e-3 * Rs
+    for alpha, kw in [
+        (1.3, {"b": 0.8, "c": 0.5}),
+        (2.0, {"b": 0.6, "c": 0.3, "zvec": [0.3, -0.5, 0.8], "pa": 0.7}),
+        (2.3, {"b": 0.3, "c": 0.1, "zvec": [0.9, 0.1, 0.3], "pa": -1.0}),
+    ]:
+        pot = potential.PowerTriaxialPotential(amp=1.3, alpha=alpha, **kw)
+        ax, ay = lensing.ellipsoidal.deflection(pot, x, y)
+        qx, qy = _deflection_and_hessian(pot, x, y, 256, 64, False)
+        assert numpy.all(
+            numpy.sqrt((ax - qx) ** 2.0 + (ay - qy) ** 2.0)
+            / numpy.sqrt(qx**2.0 + qy**2.0)
+            < 1e-12
+        ), (
+            f"Closed-form deflection of a power law with alpha={alpha} does not agree with the integral"
+        )
+        hess = numpy.array(lensing.ellipsoidal.hessian(pot, x, y))
+        quad = numpy.array(_deflection_and_hessian(pot, x, y, 256, 64, True))
+        norm = numpy.sqrt(numpy.sum(quad**2.0, axis=0))
+        assert numpy.all(
+            numpy.sqrt(numpy.sum((hess - quad) ** 2.0, axis=0)) / norm < 1e-12
+        ), (
+            f"Closed-form Hessian of a power law with alpha={alpha} does not agree with the integral"
+        )
+
+        def defl(dx, dy, pot=pot):
+            return numpy.array(lensing.ellipsoidal.deflection(pot, x + dx, y + dy))
+
+        ddx = (
+            8.0 * (defl(h, 0) - defl(-h, 0)) - (defl(2 * h, 0) - defl(-2 * h, 0))
+        ) / (12.0 * h)
+        assert numpy.all(numpy.fabs(hess[0] - ddx[0]) / norm < 1e-8) and numpy.all(
+            numpy.fabs(hess[1] - ddx[1]) / norm < 1e-8
+        ), (
+            f"Closed-form Hessian of a power law with alpha={alpha} is not the derivative of the deflection"
+        )
+    return None
+
+
+def test_ellipsoidal_power_law_near_alpha_one_and_large_amp():
+    # alpha just above one (where a scale radius b of the power law would
+    # overflow) and a large amplitude: spherical closed forms
+    from scipy import special
+
+    for alpha, amp in [
+        (1.001, 1.0),
+        (1.005, 1.0),
+        (1.01, 1.0),
+        (1.5, 1e30),
+        (2.5, 1e-30),
+    ]:
+        pot = potential.PowerTriaxialPotential(amp=amp, alpha=alpha)
+        sigma = (
+            pot._amp
+            * numpy.sqrt(numpy.pi)
+            * special.gamma(0.5 * (alpha - 1.0))
+            / special.gamma(0.5 * alpha)
+        )
+        ax, ay = lensing.ellipsoidal.deflection(pot, 1.0, 0.0)
+        assert (
+            numpy.fabs(ax / (8.0 * numpy.pi * sigma / (3.0 - alpha)) - 1.0) < 1e-12
+        ), (
+            f"Deflection of a power law with alpha={alpha}, amp={amp} is not the closed form"
+        )
+        assert numpy.fabs(ay) < 1e-12 * numpy.fabs(ax)
+        pxx, pxy, pyy = lensing.ellipsoidal.hessian(pot, 1.0, 0.0)
+        assert numpy.fabs((pxx + pyy) / (8.0 * numpy.pi * sigma) - 1.0) < 1e-12
+        # psi_yy = alpha_R / R on the x axis
+        assert numpy.fabs(pyy / ax - 1.0) < 1e-12
+    # a triaxial, rotated model with alpha close to one is finite and
+    # consistent with the surface density
+    pot = potential.PowerTriaxialPotential(
+        amp=1.0, alpha=1.001, b=0.6, c=0.3, zvec=[0.3, -0.5, 0.8], pa=0.7
+    )
+    pxx, pxy, pyy = lensing.ellipsoidal.hessian(pot, 0.7, -0.4)
+    assert (
+        numpy.fabs(
+            (pxx + pyy)
+            / (8.0 * numpy.pi * lensing.ellipsoidal.surface_density(pot, 0.7, -0.4))
+            - 1.0
+        )
+        < 1e-12
+    )
+    assert numpy.all(numpy.isfinite(lensing.ellipsoidal.deflection(pot, 0.7, -0.4)))
+    return None
+
+
+def test_ellipsoidal_closed_form_profiles():
+    # The closed forms of the line-of-sight integral of the density and of
+    # its derivative agree with the quadrature, from far inside to far
+    # outside the scale radius and around the scale radius, where the NFW
+    # Hernquist, and Jaffe forms are 0/0 and a series is used
+    es = numpy.array(
+        [
+            -0.26,
+            -0.25,
+            -0.2499,
+            -0.1,
+            -1e-3,
+            -1e-8,
+            0.0,
+            1e-8,
+            1e-3,
+            0.1,
+            0.2499,
+            0.25,
+            0.26,
+        ]
+    )
+    for pot, scale, ximax in [
+        (potential.TriaxialNFWPotential(amp=1.0, a=1.5), 1.5, 1e4),
+        (potential.TriaxialHernquistPotential(amp=1.0, a=1.2), 1.2, 1e4),
+        (potential.TriaxialJaffePotential(amp=1.0, a=2.0), 2.0, 1e6),
+        (potential.PerfectEllipsoidPotential(amp=1.0, a=0.7), 0.7, 1e4),
+        (potential.TriaxialGaussianPotential(amp=1.0, sigma=1.3), 1.3, 30.0),
+    ]:
+        xi = numpy.concatenate(
+            (
+                10.0 ** numpy.linspace(-8.0, numpy.log10(ximax), 97),
+                scale * numpy.sqrt(1.0 + es),
+                # around the switch to the expansion at large radii of the
+                # Jaffe form (not for the Gaussian, which is zero there)
+                scale
+                * numpy.array([29.0, 29.999, 30.0, 30.001, 31.0])[
+                    : 5 * (ximax > 100.0)
+                ],
+            )
+        )
+        for deriv in [False, True]:
+            closed = _abel(pot, xi, 64, deriv=deriv)
+            quad = _abel(pot, xi, 200, deriv=deriv, quadrature=True)
+            assert numpy.all(numpy.isfinite(closed))
+            assert numpy.all(numpy.fabs(closed / quad - 1.0) < 1e-11), (
+                f"Closed-form projected profile of {type(pot).__name__} (deriv={deriv}) does not agree with the quadrature"
+            )
+    return None
+
+
+def test_ellipsoidal_closed_form_not_inherited():
+    # A subclass that changes the density must not get its parent's closed form
+    from galpy.lensing.ellipsoidal import _abel_closed_form
+
+    class SteeperNFW(potential.TriaxialNFWPotential):
+        def _mdens(self, m):
+            return self.a / m / (1.0 + m / self.a) ** 2.5
+
+    pot = SteeperNFW(amp=1.0, a=1.5)
+    xi = numpy.array([0.1, 1.0, 10.0])
+    assert _abel_closed_form(pot, xi, False) is None
+    assert numpy.all(
+        numpy.fabs(_abel(pot, xi, 64) / _abel(pot, xi, 64, quadrature=True) - 1.0)
+        < 1e-14
+    )
+    nfw = potential.TriaxialNFWPotential(amp=1.0, a=1.5)
+    assert numpy.all(numpy.fabs(_abel(pot, xi, 64) / _abel(nfw, xi, 64) - 1.0) > 1e-3)
+    return None
+
+
+def test_ellipsoidal_power_law_divergent_projection_raises():
+    # The projected mass of rho = r^-alpha diverges for alpha <= 1; the
+    # closed form must not be continued there
+    for alpha in [0.5, 0.8, 1.0, 3.0, 3.5]:
+        pot = potential.PowerTriaxialPotential(amp=1.0, alpha=alpha)
+        for func in [
+            lensing.ellipsoidal.surface_density,
+            lensing.ellipsoidal.deflection,
+            lensing.ellipsoidal.hessian,
+        ]:
+            with pytest.raises(
+                ValueError,
+                match="diverges for alpha <= 1 and its central mass for alpha >= 3",
+            ):
+                func(pot, 1.0, 0.5)
+    return None
+
+
+def test_ellipsoidal_far_inside_scale_radius():
+    # Positions many orders of magnitude inside the scale radius: the
+    # line-of-sight integral has two very different scales
+    R = numpy.array([1e-8, 1e-6, 1e-4])
+    for pot in [
+        potential.TriaxialNFWPotential(amp=1.0, a=1.5, b=0.8, c=0.6),
+        potential.PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6),
+        potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=0.8, c=0.6),
+        potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.8, c=0.6),
+    ]:
+        for func, kw in [
+            (lensing.ellipsoidal.surface_density, {"n": 192}),
+            (lensing.ellipsoidal.deflection, {"n": 192, "nu": 256}),
+            (lensing.ellipsoidal.hessian, {"n": 192, "nu": 256}),
+        ]:
+            coarse = numpy.atleast_2d(func(pot, R, 0.3 * R))
+            fine = numpy.atleast_2d(func(pot, R, 0.3 * R, **kw))
+            assert numpy.all(
+                numpy.sqrt(numpy.sum((coarse - fine) ** 2.0, axis=0))
+                / numpy.sqrt(numpy.sum(fine**2.0, axis=0))
+                < 1e-10
+            ), (
+                f"{func.__name__} of {type(pot).__name__} is not converged far inside the scale radius"
+            )
+    return None
+
+
+def test_ellipsoidal_convergence_warning():
+    # Cases for which the nodes are not sufficient warn, naming the
+    # integral, the size of the change, and the number of positions
+    # Too few line-of-sight nodes, for a profile without a closed-form
+    # projection
+    pot = potential.TwoPowerTriaxialPotential(
+        amp=1.0, a=2.0, alpha=1.5, beta=3.5, b=0.8, c=0.6
+    )
+    with pytest.warns(
+        galpyWarning,
+        match=r"line-of-sight integral of the density \(n\) is not converged at \d of 4 positions.*by up to \d\.\de-0\d",
+    ):
+        lensing.ellipsoidal.surface_density(
+            pot, numpy.array([1e-6, 1e-5, 0.1, 1.0]), 0.0, n=6
+        )
+    # Too few nodes for the integral over the surface density
+    pot = potential.PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    with pytest.warns(
+        galpyWarning,
+        match=r"one-dimensional integral over the surface density \(nu\) is not converged at 1 of 1",
+    ):
+        lensing.ellipsoidal.deflection(pot, 10.0, 3.0, nu=8)
+    # Far outside a Gaussian, at some of the positions only
+    pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=0.8, c=0.6)
+    with pytest.warns(galpyWarning, match="not converged at 2 of 4 positions"):
+        lensing.ellipsoidal.deflection(pot, numpy.array([0.1, 1.0, 300.0, 400.0]), 0.2)
+    # and none when converged, also for a component that is zero by symmetry
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        pot = potential.TriaxialNFWPotential(amp=1.0, a=1.5, b=0.8, c=0.6)
+        lensing.ellipsoidal.hessian(pot, numpy.array([0.01, 1.0, 30.0]), 0.3)
+        pot = potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.8, c=0.6)
+        lensing.ellipsoidal.hessian(pot, 1e-6, 0.0)
     return None

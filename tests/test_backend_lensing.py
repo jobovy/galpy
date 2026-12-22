@@ -14,9 +14,15 @@ from galpy.potential import (
     DoubleExponentialDiskPotential,
     MiyamotoNagaiPotential,
     NFWPotential,
+    PerfectEllipsoidPotential,
     PlummerPotential,
+    PowerTriaxialPotential,
     RotateAndTiltWrapperPotential,
+    TriaxialGaussianPotential,
+    TriaxialHernquistPotential,
+    TriaxialJaffePotential,
     TriaxialNFWPotential,
+    TwoPowerTriaxialPotential,
 )
 from galpy.util import galpyWarning
 
@@ -215,3 +221,135 @@ def test_convergence_warning(name):
             jax.grad(lambda q: lensing.surface_density(pot, q, y, n=8))(x)
         else:
             lensing.surface_density(pot, x.clone().requires_grad_(), y, n=8)
+
+
+# galpy.lensing.ellipsoidal: a potential for each way to project the density,
+# with parameters p: scale (or slope), b, c, pa
+_ELL_FUNCS = (
+    lensing.ellipsoidal.surface_density,
+    lensing.ellipsoidal.deflection,
+    lensing.ellipsoidal.hessian,
+)
+_ZVEC = [0.3, -0.5, 0.8]
+_ELL_POTS = {
+    "NFW": lambda p: TriaxialNFWPotential(a=p[0], b=p[1], c=p[2], zvec=_ZVEC, pa=p[3]),
+    "Hernquist": lambda p: TriaxialHernquistPotential(
+        a=p[0], b=p[1], c=p[2], zvec=_ZVEC, pa=p[3]
+    ),
+    "Jaffe": lambda p: TriaxialJaffePotential(
+        a=p[0], b=p[1], c=p[2], zvec=_ZVEC, pa=p[3]
+    ),
+    "perfect ellipsoid": lambda p: PerfectEllipsoidPotential(
+        a=p[0], b=p[1], c=p[2], zvec=_ZVEC, pa=p[3]
+    ),
+    "Gaussian": lambda p: TriaxialGaussianPotential(
+        sigma=p[0], b=p[1], c=p[2], zvec=_ZVEC, pa=p[3]
+    ),
+    "power law": lambda p: PowerTriaxialPotential(
+        alpha=p[0], b=p[1], c=p[2], zvec=_ZVEC, pa=p[3]
+    ),
+    "two-power": lambda p: TwoPowerTriaxialPotential(
+        a=p[0], alpha=1.5, beta=3.5, b=p[1], c=p[2], zvec=_ZVEC, pa=p[3]
+    ),
+}
+# the second projects to a round surface density
+_ELL_PARAMS = ((1.4, 0.8, 0.5, 0.7), (1.5, 1.0, 1.0, 0.7))
+# inside, near, and far outside the scale radius, and the center
+_ELL_X = numpy.array([[0.4, -1.1, 0.0], [0.03, 60.0, -0.5]])
+_ELL_Y = numpy.array([[0.7, 1.0, 0.0], [0.01, -0.4, 1.0]])
+
+
+def _stacked(name, out):
+    xp = jnp if name == "jax" else torch
+    return xp.stack(out) if isinstance(out, tuple) else out
+
+
+@pytest.mark.parametrize("kind", _ELL_POTS)
+@pytest.mark.parametrize("name", BACKENDS)
+def test_ellipsoidal_values(name, kind):
+    # eager and compiled
+    x, y = _arr(name, _ELL_X), _arr(name, _ELL_Y)
+    for params in _ELL_PARAMS:
+        pot = _ELL_POTS[kind](params)
+        for func in _ELL_FUNCS:
+            ref = numpy.reshape(_np(func(pot, _ELL_X, _ELL_Y)), (-1,) + _ELL_X.shape)
+
+            def f(x, y, pot=pot, func=func):
+                return _stacked(name, func(pot, x, y))
+
+            compiled = (
+                jax.jit(f) if name == "jax" else torch.compile(f, backend="eager")
+            )
+            for g in (f, compiled):
+                got = numpy.reshape(as_numpy(g(x, y)), ref.shape)
+                assert numpy.all(
+                    numpy.fabs(got - ref) <= 1e-12 * numpy.amax(numpy.fabs(ref), axis=0)
+                )
+
+
+@pytest.mark.parametrize("kind", _ELL_POTS)
+@pytest.mark.parametrize("name", BACKENDS)
+def test_ellipsoidal_derivatives(name, kind):
+    # with respect to all parameters and the position, against finite
+    # differences of the numpy version
+    for params in _ELL_PARAMS:
+        q0 = numpy.array(params + (0.4, 0.7))
+        for func in _ELL_FUNCS:
+
+            def f(q, func=func):
+                return _stacked(name, func(_ELL_POTS[kind](q), q[4], q[5]))
+
+            def fnp(q, func=func):
+                return _np(func(_ELL_POTS[kind](q), q[4], q[5]))
+
+            h = 1e-3 * numpy.eye(6)
+            fd = numpy.stack(
+                [
+                    (
+                        8.0 * (fnp(q0 + d) - fnp(q0 - d))
+                        - (fnp(q0 + 2 * d) - fnp(q0 - 2 * d))
+                    )
+                    / 12e-3
+                    for d in h
+                ],
+                axis=-1,
+            )
+            for jac in _jacobians(name, f, _arr(name, q0)):
+                assert numpy.all(
+                    numpy.fabs(as_numpy(jac) - fd) < 1e-8 * numpy.amax(numpy.fabs(fd))
+                )
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_ellipsoidal_traced_shape(name):
+    # a power law with a traced shape uses a fixed number of terms; an
+    # aligned shape with a backend axis ratio
+    def f(q):
+        return _stacked(
+            name,
+            lensing.ellipsoidal.deflection(
+                PowerTriaxialPotential(alpha=q[0], b=q[1], c=q[2]), 0.4, 0.7
+            ),
+        )
+
+    q = (2.2, 0.2, 0.4)
+    ref = _np(
+        lensing.ellipsoidal.deflection(
+            PowerTriaxialPotential(alpha=q[0], b=q[1], c=q[2]), 0.4, 0.7
+        )
+    )
+    q = _arr(name, q)
+    traced = jax.jit(f)(q) if name == "jax" else torch.func.vmap(f)(q[None])[0]
+    for got in (f(q), traced):
+        numpy.testing.assert_allclose(as_numpy(got), ref, rtol=1e-12)
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_ellipsoidal_convergence_warning(name):
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    x, y = _arr(name, [0.1, 10.0]), _arr(name, 3.0)
+    with pytest.warns(galpyWarning, match=r"\(nu\) is not converged at 2 of 2"):
+        lensing.ellipsoidal.deflection(pot, x, y, nu=6)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        lensing.ellipsoidal.hessian(pot, x, y)

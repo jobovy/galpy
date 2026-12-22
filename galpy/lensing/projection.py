@@ -173,6 +173,11 @@ def _polar(xp, x, y, rmin):
         R = numpy.sqrt(x**2.0 + y**2.0)
         phi = numpy.arctan2(y, x)
         return numpy.where(R < rmin, rmin, R), phi
+    x, y = _shift_to_rmin(xp, x, y, rmin)
+    return xp.sqrt(x**2.0 + y**2.0), xp.arctan2(y, x)
+
+
+def _shift_to_rmin(xp, x, y, rmin):
     # A constant shift of the positions within rmin to R=rmin, so that
     # derivatives there are those at R=rmin rather than zero or nan
     xs, ys = stop_gradient(x), stop_gradient(y)
@@ -180,7 +185,7 @@ def _polar(xp, x, y, rmin):
     phis = xp.arctan2(ys, xs)
     x = x + xp.where(inside, rmin * xp.cos(phis) - xs, 0.0 * xs)
     y = y + xp.where(inside, rmin * xp.sin(phis) - ys, 0.0 * ys)
-    return xp.sqrt(x**2.0 + y**2.0), xp.arctan2(y, x)
+    return x, y
 
 
 def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
