@@ -18662,20 +18662,21 @@ def test_estimateDeltaStaeckelTriaxial_weight_power():
     est = estimateDeltaStaeckelTriaxial(pot, R, 0.3, phi=0.4, weight_power=1.0)
     assert numpy.all(numpy.fabs(est.T - [0.6, numpy.sqrt(0.28)]) < 1e-5)
     # A box that passes close to the center: giving less weight to that part
-    # keeps its class the same along the orbit and its actions better conserved
+    # makes its class more often that of a box and its actions better conserved
     pot = LogarithmicHaloPotential(normalize=1.0, b=0.95, q=0.85, core=0.1)
     ts = numpy.linspace(0.0, 60.0, 101)
     o = Orbit([1.0, 0.3, 0.05, 0.1, 0.3, 0.2])
     o.integrate(ts, pot)
     x = [getattr(o, c)(ts) for c in ("R", "vR", "vT", "z", "vz", "phi")]
-    scatter = []
+    scatter, box = [], []
     for weight_power in (0.0, 1.0):
         delta1, delta2 = estimateDeltaStaeckelTriaxial(
             pot, x[0], x[3], phi=x[5], weight_power=weight_power
         )
         aA = actionAngleStaeckelTriaxial(pot=pot, delta1=delta1, delta2=delta2)
         scatter.append(numpy.std(aA(*x)[0]))
-    assert numpy.all(aA.orbit_class(*x) == "box")
+        box.append(numpy.mean(aA.orbit_class(*x) == "box"))
+    assert box[0] < 0.7 and box[1] > 0.85
     assert scatter[1] < scatter[0] / 2.0
     return None
 
@@ -19609,6 +19610,47 @@ def test_actionAngleStaeckelTriaxialInverse_interp_smallaction():
     Or = aAI.Freqs([0.0007, 0.02], 0.5759, 0.7933)[0]
     assert numpy.fabs(Or[0] / Or[1] - 1.0) < 0.03, (
         "Radial frequency of a family of tori is not continuous for small radial actions"
+    )
+    return None
+
+
+# Test that points with ranges of the coordinates that are not those of any orbit class are
+# labeled as such, in C and Python, and still have actions
+def test_actionAngleStaeckelTriaxial_inconsistent():
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import LogarithmicHaloPotential, PerfectEllipsoidPotential
+
+    rng = numpy.random.default_rng(1)
+    n = 1000
+    R, phi = rng.uniform(0.2, 1.5, n), rng.uniform(0.0, 2.0 * numpy.pi, n)
+    vR, vT, vz = rng.normal(0.0, 0.5, (3, n))
+    x = (R, vR, vT, rng.uniform(-1.0, 1.0, n), vz, phi)
+    aA = actionAngleStaeckelTriaxial(
+        pot=LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        delta1=0.23,
+        delta2=0.3,
+    )
+    oclass = aA.orbit_class(*x)
+    bad = oclass == "inconsistent"
+    assert 0.05 < numpy.mean(bad) < 0.25, (
+        "Fraction of points of inconsistent class is not as expected"
+    )
+    assert numpy.all(oclass == aA.orbit_class(*x, c=False)), (
+        "Orbit classes from C and Python do not agree"
+    )
+    assert numpy.all(numpy.isfinite(aA.actionsFreqsAngles(*[xi[bad] for xi in x]))), (
+        "Points of inconsistent class do not have actions, frequencies, and angles"
+    )
+    # Does not happen in a Staeckel potential with its own focal lengths
+    a, b, c = 1.0, 0.9, 0.7
+    aA = actionAngleStaeckelTriaxial(
+        pot=PerfectEllipsoidPotential(normalize=1.0, a=a, b=b, c=c),
+        delta1=a * numpy.sqrt(1.0 - b**2.0),
+        delta2=a * numpy.sqrt(b**2.0 - c**2.0),
+    )
+    x = (*x[:1], *(0.5 * v for v in x[1:3]), x[3], 0.5 * x[4], x[5])
+    assert not numpy.any(aA.orbit_class(*x) == "inconsistent"), (
+        "Points in a Staeckel potential are of inconsistent class"
     )
     return None
 
