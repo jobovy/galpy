@@ -896,7 +896,9 @@ at release.]
 
 - Added ``actionAngleStaeckelTriaxial``, the Staeckel approximation for static
   triaxial potentials of Sanders & Binney (2015), with focal lengths
-  ``delta1`` and ``delta2``.
+  ``delta1`` and ``delta2``: actions and, with ``orbit_class``, the orbit
+  class (box, short-axis tube, or inner or outer long-axis tube).
+  ``estimateDeltaStaeckelTriaxial`` estimates the focal lengths.
 
 - [slot 69]
 

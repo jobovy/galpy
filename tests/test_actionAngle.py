@@ -18297,6 +18297,9 @@ def test_actionAngleStaeckelTriaxial_conserved_actions():
         o = Orbit(vxvv)
         o.integrate(ts, pot, method="dop853_c")
         args = tuple(getattr(o, c)(ts) for c in ("R", "vR", "vT", "z", "vz", "phi"))
+        assert numpy.all(aA.orbit_class(*args) == name), (
+            f"Orbit is not a {name} along its entire path"
+        )
         for js in aA(*args):
             assert numpy.all(numpy.fabs(js / js[0] - 1.0) < 1e-7), (
                 f"Actions of a {name} are not conserved in the perfect ellipsoid"
@@ -18359,6 +18362,66 @@ def test_actionAngleStaeckelTriaxial_axisymmetric_limit():
         assert numpy.all(numpy.fabs(ja - jt) < 1e-7), (
             "actionAngleStaeckelTriaxial does not have actionAngleStaeckel as its axisymmetric limit"
         )
+    assert numpy.all(tri.orbit_class(R, vR, vT, z, vz, phi) == "short-axis tube")
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_nonStaeckel():
+    # Scatter of the actions along tubes in a triaxial potential that is not a
+    # Staeckel potential
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        estimateDeltaStaeckelTriaxial,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.95, q=0.85, core=0.1)
+    ts = numpy.linspace(0.0, 60.0, 101)
+    for vxvv, large in (
+        ([1.0, 0.1, 0.9, 0.0, 0.2, 0.0], 1),
+        ([1.0, 0.1, -0.2, 0.0, 0.9, numpy.pi / 2], 2),
+    ):
+        o = Orbit(vxvv)
+        o.integrate(ts, pot)
+        delta1, delta2 = estimateDeltaStaeckelTriaxial(
+            pot, o.R(ts), o.z(ts), phi=o.phi(ts)
+        )
+        aA = actionAngleStaeckelTriaxial(pot=pot, delta1=delta1, delta2=delta2)
+        js = aA(*(getattr(o, c)(ts) for c in ("R", "vR", "vT", "z", "vz", "phi")))
+        assert numpy.std(js[large]) / numpy.fabs(numpy.mean(js[large])) < 0.02
+        for ii in {0, 1, 2} - {large}:
+            assert numpy.std(js[ii]) < 0.01
+    return None
+
+
+def test_estimateDeltaStaeckelTriaxial():
+    from galpy.actionAngle import (
+        estimateDeltaStaeckel,
+        estimateDeltaStaeckelTriaxial,
+    )
+    from galpy.potential import MWPotential2014, PerfectEllipsoidPotential
+
+    # Exact at every position in a Staeckel potential, also on symmetry planes
+    pot, _ = _setup_actionAngleStaeckelTriaxial()
+    R = numpy.array([[0.5, 0.9, 1.4], [0.3, 2.0, 1.0]])
+    z = numpy.array([[0.2, -0.4, 0.0], [0.8, 0.3, -0.1]])
+    phi = numpy.array([[0.4, 2.0, 0.7], [-1.0, 4.0, 0.0]])
+    est = estimateDeltaStaeckelTriaxial(pot, R, z, phi=phi)
+    assert est.shape == (2, 2)
+    assert numpy.all(numpy.fabs(est.T - [0.6, numpy.sqrt(0.28)]) < 1e-5)
+    est = estimateDeltaStaeckelTriaxial(pot, 0.5, 0.2, phi=0.4)
+    assert est.shape == (2,)
+    assert numpy.all(numpy.fabs(est - [0.6, numpy.sqrt(0.28)]) < 1e-5)
+    # Axisymmetric: delta1 = 0 and delta2 that of estimateDeltaStaeckel
+    est = estimateDeltaStaeckelTriaxial(MWPotential2014, 1.1, 0.3, phi=0.7)
+    assert est[0] < 1e-4
+    assert numpy.fabs(est[1] - estimateDeltaStaeckel(MWPotential2014, 1.1, 0.3)) < 1e-6
+    # Axes in the wrong order: the smallest value, rather than NaN
+    for b, c, wrong in ((1.2, 0.8, 0), (0.8, 0.9, 1)):
+        pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=b, c=c)
+        est = estimateDeltaStaeckelTriaxial(pot, R[0], z[0], phi=phi[0], delta0=1e-3)
+        assert est[wrong] == 1e-3 and est[1 - wrong] > 0.1
     return None
 
 
