@@ -19189,10 +19189,10 @@ def test_actionAngleStaeckelTriaxialInverse_interp_errors():
         actionAngleStaeckelTriaxialInverse(Rmin=0.05, Rmax=0.1, **kw)
     # only the rounder tubes exist at smaller sizes, the error gives which
     with pytest.raises(RuntimeError, match="exist: decrease shape_max") as err:
-        actionAngleStaeckelTriaxialInverse(Rmin=0.6, Rmax=2.0, **kw)
+        actionAngleStaeckelTriaxialInverse(Rmin=0.25, Rmax=2.0, **kw)
     shape_max = float(str(err.value).split("are at most ")[1].split()[0])
     actionAngleStaeckelTriaxialInverse(
-        Rmin=0.6, Rmax=2.0, shape_max=shape_max, mm_npt=8, **kw
+        Rmin=0.25, Rmax=2.0, shape_max=shape_max, mm_npt=8, **kw
     )
     aAI = actionAngleStaeckelTriaxialInverse(Rmin=1.5, Rmax=2.0, mm_npt=8, **kw)
     with pytest.raises(ValueError, match="outside the range of the family"):
@@ -19295,6 +19295,44 @@ def test_actionAngleStaeckelTriaxialInverse_axisymmetric():
     return None
 
 
+# Test tori in the Staeckel potential that is made from another potential
+def test_actionAngleStaeckelTriaxialInverse_wrapper():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        TriaxialStaeckelWrapperPotential,
+        evaluatePotentials,
+    )
+
+    halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    setup = {"delta1": 0.33, "delta2": 0.46}
+    pot = TriaxialStaeckelWrapperPotential(pot=halo, u0=1.7, p0=0.6, **setup)
+    aA = actionAngleStaeckelTriaxial(pot=pot, order=100, **setup)
+    angles = numpy.random.RandomState(2).uniform(0.0, 2.0 * numpy.pi, size=(3, 50))
+    for orbit_class, j in (
+        ("box", (0.07, 0.05, 0.13)),
+        ("short-axis tube", (0.03, 1.0, 0.05)),
+        ("outer long-axis tube", (0.03, 0.05, 1.0)),
+    ):
+        aAI = actionAngleStaeckelTriaxialInverse(
+            pot=pot, orbit_class=orbit_class, jrs=j[0], jphis=j[1], jzs=j[2], **setup
+        )
+        xv = aAI(*j, *angles)
+        K = (xv[1] ** 2.0 + xv[2] ** 2.0 + xv[4] ** 2.0) / 2.0
+        E = K + evaluatePotentials(pot, xv[0], xv[3], phi=xv[5])
+        assert numpy.std(E) < 1e-6 * numpy.mean(K), (
+            f"Energy is not constant over the {orbit_class} torus"
+        )
+        js = numpy.array(aA(*xv))
+        assert numpy.all(numpy.fabs(js.T - j) < 1e-7), (
+            f"Actions not recovered for the {orbit_class}"
+        )
+    return None
+
+
 # Test tori in a potential that is not of Staeckel form
 def test_actionAngleStaeckelTriaxialInverse_nonstaeckel():
     from galpy.actionAngle import (
@@ -19308,7 +19346,7 @@ def test_actionAngleStaeckelTriaxialInverse_nonstaeckel():
     for orbit_class, j, delta1, delta2, tolj, tolE in (
         ("short-axis tube", (0.03, 1.0, 0.05), 0.23, 0.3, 0.01, 0.04),
         ("outer long-axis tube", (0.03, 0.05, 1.0), 0.33, 0.46, 0.03, 0.04),
-        ("box", (0.07, 0.05, 0.13), 0.33, 0.46, 0.06, 0.25),
+        ("box", (0.07, 0.05, 0.13), 0.33, 0.46, 0.06, 0.16),
         # close to the boundary with the boxes
         ("short-axis tube", (0.038, 0.174, 0.176), 0.23, 0.3, 0.2, 0.3),
     ):
