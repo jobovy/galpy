@@ -1815,3 +1815,123 @@ def test_Lens_potential_and_time_delays():
     assert out.shape == (2, 2)
     assert numpy.fabs(out[1, 1] / out[0, 1] - 2.0) < 1e-9
     return None
+
+
+def test_Lens_image_positions():
+    from astropy import units
+
+    ro, vo = 8.0, 220.0
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    # Singular isothermal sphere: images at beta + theta_E and, for
+    # beta < theta_E, at beta - theta_E; no central image
+    sis = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
+    lens = lensing.Lens(sis, Dd, Ds, Dds, zd=0.3)
+    thetaE = numpy.hypot(*lens.deflection(1.0 * units.arcsec, 0.0 * units.arcsec))
+    extent = 3.0 * thetaE * units.arcsec
+    for beta in [0.3, 0.9, 0.99]:
+        x, y = lens.image_positions(
+            beta * thetaE * units.arcsec, 0.0 * units.arcsec, extent
+        )
+        assert len(x) == 2, "Singular isothermal sphere does not have two images"
+        assert numpy.all(
+            numpy.fabs(x / thetaE - numpy.array([beta - 1.0, beta + 1.0])) < 1e-9
+        )
+        assert numpy.all(numpy.fabs(y / thetaE) < 1e-9)
+    x, y = lens.image_positions(1.2 * thetaE * units.arcsec, 0.0 * units.arcsec, extent)
+    assert len(x) == 1 and numpy.fabs(x[0] / thetaE - 2.2) < 1e-9
+    # off axis, and in radians for a source in radians
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    x, y = lens.image_positions(
+        0.3 * thetaE / arcsec,
+        0.4 * thetaE / arcsec,
+        3.0 * thetaE / arcsec,
+        use_physical=False,
+    )
+    assert numpy.all(
+        numpy.fabs(
+            numpy.sort(numpy.hypot(x, y)) * arcsec / thetaE - numpy.array([0.5, 1.5])
+        )
+        < 1e-9
+    )
+    # nothing within a search disk that is too small
+    x, y = lens.image_positions(
+        1.2 * thetaE * units.arcsec, 0.0 * units.arcsec, 0.5 * thetaE * units.arcsec
+    )
+    assert len(x) == 0 and len(y) == 0
+    # the images found give the closed-form time delay
+    x, y = lens.image_positions(0.3 * thetaE * units.arcsec, 0.0 * units.arcsec, extent)
+    delays = lens.time_delays(x[::-1] * units.arcsec, y[::-1] * units.arcsec)
+    assert (
+        numpy.fabs(delays[1] * units.Gyr.to(units.day) / 5.471202781960581 - 1.0) < 1e-9
+    )
+
+    # Singular isothermal ellipsoid with external shear: four images inside
+    # the tangential caustic, two between it and the cut, one outside; every
+    # image satisfies the lens equation and parities are as they must be
+    ellipsoid = potential.PowerTriaxialPotential(
+        alpha=2.0, amp=1.2 / 4.0 / numpy.pi, b=0.7, c=0.7, ro=ro, vo=vo
+    )
+    lens = lensing.Lens(ellipsoid, Dd, Ds, Dds, shear=(0.03, 0.01))
+    expected = {0.02: 4, 0.05: 4, 0.06: 4, 0.07: 2, 0.08: 2, 0.3: 2, 0.5: 2, 0.8: 1}
+    for beta, number in expected.items():
+        bx, by = beta * thetaE * units.arcsec, 0.3 * beta * thetaE * units.arcsec
+        x, y = lens.image_positions(bx, by, extent)
+        assert len(x) == number, (
+            f"Number of images of a source at {beta} Einstein radii is {len(x)}, not {number}"
+        )
+        sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
+        assert numpy.all(
+            numpy.hypot(sx - bx.value, sy - by.value) < 1e-10 * extent.value
+        ), "Image does not satisfy the lens equation"
+        mu = lens.magnification(x * units.arcsec, y * units.arcsec)
+        # one more image of positive parity than of negative parity, less
+        # the central image that this singular lens does not have
+        assert numpy.sum(mu > 0.0) == number // 2 + number % 2
+        assert numpy.sum(mu < 0.0) == number // 2
+        assert numpy.all(numpy.diff(x) >= 0.0), "Images are not ordered"
+
+    # A cored lens has a central image: three images, the central one
+    # strongly demagnified
+    plummer = potential.PlummerPotential(amp=1.0, b=0.05, ro=ro, vo=vo)
+    lens = lensing.Lens(plummer, Dd, Ds, Dds)
+    x, y = lens.image_positions(
+        0.2 * units.arcsec, 0.0 * units.arcsec, 6.0 * units.arcsec
+    )
+    assert len(x) == 3, "Cored lens does not have three images"
+    mu = lens.magnification(x * units.arcsec, y * units.arcsec)
+    assert numpy.fabs(x[1]) < 0.01 and 0.0 < mu[1] < 1e-3
+    assert mu[0] < 0.0 < mu[2]
+    sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
+    assert numpy.all(numpy.hypot(sx - 0.2, sy) < 6e-10)
+    return None
+
+
+def test_Lens_refine_images_fixed_form():
+    # The refinement is a fixed number of Newton steps on given points: it
+    # converges quadratically and returns the residual
+    from galpy.lensing.Lens import _refine_images
+
+    pot = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0)
+    lens = lensing.Lens(pot, 1e5, 1.75e5, 1.1e5)
+    thetaE = numpy.hypot(*lens.deflection(1e-5, 0.0))
+    fields = (lens._Dd, lens._strength, lens._shear, lens._kappa_ext)
+    start_x = numpy.array([1.25, -0.6]) * thetaE
+    start_y = numpy.array([0.05, 0.04]) * thetaE
+    residuals = []
+    for niter in [0, 1, 2, 3, 6]:
+        x, y, res = _refine_images(
+            pot, start_x, start_y, 0.3 * thetaE, 0.0, *fields, niter, thetaE
+        )
+        assert x.shape == start_x.shape
+        residuals.append(numpy.amax(res) / thetaE)
+    assert residuals[0] > 1e-2 and residuals[-1] < 1e-14
+    assert residuals[2] < residuals[1] ** 1.5 and residuals[3] < residuals[2] ** 1.5
+    assert numpy.all(numpy.fabs(x / thetaE - numpy.array([1.3, -0.7])) < 1e-13)
+    # steps are shortened to maxstep
+    x, y, res = _refine_images(
+        pot, start_x, start_y, 0.3 * thetaE, 0.0, *fields, 1, 1e-3 * thetaE
+    )
+    assert numpy.all(
+        numpy.hypot(x - start_x, y - start_y) <= 1e-3 * thetaE * (1.0 + 1e-12)
+    )
+    return None

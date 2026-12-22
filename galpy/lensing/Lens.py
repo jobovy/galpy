@@ -32,6 +32,19 @@
 #   mass), so only differences of the Fermat potential and of the arrival
 #   time between positions have a meaning.
 #
+#   Images of a point source at beta are the solutions theta of the lens
+#   equation. They are found in two steps (the standard approach, e.g.,
+#   Schneider, Ehlers, & Falco 1992, section 10.1; Keeton 2001,
+#   arXiv:astro-ph/0102340, section 4): (i) the image plane is covered with
+#   a polar grid of triangles, every triangle is mapped to the source plane with
+#   the lens equation, and each triangle whose image contains the source
+#   gives a starting point (from the linear map of that triangle); (ii)
+#   each starting point is refined with a fixed number of Newton steps,
+#   theta -> theta + A^-1 (beta - beta[theta]), with A = 1 - psi_ij the
+#   Jacobian of the lens equation. Step (i) works on values and returns a
+#   number of points that depends on them; step (ii) is a fixed sequence of
+#   operations on a given set of points.
+#
 #   The computations are in functions of this module that take all inputs
 #   explicitly; the methods of Lens only parse units and call them.
 ###############################################################################
@@ -112,6 +125,170 @@ def _time_delay_distance(Dd, Ds, Dds, zd, vo):
     # (1 + z_d) D_d D_s / (c D_ds) in internal units of time
     c = conversion._CIN10p5KMS * 1e5 / vo
     return (1.0 + zd) * Dd * Ds / Dds / c
+
+
+def _triangles_containing(sx, sy, gx, gy, bx, by):
+    # For triangles with corners (gx,gy)[k] in the image plane (arrays of
+    # shape (3,...)) that map to (sx,sy)[k] in the source plane: the points
+    # in the image plane of those whose map contains the source (bx,by), from
+    # beta = beta_0 + u (beta_1 - beta_0) + v (beta_2 - beta_0) with
+    # 0 <= u, v and u + v <= 1
+    e1x, e1y = sx[1] - sx[0], sy[1] - sy[0]
+    e2x, e2y = sx[2] - sx[0], sy[2] - sy[0]
+    dx, dy = bx - sx[0], by - sy[0]
+    det = e1x * e2y - e1y * e2x
+    safe = numpy.where(det != 0.0, det, 1.0)
+    u = (dx * e2y - dy * e2x) / safe
+    v = (e1x * dy - e1y * dx) / safe
+    inside = (det != 0.0) & (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0)
+    return (
+        (gx[0] + u * (gx[1] - gx[0]) + v * (gx[2] - gx[0]))[inside],
+        (gy[0] + u * (gy[1] - gy[0]) + v * (gy[2] - gy[0]))[inside],
+    )
+
+
+def _image_starting_points(
+    Pot, bx, by, Dd, strength, shear, kappa_ext, center, extent, ngrid, **kwargs
+):
+    """
+    Starting points for the images of a point source from a triangulation of the image plane.
+
+    Parameters
+    ----------
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential of the deflector.
+    bx, by : float
+        Source position in radians.
+    Dd : float
+        Distance to the deflector in internal units.
+    strength : float
+        D_d D_ds / (c^2 D_s) in internal units.
+    shear : tuple of float
+        External shear.
+    kappa_ext : float
+        External convergence.
+    center : tuple of float
+        Center of the search disk in radians.
+    extent : float
+        Radius of the search disk in radians.
+    ngrid : int
+        Number of grid points in radius and in azimuth.
+    **kwargs
+        Keywords of the deflection.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        (theta_x, theta_y) of the starting points: one for each triangle of the grid whose map to the source plane contains the source.
+
+    Notes
+    -----
+    The grid is polar around the center, with ngrid radii spaced logarithmically from 1e-3 extent to extent and ngrid azimuths: lenses vary on ever smaller scales toward their center, where a demagnified image can lie (for a singular isothermal sphere the map to the source plane is not even continuous there), and this grid keeps the relative resolution fixed. Each cell between two rings is split into two triangles and the polygon within the innermost ring into triangles between its first point and each of its sides (the lens is not evaluated at the center itself, where a cusp is singular). For a triangle with corners theta_k mapped to beta_k, the source is inside the mapped triangle when its barycentric coordinates with respect to the beta_k are all between 0 and 1; the starting point is the same combination of the theta_k. Images closer together than a grid cell (close to a critical curve) can share a triangle and are then not both found: increase ngrid.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    radii = extent * 10.0 ** numpy.linspace(-3.0, 0.0, ngrid)
+    # One more azimuth than ngrid: the last column repeats the first
+    phis = numpy.linspace(0.0, 2.0 * numpy.pi, ngrid + 1)
+    gx = center[0] + radii[:, None] * numpy.cos(phis)
+    gy = center[1] + radii[:, None] * numpy.sin(phis)
+    gx[:, -1], gy[:, -1] = gx[:, 0], gy[:, 0]
+    ax, ay = _deflection(Pot, gx, gy, Dd, strength, shear, kappa_ext, **kwargs)
+    sx, sy = gx - ax, gy - ay
+    inner, outer = slice(None, -1), slice(1, None)
+    out = [
+        # between rings: (i,j),(i+1,j),(i,j+1) and (i+1,j+1),(i,j+1),(i+1,j)
+        _triangles_containing(
+            *(
+                numpy.array([arr[inner, inner], arr[outer, inner], arr[inner, outer]])
+                for arr in (sx, sy, gx, gy)
+            ),
+            bx,
+            by,
+        ),
+        _triangles_containing(
+            *(
+                numpy.array([arr[outer, outer], arr[inner, outer], arr[outer, inner]])
+                for arr in (sx, sy, gx, gy)
+            ),
+            bx,
+            by,
+        ),
+        # within the innermost ring: its first point to each of its sides
+        _triangles_containing(
+            *(
+                numpy.array(
+                    [arr[0, :1] + 0.0 * arr[0, inner], arr[0, inner], arr[0, outer]]
+                )
+                for arr in (sx, sy, gx, gy)
+            ),
+            bx,
+            by,
+        ),
+    ]
+    return (
+        numpy.concatenate([o[0] for o in out]),
+        numpy.concatenate([o[1] for o in out]),
+    )
+
+
+def _refine_images(
+    Pot, tx, ty, bx, by, Dd, strength, shear, kappa_ext, niter, maxstep, **kwargs
+):
+    """
+    Refine approximate image positions with a fixed number of Newton steps on the lens equation.
+
+    Parameters
+    ----------
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential of the deflector.
+    tx, ty : numpy.ndarray
+        Approximate image positions in radians.
+    bx, by : float or numpy.ndarray
+        Source position in radians.
+    Dd : float
+        Distance to the deflector in internal units.
+    strength : float
+        D_d D_ds / (c^2 D_s) in internal units.
+    shear : tuple of float
+        External shear.
+    kappa_ext : float
+        External convergence.
+    niter : int
+        Number of Newton steps.
+    maxstep : float
+        Largest step in radians; longer steps are shortened to this length (close to a critical curve, where the Jacobian is close to singular, a Newton step can be arbitrarily long).
+    **kwargs
+        Keywords of the deflection and the Hessian.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        (theta_x, theta_y, residual): the refined positions and the distance in the source plane between their source position and the source.
+
+    Notes
+    -----
+    Each step is theta -> theta + A^-1 (beta - beta[theta]) with A = 1 - psi_ij. The same operations are applied to all points for all steps: there is no test for convergence; the residual is returned instead.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    for _ in range(niter):
+        ax, ay = _deflection(Pot, tx, ty, Dd, strength, shear, kappa_ext, **kwargs)
+        pxx, pxy, pyy = _hessian(Pot, tx, ty, Dd, strength, shear, kappa_ext, **kwargs)
+        rx, ry = bx - (tx - ax), by - (ty - ay)
+        det = (1.0 - pxx) * (1.0 - pyy) - pxy**2.0
+        det = numpy.where(det != 0.0, det, 1.0)
+        stepx = ((1.0 - pyy) * rx + pxy * ry) / det
+        stepy = (pxy * rx + (1.0 - pxx) * ry) / det
+        length = numpy.sqrt(stepx**2.0 + stepy**2.0)
+        scale = numpy.where(
+            length > maxstep, maxstep / numpy.where(length > 0.0, length, 1.0), 1.0
+        )
+        tx, ty = tx + scale * stepx, ty + scale * stepy
+    ax, ay = _deflection(Pot, tx, ty, Dd, strength, shear, kappa_ext, **kwargs)
+    return tx, ty, numpy.sqrt((bx - tx + ax) ** 2.0 + (by - ty + ay) ** 2.0)
 
 
 class Lens:
@@ -609,3 +786,88 @@ class Lens:
             x, y, xs, ys, kwargs
         )
         return arrival - arrival[..., :1]
+
+    @physical_conversion_tuple(["angle-arcsec", "angle-arcsec"])
+    def image_positions(
+        self,
+        xs,
+        ys,
+        extent,
+        center=(0.0, 0.0),
+        ngrid=64,
+        niter=20,
+        tol=1e-10,
+        **kwargs,
+    ):
+        """
+        The images of a point source: the solutions of the lens equation beta = theta - alpha(theta) within a disk on the sky.
+
+        Parameters
+        ----------
+        xs : float or Quantity
+            Source position along x: radians as a float, or a Quantity with units of angle or of length in the lens plane.
+        ys : float or Quantity
+            Source position along y, as xs.
+        extent : float or Quantity
+            Radius of the disk that is searched, as xs; a few times the Einstein radius.
+        center : tuple of float or Quantity, optional
+            Center of the disk, as xs (default: the center of the potential).
+        ngrid : int, optional
+            Number of grid points in radius (spaced logarithmically from 1e-3 extent to extent) and in azimuth for the search (default: 64).
+        niter : int, optional
+            Number of Newton steps that refine each image (default: 20).
+        tol : float, optional
+            Images are kept when their source position is within tol times extent of the source (default: 1e-10).
+        **kwargs
+            Keywords of galpy.lensing.deflection and hessian (t, n, rmin, method, nu, n_ellipsoidal) and of galpy's physical output (use_physical, quantity).
+
+        Returns
+        -------
+        tuple of numpy.ndarrays
+            (theta_x, theta_y) of the images, in radians, or in arcseconds when ro and vo are set, ordered by increasing theta_x; arrays of length zero when there is none in the disk.
+
+        Notes
+        -----
+        The image plane is triangulated on a polar grid and every triangle whose map to the source plane contains the source gives a starting point, which is refined by Newton's method with the Jacobian of the lens equation; see the header of ``galpy/lensing/Lens.py`` for references. Every returned image satisfies the lens equation to tol times extent; starting points that do not reach this and repeated images (closer than 1e-6 times extent) are dropped.
+
+        Limits. Two images closer together than a grid cell (a source close to a caustic) can be missed as a pair: increase ngrid. A lens whose central density diverges as steeply as that of the singular isothermal sphere has no central image; for shallower cusps the central image is found when it is farther from the center than 1e-3 extent or the lens is smooth within that radius. Use Lens.magnification, Lens.arrival_time, and Lens.time_delays on the result.
+
+        - 2026-12-21 - Written - Bovy (UofT)
+
+        """
+        bx, by, kwargs = self._parse_angles(xs, ys, kwargs)
+        extent, _, _ = self._parse_angles(extent, 0.0, {})
+        center = self._parse_angles(center[0], center[1], {})[:2]
+        fields = (self._Dd, self._strength, self._shear, self._kappa_ext)
+        tx, ty = _image_starting_points(
+            self._pot, bx, by, *fields, center, extent, ngrid, **kwargs
+        )
+        tx, ty, residual = _refine_images(
+            self._pot,
+            tx,
+            ty,
+            bx,
+            by,
+            *fields,
+            niter,
+            # largest step: the radial size of the outermost cells
+            extent * (1.0 - 10.0 ** (-3.0 / (ngrid - 1))),
+            **kwargs,
+        )
+        keep = residual < tol * extent
+        tx, ty = tx[keep], ty[keep]
+        # Drop repeats: the same image reached from neighboring triangles
+        order = numpy.lexsort((ty, tx))
+        tx, ty = tx[order], ty[order]
+        unique = numpy.ones(len(tx), dtype=bool)
+        for ii in range(1, len(tx)):
+            earlier = unique[:ii]
+            if numpy.any(
+                numpy.sqrt(
+                    (tx[:ii][earlier] - tx[ii]) ** 2.0
+                    + (ty[:ii][earlier] - ty[ii]) ** 2.0
+                )
+                < 1e-6 * extent
+            ):
+                unique[ii] = False
+        return tx[unique], ty[unique]
