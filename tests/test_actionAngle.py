@@ -3819,7 +3819,11 @@ def test_actionAngleStaeckel_python_scalar_only_potential():
     # by point on the vectorized pure-Python path: its actions, frequencies, and
     # angles agree with C's
     from galpy.actionAngle import actionAngleStaeckel
-    from galpy.potential import DoubleExponentialDiskPotential, HernquistPotential
+    from galpy.potential import (
+        DehnenSmoothWrapperPotential,
+        DoubleExponentialDiskPotential,
+        HernquistPotential,
+    )
 
     pot = DoubleExponentialDiskPotential(
         normalize=0.6, hr=1.0 / 3.0, hz=1.0 / 27.0
@@ -3832,10 +3836,15 @@ def test_actionAngleStaeckel_python_scalar_only_potential():
         numpy.array([0.03, 0.06]),
         numpy.array([0.3, 2.0]),
     )
-    aAp = actionAngleStaeckel(pot=pot, delta=0.3, c=False)
+    # also inside (nested) wrappers, here fully grown
+    wrapped = DehnenSmoothWrapperPotential(pot=pot, tform=-10.0, tsteady=1.0)
+    nested = DehnenSmoothWrapperPotential(pot=wrapped, tform=-10.0, tsteady=1.0)
     aAc = actionAngleStaeckel(pot=pot, delta=0.3, c=True)
-    for p, c in zip(aAp.actionsFreqsAngles(*xv), aAc.actionsFreqsAngles(*xv)):
-        numpy.testing.assert_allclose(p, c, rtol=1e-8, atol=1e-10)
+    want = aAc.actionsFreqsAngles(*xv)
+    for tpot in (pot, wrapped, nested):
+        aAp = actionAngleStaeckel(pot=tpot, delta=0.3, c=False)
+        for p, c in zip(aAp.actionsFreqsAngles(*xv), want):
+            numpy.testing.assert_allclose(p, c, rtol=1e-8, atol=1e-10)
     return None
 
 
