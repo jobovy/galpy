@@ -300,28 +300,43 @@ def test_input_shapes():
 
 
 def test_center():
-    # Positions within rmin of the center are evaluated at R=rmin
+    # The position at the center is evaluated at (rmin, 0); positions near
+    # the center are not moved
     M, a, rmin = 2.0, 0.6, 1e-4
     pp = potential.PlummerPotential(amp=M, b=a)
-    sigma = lensing.surface_density(pp, 0.0, 0.0, rmin=rmin)
+    # with one warning per call, also for a sum of components
+    with pytest.warns(galpyWarning, match="1 position.s. exactly at the center") as w:
+        sigma = lensing.surface_density(pp, 0.0, 0.0, rmin=rmin)
+        both = lensing.deflection(
+            pp + potential.TriaxialNFWPotential(amp=1.0, a=2.0), 0.0, 0.0, rmin=rmin
+        )
+    assert len(w) == 2 and numpy.all(numpy.isfinite(both))
     assert sigma == lensing.surface_density(pp, rmin, 0.0)
-    assert sigma == lensing.surface_density(pp, rmin / 3.0, 0.0, rmin=rmin)
+    ax, _ = lensing.deflection(pp, rmin / 3.0, 0.0, rmin=rmin, n=1600)
+    assert numpy.fabs(ax / (4.0 * M * rmin / 3.0 / a**2.0) - 1.0) < 1e-7, (
+        "Position inside rmin is not evaluated where it is"
+    )
     assert numpy.fabs(sigma / (M / numpy.pi / a**2.0) - 1.0) < 1e-7
-    ax, ay = lensing.deflection(pp, 0.0, 0.0, rmin=rmin)
+    with pytest.warns(galpyWarning, match="exactly at the center"):
+        ax, ay = lensing.deflection(pp, 0.0, 0.0, rmin=rmin)
+        hxx, hxy, hyy = lensing.hessian(pp, 0.0, 0.0, rmin=rmin)
     assert numpy.fabs(ax - 4.0 * M * rmin / a**2.0) < 1e-10 and ay == 0.0
-    hxx, hxy, hyy = lensing.hessian(pp, 0.0, 0.0, rmin=rmin)
     assert numpy.fabs(hxx / (4.0 * M / a**2.0) - 1.0) < 1e-7
     assert numpy.fabs(hyy / (4.0 * M / a**2.0) - 1.0) < 1e-7
     assert numpy.fabs(hxy) < 1e-10
     # Default rmin: finite results at the center, with a warning because a
-    # core 6e7 times larger than rmin is not resolved by default
-    with pytest.warns(galpyWarning, match="not converged"):
+    # core 6e7 times larger than rmin is not resolved by default (in
+    # addition to the warning that the center was replaced)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always", galpyWarning)
         assert all(
             numpy.isfinite(q)
             for q in (lensing.surface_density(pp, 0.0, 0.0),)
             + lensing.deflection(pp, 0.0, 0.0)
             + lensing.hessian(pp, 0.0, 0.0)
         )
+    assert any("not converged" in str(ww.message) for ww in w)
+    assert sum("exactly at the center" in str(ww.message) for ww in w) == 3
     return None
 
 
@@ -651,7 +666,8 @@ def test_ellipsoidal_shapes_and_input_checks():
         < 1e-13
     )
     # the center is evaluated at rmin and is finite
-    assert numpy.all(numpy.isfinite(lensing.ellipsoidal.deflection(pot, 0.0, 0.0)))
+    with pytest.warns(galpyWarning, match="exactly at the center"):
+        assert numpy.all(numpy.isfinite(lensing.ellipsoidal.deflection(pot, 0.0, 0.0)))
     # only single ellipsoidal potentials
     for notell in [potential.NFWPotential(amp=1.0, a=2.0), pot + pot]:
         with pytest.raises(TypeError, match="single EllipsoidalPotential"):
@@ -2239,3 +2255,77 @@ def test_gaussian_far_outside():
         lensing.deflection(nfw, x, y, nu=64)
     )
     assert numpy.all(numpy.fabs(both - separate) < 1e-13 * numpy.fabs(separate).max())
+
+
+def test_only_the_center_is_replaced():
+    # rmin replaces the position x = y = 0 only: every other position is
+    # evaluated as given, however small its radius
+    from astropy import constants, units
+
+    # Light grazing the Sun: 1.75 arcsec, by default
+    sun = potential.KeplerPotential(amp=1.0 * units.Msun, ro=8.0, vo=220.0)
+    ax, ay = lensing.deflection(sun, 1.0 * units.Rsun, 0.0 * units.Rsun)
+    arcsec = (
+        ax
+        / constants.c.to_value(units.km / units.s) ** 2.0
+        * units.rad.to(units.arcsec)
+    )
+    assert numpy.fabs(arcsec - 1.7512) < 1e-4 and ay == 0.0, (
+        "Deflection of light grazing the Sun is not 1.75 arcsec"
+    )
+    # Point mass and singular isothermal sphere at 1e-14, generic path
+    kepler = potential.KeplerPotential(amp=1.3)
+    sis = potential.PowerSphericalPotential(amp=1.3, alpha=2.0)
+    x, y = 1e-14 * numpy.cos(0.7), 1e-14 * numpy.sin(0.7)
+    ax, ay = lensing.deflection(kepler, x, y)
+    assert numpy.fabs(numpy.hypot(ax, ay) / (4.0 * 1.3 / 1e-14) - 1.0) < 1e-12
+    ax, ay = lensing.deflection(sis, x, y)
+    assert numpy.fabs(numpy.hypot(ax, ay) / (8.0 * numpy.pi**2.0 * 1.3) - 1.0) < 1e-12
+    assert numpy.fabs(ay / ax - numpy.tan(0.7)) < 1e-12
+    assert (
+        numpy.fabs(lensing.surface_density(sis, x, y) / (numpy.pi * 1.3 / 1e-14) - 1.0)
+        < 1e-12
+    )
+    # Closed-form ellipsoidal profile at 1e-14: same as with more nodes
+    nfw = potential.TriaxialNFWPotential(amp=1.3, a=2.0, b=0.8, c=0.6)
+    ax, ay = lensing.deflection(nfw, x, y)
+    bx, by = lensing.deflection(nfw, x, y, nu=256)
+    assert numpy.hypot(ax - bx, ay - by) < 1e-12 * numpy.hypot(bx, by)
+    assert numpy.hypot(ax, ay) < 1e-10, "Position at 1e-14 was moved outward"
+    # A cored model at 1e-10 of the generic path is not resolved by the
+    # default nodes: it warns rather than return the value at rmin
+    plummer = potential.PlummerPotential(amp=1.3, b=2.0)
+    with pytest.warns(galpyWarning, match="not converged"):
+        lensing.deflection(plummer, 1e-10, 0.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", galpyWarning)
+        ax, _ = lensing.deflection(plummer, 1e-8, 0.0, n=6400)
+    assert numpy.fabs(ax / (4.0 * 1.3 * 1e-8 / 4.0) - 1.0) < 1e-8
+    # The center itself: finite for every quantity, equal to (rmin, 0), also
+    # in an array with other positions, which are unchanged
+    xs, ys = numpy.array([0.0, 0.0, 1e-12, 0.3]), numpy.array([0.0, 1e-12, 0.0, 0.0])
+    for pot in [kepler, sis, nfw]:
+        for func in [
+            lensing.surface_density,
+            lensing.deflection,
+            lensing.hessian,
+            lensing.lensing_potential,
+        ]:
+            with pytest.warns(
+                galpyWarning, match="1 position.s. exactly at the center"
+            ):
+                out = numpy.array(func(pot, xs, ys))
+            assert numpy.all(numpy.isfinite(out)), (
+                f"{func.__name__} is not finite at the center"
+            )
+            at_rmin = numpy.array(func(pot, 1e-8, 0.0))
+            assert numpy.all(out[..., 0] == at_rmin), (
+                f"{func.__name__} at the center is not that at (rmin, 0)"
+            )
+            for ii in range(1, 4):
+                single = numpy.array(func(pot, xs[ii], ys[ii]))
+                assert numpy.all(
+                    numpy.fabs(out[..., ii] - single) <= 1e-13 * numpy.fabs(single)
+                ), (
+                    f"{func.__name__} of a position in an array with the center differs from that position alone"
+                )
