@@ -18833,3 +18833,118 @@ def test_actionAngleStaeckelTriaxial_errors():
         with pytest.raises(UnboundError):
             aA(1.0, 0.1, 5.0, 0.1, 0.1, 0.0, c=c)
     return None
+
+
+def _triaxial_inverse_setup():
+    """Perfect ellipsoid, for which the Staeckel approximation is exact"""
+    from galpy.potential import PerfectEllipsoidPotential
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    return {"pot": pot, "delta1": 0.6, "delta2": numpy.sqrt(0.28)}
+
+
+_TRIAXIAL_TORI = {
+    # the second box is close to the boundary with the tubes, the radial
+    # libration of the second short-axis tube is very small
+    "box": ([0.042, 0.841], [0.03, 0.347], [0.041, 0.041]),
+    "short-axis tube": ([0.1, 1e-7], [-0.37, 0.5], [0.067, 0.02]),
+    "inner long-axis tube": ([0.257, 0.114], [0.01, 0.004], [0.266, -0.28]),
+    "outer long-axis tube": ([0.088, 0.086], [0.153, 0.009], [-0.605, 1.129]),
+}
+
+
+# Test that the frequencies of the tori are those of the forward transformation
+def test_actionAngleStaeckelTriaxialInverse_freqs():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+
+    setup = _triaxial_inverse_setup()
+    aA = actionAngleStaeckelTriaxial(order=100, **setup)
+    for vxvv, orbit_class in (
+        ([0.8, 0.1, 0.1, 0.3, 0.2, 0.4], "box"),
+        ([1.0, 0.2, -0.5, 0.2, 0.15, 0.3], "short-axis tube"),
+    ):
+        assert aA.orbit_class(*vxvv)[0] == orbit_class
+        jfs = numpy.array(aA.actionsFreqs(*vxvv))[:, 0]
+        aAI = actionAngleStaeckelTriaxialInverse(
+            orbit_class=orbit_class, jrs=jfs[0], jphis=jfs[1], jzs=jfs[2], **setup
+        )
+        Om = aAI.Freqs(*jfs[:3])
+        assert all(numpy.ndim(o) == 0 for o in Om), (
+            "Frequencies of a single torus are not floats"
+        )
+        assert numpy.all(numpy.fabs(numpy.array(Om) - jfs[3:]) < 1e-7), (
+            f"Frequencies of the {orbit_class} torus differ from those of the forward transformation"
+        )
+    return None
+
+
+# Test the frequencies of arrays of tori, for all orbit classes
+def test_actionAngleStaeckelTriaxialInverse_freqs_arrays():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+
+    setup = _triaxial_inverse_setup()
+    for orbit_class, js in _TRIAXIAL_TORI.items():
+        aAI = actionAngleStaeckelTriaxialInverse(
+            orbit_class=orbit_class, jrs=js[0], jphis=js[1], jzs=js[2], **setup
+        )
+        Om = numpy.array(aAI.Freqs(*(numpy.array(j) for j in js)))
+        assert Om.shape == (3, 2), "Frequencies of an array of tori have the wrong form"
+        for ii in range(2):
+            assert numpy.all(
+                Om[:, ii] == numpy.array(aAI.Freqs(*(j[ii] for j in js)))
+            ), "Frequencies of an array of tori are not those of the single tori"
+        # the sense of rotation is that of the action
+        k = {"short-axis tube": 1, "box": 0}.get(orbit_class, 2)
+        assert numpy.all(numpy.sign(Om[k]) == numpy.sign(js[k])), (
+            "Frequency of the rotation does not have the sign of its action"
+        )
+    return None
+
+
+# Test the errors that are raised by the setup of the tori
+def test_actionAngleStaeckelTriaxialInverse_errors():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    kw = {
+        "pot": pot,
+        "delta1": 0.33,
+        "delta2": 0.46,
+        "orbit_class": "box",
+        "jrs": 0.07,
+        "jphis": 0.05,
+        "jzs": 0.13,
+    }
+    for key in kw:
+        with pytest.raises(OSError, match=f"Must specify {key}="):
+            actionAngleStaeckelTriaxialInverse(**{k: kw[k] for k in kw if k != key})
+    with pytest.raises(ValueError, match="orbit_class has to be one of"):
+        actionAngleStaeckelTriaxialInverse(**dict(kw, orbit_class="tube"))
+    for bad in ({"jrs": -0.1}, {"jphis": -0.1}, {"jzs": 0.0}):
+        with pytest.raises(ValueError, match="actions have to be positive"):
+            actionAngleStaeckelTriaxialInverse(**dict(kw, **bad))
+    # there is no torus of the class with these actions
+    with pytest.raises(RuntimeError, match="No inner long-axis tube found"):
+        actionAngleStaeckelTriaxialInverse(
+            **dict(kw, orbit_class="inner long-axis tube", jphis=0.5)
+        )
+    with pytest.raises(RuntimeError, match="No short-axis tube found"):
+        actionAngleStaeckelTriaxialInverse(
+            pot=pot,
+            delta1=0.33,
+            delta2=0.46,
+            orbit_class="short-axis tube",
+            jrs=0.11,
+            jphis=0.02,
+            jzs=0.08,
+        )
+    with pytest.raises(RuntimeError, match="No box found"):
+        actionAngleStaeckelTriaxialInverse(**dict(kw, maxiter=1))
+    aAI = actionAngleStaeckelTriaxialInverse(**kw)
+    with pytest.raises(ValueError, match="is not one of the set-up tori"):
+        aAI.Freqs(0.08, 0.05, 0.13)
+    return None

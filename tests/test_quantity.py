@@ -13504,6 +13504,31 @@ def test_actionAngleStaeckelTriaxial_units():
             assert numpy.all(numpy.fabs((q / kpc / kms).to_value("") - j) < 1e-10)
 
 
+def test_actionAngleStaeckelTriaxialInverse_units():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse as aASTI
+    from galpy.potential import LogarithmicHaloPotential
+
+    ro, vo = 9.0, 230.0
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    kpc, jo = ro * units.kpc, ro * vo * units.kpc * units.km / units.s
+    js = (0.03, 1.0, 0.05)
+    kw = {"pot": pot, "orbit_class": "short-axis tube"}
+    names = ("jrs", "jphis", "jzs")
+    aAI = aASTI(delta1=0.23, delta2=0.3, **kw, **dict(zip(names, js)))
+    aAIu = aASTI(
+        delta1=0.23 * kpc,
+        delta2=0.3 * kpc,
+        ro=ro,
+        vo=vo,
+        **kw,
+        **{n: j * jo for n, j in zip(names, js)},
+    )
+    Om, Omu = aAI.Freqs(*js), aAIu.Freqs(*(j * jo for j in js))
+    for o, q in zip(Om, Omu):
+        assert numpy.fabs((q * jo / vo**2.0).to_value("km2/s2") - o) < 1e-8
+    return None
+
+
 def test_orbit_staeckelTriaxial_units():
     from galpy.orbit import Orbit
     from galpy.potential import TriaxialNFWPotential
