@@ -62,7 +62,7 @@ def _arr(backend, x, **kw):
 
 
 def _aA(p=_PARAMS, **kw):
-    kw = {"order": 50, **kw}
+    kw = {"c": False, "order": 50, **kw}
     pot = PerfectEllipsoidPotential(amp=p[2], a=1.0, b=0.8, c=0.6)
     return actionAngleStaeckelTriaxial(pot=pot, delta1=p[0], delta2=p[1], **kw)
 
@@ -93,16 +93,24 @@ def test_values_match_numpy(backend):
     # (the numpy angle has the error of an arcsine at a turning point)
     assert numpy.all(diff[:, :_NREGULAR] < 1e-9)
     assert numpy.all(diff < 1e-6)
+    # with C, for points without derivatives
+    aA = _aA(c=True)
+    x = _arr(backend, _ORBITS.T)
+    out = tuple(aA.actionsFreqs(*x)) + tuple(aA.EccZmaxRperiRap(*x))
+    assert all(type(o) is type(_arr(backend, 1.0)) for o in out)
+    for o, e in zip(out, numpy.delete(_expected(), [6, 7, 8], axis=0)):
+        assert numpy.all(numpy.fabs(as_numpy(o) - e) < 1e-7)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_orbit_class(backend):
-    out = _aA().orbit_class(*_arr(backend, _ORBITS[:_NREGULAR].T))
+@pytest.mark.parametrize("c", [True, False])
+def test_orbit_class(backend, c):
+    out = _aA(c=c).orbit_class(*_arr(backend, _ORBITS[:_NREGULAR].T))
     assert list(out) == _CLASSES
     # numpy points with a potential that has a parameter with a derivative
     if backend == "torch":
         p = [0.55, 0.5, torch.tensor(1.1, requires_grad=True)]
-        assert list(_aA(p).orbit_class(*_ORBITS[:_NREGULAR].T)) == _CLASSES
+        assert list(_aA(p, c=c).orbit_class(*_ORBITS[:_NREGULAR].T)) == _CLASSES
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
