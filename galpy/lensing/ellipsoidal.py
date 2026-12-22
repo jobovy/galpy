@@ -162,6 +162,10 @@ from ..util import galpyWarning
 from .projection import _DEFAULT_RMIN, _parse_lengths, _parse_xy, _physical_output
 
 _DEFAULT_NU = 64
+# For Gaussian components: far outside a Gaussian only u < ~40 sigma^2 / R^2
+# contributes, where the nodes are sparse; see _gaussian_kernel for the
+# accuracy with 128 nodes
+_DEFAULT_NU_GAUSSIAN = 128
 _DEFAULT_NLOS = 64
 # Warn when the rules with half the nodes differ by more than this
 _HALF_RULE_TOL = 1e-6
@@ -715,7 +719,7 @@ def _power_law(pot, x, y, hess):
     return [kappa + gamma.real, gamma.imag, kappa - gamma.real]
 
 
-def _warn_if_not_converged(full, norm, halves):
+def _warn_if_not_converged(full, norm, halves, fewer="halving the number of nodes"):
     """
     Warn when results computed with half the nodes of one of the quadratures differ from the full results.
 
@@ -753,7 +757,7 @@ def _warn_if_not_converged(full, norm, halves):
                 else "one-dimensional integral over the surface density (nu)"
             )
             warnings.warn(
-                f"galpy.lensing.ellipsoidal: the {which} is not converged at {nbad} of {full[0].size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase {name}",
+                f"galpy.lensing.ellipsoidal: the {which} is not converged at {nbad} of {full[0].size} positions: {fewer} changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase {name}",
                 galpyWarning,
             )
 
@@ -870,7 +874,9 @@ def _gaussian_kernel(pots, x, y, nu, hess):
     -----
     With E the (rows, positions) array of exp(-expo . [x^2, x y, y^2]) (see _gaussian_rows), every output is a polynomial in x and y whose coefficients are products of a (rows,) weight vector with E, so that the sums over components and nodes are matrix products.
 
-    The norm of the convergence check is not the integral of the absolute value of the integrand, which is not such a product. For the deflection it is the length of the deflection computed with the absolute values of the amplitudes: every row then contributes a vector with r . (B^-1 r) > 0, so rows cannot cancel along r. For the Hessian it is the sum, with the absolute values of the amplitudes, of the traces of its two terms, B^-1 and f (B^-1 r)(B^-1 r)^T, which are each positive semi-definite but of opposite sign. Both are at most the integral of the size of the integrand, so the check is slightly stricter than that of the other profiles (form suggested by the galpy-backends session).
+    The norm of the convergence check is not the integral of the absolute value of the integrand, which is not such a product. For the deflection it is the length of the deflection computed with the absolute values of the amplitudes: every row then contributes a vector with r . (B^-1 r) > 0, so rows cannot cancel along r. For the Hessian it is the sum, with the absolute values of the amplitudes, of the traces of its two terms, B^-1 and f (B^-1 r)(B^-1 r)^T, which are each positive semi-definite but of opposite sign. The length is divided by sqrt(2) and the sum of traces by 2: the largest component of a vector in the plane is at least its length over sqrt(2) and the largest entry of a positive semi-definite 2x2 matrix at least half its trace, so that the norm is comparable to that of the other profiles, the largest component of the integral of the absolute value of the integrand; for the Hessian it can still be larger than that, by up to 2.8 in the cases tried, because of the cancellation between the two terms (form suggested by the galpy-backends session).
+
+    Accuracy of the default number of nodes (128), measured against 2048 nodes for axis ratios 0.9 to 0.02 and inclinations 0.3 to 1.5: out to 1000 sigma the deflection is good to 4e-12 for axis ratios of 0.5 or more and to 1e-10 for all, and the Hessian to 3e-11 and 8e-9; at 1e4 sigma the deflection is good to 1e-8 (4e-7 for flat, nearly edge-on Gaussians) and the Hessian to 7e-7 (7e-6). Farther out the convergence check warns and nu must be increased.
 
     - 2026-12-21 - Written - Bovy (UofT)
 
@@ -918,20 +924,26 @@ def _gaussian_kernel(pots, x, y, nu, hess):
     )
     if not hess:
         out = [x * A[0] + y * A[1], x * A[1] + y * A[2]]
-        norm = numpy.sqrt((x * A[3] + y * A[4]) ** 2.0 + (x * A[4] + y * A[5]) ** 2.0)
+        norm = numpy.sqrt(
+            0.5 * ((x * A[3] + y * A[4]) ** 2.0 + (x * A[4] + y * A[5]) ** 2.0)
+        )
     else:
         x2, xy, y2 = x**2.0, x * y, y**2.0
         out = [
             A[ii] + x2 * A[3 + ii] + xy * A[6 + ii] + y2 * A[9 + ii] for ii in range(3)
         ]
-        norm = A[12] + x2 * A[13] + xy * A[14] + y2 * A[15]
+        norm = 0.5 * (A[12] + x2 * A[13] + xy * A[14] + y2 * A[15])
     return [o.reshape(shape) for o in out], norm.reshape(shape)
 
 
 def _checked_gaussians(pots, x, y, nu, hess):
     out, norm = _gaussian_kernel(pots, x, y, nu, hess)
-    half, _ = _gaussian_kernel(pots, x, y, nu // 2, hess)
-    _warn_if_not_converged(out, [norm], {"nu": half})
+    # Three quarters of the nodes rather than half: half of the default is
+    # too few far outside a Gaussian where the default itself is accurate
+    fewer, _ = _gaussian_kernel(pots, x, y, (3 * nu) // 4, hess)
+    _warn_if_not_converged(
+        out, [norm], {"nu": fewer}, fewer="using three quarters of the nodes"
+    )
     return out
 
 
@@ -944,10 +956,21 @@ def _checked_sum(pots, x, y, nu, n, hess):
     out = [numpy.zeros(x.shape) for _ in range(3 if hess else 2)]
     if len(gaussians) > 0:
         out = [
-            o + g for o, g in zip(out, _checked_gaussians(gaussians, x, y, nu, hess))
+            o + g
+            for o, g in zip(
+                out,
+                _checked_gaussians(
+                    gaussians, x, y, _DEFAULT_NU_GAUSSIAN if nu is None else nu, hess
+                ),
+            )
         ]
     for pot in others:
-        out = [o + c for o, c in zip(out, _checked(pot, x, y, nu, n, hess))]
+        out = [
+            o + c
+            for o, c in zip(
+                out, _checked(pot, x, y, _DEFAULT_NU if nu is None else nu, n, hess)
+            )
+        ]
     return out
 
 
@@ -965,7 +988,7 @@ def _checked(pot, x, y, nu, n, hess):
 
 
 def _deflection(
-    pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None
+    pot, x, y, nu=None, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None
 ):
     r"""
     Deflection by an ellipsoidal potential in internal units, from a one-dimensional integral over its projected surface density.
@@ -977,7 +1000,7 @@ def _deflection(
     x, y : float, numpy.ndarray, or Quantity
         Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     nu : int, optional
-        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
+        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64; 128 for Gaussian components).
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional
@@ -1011,9 +1034,7 @@ def _deflection(
     return (ax[()], ay[()]) if scalar else (ax, ay)
 
 
-def _hessian(
-    pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None
-):
+def _hessian(pot, x, y, nu=None, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None):
     r"""
     Hessian of the lensing potential of an ellipsoidal potential in internal units, from one-dimensional integrals over its projected surface density.
 
@@ -1024,7 +1045,7 @@ def _hessian(
     x, y : float, numpy.ndarray, or Quantity
         Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     nu : int, optional
-        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
+        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64; 128 for Gaussian components).
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional

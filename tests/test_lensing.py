@@ -928,10 +928,13 @@ def test_ellipsoidal_convergence_warning():
         match=r"one-dimensional integral over the surface density \(nu\) is not converged at 1 of 1",
     ):
         lensing.ellipsoidal.deflection(pot, 10.0, 3.0, nu=8)
-    # Far outside a Gaussian, at some of the positions only
+    # Far outside a Gaussian (which uses 128 nodes by default and is compared
+    # with three quarters of them), at some of the positions only
     pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=0.8, c=0.6)
-    with pytest.warns(galpyWarning, match="not converged at 2 of 4 positions"):
-        lensing.ellipsoidal.deflection(pot, numpy.array([0.1, 1.0, 300.0, 400.0]), 0.2)
+    with pytest.warns(
+        galpyWarning, match="not converged at 2 of 4 positions: using three quarters"
+    ):
+        lensing.ellipsoidal.deflection(pot, numpy.array([0.1, 1.0, 3e4, 4e4]), 0.2)
     # and none when converged, also for a component that is zero by symmetry
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
@@ -2093,14 +2096,14 @@ def test_gaussian_kernel_vs_generic_ellipsoidal_code():
         for pot in pots:
             generic, _ = ellipsoidal._deflection_and_hessian(pot, x, y, 64, 64, hess)
             generic = numpy.array(generic)
-            single = numpy.array(func(pot, x, y))
+            single = numpy.array(func(pot, x, y, nu=64))
             size = numpy.sqrt(numpy.sum(generic**2.0, axis=0))
             assert numpy.all(numpy.fabs(single - generic) < 1e-13 * size), (
                 "Gaussian kernel for one component differs from the generic "
                 "ellipsoidal integral"
             )
             total = generic if total is None else total + generic
-        batch = numpy.array(func(sum(pots[1:], pots[0]), x, y))
+        batch = numpy.array(func(sum(pots[1:], pots[0]), x, y, nu=64))
         size = numpy.sqrt(numpy.sum(total**2.0, axis=0))
         assert numpy.all(numpy.fabs(batch - total) < 1e-13 * size), (
             "Gaussian kernel for several components differs from the sum of "
@@ -2121,8 +2124,8 @@ def test_gaussian_kernel_blocks_and_mixed_sum():
     whole = numpy.array(lensing.deflection(pots[0] + pots[1] + pots[2], x, y))
     block = ellipsoidal._GAUSSIAN_BLOCK
     try:
-        # 192 rows: blocks of five positions, the last one incomplete
-        ellipsoidal._GAUSSIAN_BLOCK = 5 * 192
+        # 384 rows: blocks of five positions, the last one incomplete
+        ellipsoidal._GAUSSIAN_BLOCK = 5 * 384
         blocked = numpy.array(lensing.deflection(pots[0] + pots[1] + pots[2], x, y))
     finally:
         ellipsoidal._GAUSSIAN_BLOCK = block
@@ -2144,21 +2147,21 @@ def test_gaussian_kernel_blocks_and_mixed_sum():
 
 def test_gaussian_kernel_norm_and_negative_amplitude():
     # The norm of the convergence check uses the absolute values of the
-    # amplitudes: it equals the length of the deflection when all are
-    # positive and does not cancel when two components nearly do
+    # amplitudes: it is the length of the deflection over sqrt(2) when all
+    # are positive and does not cancel when two components nearly do
     from galpy.lensing import ellipsoidal
 
     pots = _inclined_gaussians()
     x = numpy.array([0.01, 0.5, 2.0, 6.0])
     y = numpy.array([0.02, -0.3, 1.0, 3.0])
     out, norm = ellipsoidal._gaussian_kernel(pots, x, y, 64, False)
-    assert numpy.all(numpy.fabs(numpy.hypot(*out) / norm - 1.0) < 1e-13), (
-        "Norm of the deflection of positive Gaussians is not its length"
-    )
+    assert numpy.all(
+        numpy.fabs(numpy.hypot(*out) / norm / numpy.sqrt(2.0) - 1.0) < 1e-13
+    ), "Norm of the deflection of positive Gaussians is not its length over sqrt(2)"
     out, norm = ellipsoidal._gaussian_kernel(pots, x, y, 64, True)
-    assert numpy.all(norm > 0.0) and numpy.all(numpy.fabs(numpy.array(out)) < norm), (
-        "Norm of the Hessian of positive Gaussians does not bound its components"
-    )
+    assert numpy.all(norm > 0.0) and numpy.all(
+        numpy.fabs(numpy.array(out)) < 2.0 * norm
+    ), "Norm of the Hessian of positive Gaussians does not bound its components"
     kwargs = dict(b=1.0, c=0.6, zvec=[0.0, numpy.sin(1.0), numpy.cos(1.0)])
     pair = [
         potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, **kwargs),
@@ -2194,19 +2197,36 @@ def test_gaussian_kernel_weights_positive():
         assert numpy.all(i00 > 0.0) and numpy.all(i00 * i11 - i01**2.0 > 0.0)
 
 
-def test_gaussian_far_outside_warns():
-    # Far outside a Gaussian the default number of nodes is not enough: the
-    # check has to say so, and more nodes have to fix it
-    pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=1.0, c=0.5)
-    x, y = numpy.array([600.0, 0.0]), numpy.array([300.0, 1000.0])
-    with pytest.warns(galpyWarning, match="integral over the surface density"):
-        coarse = numpy.array(lensing.deflection(pot, x, y))
+def test_gaussian_far_outside():
+    # Gaussian components use 128 nodes by default, which is accurate out to
+    # 1000 sigma; much farther out the check has to warn, and more nodes
+    # have to fix it
+    pot = potential.TriaxialGaussianPotential(
+        amp=1.0, sigma=1.0, b=1.0, c=0.5, zvec=[0.0, numpy.sin(1.0), numpy.cos(1.0)]
+    )
+    x, y = numpy.array([600.0, 0.0, 30.0]), numpy.array([300.0, 1000.0, 5.0])
+    for func, tol in [(lensing.deflection, 1e-11), (lensing.hessian, 1e-10)]:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", galpyWarning)
+            default = numpy.array(func(pot, x, y))
+            fine = numpy.array(func(pot, x, y, nu=512))
+        size = numpy.sqrt(numpy.sum(fine**2.0, axis=0))
+        assert numpy.all(
+            numpy.sqrt(numpy.sum((default - fine) ** 2.0, axis=0)) < tol * size
+        ), "Default number of nodes is not accurate out to 1000 sigma of a Gaussian"
+    with pytest.warns(galpyWarning, match="three quarters of the nodes"):
+        coarse = numpy.array(lensing.deflection(pot, 100.0 * x, 100.0 * y))
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
-        fine = numpy.array(lensing.deflection(pot, x, y, nu=256))
-        # at 10 sigma the default is enough
-        lensing.deflection(pot, x / 100.0, y / 100.0)
-    finer = numpy.array(lensing.deflection(pot, x, y, nu=512))
+        fine = numpy.array(lensing.deflection(pot, 100.0 * x, 100.0 * y, nu=512))
+    finer = numpy.array(lensing.deflection(pot, 100.0 * x, 100.0 * y, nu=1024))
     size = numpy.hypot(*finer)
-    assert numpy.all(numpy.hypot(*(fine - finer)) < 1e-12 * size)
+    assert numpy.all(numpy.hypot(*(fine - finer)) < 1e-11 * size)
     assert numpy.any(numpy.hypot(*(coarse - finer)) > 1e-9 * size)
+    # A sum of a Gaussian and another profile uses each one's default
+    nfw = potential.TriaxialNFWPotential(amp=1.0, a=2.0, b=0.9, c=0.7)
+    both = numpy.array(lensing.deflection(pot + nfw, x, y))
+    separate = numpy.array(lensing.deflection(pot, x, y, nu=128)) + numpy.array(
+        lensing.deflection(nfw, x, y, nu=64)
+    )
+    assert numpy.all(numpy.fabs(both - separate) < 1e-13 * numpy.fabs(separate).max())
