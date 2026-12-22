@@ -94,7 +94,7 @@ from ..potential import (
     evaluateRphiderivs,
     flatten,
 )
-from ..util import galpyWarning
+from ..util import conversion, galpyWarning
 
 _DEFAULT_N = 400
 _DEFAULT_RMIN = 1e-8
@@ -284,6 +284,44 @@ def _ellipsoidal_kwargs(rmin, nu=None, n_ellipsoidal=None):
     return kwargs
 
 
+def _parse_lengths(Pot, *lengths, ro=None, vo=None):
+    """
+    Convert lengths that may be astropy Quantities to internal units.
+
+    Parameters
+    ----------
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential that sets the default ro and vo.
+    *lengths : float, numpy.ndarray, or Quantity
+        Lengths; those without units are in internal units and returned as they are.
+    ro : float, optional
+        Distance scale in kpc (default: that of Pot).
+    vo : float, optional
+        Velocity scale in km/s (default: that of Pot).
+
+    Returns
+    -------
+    tuple
+        The lengths in internal units.
+
+    Notes
+    -----
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    if ro is None or vo is None:
+        phys = conversion.get_physical(Pot)
+        ro = phys["ro"] if ro is None else ro
+        vo = phys["vo"] if vo is None else vo
+    # Only Quantities: parse_length does not accept, e.g., lists
+    return tuple(
+        conversion.parse_length(length, ro=ro, vo=vo)
+        if conversion._APY_LOADED and isinstance(length, conversion.units.Quantity)
+        else length
+        for length in lengths
+    )
+
+
 def _parse_xy(x, y):
     x, y = numpy.broadcast_arrays(
         numpy.asarray(x, dtype="float64"), numpy.asarray(y, dtype="float64")
@@ -301,13 +339,13 @@ def surface_density(
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
-    x, y : float or numpy.ndarray
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    x, y : float, numpy.ndarray, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     t : float, optional
         Time (default: 0.0).
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
     method : str, optional
         None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
@@ -332,6 +370,7 @@ def surface_density(
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
+    x, y, rmin = _parse_lengths(Pot, x, y, rmin)
     x, y, scalar = _parse_xy(x, y)
     fast, Pot = _split_components(Pot, method)
     sigma = numpy.zeros(x.shape)
@@ -366,13 +405,13 @@ def deflection(
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
-    x, y : float or numpy.ndarray
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    x, y : float, numpy.ndarray, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     t : float, optional
         Time (default: 0.0).
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
     method : str, optional
         None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
@@ -399,6 +438,7 @@ def deflection(
     - 2026-12-21 - Written, vectorized version of the function in the book - Bovy (UofT)
 
     """
+    x, y, rmin = _parse_lengths(Pot, x, y, rmin)
     x, y, scalar = _parse_xy(x, y)
     fast, Pot = _split_components(Pot, method)
     ax, ay = numpy.zeros(x.shape), numpy.zeros(x.shape)
@@ -438,13 +478,13 @@ def hessian(
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
-    x, y : float or numpy.ndarray
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    x, y : float, numpy.ndarray, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     t : float, optional
         Time (default: 0.0).
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
     method : str, optional
         None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
@@ -471,6 +511,7 @@ def hessian(
     - 2026-12-21 - Written, vectorized version of the function in the book - Bovy (UofT)
 
     """
+    x, y, rmin = _parse_lengths(Pot, x, y, rmin)
     x, y, scalar = _parse_xy(x, y)
     fast, Pot = _split_components(Pot, method)
     hxx, hxy, hyy = numpy.zeros(x.shape), numpy.zeros(x.shape), numpy.zeros(x.shape)
@@ -548,15 +589,15 @@ def lensing_potential(
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
-    x, y : float or numpy.ndarray
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
-    ref : tuple of float, optional
-        Lens-plane position (x,y) in internal units where the result is zero; cannot be the center (default: (1.0, 0.0)).
+    x, y : float, numpy.ndarray, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
+    ref : tuple of float or Quantity, optional
+        Lens-plane position (x,y), in internal units or as Quantities with units of length, where the result is zero; cannot be the center (default: (1.0, 0.0)).
     t : float, optional
         Time (default: 0.0).
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
     npath : int, optional
         Order of the two Gauss-Legendre quadratures along the lens-plane path from the reference position (default: 32); there is no convergence check on this quadrature, see the Notes for its measured accuracy.
@@ -589,6 +630,8 @@ def lensing_potential(
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
+    x, y, rmin, xref, yref = _parse_lengths(Pot, x, y, rmin, ref[0], ref[1])
+    ref = (xref, yref)
     x, y, scalar = _parse_xy(x, y)
     R = numpy.sqrt(x**2.0 + y**2.0)
     phi = numpy.arctan2(y, x)

@@ -26,9 +26,10 @@
 #
 #   Everything here is in galpy's internal units: lens-plane positions are
 #   lengths in the lens plane (x = D_d theta_x) and the distances are
-#   lengths, all in units of ro (or astropy Quantities when astropy units
-#   are used). The speed of light in internal units is c / vo, which is the
-#   only place where the velocity scale enters; the Hubble constant and the
+#   lengths, all in units of ro or given as astropy Quantities with units
+#   of length (angles are not accepted as positions). The speed of light in
+#   internal units is c / vo, which is the only place where the velocity
+#   scale enters; the Hubble constant and the
 #   cosmology only enter through the distances, which are always given
 #   explicitly.
 ###############################################################################
@@ -60,7 +61,7 @@ def _lensing_strength(Pot, Dd, Ds, Dds, ro=None, vo=None):
     Returns
     -------
     tuple
-        (D_d D_ds / [c^2 D_s], D_d) in internal units.
+        (D_d D_ds / [c^2 D_s], D_d) in internal units, and ro and vo.
 
     Notes
     -----
@@ -79,7 +80,17 @@ def _lensing_strength(Pot, Dd, Ds, Dds, ro=None, vo=None):
         )
     # Speed of light in internal units
     c = conversion._CIN10p5KMS * 1e5 / vo
-    return Dd * Dds / Ds / c**2.0, Dd
+    return Dd * Dds / Ds / c**2.0, Dd, ro, vo
+
+
+def _parse_positions(Pot, x, y, kwargs, ro, vo):
+    # Lengths with units to internal units with the ro and vo in use here,
+    # which may differ from those of Pot that the projections would use
+    x, y = projection._parse_lengths(Pot, x, y, ro=ro, vo=vo)
+    if "rmin" in kwargs:
+        kwargs = dict(kwargs)
+        (kwargs["rmin"],) = projection._parse_lengths(Pot, kwargs["rmin"], ro=ro, vo=vo)
+    return x, y, kwargs
 
 
 def critical_surface_density(Pot, Dd, Ds, Dds, ro=None, vo=None):
@@ -111,7 +122,7 @@ def critical_surface_density(Pot, Dd, Ds, Dds, ro=None, vo=None):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    strength, _ = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    strength = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)[0]
     return 1.0 / (4.0 * numpy.pi * strength)
 
 
@@ -123,10 +134,10 @@ def convergence(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); the line of sight is its z axis.
-    x : float or numpy.ndarray
-        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units.
-    y : float or numpy.ndarray
-        Lens-plane y position.
+    x : float, numpy.ndarray, or Quantity
+        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units or as a Quantity with units of length.
+    y : float, numpy.ndarray, or Quantity
+        Lens-plane y position, as x.
     Dd : float or Quantity
         Angular-diameter distance from the observer to the deflector.
     Ds : float or Quantity
@@ -150,7 +161,8 @@ def convergence(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    strength, _ = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    strength, _, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo)
     return (4.0 * numpy.pi * strength) * projection.surface_density(Pot, x, y, **kwargs)
 
 
@@ -162,10 +174,10 @@ def reduced_deflection(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); the line of sight is its z axis.
-    x : float or numpy.ndarray
-        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units.
-    y : float or numpy.ndarray
-        Lens-plane y position.
+    x : float, numpy.ndarray, or Quantity
+        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units or as a Quantity with units of length.
+    y : float, numpy.ndarray, or Quantity
+        Lens-plane y position, as x.
     Dd : float or Quantity
         Angular-diameter distance from the observer to the deflector.
     Ds : float or Quantity
@@ -189,7 +201,8 @@ def reduced_deflection(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    strength, Dd = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    strength, Dd, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo)
     ax, ay = projection.deflection(Pot, x, y, **kwargs)
     return strength / Dd * ax, strength / Dd * ay
 
@@ -202,10 +215,10 @@ def shear(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); the line of sight is its z axis.
-    x : float or numpy.ndarray
-        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units.
-    y : float or numpy.ndarray
-        Lens-plane y position.
+    x : float, numpy.ndarray, or Quantity
+        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units or as a Quantity with units of length.
+    y : float, numpy.ndarray, or Quantity
+        Lens-plane y position, as x.
     Dd : float or Quantity
         Angular-diameter distance from the observer to the deflector.
     Ds : float or Quantity
@@ -229,7 +242,8 @@ def shear(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    strength, _ = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    strength, _, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo)
     hxx, hxy, hyy = projection.hessian(Pot, x, y, **kwargs)
     return 0.5 * strength * (hxx - hyy), strength * hxy
 
@@ -242,10 +256,10 @@ def magnification(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); the line of sight is its z axis.
-    x : float or numpy.ndarray
-        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units.
-    y : float or numpy.ndarray
-        Lens-plane y position.
+    x : float, numpy.ndarray, or Quantity
+        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units or as a Quantity with units of length.
+    y : float, numpy.ndarray, or Quantity
+        Lens-plane y position, as x.
     Dd : float or Quantity
         Angular-diameter distance from the observer to the deflector.
     Ds : float or Quantity
@@ -269,7 +283,8 @@ def magnification(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    strength, _ = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    strength, _, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo)
     hxx, hxy, hyy = projection.hessian(Pot, x, y, **kwargs)
     return 1.0 / (
         (1.0 - strength * hxx) * (1.0 - strength * hyy) - (strength * hxy) ** 2.0
