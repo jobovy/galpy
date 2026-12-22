@@ -7204,6 +7204,103 @@ def test_actionAngleAdiabaticApprox_ncalibrate():
     return None
 
 
+def test_actionAngleAdiabaticApprox_calibrate_angles_eccentric():
+    # The calibrated radial angle of an eccentric orbit close to its
+    # turning points: the radial acceleration is outward very near
+    # pericenter only, so it cannot decide the half turn there
+    from galpy.actionAngle import (
+        actionAngleAdiabaticApprox,
+        actionAngleIsochrone,
+        actionAngleSpherical,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import NFWPotential
+
+    pot = NFWPotential(a=1.0, normalize=1.0)
+    aAS = actionAngleSpherical(pot=pot)
+    o = Orbit([1.0, 0.3, 0.05, 0.1, 0.02, 0.3])
+    jfa = numpy.array(aAS.actionsFreqsAngles(o)).flatten()
+    # Before and after pericenter and apocenter, and away from both
+    targets = numpy.array([-0.25, 0.25, numpy.pi - 0.25, numpy.pi + 0.25, 1.5, 4.5])
+    ts = numpy.sort(((targets - jfa[6]) % (2.0 * numpy.pi)) / jfa[3])
+    ts = numpy.concatenate(([0.0], ts))
+    o.integrate(ts, pot, method="dop853_c")
+    xv = [f(ts[1:]) for f in (o.R, o.vR, o.vT, o.z, o.vz, o.phi)]
+    aAA = actionAngleAdiabaticApprox(
+        pot=pot,
+        aA=actionAngleIsochrone(b=0.5),
+        tintJ=16.0 * numpy.pi / jfa[3],
+        npoints=0,
+        calibrate_angles=True,
+    )
+    diff = numpy.array(aAA.actionsFreqsAngles(*xv)[6:]) - numpy.array(
+        aAS.actionsFreqsAngles(*xv)[6:]
+    )
+    assert numpy.all(
+        numpy.fabs((diff + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) < 1e-2
+    ), (
+        "The calibrated angles of actionAngleAdiabaticApprox are not those of "
+        "actionAngleSpherical close to the turning points of an eccentric orbit"
+    )
+
+
+def test_actionAngleAdiabaticApprox_calibrate_angles_apocenter():
+    # The calibrated radial angle at the apocenter of an orbit when the
+    # potential of aA= has a different scale than pot: the apocenter of
+    # the orbit lies inside the pericenter of the torus of aA= with the
+    # same actions, so their radii cannot decide the half turn
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.potential import IsochronePotential
+
+    pot = IsochronePotential(b=0.5, normalize=True)
+    aAI = actionAngleIsochrone(ip=pot)
+    xv = (1.0, 0.0, 0.7, 0.25, 0.0, 0.3)
+    jfa = numpy.array(aAI.actionsFreqsAngles(*xv)).flatten()
+    aAA = actionAngleAdiabaticApprox(
+        pot=pot,
+        aA=actionAngleIsochrone(ip=IsochronePotential(b=1.0, amp=pot._amp / 2.0)),
+        tintJ=128.0 * numpy.pi / jfa[3],
+        npoints=0,
+        calibrate_angles=True,
+    )
+    assert numpy.fabs(aAA.actionsFreqsAngles(*xv)[6] - jfa[6]) < 1e-3, (
+        "The calibrated radial angle of actionAngleAdiabaticApprox is not that "
+        "of actionAngleIsochrone at the apocenter of an orbit when the potential "
+        "of aA= has a different scale"
+    )
+
+
+def test_actionAngleAdiabaticApprox_calibrate_angles_batch():
+    # The calibrated radial angle of a point at apocenter does not depend
+    # on the other points of the call: a point with a much shorter
+    # dynamical time sets a first step along the orbits over which the
+    # radius of the outer point changes by less than the precision of the
+    # integration, which must not decide its half turn
+    from galpy.actionAngle import actionAngleAdiabaticApprox, actionAngleIsochrone
+    from galpy.potential import IsochronePotential
+
+    pot = IsochronePotential(b=0.5, normalize=True)
+    aAI = actionAngleIsochrone(ip=pot)
+    outer = (150.0, 0.0, 0.02, 10.0, 0.0, 0.3)
+    inner = (0.02, 0.01, 0.2, 0.01, 0.02, 1.0)
+    jfa = numpy.array(aAI.actionsFreqsAngles(*outer)).flatten()
+    aAA = actionAngleAdiabaticApprox(
+        pot=pot,
+        aA=aAI,
+        tintJ=4.0 * numpy.pi / jfa[3],
+        npoints=0,
+        calibrate_angles=True,
+    )
+    alone = aAA.actionsFreqsAngles(*outer)[6]
+    both = aAA.actionsFreqsAngles(*(numpy.array([o, i]) for o, i in zip(outer, inner)))[
+        6
+    ]
+    assert numpy.fabs(alone - jfa[6]) < 1e-6 and numpy.fabs(both[0] - jfa[6]) < 1e-6, (
+        "The calibrated radial angle of actionAngleAdiabaticApprox at an "
+        "apocenter depends on the other points of the call"
+    )
+
+
 def test_actionAngleAdiabaticApprox_calibrate_angles():
     from galpy.actionAngle import (
         actionAngleAdiabaticApprox,
