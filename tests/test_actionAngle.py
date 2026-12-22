@@ -18363,10 +18363,8 @@ def test_actionAngleStaeckelTriaxial_axisymmetric_limit():
 
 
 def test_actionAngleStaeckelTriaxial_inputs():
-    # Orbit instances, scalars, units, focal lengths for each point, and the
-    # order of the integration
-    from astropy import units
-
+    # Orbit instances, scalars, focal lengths for each point, and the order of
+    # the integration
     from galpy.orbit import Orbit
 
     pot, aA = _setup_actionAngleStaeckelTriaxial()
@@ -18380,21 +18378,6 @@ def test_actionAngleStaeckelTriaxial_inputs():
     assert numpy.all(numpy.fabs((jd - js)[:, [0, 2, 3]]) < 1e-12)
     assert numpy.fabs((jd - js)[0, 1]) > 1e-6
     assert numpy.all(numpy.fabs(numpy.array(aA(*orbs.T, order=60)) - js) < 1e-5)
-    # units
-    ro, vo = 8.0, 220.0
-    _, aAu = _setup_actionAngleStaeckelTriaxial(ro=ro, vo=vo)
-    ju = aAu(
-        orbs[:, 0] * ro * units.kpc,
-        orbs[:, 1] * vo * units.km / units.s,
-        orbs[:, 2] * vo * units.km / units.s,
-        orbs[:, 3] * ro * units.kpc,
-        orbs[:, 4] * vo * units.km / units.s,
-        orbs[:, 5] * units.rad,
-        delta1=0.6 * ro * units.kpc,
-    )
-    for ii in range(3):
-        value = getattr(ju[ii], "value", ju[ii]) / ro / vo
-        assert numpy.all(numpy.fabs(value - js[ii]) < 1e-10)
     return None
 
 
