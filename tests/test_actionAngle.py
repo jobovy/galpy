@@ -19293,7 +19293,9 @@ def test_actionAngleStaeckelTriaxialInverse_warnings():
         assert numpy.all(numpy.fabs(xv - ref)[:, ~bad] < 1e-8), (
             "Points that are not flagged as unconverged are wrong"
         )
-    with pytest.warns(galpyWarning, match="auxiliary torus folds"):
+    with pytest.warns(
+        galpyWarning, match="auxiliary torus folds, or the actions are not unique"
+    ):
         actionAngleStaeckelTriaxialInverse(
             orbit_class="inner long-axis tube", shape_max=0.99, **family, **kw
         )
@@ -19434,6 +19436,65 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse():
     for name in ("delta1", "delta2"):
         with pytest.raises(TypeError, match="cannot be given for an instance"):
             aA(*xv, **{name: kw[name]})
+    return None
+
+
+# Test families that come close to the boundaries of their class, in a potential of
+# Staeckel form
+@pytest.mark.parametrize(
+    "orbit_class,shape_max,nshape,js",
+    [
+        (
+            "short-axis tube",
+            0.99,
+            7,
+            ((0.0533, 0.32432, 0.70262), (0.25147, 0.14308, 0.56674)),
+        ),
+        (
+            "inner long-axis tube",
+            0.95,
+            6,
+            ((0.39444, 0.012, 0.49896), (0.45612, 0.00062, 0.4583)),
+        ),
+    ],
+)
+def test_actionAngleStaeckelTriaxialInverse_interp_boundary(
+    orbit_class, shape_max, nshape, js
+):
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    pot = TriaxialStaeckelWrapperPotential(pot=halo, delta1=0.33, delta2=0.46, u0=1.8)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=pot,
+        orbit_class=orbit_class,
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.3,
+        nR=3,
+        nshape=nshape,
+        shape_max=shape_max,
+        mm_npt=48,
+    )
+    aA = actionAngleStaeckelTriaxial(pot=pot, order=100)
+    angles = numpy.random.RandomState(9).uniform(0.0, 2.0 * numpy.pi, size=(3, 20))
+    for j in js:
+        xvO = numpy.array([numpy.broadcast_to(o, 20) for o in aAI.xvFreqs(*j, *angles)])
+        jf = numpy.array(aA.actionsFreqs(*xvO[:6]))
+        assert numpy.all(aA.orbit_class(*xvO[:6]) == orbit_class)
+        assert numpy.all(numpy.fabs(jf[:3].T - j) < 1e-3 * numpy.sum(j)), (
+            f"Actions of a {orbit_class} close to the boundary of its class are wrong"
+        )
+        assert numpy.all(numpy.fabs(xvO[6:] / jf[3:] - 1.0) < 0.02), (
+            f"Frequencies of a {orbit_class} close to the boundary of its class are wrong"
+        )
     return None
 
 
