@@ -18425,6 +18425,95 @@ def test_estimateDeltaStaeckelTriaxial():
     return None
 
 
+def test_actionAngleStaeckelTriaxial_linear_angles():
+    # In a Staeckel potential, the angles increase linearly at the rate given
+    # by the frequencies, for orbits of each class in both directions
+    from galpy.orbit import Orbit
+
+    pot, aA = _setup_actionAngleStaeckelTriaxial(order=50)
+    ts = numpy.linspace(0.0, 60.0, 201)
+    reverse = numpy.array([1.0, 1.0, -1.0, 1.0, -1.0, 1.0])
+    for name, vxvv in _TRIAXIAL_ORBITS.items():
+        for x0 in (numpy.array(vxvv), numpy.array(vxvv) * reverse):
+            o = Orbit(x0)
+            o.integrate(ts, pot, method="dop853_c")
+            args = tuple(getattr(o, c)(ts) for c in ("R", "vR", "vT", "z", "vz", "phi"))
+            out = numpy.array(aA.actionsFreqsAngles(*args))
+            freqs, angles = out[3:6], numpy.unwrap(out[6:], axis=1)
+            assert numpy.all(numpy.ptp(freqs, axis=1) < 1e-8), (
+                f"Frequencies are not constant along a {name}"
+            )
+            offset = angles - angles[:, :1] - freqs[:, :1] * ts
+            assert numpy.all(numpy.fabs(offset) < 1e-6), (
+                f"Angles do not increase linearly along a {name}"
+            )
+            assert numpy.all(numpy.array(aA.actionsFreqs(*args)) == out[:6])
+            # The default order is accurate
+            default = numpy.array(aA.actionsFreqsAngles(*args, order=20))
+            assert numpy.all(numpy.fabs(default[:6] - out[:6]) < 1e-6)
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_freqs_actionDerivative():
+    # Omega = dE/dJ: energy differences between nearby orbits
+    pot, aA = _setup_actionAngleStaeckelTriaxial(order=50)
+    from galpy.potential import evaluatePotentials
+
+    dx = 1e-4 * numpy.array(
+        [[0, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0], [0, 0, 0, 0, 1, 0]]
+    )
+    for name, vxvv in _TRIAXIAL_ORBITS.items():
+        plus, minus = (numpy.array(vxvv) + sgn * dx for sgn in (1.0, -1.0))
+        energy = lambda x: (
+            numpy.sum(x[:, [1, 2, 4]] ** 2.0, axis=1) / 2.0
+            + evaluatePotentials(pot, x[0, 0], x[0, 3], phi=x[0, 5])
+        )
+        dJ = numpy.array(aA(*plus.T)) - numpy.array(aA(*minus.T))
+        freqs = numpy.array(aA.actionsFreqs(*vxvv))[3:, 0]
+        dE = energy(plus) - energy(minus)
+        assert numpy.all(numpy.fabs(freqs @ dJ - dE) < 1e-5 * 1e-4), (
+            f"Frequencies of a {name} are not the derivatives dE/dJ"
+        )
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_planar_freqs():
+    # Without vertical motion, the frequencies are the limit of small actions
+    _, aA = _setup_actionAngleStaeckelTriaxial()
+    for x in ([0.7, 0.2, 0.15, 0.0, 0.0, 0.5], [1.2, 0.05, 0.62, 0.0, 0.0, 0.3]):
+        planar = numpy.array(aA.actionsFreqsAngles(*x))
+        x[4] = 1e-3
+        near = numpy.array(aA.actionsFreqsAngles(*x))
+        assert planar[2, 0] < 1e-12
+        assert numpy.all(numpy.isfinite(planar))
+        assert numpy.all(numpy.fabs(planar[3:6] - near[3:6]) < 1e-5)
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_axisymmetric_limit_freqsAngles():
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelTriaxial
+    from galpy.potential import MWPotential2014
+
+    R = numpy.array([1.0, 0.8, 1.3, 1.1])
+    vR = numpy.array([0.1, -0.2, 0.05, 0.3])
+    vT = numpy.array([1.0, 0.8, -1.1, 0.7])
+    z = numpy.array([0.1, -0.05, 0.2, -0.1])
+    vz = numpy.array([0.05, 0.15, -0.1, 0.2])
+    phi = numpy.array([0.0, 1.0, 3.0, 5.0])
+    axi = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=False, order=50)
+    tri = actionAngleStaeckelTriaxial(
+        pot=MWPotential2014, delta1=0.0, delta2=0.45, order=50
+    )
+    diff = numpy.array(tri.actionsFreqsAngles(R, vR, vT, z, vz, phi)) - numpy.array(
+        axi.actionsFreqsAngles(R, vR, vT, z, vz, phi)
+    )
+    diff[6:] = (diff[6:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(diff) < 1e-6), (
+        "Frequencies and angles do not have those of actionAngleStaeckel as their axisymmetric limit"
+    )
+    return None
+
+
 def test_actionAngleStaeckelTriaxial_inputs():
     # Orbit instances, scalars, focal lengths for each point, and the order of
     # the integration
