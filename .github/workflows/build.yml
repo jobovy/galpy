@@ -165,7 +165,7 @@ jobs:
             REQUIRES_JAX: false
           - os: ubuntu-latest
             python-version: "3.14"
-            TEST_FILES: tests/test_jeans.py tests/test_dynamfric.py tests/test_FDMdynamfric.py
+            TEST_FILES: tests/test_jeans.py tests/test_dynamfric.py tests/test_FDMdynamfric.py tests/test_lensing.py
             REQUIRES_PYNBODY: false
             REQUIRES_ASTROPY: false
             REQUIRES_ASTROQUERY: false
