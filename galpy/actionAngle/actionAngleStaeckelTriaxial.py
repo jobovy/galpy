@@ -26,12 +26,15 @@
 #   p_u^2 = 2 G(lambda)/lambda, p_p^2 = -2 G(mu)/mu, p_q^2 = 2 G(nu)/(Dx-nu)
 #
 # with G(tau) = E tau^2 - a tau + b + f(tau) in a Staeckel potential.
+import warnings
+
 import numpy
 
 from ..potential import CompositePotential
 from ..potential.Potential import (
     PotentialError,
     _accepts_node_array,
+    _check_c,
     _check_potential_list_and_deprecate,
     _evaluatephitorques,
     _evaluatePotentials,
@@ -44,13 +47,15 @@ from ..potential.Potential import (
     evaluateRzderivs,
     evaluatez2derivs,
 )
-from ..util import conversion
+from ..util import conversion, galpyWarning
 from ..util.conversion import (
     actionAngle_physical_input,
     physical_conversion,
     potential_physical_input,
 )
 from .actionAngle import UnboundError, actionAngle
+from .actionAngleStaeckelTriaxial_c import _ext_loaded as ext_loaded
+from .actionAngleStaeckelTriaxial_c import actionAngleStaeckelTriaxial_c, potential_in_c
 
 # smallest focal length used: the axisymmetric limit delta1 -> 0 is approached
 # as delta1^2, while the ellipsoidal coordinates degenerate at delta1 = 0
@@ -111,6 +116,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
             Focal length of the ellipsoidal coordinate system in the (y,z) plane (Delta_2 of Sanders & Binney 2015); the delta of actionAngleStaeckel in the axisymmetric limit. An array gives each phase-space point its own.
         order : int, optional
             Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20.
+        c : bool, optional
+            If True (default), use C for the actions and the orbit class where the potential has an implementation in C of its value.
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -132,9 +139,19 @@ class actionAngleStaeckelTriaxial(actionAngle):
         self._delta1 = conversion.parse_length(kwargs["delta1"], ro=self._ro)
         self._delta2 = conversion.parse_length(kwargs["delta2"], ro=self._ro)
         self._order = kwargs.get("order", 20)
-        comps = self._pot if isinstance(self._pot, CompositePotential) else [self._pot]
-        self._vectorized = all(_accepts_node_array(p, "_evaluate") for p in comps)
+        self._vectorized = _vectorizes(self._pot)
         self._check_symmetry()
+        self._c = (
+            kwargs.get("c", True)
+            and ext_loaded
+            and _check_c(self._pot)
+            and potential_in_c(self._pot)
+        )
+        if kwargs.get("c", False) and not self._c:
+            warnings.warn(
+                "C module not used because potential does not have a C implementation",
+                galpyWarning,
+            )
         # Check the units
         self._check_consistent_units()
         return None
@@ -178,7 +195,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             root(lam * mu * nu / (Dx * Dy)),
         )
 
-    def _setup(self, args, kwargs):
+    def _setup(self, args, kwargs, use_c=True):
         """The ellipsoidal coordinates, their momenta, and the functions
         G(tau) of every phase-space point"""
         if len(args) == 5 or (len(args) < 3 and args[0].phasedim() in (3, 5)):
@@ -252,10 +269,22 @@ class actionAngleStaeckelTriaxial(actionAngle):
         )
         s["momenta"] = (pu, pp, pq)
         v2 = numpy.sum(v**2.0, axis=0)
-        E = v2 / 2.0 + self._potential(*x)
         vLv = numpy.sum(x * v, axis=0) ** 2.0 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
-        s["G"] = self._separate(E, (lam, mu, nu), v2, vLv, s)
+        if not (use_c and self._c and kwargs.get("c", True)):
+            E = v2 / 2.0 + self._potential(*x)
+            s["G"] = self._separate(E, (lam, mu, nu), v2, vLv, s)
+        else:
+            s["points"] = numpy.vstack(
+                (s["coords"], s["momenta"], signs, d1, Dy, v2, vLv)
+            ).T
         return s
+
+    def _evaluate_c(self, s, mode, order):
+        """The actions and orbit class using C"""
+        out, err = actionAngleStaeckelTriaxial_c(self._pot, s["points"], mode, order)
+        if err > 0:
+            raise UnboundError("Orbit seems to be unbound")
+        return out.T
 
     def _separate(self, E, taus, v2, vLv, s):
         """The three functions G(tau): the profile of the potential along each
@@ -340,6 +369,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
             same for delta2
         order: int, optional
             number of points to use in the Gauss-Legendre numerical integration of the actions
+        c: bool, optional
+            False to not use C for this evaluation
 
         Returns
         -------
@@ -408,8 +439,11 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _integrate(self, args, kwargs, freqs=False, angles=False):
         """The actions and, optionally, the frequencies and angles"""
-        s = self._setup(args, kwargs)
-        glx, glw = numpy.polynomial.legendre.leggauss(kwargs.get("order", self._order))
+        s = self._setup(args, kwargs, use_c=not freqs)
+        order = kwargs.get("order", self._order)
+        if "points" in s:
+            return tuple(self._evaluate_c(s, 1, order)[:3])
+        glx, glw = numpy.polynomial.legendre.leggauss(order)
         sx, sy, sz = s["signs"]
         # M = d(J_lambda,J_mu,J_nu)/dI, W = d(int p dq)/dI from zero phase, for
         # G = E (tau-Dx) (tau-Dy) + I_2 (tau-Dy) + I_3
@@ -533,8 +567,21 @@ class actionAngleStaeckelTriaxial(actionAngle):
         - The class is that of the point: along an orbit close to the boundary between two classes, it can change in a potential that is not a Staeckel potential.
         - 2026-12-21 - Written - Bovy (UofT)
         """
-        limits = self._limits(self._setup(args, kwargs))
+        s = self._setup(args, kwargs)
+        if "points" in s:
+            oclass = self._evaluate_c(s, 0, 1)[3].astype(int)
+            return _CLASSES[oclass % 2, oclass // 2]
+        limits = self._limits(s)
         return _CLASSES[limits[0][2].astype(int), limits[2][3].astype(int)]
+
+
+def _vectorizes(pot):
+    """Whether a potential, and any that it wraps, takes arrays of positions"""
+    return all(
+        _accepts_node_array(p, "_evaluate")
+        and (not hasattr(p, "_pot") or _vectorizes(p._pot))
+        for p in (pot if isinstance(pot, CompositePotential) else [pot])
+    )
 
 
 def _split(a, b, product):

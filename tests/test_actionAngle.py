@@ -18286,12 +18286,13 @@ def _setup_actionAngleStaeckelTriaxial(**kwargs):
     )
 
 
-def test_actionAngleStaeckelTriaxial_conserved_actions():
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_conserved_actions(c):
     # The perfect ellipsoid is a Staeckel potential: the actions are exact, so
     # conserved along orbits of each class
     from galpy.orbit import Orbit
 
-    pot, aA = _setup_actionAngleStaeckelTriaxial(order=50)
+    pot, aA = _setup_actionAngleStaeckelTriaxial(c=c, order=50)
     ts = numpy.linspace(0.0, 60.0, 101)
     for name, vxvv in _TRIAXIAL_ORBITS.items():
         o = Orbit(vxvv)
@@ -18392,6 +18393,63 @@ def test_actionAngleStaeckelTriaxial_nonStaeckel():
         assert numpy.std(js[large]) / numpy.fabs(numpy.mean(js[large])) < 0.02
         for ii in {0, 1, 2} - {large}:
             assert numpy.std(js[ii]) < 0.01
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_c_vs_python():
+    # C and Python agree, for random points in different kinds of potentials
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        MWPotential2014,
+        PowerTriaxialPotential,
+        TriaxialNFWPotential,
+    )
+
+    rng = numpy.random.default_rng(5)
+    n = 50
+    R, phi = rng.uniform(0.3, 1.5, n), rng.uniform(0.0, 2.0 * numpy.pi, n)
+    z, vR, vz = rng.normal(0.0, 0.3, (3, n))
+    vT = rng.normal(0.0, 0.3, n) + rng.choice([-0.7, 0.0, 0.7], n)
+    x = (R, vR, vT, z, vz, phi)
+    kwargs = {"delta1": rng.uniform(0.2, 0.6, n), "delta2": rng.uniform(0.3, 0.6, n)}
+    for pot in (
+        LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.8, core=0.2),
+        PowerTriaxialPotential(alpha=1.5, b=0.9, c=0.8, normalize=1.0),
+        MWPotential2014 + TriaxialNFWPotential(a=2.0, b=0.9, c=0.8, normalize=0.3),
+    ):
+        aA = actionAngleStaeckelTriaxial(pot=pot, delta1=0.4, delta2=0.5)
+        c = numpy.array(aA(*x, **kwargs))
+        python = numpy.array(aA(*x, c=False, **kwargs))
+        assert numpy.all(numpy.fabs(c - python) < 1e-12)
+        assert numpy.all(
+            aA.orbit_class(*x, **kwargs) == aA.orbit_class(*x, c=False, **kwargs)
+        )
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_no_c():
+    # RotateAndTiltWrapperPotential only has its forces in C, so Python is
+    # used, also when it is itself wrapped, with a warning when asking for C
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import (
+        GaussianAmplitudeWrapperPotential,
+        PerfectEllipsoidPotential,
+        RotateAndTiltWrapperPotential,
+    )
+    from galpy.util import galpyWarning
+
+    longy = PerfectEllipsoidPotential(amp=1.0, a=0.8, b=1.25, c=0.75)
+    pot = RotateAndTiltWrapperPotential(pot=longy, galaxy_pa=numpy.pi / 2.0)
+    kwargs = {"delta1": 0.6, "delta2": numpy.sqrt(0.28)}
+    aA = actionAngleStaeckelTriaxial(pot=pot, **kwargs)
+    _, aAe = _setup_actionAngleStaeckelTriaxial()
+    x = _TRIAXIAL_ORBITS["box"]
+    assert numpy.all(numpy.fabs(numpy.array(aA(*x)) - numpy.array(aAe(*x))) < 1e-8)
+    wrapped = GaussianAmplitudeWrapperPotential(pot=pot, to=0.0, sigma=1e8)
+    for tpot in (pot, wrapped):
+        with pytest.warns(galpyWarning, match="C module not used"):
+            actionAngleStaeckelTriaxial(pot=tpot, c=True, **kwargs)
     return None
 
 
@@ -18514,12 +18572,13 @@ def test_actionAngleStaeckelTriaxial_axisymmetric_limit_freqsAngles():
     return None
 
 
-def test_actionAngleStaeckelTriaxial_inputs():
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_inputs(c):
     # Orbit instances, scalars, focal lengths for each point, and the order of
     # the integration
     from galpy.orbit import Orbit
 
-    pot, aA = _setup_actionAngleStaeckelTriaxial()
+    pot, aA = _setup_actionAngleStaeckelTriaxial(c=c)
     orbs = numpy.array(list(_TRIAXIAL_ORBITS.values()))
     js = numpy.array(aA(*orbs.T))
     assert numpy.all(numpy.fabs(numpy.array(aA(Orbit(orbs))) - js) < 1e-12)
@@ -18580,6 +18639,7 @@ def test_actionAngleStaeckelTriaxial_errors():
         aA(1.0, 0.1, 0.5, 0.1, 0.1)
     with pytest.raises(IOError, match="Must specify phi"):
         aA(Orbit([1.0, 0.1, 0.5, 0.1, 0.1]))
-    with pytest.raises(UnboundError):
-        aA(1.0, 0.1, 5.0, 0.1, 0.1, 0.0)
+    for c in (True, False):
+        with pytest.raises(UnboundError):
+            aA(1.0, 0.1, 5.0, 0.1, 0.1, 0.0, c=c)
     return None
