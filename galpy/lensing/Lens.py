@@ -45,6 +45,14 @@
 #   number of points that depends on them; step (ii) is a fixed sequence of
 #   operations on a given set of points.
 #
+#   Critical curves are where the Jacobian determinant det A = det(1 - psi_ij)
+#   of the lens equation vanishes and the magnification of a point source
+#   is infinite; caustics are their maps to the source plane (e.g.,
+#   Schneider, Ehlers, & Falco 1992, chapter 6). det A is contoured at zero
+#   on the polar grid of the image search and each point of the contours is
+#   then moved onto det A = 0 with Newton steps along the gradient of det A.
+#   These are diagnostics for values, not differentiable functions.
+#
 #   The computations are in functions of this module that take all inputs
 #   explicitly; the methods of Lens only parse units and call them.
 ###############################################################################
@@ -332,6 +340,98 @@ def _refine_images(
         tx, ty = tx + scale * stepx, ty + scale * stepy
     ax, ay = _deflection(Pot, tx, ty, Dd, strength, shear, kappa_ext, **kwargs)
     return tx, ty, numpy.sqrt((bx - tx + ax) ** 2.0 + (by - ty + ay) ** 2.0)
+
+
+def _critical_curves(
+    Pot, Dd, strength, shear, kappa_ext, center, extent, ngrid, niter, **kwargs
+):
+    """
+    The critical curves within a disk, as ordered points.
+
+    Parameters
+    ----------
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential of the deflector.
+    Dd : float
+        Distance to the deflector in internal units.
+    strength : float
+        D_d D_ds / (c^2 D_s) in internal units.
+    shear : tuple of float
+        External shear.
+    kappa_ext : float
+        External convergence.
+    center : tuple of float
+        Center of the disk in radians.
+    extent : float
+        Radius of the disk in radians.
+    ngrid : int
+        Number of grid points in radius and in azimuth.
+    niter : int
+        Number of Newton steps that move each point onto det A = 0.
+    **kwargs
+        Keywords of the Hessian.
+
+    Returns
+    -------
+    list of tuple of numpy.ndarray
+        (theta_x, theta_y) of the points along each critical curve, in order along the curve; the first point is repeated at the end of a closed curve.
+
+    Notes
+    -----
+    The zero contour of det A on the polar grid (see _image_starting_points) is traced with contourpy, the contouring library of matplotlib; pieces that end where the grid closes on itself in azimuth are joined. Each point is then moved with niter steps of theta -> theta - det A grad(det A) / |grad(det A)|^2, with the gradient from central differences over 1e-6 times the distance to the center.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    import contourpy
+
+    gx, gy = _polar_grid(center, extent, ngrid)
+    fields = (Dd, strength, shear, kappa_ext)
+    det = _jacobian_determinant(Pot, gx, gy, *fields, **kwargs)
+    lines = [
+        numpy.asarray(line)
+        for line in contourpy.contour_generator(x=gx, y=gy, z=det).lines(0.0)
+        if len(line) > 1
+    ]
+    # Join pieces that end at the same point: a curve that does not enclose
+    # the center of the grid crosses the azimuth at which the grid closes on
+    # itself twice and comes out of the contouring in two pieces
+    tol = 1e-9 * extent
+    joined = True
+    while joined:
+        joined = False
+        pairs = [
+            (ii, jj, first, second)
+            for ii in range(len(lines))
+            for jj in range(ii + 1, len(lines))
+            for first in (lines[ii], lines[ii][::-1])
+            for second in (lines[jj], lines[jj][::-1])
+        ]
+        for ii, jj, first, second in pairs:
+            if numpy.hypot(*(first[-1] - second[0])) < tol:
+                lines[ii] = numpy.concatenate((first, second[1:]))
+                del lines[jj]
+                joined = True
+                break
+    out = []
+    for line in lines:
+        tx, ty = line[:, 0], line[:, 1]
+        for _ in range(niter):
+            h = 1e-6 * numpy.sqrt((tx - center[0]) ** 2.0 + (ty - center[1]) ** 2.0)
+            det = _jacobian_determinant(Pot, tx, ty, *fields, **kwargs)
+            ddx = (
+                _jacobian_determinant(Pot, tx + h, ty, *fields, **kwargs)
+                - _jacobian_determinant(Pot, tx - h, ty, *fields, **kwargs)
+            ) / (2.0 * h)
+            ddy = (
+                _jacobian_determinant(Pot, tx, ty + h, *fields, **kwargs)
+                - _jacobian_determinant(Pot, tx, ty - h, *fields, **kwargs)
+            ) / (2.0 * h)
+            norm = ddx**2.0 + ddy**2.0
+            norm = numpy.where(norm > 0.0, norm, 1.0)
+            tx, ty = tx - det * ddx / norm, ty - det * ddy / norm
+        out.append((tx, ty))
+    return out
 
 
 class Lens:
@@ -914,3 +1014,114 @@ class Lens:
             ):
                 unique[ii] = False
         return tx[unique], ty[unique]
+
+    def _critical_curves(self, extent, center, ngrid, niter, kwargs):
+        _, _, kwargs = self._parse_angles(0.0, 0.0, kwargs)
+        extent, _, _ = self._parse_angles(extent, 0.0, {})
+        center = self._parse_angles(center[0], center[1], {})[:2]
+        return (
+            _critical_curves(
+                self._pot,
+                self._Dd,
+                self._strength,
+                self._shear,
+                self._kappa_ext,
+                center,
+                extent,
+                ngrid,
+                niter,
+                **kwargs,
+            ),
+            kwargs,
+        )
+
+    def _angle_output(self, value, kwargs):
+        # galpy's physical output for an angle in radians
+        return physical_conversion("angle-arcsec")(lambda obj, **kw: value)(
+            self, **conversion.extract_physical_kwargs(dict(kwargs))
+        )
+
+    def critical_curves(self, extent, center=(0.0, 0.0), ngrid=64, niter=3, **kwargs):
+        """
+        The critical curves of the lens, where the magnification of a point source is infinite, within a disk on the sky.
+
+        Parameters
+        ----------
+        extent : float or Quantity
+            Radius of the disk that is searched: radians as a float, or a Quantity with units of angle or of length in the lens plane; a few times the Einstein radius.
+        center : tuple of float or Quantity, optional
+            Center of the disk, as extent (default: the center of the potential).
+        ngrid : int, optional
+            Number of grid points in radius (spaced logarithmically from 1e-3 extent to extent) and in azimuth on which the curves are traced (default: 64).
+        niter : int, optional
+            Number of Newton steps that move each point onto the curve (default: 3).
+        **kwargs
+            Keywords of galpy.lensing.hessian (t, n, rmin, method, nu, n_ellipsoidal) and of galpy's physical output (use_physical, quantity).
+
+        Returns
+        -------
+        list of tuple of numpy.ndarrays
+            (theta_x, theta_y) of the points along each critical curve, in radians, or in arcseconds when ro and vo are set, in order along the curve; the first point is repeated at the end of a closed curve.
+
+        Notes
+        -----
+        The curves are the zero contour of the determinant of the Jacobian of the lens equation on a polar grid, traced with matplotlib's contourpy and then refined; see the header of ``galpy/lensing/Lens.py``. Curves closer to the center than 1e-3 extent or farther than extent are not found, and a curve is only as detailed as the grid: about ngrid points per curve. This is a diagnostic and plotting tool.
+
+        - 2026-12-21 - Written - Bovy (UofT)
+
+        """
+        curves, _ = self._critical_curves(extent, center, ngrid, niter, kwargs)
+        return [
+            (self._angle_output(tx, kwargs), self._angle_output(ty, kwargs))
+            for tx, ty in curves
+        ]
+
+    def caustics(self, extent, center=(0.0, 0.0), ngrid=64, niter=3, **kwargs):
+        """
+        The caustics of the lens: the critical curves mapped to the source plane with the lens equation.
+
+        Parameters
+        ----------
+        extent : float or Quantity
+            Radius of the disk in the image plane that is searched for critical curves: radians as a float, or a Quantity with units of angle or of length in the lens plane; a few times the Einstein radius.
+        center : tuple of float or Quantity, optional
+            Center of the disk, as extent (default: the center of the potential).
+        ngrid : int, optional
+            Number of grid points in radius (spaced logarithmically from 1e-3 extent to extent) and in azimuth on which the critical curves are traced (default: 64).
+        niter : int, optional
+            Number of Newton steps that move each point onto the critical curve (default: 3).
+        **kwargs
+            Keywords of galpy.lensing.hessian (t, n, rmin, method, nu, n_ellipsoidal) and of galpy's physical output (use_physical, quantity).
+
+        Returns
+        -------
+        list of tuple of numpy.ndarrays
+            (beta_x, beta_y) of the points along each caustic, in radians, or in arcseconds when ro and vo are set, in the order of Lens.critical_curves. The number of images of a point source changes by two when the source crosses a caustic.
+
+        Notes
+        -----
+        A singular isothermal lens has, besides these, a "cut" that is not a caustic: the limit of the source positions with a second image, which is the map of the center and across which the number of images changes by one.
+
+        - 2026-12-21 - Written - Bovy (UofT)
+
+        """
+        curves, kwargs_int = self._critical_curves(extent, center, ngrid, niter, kwargs)
+        out = []
+        for tx, ty in curves:
+            ax, ay = _deflection(
+                self._pot,
+                tx,
+                ty,
+                self._Dd,
+                self._strength,
+                self._shear,
+                self._kappa_ext,
+                **kwargs_int,
+            )
+            out.append(
+                (
+                    self._angle_output(tx - ax, kwargs),
+                    self._angle_output(ty - ay, kwargs),
+                )
+            )
+        return out
