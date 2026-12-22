@@ -21675,6 +21675,28 @@ def test_lensing_Lens_image_positions(monkeypatch):
         assert numpy.sum(mu < 0.0) == number // 2
         assert numpy.all(numpy.diff(x) >= 0.0), "Images are not ordered"
 
+    # A source close to a caustic: the merging images are found (measured
+    # limit with the default grid: 1e-5 Einstein radii inside a fold, 1e-4
+    # inside a cusp); fold at 0.06948 along (1,0.3), and, without gamma_2,
+    # cusps at 0.13616 on the x axis and 0.11302 on the y axis
+    for shear, direction, caustic, inside in [
+        ((0.03, 0.01), (1.0, 0.3), 0.06948, 5e-5),
+        ((0.03, 0.0), (1.0, 0.0), 0.13616, 3e-4),
+        ((0.03, 0.0), (0.0, 1.0), 0.11302, 3e-4),
+    ]:
+        lens = lensing.Lens(ellipsoid, Dd, Ds, Dds, shear=shear)
+        for beta, number in [(caustic - inside, 4), (caustic + inside, 2)]:
+            bx = beta * direction[0] * thetaE * units.arcsec
+            by = beta * direction[1] * thetaE * units.arcsec
+            x, y = lens.image_positions(bx, by, extent)
+            assert len(x) == number, (
+                f"Number of images {inside} Einstein radii from a caustic is {len(x)}, not {number}"
+            )
+            sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
+            assert numpy.all(
+                numpy.hypot(sx - bx.value, sy - by.value) < 1e-10 * extent.value
+            )
+
     # A cored lens has a central image: three images, the central one
     # strongly demagnified
     plummer = potential.PlummerPotential(amp=1.0, b=0.05, ro=ro, vo=vo)
