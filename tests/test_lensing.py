@@ -1,0 +1,435 @@
+# Tests of galpy.lensing
+import functools
+import warnings
+
+import numpy
+import pytest
+from scipy import integrate
+
+from galpy import lensing as galpy_lensing
+from galpy import potential
+from galpy.backend import as_numpy, use
+from galpy.util import galpyWarning
+
+
+def _numpy_output(func):
+    # For the runs of this file with jax and torch
+    @functools.wraps(func)
+    def wrapped(*args, **kwargs):
+        out = func(*args, **kwargs)
+        return tuple(map(as_numpy, out)) if isinstance(out, tuple) else as_numpy(out)
+
+    return wrapped
+
+
+class lensing:
+    surface_density = staticmethod(_numpy_output(galpy_lensing.surface_density))
+    deflection = staticmethod(_numpy_output(galpy_lensing.deflection))
+    hessian = staticmethod(_numpy_output(galpy_lensing.hessian))
+
+
+# Positions used throughout: a range of radii and all four quadrants
+def _positions():
+    rs = numpy.array([1e-3, 0.03, 0.4, 1.0, 2.5, 30.0])
+    phis = numpy.array([0.0, 0.7, 2.1, 3.9, 5.5, numpy.pi / 2.0])
+    return rs * numpy.cos(phis), rs * numpy.sin(phis)
+
+
+def _quad_los(func, x, y):
+    # Adaptive line-of-sight integral of func(R,z,phi) at a single (x,y)
+    R, phi = numpy.sqrt(x**2.0 + y**2.0), numpy.arctan2(y, x)
+    return (
+        integrate.quad(
+            lambda z: func(R, z, phi), 0.0, numpy.inf, epsabs=0.0, epsrel=1e-13
+        )[0]
+        + integrate.quad(
+            lambda z: func(R, z, phi), -numpy.inf, 0.0, epsabs=0.0, epsrel=1e-13
+        )[0]
+    )
+
+
+def test_point_mass_deflection():
+    # Deflection by a point mass is 4GM/b, pointing away from the mass
+    # (galaxiesbook.org Sec. 15.1.1)
+    M = 1.3
+    kp = potential.KeplerPotential(amp=M)
+    x, y = _positions()
+    ax, ay = lensing.deflection(kp, x, y)
+    b2 = x**2.0 + y**2.0
+    assert numpy.all(numpy.fabs(ax / (4.0 * M * x / b2) - 1.0) < 1e-10), (
+        "Deflection of a point mass is not 4GM/b"
+    )
+    assert numpy.all(numpy.fabs(ay - 4.0 * M * y / b2) < 1e-10 * 4.0 * M / b2**0.5), (
+        "Deflection of a point mass is not 4GM/b"
+    )
+    return None
+
+
+def test_point_mass_hessian():
+    # Hessian of a point mass: H = 4GM/b^4 [[y^2-x^2,-2xy],[-2xy,x^2-y^2]]
+    M = 0.7
+    kp = potential.KeplerPotential(amp=M)
+    x, y = _positions()
+    hxx, hxy, hyy = lensing.hessian(kp, x, y)
+    b2 = x**2.0 + y**2.0
+    scale = 4.0 * M / b2
+    assert numpy.all(numpy.fabs(hxx - scale * (y**2.0 - x**2.0) / b2) < 1e-10 * scale)
+    assert numpy.all(numpy.fabs(hyy - scale * (x**2.0 - y**2.0) / b2) < 1e-10 * scale)
+    assert numpy.all(numpy.fabs(hxy + scale * 2.0 * x * y / b2) < 1e-10 * scale)
+    return None
+
+
+def test_sis_deflection():
+    # Deflection by a singular isothermal sphere is 2 pi vc^2, independent
+    # of radius (galaxiesbook.org Sec. 15.1.3)
+    vc = 0.9
+    lp = potential.LogarithmicHaloPotential(amp=vc**2.0, q=1.0, core=0.0)
+    x, y = _positions()
+    ax, ay = lensing.deflection(lp, x, y)
+    b = numpy.sqrt(x**2.0 + y**2.0)
+    assert numpy.all(
+        numpy.fabs(ax - 2.0 * numpy.pi * vc**2.0 * x / b) < 1e-10 * vc**2.0
+    ), "Deflection of a singular isothermal sphere is not 2 pi vc^2"
+    assert numpy.all(
+        numpy.fabs(ay - 2.0 * numpy.pi * vc**2.0 * y / b) < 1e-10 * vc**2.0
+    ), "Deflection of a singular isothermal sphere is not 2 pi vc^2"
+    return None
+
+
+def test_sis_surface_density_and_hessian():
+    # SIS: Sigma = vc^2/(4 G b), H = 2 pi vc^2/b^3 [[y^2,-xy],[-xy,x^2]]
+    # (kappa = gamma, galaxiesbook.org Sec. 15.3.3)
+    vc = 1.1
+    lp = potential.LogarithmicHaloPotential(amp=vc**2.0, q=1.0, core=0.0)
+    x, y = _positions()
+    b = numpy.sqrt(x**2.0 + y**2.0)
+    assert numpy.all(
+        numpy.fabs(lensing.surface_density(lp, x, y) * 4.0 * b / vc**2.0 - 1.0) < 1e-10
+    )
+    hxx, hxy, hyy = lensing.hessian(lp, x, y)
+    scale = 2.0 * numpy.pi * vc**2.0 / b
+    assert numpy.all(numpy.fabs(hxx - scale * y**2.0 / b**2.0) < 1e-10 * scale)
+    assert numpy.all(numpy.fabs(hyy - scale * x**2.0 / b**2.0) < 1e-10 * scale)
+    assert numpy.all(numpy.fabs(hxy + scale * x * y / b**2.0) < 1e-10 * scale)
+    return None
+
+
+def test_plummer_analytic():
+    # Plummer sphere: Sigma = M a^2 / [pi (a^2+b^2)^2],
+    # deflection = 4 G M(<b) / b with M(<b) = M b^2/(a^2+b^2)
+    M, a = 2.0, 0.6
+    pp = potential.PlummerPotential(amp=M, b=a)
+    x, y = _positions()
+    b2 = x**2.0 + y**2.0
+    sigma = lensing.surface_density(pp, x, y)
+    assert numpy.all(
+        numpy.fabs(sigma / (M * a**2.0 / numpy.pi / (a**2.0 + b2) ** 2.0) - 1.0) < 1e-10
+    )
+    ax, ay = lensing.deflection(pp, x, y)
+    assert numpy.all(numpy.fabs(ax - 4.0 * M * x / (a**2.0 + b2)) < 1e-10)
+    assert numpy.all(numpy.fabs(ay - 4.0 * M * y / (a**2.0 + b2)) < 1e-10)
+    return None
+
+
+def test_surface_density_vs_surfdens():
+    # Against the potentials' own surfdens, out to a height where the
+    # remainder is negligible (Hernquist's surfdens is nan at infinite height)
+    x, y = _positions()
+    for pot, zmax in [
+        (potential.HernquistPotential(amp=0.8, a=0.5), 1e6),
+        (potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1), numpy.inf),
+    ]:
+        sigma = lensing.surface_density(pot, x, y)
+        with use("numpy", force=True):  # surfdens needs a concrete infinite zmax
+            ref = numpy.array(
+                [
+                    pot.surfdens(numpy.sqrt(xx**2.0 + yy**2.0), zmax)
+                    for xx, yy in zip(x, y)
+                ]
+            )
+        assert numpy.all(numpy.fabs(sigma / ref - 1.0) < 1e-9), (
+            f"surface_density does not agree with surfdens for {pot.__class__.__name__}"
+        )
+    return None
+
+
+def _test_potentials(rotated=True):
+    # glorder: the order of the ellipsoidal potentials' own force quadrature
+    # limits how well their derivatives satisfy the Poisson equation along
+    # the line of sight (error ~glorder^-4; for the triaxial NFW 7e-8 at the
+    # default glorder=50 and 2e-11 at glorder=400, in the trace of the Hessian)
+    out = [
+        potential.NFWPotential(amp=1.3, a=2.0),
+        potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1),
+        potential.PerfectEllipsoidPotential(amp=1.0, a=0.7, b=0.6, c=0.8, glorder=100),
+        potential.TriaxialNFWPotential(amp=1.0, a=1.5, b=0.8, c=0.6, glorder=400),
+        potential.HernquistPotential(amp=0.8, a=0.5)
+        + potential.NFWPotential(amp=1.3, a=2.0),
+    ]
+    if rotated:
+        # Only accepts scalar inputs, so slow; a disk at an angle is not
+        # axisymmetric in the lens plane. Thick, because the default
+        # quadrature does not resolve a thin disk at an angle far from the
+        # center (see the header of galpy/lensing/projection.py); and for
+        # the same reason only used out to R=2.5 below
+        out.append(
+            potential.RotateAndTiltWrapperPotential(
+                pot=potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.3),
+                inclination=1.1,
+                galaxy_pa=0.4,
+                sky_pa=0.3,
+            )
+        )
+    return out
+
+
+def test_against_adaptive_quadrature():
+    # All quantities against scipy's adaptive quadrature of the same integrands,
+    # as in the code of galaxiesbook.org Chapter 15
+    for pot in _test_potentials():
+        name = pot.__class__.__name__
+        x, y = _positions()
+        if name == "RotateAndTiltWrapperPotential":
+            x, y = x[:5], y[:5]
+        sigma = lensing.surface_density(pot, x, y)
+        ax, ay = lensing.deflection(pot, x, y)
+        for ii, (xx, yy) in enumerate(zip(x, y)):
+            R, phi = numpy.sqrt(xx**2.0 + yy**2.0), numpy.arctan2(yy, xx)
+            cp, sp = numpy.cos(phi), numpy.sin(phi)
+            ref_sigma = _quad_los(
+                lambda R, z, phi: potential.evaluateDensities(pot, R, z, phi=phi),
+                xx,
+                yy,
+            )
+            assert numpy.fabs(sigma[ii] / ref_sigma - 1.0) < 1e-8, (
+                f"surface_density does not agree with adaptive quadrature for {name}"
+            )
+            int_Rforce = _quad_los(
+                lambda R, z, phi: potential.evaluateRforces(pot, R, z, phi=phi), xx, yy
+            )
+            int_phitorque = _quad_los(
+                lambda R, z, phi: potential.evaluatephitorques(pot, R, z, phi=phi),
+                xx,
+                yy,
+            )
+            ref_ax = -2.0 * (int_Rforce * cp - int_phitorque * sp / R)
+            ref_ay = -2.0 * (int_Rforce * sp + int_phitorque * cp / R)
+            norm = numpy.sqrt(ref_ax**2.0 + ref_ay**2.0)
+            assert numpy.fabs(ax[ii] - ref_ax) < 1e-8 * norm, (
+                f"deflection does not agree with adaptive quadrature for {name}"
+            )
+            assert numpy.fabs(ay[ii] - ref_ay) < 1e-8 * norm, (
+                f"deflection does not agree with adaptive quadrature for {name}"
+            )
+    return None
+
+
+def test_poisson():
+    # Trace of the Hessian is 8 pi G Sigma
+    for pot in _test_potentials():
+        x, y = _positions()
+        if pot.__class__.__name__ == "RotateAndTiltWrapperPotential":
+            x, y = x[:5], y[:5]
+        hxx, hxy, hyy = lensing.hessian(pot, x, y)
+        sigma = lensing.surface_density(pot, x, y)
+        # Relative to the size of the Hessian, because the trace is a small
+        # difference of large components far from the center
+        norm = numpy.sqrt(hxx**2.0 + 2.0 * hxy**2.0 + hyy**2.0)
+        assert numpy.all(
+            numpy.fabs(hxx + hyy - 8.0 * numpy.pi * sigma) < 1e-8 * norm
+        ), f"Trace of the Hessian is not 8 pi Sigma for {pot.__class__.__name__}"
+    return None
+
+
+def test_hessian_is_derivative_of_deflection():
+    # Fourth-order finite differences of the deflection
+    x, y = _positions()
+    for pot in _test_potentials(rotated=False):
+        hxx, hxy, hyy = lensing.hessian(pot, x, y)
+        d = 1e-3 * numpy.sqrt(x**2.0 + y**2.0)
+
+        def deriv(dx, dy):
+            fp2 = lensing.deflection(pot, x + 2 * dx, y + 2 * dy)
+            fp1 = lensing.deflection(pot, x + dx, y + dy)
+            fm1 = lensing.deflection(pot, x - dx, y - dy)
+            fm2 = lensing.deflection(pot, x - 2 * dx, y - 2 * dy)
+            return [
+                (-p2 + 8.0 * p1 - 8.0 * m1 + m2) / 12.0 / d
+                for p2, p1, m1, m2 in zip(fp2, fp1, fm1, fm2)
+            ]
+
+        daxdx, daydx = deriv(d, 0.0 * d)
+        daxdy, daydy = deriv(0.0 * d, d)
+        norm = numpy.sqrt(hxx**2.0 + 2.0 * hxy**2.0 + hyy**2.0)
+        name = pot.__class__.__name__
+        assert numpy.all(numpy.fabs(hxx - daxdx) < 1e-8 * norm), f"hxx wrong for {name}"
+        assert numpy.all(numpy.fabs(hxy - daxdy) < 1e-8 * norm), f"hxy wrong for {name}"
+        assert numpy.all(numpy.fabs(hxy - daydx) < 1e-8 * norm), f"hyx wrong for {name}"
+        assert numpy.all(numpy.fabs(hyy - daydy) < 1e-8 * norm), f"hyy wrong for {name}"
+    return None
+
+
+def test_orientation_edge_on():
+    # An axisymmetric disk seen edge-on with RotateAndTiltWrapperPotential:
+    # the surface density is the integral of the density along a line in the
+    # plane of the disk
+    mp = potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1)
+    edge = potential.RotateAndTiltWrapperPotential(pot=mp, zvec=[0.0, 1.0, 0.0])
+    # zvec = y: the disk's symmetry axis is the lens plane's y axis
+    for xx, yy in [(0.3, 0.05), (1.0, 0.2), (0.1, 0.5)]:
+        ref = integrate.quad(
+            lambda s: mp.dens(numpy.sqrt(xx**2.0 + s**2.0), yy),
+            -numpy.inf,
+            numpy.inf,
+            epsabs=0.0,
+            epsrel=1e-13,
+        )[0]
+        assert numpy.fabs(lensing.surface_density(edge, xx, yy) / ref - 1.0) < 1e-10
+    return None
+
+
+def test_additivity():
+    hp = potential.HernquistPotential(amp=0.8, a=0.5)
+    np = potential.NFWPotential(amp=1.3, a=2.0)
+    x, y = _positions()
+    for func in [lensing.surface_density, lensing.deflection, lensing.hessian]:
+        both = numpy.array(func(hp + np, x, y))
+        summed = numpy.array(func(hp, x, y)) + numpy.array(func(np, x, y))
+        assert numpy.all(numpy.fabs(both - summed) <= 1e-13 * numpy.fabs(both))
+    return None
+
+
+def test_input_shapes():
+    hp = potential.HernquistPotential(amp=0.8, a=0.5)
+    # Scalars in, scalars out
+    assert numpy.ndim(lensing.surface_density(hp, 0.3, 0.4)) == 0
+    assert all(numpy.ndim(a) == 0 for a in lensing.deflection(hp, 0.3, 0.4))
+    assert all(numpy.ndim(h) == 0 for h in lensing.hessian(hp, 0.3, 0.4))
+    # Grids and broadcasting
+    xs = numpy.linspace(-1.0, 1.0, 4)
+    X, Y = numpy.meshgrid(xs, xs + 0.1)
+    sigma = lensing.surface_density(hp, X, Y)
+    assert sigma.shape == (4, 4)
+    assert numpy.all(
+        sigma == lensing.surface_density(hp, xs[None, :], xs[:, None] + 0.1)
+    )
+    assert (
+        numpy.fabs(sigma[1, 2] / lensing.surface_density(hp, X[1, 2], Y[1, 2]) - 1.0)
+        < 1e-14
+    )
+    assert all(a.shape == (4, 4) for a in lensing.deflection(hp, X, Y))
+    assert all(h.shape == (4, 4) for h in lensing.hessian(hp, X, Y))
+    return None
+
+
+def test_center():
+    # Positions within rmin of the center are evaluated at R=rmin
+    M, a, rmin = 2.0, 0.6, 1e-4
+    pp = potential.PlummerPotential(amp=M, b=a)
+    sigma = lensing.surface_density(pp, 0.0, 0.0, rmin=rmin)
+    assert sigma == lensing.surface_density(pp, rmin, 0.0)
+    assert sigma == lensing.surface_density(pp, rmin / 3.0, 0.0, rmin=rmin)
+    assert numpy.fabs(sigma / (M / numpy.pi / a**2.0) - 1.0) < 1e-7
+    ax, ay = lensing.deflection(pp, 0.0, 0.0, rmin=rmin)
+    assert numpy.fabs(ax - 4.0 * M * rmin / a**2.0) < 1e-10 and ay == 0.0
+    hxx, hxy, hyy = lensing.hessian(pp, 0.0, 0.0, rmin=rmin)
+    assert numpy.fabs(hxx / (4.0 * M / a**2.0) - 1.0) < 1e-7
+    assert numpy.fabs(hyy / (4.0 * M / a**2.0) - 1.0) < 1e-7
+    assert numpy.fabs(hxy) < 1e-10
+    # Default rmin: finite results at the center, with a warning because a
+    # core 6e7 times larger than rmin is not resolved by default
+    with pytest.warns(galpyWarning, match="not converged"):
+        assert all(
+            numpy.isfinite(q)
+            for q in (lensing.surface_density(pp, 0.0, 0.0),)
+            + lensing.deflection(pp, 0.0, 0.0)
+            + lensing.hessian(pp, 0.0, 0.0)
+        )
+    return None
+
+
+def test_quadrature_convergence():
+    # Doubling the number of nodes does not change the result
+    x, y = _positions()
+    for pot in _test_potentials(rotated=False):
+        for func in [lensing.surface_density, lensing.deflection, lensing.hessian]:
+            default = numpy.array(func(pot, x, y))
+            fine = numpy.array(func(pot, x, y, n=800))
+            norm = numpy.sqrt(numpy.sum(fine**2.0, axis=0)) if fine.ndim > 1 else fine
+            assert numpy.all(numpy.fabs(default - fine) < 1e-9 * numpy.fabs(norm)), (
+                f"{func.__name__} not converged for {pot.__class__.__name__}"
+            )
+    return None
+
+
+def test_thin_inclined_disk_needs_more_nodes():
+    # Documented limitation: a thin disk at an angle is under-resolved far
+    # from the center with the default n, which raises a warning, and
+    # converges when n is increased
+    pot = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1),
+        inclination=1.1,
+        galaxy_pa=0.4,
+        sky_pa=0.3,
+    )
+    x, y = 2.5, 2.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        fine = lensing.surface_density(pot, x, y, n=3200)
+        assert (
+            numpy.fabs(lensing.surface_density(pot, x, y, n=1600) / fine - 1.0) < 1e-10
+        )
+    with pytest.warns(
+        galpyWarning, match=r"not converged at 1 of 1 positions.*by up to \d\.\de-0\d"
+    ):
+        coarse = lensing.surface_density(pot, x, y)
+    assert numpy.fabs(coarse / fine - 1.0) > 1e-8
+    # The warning counts the positions affected: only the outer ones here
+    xs, ys = numpy.array([0.01, 0.1, 2.5, 30.0]), numpy.array([0.02, 0.1, 2.0, 10.0])
+    with pytest.warns(galpyWarning, match="not converged at 2 of 4 positions"):
+        lensing.surface_density(pot, xs, ys)
+    return None
+
+
+def test_no_convergence_warning_when_converged():
+    # No warning for the standard set of potentials and positions
+    x, y = _positions()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        for pot in _test_potentials(rotated=False):
+            lensing.surface_density(pot, x, y)
+            lensing.hessian(pot, x, y)
+    return None
+
+
+def test_only_scalar_only_potentials_fall_back_to_loop():
+    # Other TypeErrors are not hidden by the fallback for scalar-only potentials
+    from galpy.lensing import projection
+
+    def broken(*args, **kwargs):
+        raise TypeError("something else")
+
+    with pytest.raises(TypeError, match="something else"):
+        projection._evaluate_on_nodes(
+            broken, None, numpy.ones(2), numpy.ones(2), numpy.ones(2), 0.0
+        )
+    return None
+
+
+def test_n_too_small_raises():
+    # The convergence check needs n//2 >= 1 nodes
+    pot = potential.NFWPotential(amp=1.0, a=2.0)
+    with pytest.raises(ValueError, match="n must be at least 2"):
+        lensing.surface_density(pot, 1.0, 0.5, n=1)
+    return None
+
+
+def test_quadrature_nodes_cached_and_read_only():
+    from galpy.lensing.projection import _whole_line_rule
+
+    nodes, weights = _whole_line_rule(50)
+    assert _whole_line_rule(50)[0] is nodes
+    assert not nodes.flags.writeable and not weights.flags.writeable
+    # Integrates a Lorentzian of unit width over the whole line: pi
+    assert numpy.fabs(numpy.sum(weights / (1.0 + nodes**2.0)) - numpy.pi) < 1e-12
+    return None
