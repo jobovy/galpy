@@ -21009,6 +21009,36 @@ def test_lensing_quantity_output_by_default():
     return None
 
 
+def test_lensing_Lens_quantity_output_by_default():
+    # As test_lensing_quantity_output_by_default, for the methods of Lens
+    from galpy import lensing, potential
+
+    pot = potential.TriaxialNFWPotential(
+        amp=20.0, a=2.0, b=0.8, c=0.6, ro=8.0, vo=220.0
+    )
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.03, -0.02), kappa_ext=0.02)
+    one = units.dimensionless_unscaled
+    tx = numpy.array([0.4, -0.7]) * units.arcsec
+    ty = numpy.array([0.3, 0.9]) * units.arcsec
+    for name, unit in [
+        ("deflection", units.arcsec),
+        ("hessian", one),
+        ("convergence", one),
+        ("shear", one),
+        ("magnification", one),
+        ("source_position", units.arcsec),
+    ]:
+        func = getattr(lens, name)
+        _lensing_same_as_float_output(func(tx, ty), func(tx, ty, quantity=False), unit)
+    _lensing_same_as_float_output(
+        lens.critical_surface_density(),
+        lens.critical_surface_density(quantity=False),
+        units.Msun / units.pc**2,
+    )
+    return None
+
+
 def test_lensing_critical_surface_density_units(monkeypatch):
     _lensing_float_output(monkeypatch)
     # Distances and scales as Quantities, against astropy's constants
@@ -21301,4 +21331,70 @@ def test_lensing_physical_output_and_angles(monkeypatch):
         )
         < 1e-10
     )
+    return None
+
+
+def test_lensing_Lens_units(monkeypatch):
+    _lensing_float_output(monkeypatch)
+    from galpy import lensing, potential
+
+    ro, vo = 8.0, 220.0
+    kw = {"amp": 2e6, "a": 1.2, "b": 0.8, "c": 0.6}
+    pot = potential.TriaxialHernquistPotential(ro=ro, vo=vo, **kw)
+    pot_int = potential.TriaxialHernquistPotential(**kw)
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.05, -0.02), kappa_ext=0.03)
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    # positions: angles, lengths in the lens plane, and radians agree
+    tx, ty = (
+        numpy.array([0.3, -0.5]) * units.arcsec,
+        numpy.array([-700.0, 200.0]) * units.mas,
+    )
+    rx, ry = tx.to(units.rad).value, ty.to(units.rad).value
+    lx, ly = rx * Dd.to(units.kpc), (ry * Dd).to(units.pc)
+
+    def same(a, b):
+        a, b = numpy.array(a), numpy.array(b)
+        return numpy.all(numpy.fabs(a - b) <= 1e-12 * numpy.fabs(b))
+
+    for name in [
+        "convergence",
+        "deflection",
+        "source_position",
+        "hessian",
+        "shear",
+        "magnification",
+    ]:
+        func = getattr(lens, name)
+        out = func(tx, ty)
+        assert same(func(rx, ry), out), f"Lens.{name} with radians differs"
+        assert same(func(lx, ly), out), f"Lens.{name} with lengths differs"
+        # physical output: arcsec for angles, nothing for the rest
+        internal = numpy.array(func(tx, ty, use_physical=False))
+        fac = arcsec if name in ["deflection", "source_position"] else 1.0
+        assert same(out, internal * fac), f"Physical output of Lens.{name} is wrong"
+        outq = func(tx, ty, quantity=True)
+        for q in outq if isinstance(outq, tuple) else (outq,):
+            assert isinstance(q, units.Quantity)
+            assert q.unit == (
+                units.arcsec if fac != 1.0 else units.dimensionless_unscaled
+            )
+    # rmin as an angle or a length
+    assert same(
+        lens.convergence(tx, ty, rmin=1.0 * units.mas),
+        lens.convergence(tx, ty, rmin=(1.0 * units.mas).to(units.rad).value * Dd),
+    )
+    # a potential without units: radians, and distances in units of ro
+    lens_int = lensing.Lens(pot_int, 1e5, 1.75e5, 1.125e5)
+    lens_ro = lensing.Lens(pot_int, Dd, Ds, Dds, ro=ro, vo=vo)
+    assert same(
+        lens_int.deflection(rx, ry), numpy.array(lens_ro.deflection(rx, ry)) / arcsec
+    )
+    assert same(lens.critical_surface_density(), lens_ro.critical_surface_density())
+    assert isinstance(lens.critical_surface_density(quantity=True), units.Quantity)
+    # units that disagree with those of the potential, and bad distances
+    with pytest.raises(AssertionError, match="not consistent"):
+        lensing.Lens(pot, Dd, Ds, Dds, ro=9.0)
+    with pytest.raises(ValueError, match="must be positive"):
+        lensing.Lens(pot, Dd, -Ds, Dds)
     return None
