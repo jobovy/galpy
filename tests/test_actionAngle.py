@@ -19557,6 +19557,37 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family(orbit_class):
     return None
 
 
+# Test the inversion of a family for a box with angles for which simply repeating the
+# correction of the actions and angles does not converge
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        delta1=0.33,
+        delta2=0.46,
+        orbit_class="box",
+        setup_interp=True,
+        Rmin=1.2,
+        Rmax=1.5,
+        nR=3,
+        nshape=4,
+        shape_max=0.9,
+        mm_npt=32,
+    )
+    ja = numpy.array([0.4155, 0.0677, 0.4521, 0.04, 2.64, 3.07])
+    jfa = actionAngleStaeckelTriaxial.from_inverse(aAI).actionsFreqsAngles(*aAI(*ja))
+    out = numpy.array(jfa).ravel()[[0, 1, 2, 6, 7, 8]]
+    assert numpy.all(numpy.fabs(out - ja) < 1e-8), (
+        "from_inverse does not give the actions and angles of the family of boxes"
+    )
+    return None
+
+
 # Test tori in the Staeckel potential that is made from another potential
 def test_actionAngleStaeckelTriaxialInverse_wrapper():
     from galpy.actionAngle import (
