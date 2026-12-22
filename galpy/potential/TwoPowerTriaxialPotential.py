@@ -98,6 +98,7 @@ class TwoPowerTriaxialPotential(EllipsoidalPotential):
             ro=ro,
             vo=vo,
             amp_units="mass",
+            inner_slope=alpha,
         )
         a = conversion.parse_length(a, ro=self._ro)
         self.a = a
@@ -134,18 +135,27 @@ class TwoPowerTriaxialPotential(EllipsoidalPotential):
     def _psi(self, m):
         r"""\psi(m) = -\int_{m^2}^\infty d m'^2 \rho(m'^2)"""
         if self.twominusalpha == 0.0:
-            return (
-                -2.0
-                * self.a**2
-                * (self.a / m) ** self.betaminusalpha
+            aom = self.a / m
+            # The m/a -> 0 limit, where hyp2f1 loses precision and overflows
+            is_small = aom > 1e7
+            small = (
+                numpy.log(aom)
+                - special.digamma(self.betaminusalpha)
+                - numpy.euler_gamma
+                + self.betaminusalpha / aom
+            )
+            aom = numpy.minimum(aom, 1e7)
+            general = (
+                aom**self.betaminusalpha
                 / self.betaminusalpha
                 * special.hyp2f1(
                     self.betaminusalpha,
                     self.betaminusalpha,
                     self.betaminusalpha + 1,
-                    -self.a / m,
+                    -aom,
                 )
             )
+            return -2.0 * self.a**2 * numpy.where(is_small, small, general)
         else:
             return (
                 -2.0

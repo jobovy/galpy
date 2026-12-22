@@ -46,6 +46,7 @@ class EllipsoidalPotential(Potential):
         ro=None,
         vo=None,
         amp_units=None,
+        inner_slope=0.0,
     ):
         """
         Initialize an ellipsoidal potential.
@@ -70,6 +71,8 @@ class EllipsoidalPotential(Potential):
             Velocity scale for translation into internal units (default from configuration file).
         amp_units : str, optional
             Type of units that amp should have if it has units (passed to Potential.__init__).
+        inner_slope : float, optional
+            Slope alpha < 3 of the central density, m^-alpha, for which the quadrature is set up; only necessary for non-integer slopes (default: 0).
 
         Notes
         -----
@@ -87,7 +90,7 @@ class EllipsoidalPotential(Potential):
         # Setup rotation
         self._setup_zvec_pa(zvec, pa)
         # Setup integration
-        self._setup_gl(glorder)
+        self._setup_gl(glorder, inner_slope)
         if not self._aligned or numpy.fabs(self._b - 1.0) > 10.0**-10.0:
             self.isNonAxi = True
         return None
@@ -122,15 +125,33 @@ class EllipsoidalPotential(Potential):
             self._rot = numpy.dot(pa_rot, zvec_rot)
         return None
 
-    def _setup_gl(self, glorder):
+    def _setup_gl(self, glorder, inner_slope=0.0):
+        # Nodes and weights for the integrals over s in [0,1], also used in C.
+        # Gauss-Legendre in u in [0,1] after the substitution
+        #
+        #   s = 1 / sqrt(1 + q^2 sinh^2[p ln u]) ,  q = min(1,b,c)
+        #
+        # For s -> 0 (small m), s ~ u^p: with p >= 4 and p (3-alpha) an
+        # integer, a density ~ m^-alpha gives a smooth integrand, and small m
+        # is resolved far outside the scale radius. The sinh resolves the
+        # factors 1 - (1-c^2) s^2 of a flattened potential for s -> 1.
         self._glorder = glorder
         if self._glorder is None:
             self._glx, self._glw = None, None
-        else:
-            self._glx, self._glw = numpy.polynomial.legendre.leggauss(self._glorder)
-            # Interval change
-            self._glx = 0.5 * self._glx + 0.5
-            self._glw *= 0.5
+            return None
+        u, w = numpy.polynomial.legendre.leggauss(self._glorder)
+        u, w = 0.5 * u + 0.5, 0.5 * w
+        p = 4.0
+        if inner_slope < 3.0:
+            p = numpy.ceil(4.0 * (3.0 - inner_slope)) / (3.0 - inner_slope)
+            # rho' / m ~ m^-(alpha+2) must not overflow
+            p = min(p, -250.0 / (max(inner_slope, 0.0) + 2.0) / numpy.log10(u[0]))
+        q = min(1.0, self._b, self._c)
+        qsinh = q * numpy.sinh(-p * numpy.log(u))
+        self._glx = 1.0 / numpy.sqrt(1.0 + qsinh**2.0)
+        self._glw = (
+            w * p / u * self._glx**3.0 * qsinh * q * numpy.cosh(p * numpy.log(u))
+        )
         return None
 
     def _evaluate(self, R, z, phi=0.0, t=0.0):
