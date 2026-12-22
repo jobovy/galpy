@@ -52,6 +52,7 @@ from galpy.potential import (
     SolidBodyRotationWrapperPotential,
     SpiralArmsPotential,
     TimeDependentAmplitudeWrapperPotential,
+    TriaxialNFWPotential,
 )
 
 # This module manages backends explicitly (parametrizes over them), so it is
@@ -554,6 +555,9 @@ def test_rotateandtilt_Rinf(backend_name, pot):
         )
     )
     numpy.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-14)
+    # phi is not necessary at infinity
+    got = float(pot._evaluate(_toscalar(backend_name, numpy.inf), 0.1, phi=None))
+    assert got == 0.0
     # finite-R autodiff is not poisoned by the guarded R == inf branch
     if backend_name == "jax":
         g = float(
@@ -566,13 +570,43 @@ def test_rotateandtilt_Rinf(backend_name, pot):
         assert numpy.isfinite(g)
 
 
+# --- RotateAndTilt array inputs ---------------------------------------------------------
+@pytest.mark.parametrize("shape", [(5,), (2, 3)])
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+def test_rotateandtilt_array_inputs(backend_name, shape):
+    # arrays of any shape (also mixed with scalars) agree with numpy's
+    xp = jnp if backend_name == "jax" else torch
+    rng = numpy.random.default_rng(1)
+    R = rng.uniform(0.3, 3.0, shape)
+    z = rng.uniform(-1.0, 1.0, shape)
+    phi = rng.uniform(-3.0, 3.0, shape)
+    tt = numpy.linspace(-1.0, 1.0, 11)
+    path = numpy.stack([0.1 * tt, 0.2 * tt, 0.0 * tt], axis=1)
+    child = TriaxialNFWPotential(normalize=1.0, b=0.8, c=0.6)
+    for kw in (
+        {"zvec": [0.3, -0.5, 0.7], "galaxy_pa": 0.4, "offset": [0.1, -0.2, 0.05]},
+        {"zvec": [0.3, -0.5, 0.7], "galaxy_pa": lambda t: 0.7 * t + 0.1},
+        {"center": (tt, path)},
+    ):
+        pot = RotateAndTiltWrapperPotential(pot=child, **kw)
+        for method in _NONAXI_METHODS + ["_dens", "_phizderiv"]:
+            for pt in ((R, z, phi), (R, 0.1, 0.3), (1.1, 0.1, phi)):
+                ref = getattr(pot, method)(pt[0], pt[1], phi=pt[2], t=0.3)
+                bR, bz, bphi = (
+                    xp.asarray(c) if isinstance(c, numpy.ndarray) else c for c in pt
+                )
+                got = getattr(pot, method)(bR, bz, phi=bphi, t=0.3)
+                assert tuple(got.shape) == shape
+                numpy.testing.assert_allclose(
+                    numpy.asarray(got), ref, rtol=1e-11, atol=1e-12
+                )
+
+
 # --- scalar-only methods accept plain python floats under a forced backend ----
-# The @check_potential_inputs_not_arrays methods do real backend arithmetic on
-# the coordinates (xp.isinf/cos/sin/...); a plain python float reaching them
-# under a forced backend used to crash torch ("isinf(): argument 'input' ... must
-# be Tensor, not float"). The decorator now coerces R, z, phi onto the active
-# backend. Pass plain python floats (NOT pre-made backend arrays) so the decorator
-# coercion -- not the caller -- is what brings them onto the backend.
+# The methods do real backend arithmetic on the coordinates (xp.isinf/cos/sin/
+# ...), so they coerce R, z, phi onto the active backend. Pass plain python floats
+# (NOT pre-made backend arrays) so that coercion -- not the caller -- is what
+# brings them onto the backend.
 @pytest.mark.parametrize(
     "method", ["_evaluate", "_Rforce", "_zforce", "_phitorque", "_dens"]
 )
@@ -588,7 +622,7 @@ def test_scalar_only_python_float_inputs_forced_backend(backend_name, pot, metho
     R, z, phi = 0.75, 0.2, 1.76
     ref = float(getattr(pot, method)(R, z, phi=phi, t=0.0))
     with backend.use(backend_name, force=True):
-        got = getattr(pot, method)(R, z, phi=phi, t=0.0)  # floats -> decorator coerces
+        got = getattr(pot, method)(R, z, phi=phi, t=0.0)  # floats -> coerced
     numpy.testing.assert_allclose(float(got), ref, rtol=1e-12, atol=1e-14)
 
 

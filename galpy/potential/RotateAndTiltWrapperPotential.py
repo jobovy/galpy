@@ -34,7 +34,6 @@ from .Potential import (
     _evaluatePotentials,
     _evaluateRforces,
     _evaluatezforces,
-    check_potential_inputs_not_arrays,
     evaluateDensities,
     evaluatephi2derivs,
     evaluatephizderivs,
@@ -74,11 +73,8 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
     where :math:`\\mathsf{R}(t)` is the rotation (the constant one set by the angles above, or the tabulated one), :math:`\\mathbf{c}(t)` the center, and :math:`\\mathbf{o}` the `offset`. The rows of :math:`\\mathsf{R}(t)` are the wrapped potential's axes in the (Galactocentric) frame of :math:`\\mathbf{x}`.
     """
 
-    # Evaluation broadcasts over a trailing node axis: the coordinate stack and
-    # the Hessian stack both build at a common rank, and the rotation is a
-    # matmul that carries batch axes. The scalars-only numpy contract still
-    # holds -- the guard additionally requires every argument to be a backend
-    # array.
+    # A quadrature in a backend can pass its whole array of nodes, whatever the
+    # wrapped potential accepts on numpy
     _backend_accepts_arrays = True
 
     def __init__(
@@ -559,9 +555,13 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
         angle that is a function of time returns a backend array at t (a
         function closing over backend parameters), that backend's, with the
         coordinates brought onto it"""
+        if not is_backend_array(t) and numpy.size(t) > 1:
+            raise TypeError(
+                "Methods in RotateAndTiltWrapperPotential do not accept array times t. Please input a scalar t"
+            )
         xp = get_namespace(R, z, phi, t)
         if xp is not numpy:
-            return xp, R, z, phi, t
+            return (xp,) + tuple(coerce_coords(xp, R, z, phi)) + (t,)
         vals = []
         if self._center_type == "function":
             vals.append(self._center_func(t))
@@ -652,6 +652,8 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
         time-dependent orientation (None otherwise)."""
         if guard_inf:
             Rinf = xp.isinf(R)
+            if phi is None and concretely_true(xp.all(Rinf)):
+                phi = 0.0 * z  # phi is not needed at infinity
             x, y, z = coords.cyl_to_rect(where(xp, Rinf, 1.0, R), phi, z)
             x = where(xp, Rinf, R, x)
             y = where(xp, Rinf, 0.0, y)
@@ -690,9 +692,9 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
         rot = None
         if self._orientation:
             rot = self._rot_at(xp, t, xyzp)
-            xyzp = rot @ xyzp
+            xyzp = _rotate(xp, rot, xyzp)
         elif not self._norot:
-            xyzp = as_backend_constant(xp, self._rot, xyzp) @ xyzp
+            xyzp = _rotate(xp, as_backend_constant(xp, self._rot, xyzp), xyzp)
         if self._offset is not None:
             # Offset is (3,); give it a trailing singleton per node axis so it
             # broadcasts down the (3, N) stack. No-op when xyzp is (3,).
@@ -704,26 +706,22 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
             xyzp = where(xp, Rinf & xp.isnan(xyzp), 0.0, xyzp)
         return (xyzp, rot) if return_rot else xyzp
 
-    @check_potential_inputs_not_arrays
     def _evaluate(self, R, z, phi=0.0, t=0.0):
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
         xyzp = self._rect_transformed(xp, R, z, phi, t=t, guard_inf=True)
         Rp, phip, zp = coords.rect_to_cyl(xyzp[0], xyzp[1], xyzp[2])
         return _evaluatePotentials(self._pot, Rp, zp, phi=phip, t=t)
 
-    @check_potential_inputs_not_arrays
     def _Rforce(self, R, z, phi=0.0, t=0.0):
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
         Fxyz = self._force_xyz(R, z, phi=phi, t=t)
         return xp.cos(phi) * Fxyz[0] + xp.sin(phi) * Fxyz[1]
 
-    @check_potential_inputs_not_arrays
     def _phitorque(self, R, z, phi=0.0, t=0.0):
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
         Fxyz = self._force_xyz(R, z, phi=phi, t=t)
         return R * (-xp.sin(phi) * Fxyz[0] + xp.cos(phi) * Fxyz[1])
 
-    @check_potential_inputs_not_arrays
     def _zforce(self, R, z, phi=0.0, t=0.0):
         return self._force_xyz(R, z, phi=phi, t=t)[2]
 
@@ -778,10 +776,9 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
             F = xp.reshape(Fxyzp, (3, -1))
             return xp.reshape((rot.mT @ F.T[..., None])[..., 0].T, shape)
         if rot is not None:
-            return rot.T @ Fxyzp
-        return as_backend_constant(xp, self._inv_rot, Fxyzp) @ Fxyzp
+            return _rotate(xp, rot.T, Fxyzp)
+        return _rotate(xp, as_backend_constant(xp, self._inv_rot, Fxyzp), Fxyzp)
 
-    @check_potential_inputs_not_arrays
     def _R2deriv(self, R, z, phi=0.0, t=0.0):
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
         phi2 = self._2ndderiv_xyz(R, z, phi=phi, t=t)
@@ -791,17 +788,14 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
             + 2.0 * xp.cos(phi) * xp.sin(phi) * phi2[..., 0, 1]
         )
 
-    @check_potential_inputs_not_arrays
     def _Rzderiv(self, R, z, phi=0.0, t=0.0):
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
         phi2 = self._2ndderiv_xyz(R, z, phi=phi, t=t)
         return xp.cos(phi) * phi2[..., 0, 2] + xp.sin(phi) * phi2[..., 1, 2]
 
-    @check_potential_inputs_not_arrays
     def _z2deriv(self, R, z, phi=0.0, t=0.0):
         return self._2ndderiv_xyz(R, z, phi=phi, t=t)[..., 2, 2]
 
-    @check_potential_inputs_not_arrays
     def _phi2deriv(self, R, z, phi=0.0, t=0.0):
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
         Fxyz = self._force_xyz(R, z, phi=phi, t=t)
@@ -812,7 +806,6 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
             - 2.0 * xp.cos(phi) * xp.sin(phi) * phi2[..., 0, 1]
         ) + R * (xp.cos(phi) * Fxyz[0] + xp.sin(phi) * Fxyz[1])
 
-    @check_potential_inputs_not_arrays
     def _Rphideriv(self, R, z, phi=0.0, t=0.0):
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
         Fxyz = self._force_xyz(R, z, phi=phi, t=t)
@@ -824,7 +817,6 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
             - xp.cos(phi) * Fxyz[1]
         )
 
-    @check_potential_inputs_not_arrays
     def _phizderiv(self, R, z, phi=0.0, t=0.0):
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
         phi2 = self._2ndderiv_xyz(R, z, phi=phi, t=t)
@@ -915,12 +907,18 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
         inv_rot_T = as_backend_constant(xp, self._inv_rot.T, deriv2p)
         return inv_rot @ (deriv2p @ inv_rot_T)
 
-    @check_potential_inputs_not_arrays
     def _dens(self, R, z, phi=0.0, t=0.0):
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
         xyzp = self._rect_transformed(xp, R, z, phi, t=t, guard_inf=True)
         Rp, phip, zp = coords.rect_to_cyl(xyzp[0], xyzp[1], xyzp[2])
         return evaluateDensities(self._pot, Rp, zp, phi=phip, t=t, use_physical=False)
+
+
+def _rotate(xp, rot, vec):
+    """The (3,3) matrix rot applied to the vectors vec, shape (3, ...)"""
+    if vec.ndim <= 2:
+        return rot @ vec
+    return xp.reshape(rot @ xp.reshape(vec, (3, -1)), vec.shape)
 
 
 def _function_value(xp, v, ref):
