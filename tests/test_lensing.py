@@ -719,11 +719,12 @@ def test_ellipsoidal_power_law_closed_form():
         pxx, pxy, pyy = lensing.ellipsoidal.hessian(pot, 0.6 * R, 0.8 * R)
         assert numpy.all(
             numpy.fabs((pxx + pyy) / (8.0 * numpy.pi * exact) - 1.0) < 1e-9
-        ), f"Hessian of a power law with alpha={alpha} does not have the closed-form trace"
+        ), (
+            f"Hessian of a power law with alpha={alpha} does not have the closed-form trace"
+        )
         assert numpy.all(
             numpy.fabs(
-                pxy
-                / ((1.0 - alpha) * 8.0 * numpy.pi * exact / (3.0 - alpha) * 0.48)
+                pxy / ((1.0 - alpha) * 8.0 * numpy.pi * exact / (3.0 - alpha) * 0.48)
                 - 1.0
             )
             < 1e-9
