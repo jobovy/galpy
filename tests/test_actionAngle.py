@@ -19557,6 +19557,48 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family(orbit_class):
     return None
 
 
+# Test that points that are not finite only affect their own output
+def test_actionAngleStaeckelTriaxial_notfinite():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.33,
+        "delta2": 0.46,
+    }
+    good = numpy.array([1.0, 0.1, 0.9, 0.1, 0.15, 0.4])
+    points = numpy.tile(good, (4, 1)).T
+    points[0, 1], points[4, 2] = numpy.nan, numpy.inf
+    bad = numpy.array([False, True, True, False])
+    aAI = actionAngleStaeckelTriaxialInverse(
+        orbit_class="short-axis tube", jrs=0.05, jphis=0.9, jzs=0.05, **kw
+    )
+    for aA in (
+        actionAngleStaeckelTriaxial(c=True, **kw),
+        actionAngleStaeckelTriaxial(c=False, **kw),
+        actionAngleStaeckelTriaxial.from_inverse(aAI),
+    ):
+        for method in (aA, aA.actionsFreqs, aA.actionsFreqsAngles, aA.EccZmaxRperiRap):
+            out = numpy.array(method(*points))
+            assert numpy.all(numpy.isnan(out) == bad), (
+                "Points that are not finite do not give NaN for only these points"
+            )
+            assert numpy.allclose(
+                out[:, ~bad], numpy.array(method(*good)), rtol=1e-10, atol=1e-10
+            ), "Points that are not finite affect the output for other points"
+        assert numpy.all((aA.orbit_class(*points) == "none") == bad)
+        assert numpy.all(numpy.isnan(aA(*points[:, 1])))
+    # also for a focal length
+    aA = actionAngleStaeckelTriaxial(**kw)
+    out = numpy.array(aA(*points[:, [0, 3]], delta1=numpy.array([0.33, numpy.nan])))
+    assert numpy.all(numpy.isnan(out) == [False, True])
+    return None
+
+
 # Test the inversion of a family for a box with angles for which simply repeating the
 # correction of the actions and angles does not converge
 def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
