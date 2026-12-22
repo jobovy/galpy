@@ -393,21 +393,21 @@ def _abel_jaffe(pot, xi, deriv):
     # Outer form
     xo = numpy.where(outer, x, 2.0)
     s = numpy.sqrt((xo - 1.0) * (xo + 1.0))
-    Fo = numpy.arctan(s) / s
+    Fouter = numpy.arctan(s) / s
     A = s * numpy.arctan(1.0 / s) - 1.0
     D = xo * s * (s + xo)
     if deriv:
         dD = s**2.0 + 2.0 * xo**2.0 + 2.0 * xo * s + xo**3.0 / s
         dA = numpy.arctan(1.0 / s) - s / xo**2.0
-        dFo = (1.0 / xo**2.0 - Fo) / s
+        dFouter = (1.0 / xo**2.0 - Fouter) / s
         mid = numpy.pi * dD / D**2.0 + xo / s * (
             2.0 * dA / s**2.0
             - 4.0 * A / s**3.0
-            + 2.0 * dFo / s**2.0
-            - 4.0 * Fo / s**3.0
+            + 2.0 * dFouter / s**2.0
+            - 4.0 * Fouter / s**3.0
         )
     else:
-        mid = -numpy.pi / D + 2.0 * A / s**2.0 + 2.0 * Fo / s**2.0
+        mid = -numpy.pi / D + 2.0 * A / s**2.0 + 2.0 * Fouter / s**2.0
     # Expansion in 1/x
     invx = 1.0 / numpy.where(far, x, _JAFFE_FAR_XMIN)
     if deriv:
