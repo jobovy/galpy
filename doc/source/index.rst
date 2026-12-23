@@ -420,6 +420,8 @@ Library reference
 
    reference/df.rst
 
+   reference/lensing.rst
+
    reference/util.rst
 
 
