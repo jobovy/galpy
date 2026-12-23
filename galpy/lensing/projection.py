@@ -108,6 +108,22 @@
 #   converging (measured: a difference of 1e-6 goes with an error < 1e-8,
 #   mostly < 1e-11), but of the same order when it is not (measured for
 #   the inclined disk above: between 0.25 and 2 times the difference).
+#   The difference of a function that is integrated (the radial force and
+#   the torque for the deflection; these and the three second derivatives
+#   for the Hessian) is relative to the integral of its own absolute value,
+#   but it only counts when it exceeds 1e-12 (the square of the tolerance)
+#   of the largest such integral among the functions, after division by
+#   the power of R that gives them the same dimension: a function that is
+#   zero up to rounding has no converged digits. This is the case for the
+#   derivatives with respect to the azimuth of a potential that is
+#   axisymmetric around the line of sight but computes them numerically (a
+#   TriaxialNFWPotential with b=1 seen face-on), for which the Hessian was
+#   otherwise flagged with differences of 6% to 17% while correct to the
+#   accuracy of the potential's own quadrature. (Measuring every function
+#   against the largest integral instead removes warnings that are needed:
+#   for thin inclined disks a small function is sometimes the only one
+#   whose two rules disagree; 1 of 33 wrong deflections in 150 cases lost
+#   its warning that way.)
 #
 #   The lensing potential. The difference of the projected potential between
 #   a position and the reference position is the integral of the deflection
@@ -161,6 +177,17 @@ _DEFAULT_NPATH = 32
 # Path integral of the lensing potential: a panel of the path is bisected
 # when its two rules differ by more than _HALF_RULE_TOL, at most this often
 _PATH_MAX_BISECTIONS = 8
+# Power p of R such that f / R^p has the dimension of a second derivative of
+# the potential, for the functions f that are integrated together for the
+# deflection and the Hessian: their line-of-sight integrals are compared on
+# one scale (see estimate in _los_integrate)
+_R_POWERS = {
+    evaluateRforces: 1,
+    evaluatephitorques: 2,
+    evaluateR2derivs: 0,
+    evaluatephi2derivs: 2,
+    evaluateRphiderivs: 1,
+}
 # Second rule of the line-of-sight integral, for positions at which the
 # first is not converged: nodes out to |z| = R sinh(_LOG_RULE_RANGE), and the
 # part of the rule (in u) whose share of the integral of the absolute value
@@ -324,16 +351,38 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
             for func in funcs
         ]
 
-    def estimate(integrands, coarse):
+    def significant(integrands, index):
+        # For each function, whether a quantity of its integrand matters:
+        # relative to the largest integral of |f| among the functions,
+        # after division by the power of R that makes them commensurate
+        # (see _R_POWERS), it has to exceed the square of the tolerance. A
+        # function that is zero up to rounding (a derivative with respect
+        # to phi of a potential that is axisymmetric around the line of
+        # sight but computes it numerically) has no converged digits
+        # relative to itself and does not need any
+        factors = [R[index] ** -float(_R_POWERS.get(func, 0)) for func in funcs]
+        floor = _HALF_RULE_TOL**2.0 * functools.reduce(
+            numpy.maximum,
+            [
+                factor * numpy.sum(numpy.fabs(full), axis=-1)
+                for factor, full in zip(factors, integrands)
+            ],
+        )
+        return [lambda q, factor=factor: ~(factor * q <= floor) for factor in factors]
+
+    def estimate(integrands, coarse, index):
         # Largest difference with the rule of half the nodes among the
         # functions, relative to the integral of |f|; zero when the
-        # integrand is zero
+        # integrand is zero or the difference does not matter
         diff = 0.0
-        for full, half in zip(integrands, coarse):
+        for matters, full, half in zip(
+            significant(integrands, index), integrands, coarse
+        ):
             norm = numpy.sum(numpy.fabs(full), axis=-1)
+            change = numpy.fabs(numpy.sum(full, axis=-1) - numpy.sum(half, axis=-1))
             diff = numpy.maximum(
                 diff,
-                numpy.fabs(numpy.sum(full, axis=-1) - numpy.sum(half, axis=-1))
+                numpy.where(matters(change), change, 0.0)
                 / numpy.where(norm > 0.0, norm, 1.0),
             )
         return diff
@@ -344,7 +393,9 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
         integrands = integrate(pot, *_whole_line_rule(n), index)
         return (
             [numpy.sum(integrand, axis=-1) for integrand in integrands],
-            estimate(integrands, integrate(pot, *_whole_line_rule(n // 2), index)),
+            estimate(
+                integrands, integrate(pot, *_whole_line_rule(n // 2), index), index
+            ),
         )
 
     def second_rule(pot, index=Ellipsis):
@@ -354,12 +405,15 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
         # integrand next to the cut is added
         nodes, weights, tail = _log_line_rule(2 * n)
         integrands = integrate(pot, nodes, weights, index)
-        diff = estimate(integrands, integrate(pot, *_log_line_rule(n)[:2], index))
-        for full in integrands:
+        diff = estimate(
+            integrands, integrate(pot, *_log_line_rule(n)[:2], index), index
+        )
+        for matters, full in zip(significant(integrands, index), integrands):
             norm = numpy.sum(numpy.fabs(full), axis=-1)
+            share = numpy.sum(numpy.fabs(full[..., tail]), axis=-1)
             diff = numpy.maximum(
                 diff,
-                numpy.sum(numpy.fabs(full[..., tail]), axis=-1)
+                numpy.where(matters(share), share, 0.0)
                 / numpy.where(norm > 0.0, norm, 1.0),
             )
         return [numpy.sum(integrand, axis=-1) for integrand in integrands], diff

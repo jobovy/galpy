@@ -648,6 +648,38 @@ def test_deflection_is_gradient_of_lensing_potential():
     return None
 
 
+def test_line_of_sight_check_ignores_functions_that_are_rounding_noise():
+    # The derivatives with respect to the azimuth of a potential that is
+    # axisymmetric around the line of sight, but computes them numerically,
+    # are zero up to rounding: no convergence warning for them (the Hessian
+    # was flagged with differences of 6% to 17%), and the result agrees
+    # with the one-dimensional integral to the accuracy of the potential's
+    # own quadrature (1.2e-7 for the default glorder)
+    pot = potential.TriaxialNFWPotential(a=2.0, b=1.0, c=0.6, normalize=1.0)
+    x, y = numpy.array([0.7, -1.9, 0.02]), numpy.array([0.4, 2.2, -0.01])
+    for func in (lensing.deflection, lensing.hessian):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", galpyWarning)
+            los = func(pot, x, y, method="los")
+        fast = func(pot, x, y)
+        scale = numpy.sqrt(sum(f**2.0 for f in fast))
+        for one, other in zip(los, fast):
+            assert numpy.all(numpy.fabs(one - other) < 1e-6 * scale), (
+                f"Line-of-sight {func.__name__} of a face-on axisymmetric TriaxialNFWPotential does not agree with the one-dimensional integral"
+            )
+    # A function that is not converged is still flagged when the others are
+    # (a thin inclined disk)
+    disk = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(a=1.0, b=1e-3, normalize=1.0),
+        inclination=1.2,
+        galaxy_pa=0.4,
+    )
+    for func in (lensing.deflection, lensing.hessian):
+        with pytest.warns(galpyWarning, match="line-of-sight quadrature is not"):
+            func(disk, 0.8, 0.3, method="los")
+    return None
+
+
 def _edge_on_disk_in_halo(b):
     # Singular isothermal halo plus a thin Miyamoto-Nagai disk seen edge-on
     return potential.LogarithmicHaloPotential(
