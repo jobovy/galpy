@@ -3385,3 +3385,25 @@ def test_rotating_frame_symplectic_fallback():
         ):
             Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.3]).integrate(ts, pot, method=method)
     return None
+
+
+def test_rotateandtilt_inclination_without_galaxy_pa():
+    # galaxy_pa and sky_pa are optional: omitting them is setting them to zero,
+    # also when the inclination is a function of time
+    pot = potential.TriaxialNFWPotential(amp=1.5, a=1.3, b=0.8, c=0.6)
+    for inclination in (1.1, lambda t: 1.1 + 0.2 * t):
+        for angles in ({}, {"sky_pa": 0.4}, {"galaxy_pa": 0.3}):
+            omitted = potential.RotateAndTiltWrapperPotential(
+                pot=pot, inclination=inclination, **angles
+            )
+            explicit = potential.RotateAndTiltWrapperPotential(
+                pot=pot,
+                inclination=inclination,
+                **{"galaxy_pa": 0.0, "sky_pa": 0.0, **angles},
+            )
+            args, kwargs = (0.9, 0.2), {"phi": 0.7, "t": 0.5, "use_physical": False}
+            for name in ("__call__", "Rforce", "zforce", "phitorque"):
+                assert getattr(omitted, name)(*args, **kwargs) == getattr(
+                    explicit, name
+                )(*args, **kwargs), f"{name} with {angles} and the other angle omitted"
+    return None

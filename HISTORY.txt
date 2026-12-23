@@ -928,7 +928,7 @@ at release.]
 
 - [slot 74]
 
-- [slot 75]
+- Fixed RotateAndTiltWrapperPotential when inclination is given without galaxy_pa, which raised a TypeError.
 
 - [slot 76]
 

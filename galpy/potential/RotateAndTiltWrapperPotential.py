@@ -154,6 +154,8 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
             return (zvec, galaxy_pa)
         if sky_pa is None:
             sky_pa = 0.0
+        if galaxy_pa is None:
+            galaxy_pa = 0.0
         zvec_rot = numpy.dot(
             numpy.array(
                 [
