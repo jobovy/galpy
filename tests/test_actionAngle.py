@@ -19770,6 +19770,34 @@ def test_actionAngleStaeckelTriaxial_notfinite():
 
 # Test the inversion of a family for a box with angles for which simply repeating the
 # correction of the actions and angles does not converge
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_slow():
+    # A point for which the iteration to its torus starts far from it, and for
+    # which there is also a box
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    js = (0.005, 0.041, -0.242)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        delta1=0.23,
+        delta2=0.3,
+        orbit_class="outer long-axis tube",
+        jrs=js[0],
+        jphis=js[1],
+        jzs=js[2],
+    )
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    xv = aAI(*js, 4.30520366, 2.29289186, 0.25440727)
+    assert aA.orbit_class(*xv) == "outer long-axis tube"
+    assert numpy.all(numpy.fabs(numpy.ravel(aA(*xv)) - js) < 1e-8), (
+        "from_inverse does not give the actions of the torus"
+    )
+    return None
+
+
 def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
     from galpy.actionAngle import (
         actionAngleStaeckelTriaxial,
