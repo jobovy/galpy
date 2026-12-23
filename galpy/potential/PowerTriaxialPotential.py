@@ -82,6 +82,7 @@ class PowerTriaxialPotential(EllipsoidalPotential):
             ro=ro,
             vo=vo,
             amp_units="mass",
+            inner_slope=alpha,
         )
         r1 = conversion.parse_length(r1, ro=self._ro)
         self.alpha = alpha

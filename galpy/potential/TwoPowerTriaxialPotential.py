@@ -15,7 +15,13 @@ import math
 import numpy
 from scipy import special
 
-from ..backend import coerce_coords, concretely_true, get_namespace, scalar_like
+from ..backend import (
+    as_backend_constant,
+    coerce_coords,
+    concretely_true,
+    get_namespace,
+    scalar_like,
+)
 from ..backend import special as _bspecial
 from ..backend.special import hyp2f1 as _hyp2f1
 from ..util import conversion
@@ -104,6 +110,7 @@ class TwoPowerTriaxialPotential(EllipsoidalPotential):
             ro=ro,
             vo=vo,
             amp_units="mass",
+            inner_slope=alpha,
         )
         a = conversion.parse_length(a, ro=self._ro)
         self.a = a
@@ -156,18 +163,28 @@ class TwoPowerTriaxialPotential(EllipsoidalPotential):
         # backend hyp2f1 (scipy on numpy, byte-identical): scipy.special.hyp2f1
         # converts a traced/tensor m to numpy, which is not jit-traceable
         if concretely_true(self.twominusalpha == 0.0):
-            return (
-                -2.0
-                * self.a**2
-                * (self.a / m) ** self.betaminusalpha
+            xp = get_namespace(m)
+            aom = self.a / m
+            # The m/a -> 0 limit, where hyp2f1 loses precision and overflows
+            is_small = aom > 1e7
+            small = (
+                xp.log(aom)
+                - _bspecial.digamma(as_backend_constant(xp, self.betaminusalpha, m))
+                - numpy.euler_gamma
+                + self.betaminusalpha / aom
+            )
+            aom = xp.where(is_small, 1e7, aom)
+            general = (
+                aom**self.betaminusalpha
                 / self.betaminusalpha
                 * _hyp2f1(
                     self.betaminusalpha,
                     self.betaminusalpha,
                     self.betaminusalpha + 1,
-                    -self.a / m,
+                    -aom,
                 )
             )
+            return -2.0 * self.a**2 * xp.where(is_small, small, general)
         else:
             return (
                 -2.0
