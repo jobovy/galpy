@@ -738,6 +738,24 @@ def test_lensing_potential_path_bisection_and_warning(monkeypatch):
     return None
 
 
+def test_lensing_potential_non_finite_position():
+    # A position that is not finite gives a result that is not finite,
+    # without a warning about the path integral, which more nodes cannot
+    # help, and without changing the other positions
+    hp = potential.HernquistPotential(amp=2.0, a=1.3)
+    x, y = (
+        numpy.array([0.3, numpy.nan, numpy.inf, -0.8]),
+        numpy.array([0.4, 0.2, 0.1, 0.5]),
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with numpy.errstate(all="ignore"):
+            psi = lensing.lensing_potential(hp, x, y)
+    assert not numpy.any(numpy.isfinite(psi[1:3]))
+    assert numpy.all(psi[[0, 3]] == lensing.lensing_potential(hp, x[[0, 3]], y[[0, 3]]))
+    return None
+
+
 def test_lensing_potential_npath_input():
     hp = potential.HernquistPotential(amp=2.0, a=1.3)
     for npath in (2, 33):
