@@ -2354,3 +2354,92 @@ def test_Lens_float_output_can_be_given_as_input():
         numpy.hypot(images[0] - ax - bx, images[1] - ay - by) < 1e-10 * extent
     ), "Lens equation does not hold for the deflection returned as floats"
     return None
+
+
+def test_circular_nfw_hernquist_closed_form():
+    # Components with an NFW or Hernquist profile and a circular projection
+    # (spherical, or axisymmetric and seen along the symmetry axis) have
+    # the deflection 4 M(<R) / R and its Hessian in closed form
+    import mpmath
+
+    from galpy.lensing import ellipsoidal
+
+    mpmath.mp.dps = 60
+
+    def arcfunc(x):
+        if x < 1:
+            return mpmath.acosh(1 / x) / mpmath.sqrt(1 - x * x)
+        return mpmath.acos(1 / x) / mpmath.sqrt(x * x - 1)
+
+    def nfw(x):
+        return 2 * (mpmath.log(x / 2) + arcfunc(x))
+
+    def hernquist(x):
+        return x * x * (1 - arcfunc(x)) / (x * x - 1)
+
+    # The projected mass within x, over 28 decades and close to x = 1,
+    # where the expressions are 0/0, against 60 digits
+    rng = numpy.random.default_rng(4)
+    xs = numpy.concatenate(
+        [
+            10.0 ** rng.uniform(-14.0, 14.0, 300),
+            1.0 + rng.uniform(-0.3, 0.3, 100),
+            1.0 + 10.0 ** rng.uniform(-14.0, -1.0, 50) * rng.choice([-1.0, 1.0], 50),
+        ]
+    )
+    xs = xs[xs != 1.0]
+    for hern, func in ((False, nfw), (True, hernquist)):
+        expect = numpy.array([float(func(mpmath.mpf(float(x)))) for x in xs])
+        assert numpy.all(
+            numpy.fabs(ellipsoidal._circular_mass(xs, hern) / expect - 1.0) < 1e-13
+        ), "Projected mass of a circular NFW or Hernquist lens is not accurate"
+    assert (
+        numpy.fabs(
+            ellipsoidal._circular_mass(numpy.array([1.0]), False)[0]
+            - 2.0 * (1.0 - numpy.log(2.0))
+        )
+        < 1e-15
+    )
+    assert (
+        numpy.fabs(ellipsoidal._circular_mass(numpy.array([1.0]), True)[0] - 1.0 / 3.0)
+        < 1e-15
+    )
+    # Deflection and Hessian against the one-dimensional integral that was
+    # used before, and against the line-of-sight path
+    x, y = rng.uniform(-3.0, 3.0, (2, 200))
+    for pot in (
+        potential.NFWPotential(a=2.0, normalize=1.0),
+        potential.HernquistPotential(a=1.3, amp=2.0),
+        # (glorder: the forces of these, which the line-of-sight projection
+        # integrates, are themselves quadratures)
+        potential.TriaxialNFWPotential(a=2.0, b=1.0, c=0.6, normalize=1.0, glorder=400),
+        potential.TriaxialHernquistPotential(a=0.7, b=1.0, c=1.4, amp=3.0, glorder=400),
+    ):
+        ell = ellipsoidal._as_ellipsoidal(pot)
+        for hess, func in ((False, lensing.deflection), (True, lensing.hessian)):
+            closed = func(pot, x, y)
+            quad = ellipsoidal._deflection_and_hessian(ell, x, y, 256, 64, hess)[0]
+            # (at a few positions: slow for the potentials with glorder)
+            los = func(pot, x[:6], y[:6], method="los")
+            scale = numpy.sqrt(sum(q**2.0 for q in quad))
+            for c, q, l in zip(closed, quad, los):
+                assert numpy.all(numpy.fabs(c - q) < 1e-12 * scale), (
+                    f"Closed-form {func.__name__} of a circular {type(pot).__name__} does not agree with the one-dimensional integral"
+                )
+                assert numpy.all(numpy.fabs(c[:6] - l) < 1e-8 * scale[:6]), (
+                    f"Closed-form {func.__name__} of a circular {type(pot).__name__} does not agree with the line-of-sight projection"
+                )
+    # Not used when the projection is not circular, or for another profile
+    assert (
+        ellipsoidal._circular(
+            potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6), x, y, False
+        )
+        is None
+    )
+    assert (
+        ellipsoidal._circular(
+            ellipsoidal._as_ellipsoidal(potential.JaffePotential(a=1.0)), x, y, False
+        )
+        is None
+    )
+    return None
