@@ -379,6 +379,31 @@ def test_no_convergence_warning_when_converged():
     return None
 
 
+def test_scalar_only_potential_is_evaluated_point_by_point():
+    # A potential whose forces do not accept arrays is projected one node
+    # at a time, with the same result as position by position
+    pot = potential.DoubleExponentialDiskPotential(amp=1.0, hr=0.5, hz=0.2)
+    # (if this stops raising, this test no longer exercises the fallback)
+    with pytest.raises(TypeError, match="do not accept array inputs"):
+        potential.evaluateRforces(pot, numpy.ones(2), numpy.ones(2))
+    xs, ys = numpy.array([0.3, 1.0, -0.4]), numpy.array([0.1, -0.5, 0.8])
+    with warnings.catch_warnings():
+        # 100 nodes, to be fast: a convergence warning is allowed
+        warnings.simplefilter("ignore", galpyWarning)
+        together = lensing.deflection(pot, xs, ys, n=100)
+        for ii, (x, y) in enumerate(zip(xs, ys)):
+            single = lensing.deflection(pot, x, y, n=100)
+            assert numpy.fabs(single[0] / together[0][ii] - 1.0) < 1e-13
+            assert numpy.fabs(single[1] / together[1][ii] - 1.0) < 1e-13
+    # A disk seen face-on: alpha = 4 M(<R) / R outward, with
+    # M(<R) = 2 pi Sigma_0 hr^2 [1 - (1 + R/hr) exp(-R/hr)], Sigma_0 = 2 hz amp
+    R = numpy.hypot(xs, ys)
+    mass = 2.0 * numpy.pi * 0.4 * 0.25 * (1.0 - (1.0 + R / 0.5) * numpy.exp(-R / 0.5))
+    assert numpy.all(numpy.fabs(together[0] / (4.0 * mass * xs / R**2.0) - 1.0) < 1e-11)
+    assert numpy.all(numpy.fabs(together[1] / (4.0 * mass * ys / R**2.0) - 1.0) < 1e-11)
+    return None
+
+
 def test_only_scalar_only_potentials_fall_back_to_loop():
     # Other TypeErrors are not hidden by the fallback for scalar-only potentials
     from galpy.lensing import projection
@@ -650,10 +675,8 @@ def test_ellipsoidal_shapes_and_input_checks():
         )
         < 1e-13
     )
-    # the center is evaluated at rmin and is finite; rmin is far inside the
-    # scale radius, which is not resolved by default
-    with pytest.warns(galpyWarning, match="not converged at 1 of 1 positions"):
-        assert numpy.all(numpy.isfinite(lensing.ellipsoidal.deflection(pot, 0.0, 0.0)))
+    # the center is evaluated at rmin and is finite
+    assert numpy.all(numpy.isfinite(lensing.ellipsoidal.deflection(pot, 0.0, 0.0)))
     # only single ellipsoidal potentials
     for notell in [potential.NFWPotential(amp=1.0, a=2.0), pot + pot]:
         with pytest.raises(TypeError, match="single EllipsoidalPotential"):
@@ -661,37 +684,128 @@ def test_ellipsoidal_shapes_and_input_checks():
     return None
 
 
-def test_ellipsoidal_convergence_warning():
-    # Cases for which the default nodes are not sufficient warn, naming the
-    # integral, the size of the change, and the number of positions
-    # A slowly falling density: the line-of-sight integral
-    pot = potential.PowerTriaxialPotential(amp=1.0, alpha=1.1)
-    with pytest.warns(
-        galpyWarning,
-        match=r"line-of-sight integral of the density \(n\) is not converged at 1 of 1 positions.*by up to \d\.\de-0\d",
-    ):
-        coarse = lensing.ellipsoidal.surface_density(pot, 1.0, 0.0)
-    # closed form for rho = r^-alpha: sqrt(pi) Gamma([alpha-1]/2) / Gamma(alpha/2) R^(1-alpha)
+def test_ellipsoidal_power_law_closed_form():
+    # rho = r^-alpha: Sigma = sqrt(pi) Gamma([alpha-1]/2) / Gamma(alpha/2) R^(1-alpha)
+    # and, for a spherical model, alpha_R = 8 pi Sigma R / (3-alpha); also
+    # for alpha close to one, for which the line-of-sight integral
+    # converges slowly
     from scipy import special
 
-    exact = numpy.sqrt(numpy.pi) * special.gamma(0.05) / special.gamma(0.55)
-    assert numpy.fabs(coarse / exact - 1.0) > 1e-3
+    R = numpy.array([1e-3, 0.1, 1.0, 20.0])
+    for alpha in [1.1, 1.2, 1.8, 2.3]:
+        pot = potential.PowerTriaxialPotential(amp=1.0, alpha=alpha)
+        exact = (
+            pot._amp
+            * numpy.sqrt(numpy.pi)
+            * special.gamma(0.5 * (alpha - 1.0))
+            / special.gamma(0.5 * alpha)
+            * R ** (1.0 - alpha)
+        )
+        assert numpy.all(
+            numpy.fabs(lensing.ellipsoidal.surface_density(pot, R, 0.0) / exact - 1.0)
+            < 1e-12
+        ), f"Surface density of a power law with alpha={alpha} is not the closed form"
+        ax, ay = lensing.ellipsoidal.deflection(pot, 0.6 * R, 0.8 * R)
+        assert numpy.all(
+            numpy.fabs(
+                numpy.sqrt(ax**2.0 + ay**2.0)
+                / (8.0 * numpy.pi * exact * R / (3.0 - alpha))
+                - 1.0
+            )
+            < 1e-9
+        ), f"Deflection of a power law with alpha={alpha} is not the closed form"
+        # psi ~ R^(3-alpha): psi_xx + psi_yy = 8 pi Sigma and
+        # psi_xy = (1-alpha) alpha_R / R x y / R^2
+        pxx, pxy, pyy = lensing.ellipsoidal.hessian(pot, 0.6 * R, 0.8 * R)
+        assert numpy.all(
+            numpy.fabs((pxx + pyy) / (8.0 * numpy.pi * exact) - 1.0) < 1e-9
+        ), (
+            f"Hessian of a power law with alpha={alpha} does not have the closed-form trace"
+        )
+        assert numpy.all(
+            numpy.fabs(
+                pxy / ((1.0 - alpha) * 8.0 * numpy.pi * exact / (3.0 - alpha) * 0.48)
+                - 1.0
+            )
+            < 1e-9
+        ), f"Hessian of a power law with alpha={alpha} is not the closed form"
+    return None
+
+
+def test_ellipsoidal_power_law_divergent_projection_raises():
+    # The projected mass of rho = r^-alpha diverges for alpha <= 1; the
+    # closed form must not be continued there
+    for alpha in [0.5, 0.8, 1.0]:
+        pot = potential.PowerTriaxialPotential(amp=1.0, alpha=alpha)
+        for func in [
+            lensing.ellipsoidal.surface_density,
+            lensing.ellipsoidal.deflection,
+            lensing.ellipsoidal.hessian,
+        ]:
+            with pytest.raises(ValueError, match="diverges for alpha <= 1"):
+                func(pot, 1.0, 0.5)
+    return None
+
+
+def test_ellipsoidal_far_inside_scale_radius():
+    # Positions many orders of magnitude inside the scale radius: the
+    # line-of-sight integral has two very different scales
+    R = numpy.array([1e-8, 1e-6, 1e-4])
+    for pot in [
+        potential.TriaxialNFWPotential(amp=1.0, a=1.5, b=0.8, c=0.6),
+        potential.PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6),
+        potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=0.8, c=0.6),
+        potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.8, c=0.6),
+    ]:
+        for func, kw in [
+            (lensing.ellipsoidal.surface_density, {"n": 192}),
+            (lensing.ellipsoidal.deflection, {"n": 192, "nu": 256}),
+            (lensing.ellipsoidal.hessian, {"n": 192, "nu": 256}),
+        ]:
+            coarse = numpy.atleast_2d(func(pot, R, 0.3 * R))
+            fine = numpy.atleast_2d(func(pot, R, 0.3 * R, **kw))
+            assert numpy.all(
+                numpy.sqrt(numpy.sum((coarse - fine) ** 2.0, axis=0))
+                / numpy.sqrt(numpy.sum(fine**2.0, axis=0))
+                < 1e-10
+            ), (
+                f"{func.__name__} of {type(pot).__name__} is not converged far inside the scale radius"
+            )
+    return None
+
+
+def test_ellipsoidal_convergence_warning():
+    # Cases for which the nodes are not sufficient warn, naming the
+    # integral, the size of the change, and the number of positions
+    # Too few line-of-sight nodes far inside a core
+    pot = potential.PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    with pytest.warns(
+        galpyWarning,
+        match=r"line-of-sight integral of the density \(n\) is not converged at 4 of 4 positions.*by up to \d\.\de-0\d",
+    ):
+        lensing.ellipsoidal.surface_density(
+            pot, numpy.array([1e-6, 1e-5, 0.1, 1.0]), 0.0, n=8
+        )
     # A steep central density: the integral over the surface density
     pot = potential.PowerTriaxialPotential(amp=1.0, alpha=2.9)
     with pytest.warns(
         galpyWarning,
-        match=r"one-dimensional integral over the surface density \(nu\) is not converged",
+        match=r"one-dimensional integral over the surface density \(nu\) is not converged at 1 of 1",
     ):
-        lensing.ellipsoidal.deflection(pot, 1.0, 0.0)
-    # Far inside a core, at some of the positions only
-    pot = potential.PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+        ax, _ = lensing.ellipsoidal.deflection(pot, 1.0, 0.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", galpyWarning)
+        fine, _ = lensing.ellipsoidal.deflection(pot, 1.0, 0.0, nu=2000)
+    assert numpy.fabs(ax / fine - 1.0) > 1e-3
+    # Far outside a Gaussian, at some of the positions only
+    pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=0.8, c=0.6)
     with pytest.warns(galpyWarning, match="not converged at 2 of 4 positions"):
-        lensing.ellipsoidal.surface_density(
-            pot, numpy.array([1e-6, 1e-5, 0.1, 1.0]), 0.0
-        )
-    # and none when converged
+        lensing.ellipsoidal.deflection(pot, numpy.array([0.1, 1.0, 300.0, 400.0]), 0.2)
+    # and none when converged, also for a component that is zero by symmetry
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
         pot = potential.TriaxialNFWPotential(amp=1.0, a=1.5, b=0.8, c=0.6)
         lensing.ellipsoidal.hessian(pot, numpy.array([0.01, 1.0, 30.0]), 0.3)
+        pot = potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.8, c=0.6)
+        lensing.ellipsoidal.hessian(pot, 1e-6, 0.0)
     return None
