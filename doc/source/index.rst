@@ -378,6 +378,21 @@ Tidal Streams
       Generate tidal streams using particle-spray techniques with
       chen24spraydf and fardal15spraydf.
 
+Gravitational lensing
+^^^^^^^^^^^^^^^^^^^^^
+
+.. grid:: 1 2 3 4
+   :gutter: 4
+
+   .. grid-item-card:: Introduction to Gravitational Lensing
+      :img-top: images/tutorials/lensing_introduction.png
+      :link: tutorials/lensing/introduction
+      :link-type: doc
+
+      Project any potential along the line of sight to get its surface
+      density, deflection, convergence, and shear, and find images,
+      critical curves, caustics, and time delays of a lens.
+
 Extending galpy
 ^^^^^^^^^^^^^^^
 
