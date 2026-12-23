@@ -19798,6 +19798,60 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_slow():
     return None
 
 
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_otherclass():
+    # A torus of another orbit class than that of the inverse comes with a warning
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+    from galpy.util import galpyWarning
+
+    kwargs = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.23,
+        "delta2": 0.3,
+    }
+
+    def from_inverse(orbit_class, js):
+        aAI = actionAngleStaeckelTriaxialInverse(
+            orbit_class=orbit_class, jrs=js[0], jphis=js[1], jzs=js[2], **kwargs
+        )
+        return aAI, actionAngleStaeckelTriaxial.from_inverse(aAI)
+
+    js = (0.5, 0.06, 0.2)
+    box, aA = from_inverse("box", js)
+    xv = box(*js, 0.3, 0.4, 0.5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        assert numpy.all(numpy.fabs(numpy.ravel(aA(*xv)) - js) < 1e-8), (
+            "from_inverse does not give the actions of the torus"
+        )
+    _, aA = from_inverse("short-axis tube", (0.05, 0.6, 0.1))
+    with pytest.warns(galpyWarning, match="not of the orbit class of the inverse"):
+        found = numpy.ravel(aA(*xv))
+    assert numpy.all(numpy.fabs(found - js) < 1e-8), (
+        "from_inverse does not give the actions of a torus of another class"
+    )
+    # Very close to the boundary with boxes, of which one also passes through the
+    # point, and where the iteration converges less far
+    js = (6.84578533e-02, 9.72915538e-07, 1.97110604e-01)
+    _, aA = from_inverse("inner long-axis tube", js)
+    xv = (
+        0.2780427007474341,
+        0.09127623663294988,
+        -0.005488243304947834,
+        0.050346750074575626,
+        1.1093576512953518,
+        0.05034943923396558,
+    )
+    assert aA.orbit_class(*xv) == "inner long-axis tube"
+    assert numpy.all(numpy.fabs(numpy.ravel(aA(*xv)) - js) < 1e-6), (
+        "from_inverse does not give the actions of a torus close to a boundary"
+    )
+    return None
+
+
 def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
     from galpy.actionAngle import (
         actionAngleStaeckelTriaxial,

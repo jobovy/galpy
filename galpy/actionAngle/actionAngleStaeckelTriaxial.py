@@ -70,6 +70,7 @@ _MIN_DELTA = 1e-4
 # find the one of the torus through a point
 _FLAMBDA, _FMU, _FNU = 0.05, 0.3, 0.5
 _NMODEL = 40
+_MODELTOL = 1e-6
 # and to find the torus of a family through a point
 _NFAMILY = 40
 # scan for turning points: largest number of steps between a point and the
@@ -215,7 +216,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
         Notes
         -----
-        - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point; one of the orbit class of the inverse is then preferred over one on the other side of the boundary between long-axis tubes and other orbits.
+        - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point; one of the orbit class of the inverse is then preferred over one on the other side of the boundary between long-axis tubes and other orbits. For tori with given actions, there is a warning if the torus found is not of the orbit class of the inverse.
         - For a family of tori (setup_interp=True), the actions, frequencies, and angles are those of the family: they are found by iteration, starting from those of the Staeckel potential of the torus through each point, until the family returns the point. Points that are of another orbit class or outside the range of the family are NaN, with a warning. EccZmaxRperiRap and orbit_class use the Staeckel potential of the torus.
         - 2026-12-22 - Written - Bovy (UofT)
         """
@@ -396,16 +397,18 @@ class actionAngleStaeckelTriaxial(actionAngle):
     def _set_models(self, s):
         """Give each point the Staeckel potential of the torus of the inverse that
         passes through it (see from_inverse)"""
-        # First with q0 that of the class of the inverse; if the torus is not of
-        # a class with this q0, with that of the class of each iteration
+        # First with q0 that of the class of the inverse; if this ends at a torus
+        # that is not of a class with this q0, with that of the class of each
+        # iteration (but not if it does not end: the point can be on a torus of the
+        # inverse and also on one of another class, which is then not the answer)
         ref, change = self._iterate_reference(s, "long-axis" in self._class)
-        redo = numpy.flatnonzero(~(change < 1e-7))
+        redo = numpy.flatnonzero(~numpy.isfinite(change))
         if len(redo) > 0:
             ref[:, redo], change[redo] = self._iterate_reference(_take(s, redo))
         s["model"] = self._with_reference(ref)
         self._separate_model(s)
         # (the turning points of a very small libration are less precise)
-        lost = (change > 1e-7) & ~s["bad"]
+        lost = (change > _MODELTOL) & ~s["bad"]
         s["bad"] = s["bad"] | lost
         if numpy.any(lost):
             warnings.warn(
@@ -413,6 +416,16 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 f"the {len(change)} points, for which the output is NaN",
                 galpyWarning,
             )
+        if self._family is None:
+            classes = self._classes(self._limits(s))
+            other = numpy.sum((classes != self._class) & ~s["bad"])
+            if other > 0:
+                warnings.warn(
+                    f"The tori found through {other} of the {len(change)} points are "
+                    f"not of the orbit class of the inverse ({self._class}); "
+                    "orbit_class gives their class",
+                    galpyWarning,
+                )
         return None
 
     def _iterate_reference(self, s, long_axis=None):
