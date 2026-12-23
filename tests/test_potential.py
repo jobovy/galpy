@@ -8312,7 +8312,7 @@ def test_TriaxialGaussianPotential_quadrature():
         (1.0, 0.6, 30.0, 1e-11),
         (1.0, 0.2, 30.0, 1e-10),
         (0.1, 0.4, 20.0, 1e-10),
-        (0.8, 0.05, 10.0, 1e-10),
+        (0.8, 0.05, 10.0, 1e-9),  # round-off of z2deriv close to z=0
         (0.8, 0.05, 20.0, 1e-7),
     ]:
         tp = potential.TriaxialGaussianPotential(sigma=sigma, b=b, c=c)
