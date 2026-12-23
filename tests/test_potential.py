@@ -2375,6 +2375,103 @@ def test_surfdens_hernquist_jaffe_nfw_no_cancellation():
     return None
 
 
+# Test that the explicit surface density of the isochrone potential is
+# accurate at R << b, where the closed form used before (with a factor R^-3)
+# canceled, and everywhere else
+def test_surfdens_isochrone_no_cancellation():
+    from scipy import integrate
+
+    b = 1.3
+    p = potential.IsochronePotential(amp=2.0, b=b)
+
+    def direct(R, z):
+        # 2 int_0^z dz' rho, in pieces that resolve b, and the remainder
+        edges = numpy.concatenate(([0.0], numpy.geomspace(1e-3 * b, 1e6 * b, 37)))
+        edges = numpy.append(edges[edges < z], min(z, edges[-1]))
+        out = sum(
+            integrate.quad(
+                lambda x: p.dens(R, x, use_physical=False),
+                lo,
+                hi,
+                epsabs=0.0,
+                epsrel=1e-13,
+            )[0]
+            for lo, hi in zip(edges[:-1], edges[1:])
+        )
+        if numpy.isinf(z):
+            out += integrate.quad(
+                lambda x: p.dens(R, x, use_physical=False),
+                edges[-1],
+                numpy.inf,
+                epsabs=0.0,
+                epsrel=1e-8,
+            )[0]
+        return 2.0 * out
+
+    for R in [0.0, 1e-20, 1e-10, 1e-6, 1e-4, 1e-2, 0.3, b, 5.0, 300.0, 1e6]:
+        for z in [1e-5, 0.1, 1.0, 30.0, numpy.inf]:
+            assert (
+                numpy.fabs(p.surfdens(R, z, use_physical=False) / direct(R, z) - 1.0)
+                < 1e-11
+            ), (
+                f"surfdens of IsochronePotential at R = {R}, z = {z} differs from the integral of the density"
+            )
+    # Heights far below b: 2 z rho(R,0)
+    for R in [0.0, 1e-20, 1e-8, 0.1, b, 7.0, 1e10]:
+        z = 1e-12 * max(R, b)
+        assert (
+            numpy.fabs(
+                p.surfdens(R, z, use_physical=False)
+                / (2.0 * z * p.dens(R, 0.0, use_physical=False))
+                - 1.0
+            )
+            < 1e-13
+        ), f"surfdens of IsochronePotential at |z| << b, R = {R} is not 2 z rho(R,0)"
+    # Far out: rho -> amp b / (2 pi r^4), so Sigma -> amp b / (4 R^3)
+    for R in [1e8, 1e30, 1e80]:
+        assert (
+            numpy.fabs(
+                p.surfdens(R, numpy.inf, use_physical=False) / (2.0 * b / 4.0 / R**3.0)
+                - 1.0
+            )
+            < 10.0 * b / R + 1e-14
+        )
+    # The density itself far out, where its expression canceled before:
+    # rho = amp b (2 s + b) / [4 pi (b + s)^2 s^3] -> amp b / (2 pi r^4)
+    for r in [1e6, 1e9, 1e12, 1e30]:
+        for R, z in [(r, 0.0), (0.0, r), (0.6 * r, 0.8 * r)]:
+            assert (
+                numpy.fabs(
+                    p.dens(R, z, use_physical=False)
+                    / (2.0 * b / 2.0 / numpy.pi / r**4.0)
+                    - 1.0
+                )
+                < 3.0 * b / r + 1e-14
+            ), (
+                f"Density of IsochronePotential at r = {r} is not that of its outer power law"
+            )
+    assert p.dens(numpy.inf, 0.0, use_physical=False) == 0.0
+    # No warnings, also at z = 0 and R = 0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert p.surfdens(0.0, 0.0, use_physical=False) == 0.0
+        p.surfdens(numpy.array([0.0, 0.4, 2.0]), 0.0, use_physical=False)
+        p.surfdens(0.0, numpy.array([0.0, 1.0, -numpy.inf]), use_physical=False)
+    # Odd in z, zero at z = 0, arrays of R and z, and a scalar for scalars
+    assert p.surfdens(0.4, 0.0, use_physical=False) == 0.0
+    assert p.surfdens(0.4, -2.0, use_physical=False) == -p.surfdens(
+        0.4, 2.0, use_physical=False
+    )
+    assert numpy.ndim(p.surfdens(0.4, 2.0, use_physical=False)) == 0
+    Rs = numpy.array([0.0, 1e-9, 0.4, b, 3.0])
+    zs = numpy.array([2.0, numpy.inf, 0.3, -1.0, -numpy.inf])
+    each = numpy.array([p.surfdens(R, z, use_physical=False) for R, z in zip(Rs, zs)])
+    got = p.surfdens(Rs, zs, use_physical=False)
+    assert numpy.all(numpy.fabs(got - each) <= 1e-14 * numpy.fabs(each))
+    assert p.surfdens(Rs[:, None], zs[:3], use_physical=False).shape == (5, 3)
+    return None
+
+
 # Test that the generic vertical surfdens quadrature stays accurate when the
 # integral itself is tiny. scipy.integrate.quad's default epsabs=1.49e-8 is an
 # ABSOLUTE criterion, so an integral of order 1e-8 or below is satisfied by the
