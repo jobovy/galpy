@@ -1167,18 +1167,28 @@ def test_critical_surface_density():
         * 14e8
         / (4.0 * numpy.pi * conversion._G * 8e8 * 9e8)
     )
+    # physical output (Msun/pc^2), because ro and vo are set for pot
     out = lensing.critical_surface_density(pot, Dd, Ds, Dds)
-    assert (
-        numpy.fabs(out * conversion.surfdens_in_msolpc2(vo, ro) / ref - 1.0) < 1e-10
-    ), "Critical surface density does not agree with c^2 D_s / (4 pi G D_d D_ds)"
+    assert numpy.fabs(out / ref - 1.0) < 1e-10, (
+        "Critical surface density does not agree with c^2 D_s / (4 pi G D_d D_ds)"
+    )
     # ro and vo can be given; Sigma_cr in physical units does not depend
-    # on them
+    # on them,
     assert (
         numpy.fabs(
             lensing.critical_surface_density(
                 pot, 8e5 / 5.0, 14e5 / 5.0, 9e5 / 5.0, ro=5.0, vo=180.0
             )
-            * conversion.surfdens_in_msolpc2(180.0, 5.0)
+            / ref
+            - 1.0
+        )
+        < 1e-10
+    )
+    # in internal units it does
+    assert (
+        numpy.fabs(
+            lensing.critical_surface_density(pot, Dd, Ds, Dds, use_physical=False)
+            * conversion.surfdens_in_msolpc2(vo, ro)
             / ref
             - 1.0
         )
@@ -1219,7 +1229,8 @@ def test_singular_isothermal_sphere_with_distances():
     assert numpy.all(numpy.fabs(kappa / (thetaE / 2.0 / theta) - 1.0) < 1e-8), (
         "Convergence of the singular isothermal sphere is wrong"
     )
-    ax, ay = lensing.reduced_deflection(pot, x, y, Dd, Ds, Dds)
+    # radians in internal units
+    ax, ay = lensing.reduced_deflection(pot, x, y, Dd, Ds, Dds, use_physical=False)
     assert numpy.all(numpy.fabs(ax / (thetaE * x / Dd / theta) - 1.0) < 1e-8)
     assert numpy.all(numpy.fabs(ay / (thetaE * y / Dd / theta) - 1.0) < 1e-8)
     g1, g2 = lensing.shear(pot, x, y, Dd, Ds, Dds)
