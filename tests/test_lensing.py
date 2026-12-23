@@ -1305,3 +1305,105 @@ def test_distance_quantities_consistency():
         < 1e-8
     )
     return None
+
+
+# The Lens class
+def test_Lens_external_shear_and_convergence():
+    # Singular isothermal sphere with external shear and convergence against
+    # the closed forms, in radians (potential without units)
+    from galpy.util import conversion
+
+    pot = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0)
+    Dd, Ds, Dds = 1e5, 1.75e5, 1.1e5
+    c = conversion._CIN10p5KMS * 1e5 / 220.0
+    thetaE = 2.0 * numpy.pi / c**2.0 * Dds / Ds
+    g1, g2, ke = 0.05, -0.02, 0.03
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(g1, g2), kappa_ext=ke)
+    tx = numpy.array([0.3, -1.2, 2.0, 0.01]) * thetaE
+    ty = numpy.array([0.4, 0.5, -3.0, 0.02]) * thetaE
+    theta = numpy.sqrt(tx**2.0 + ty**2.0)
+    phi = numpy.arctan2(ty, tx)
+    kappa = thetaE / 2.0 / theta
+    assert numpy.all(numpy.fabs(lens.convergence(tx, ty) / (kappa + ke) - 1.0) < 1e-10)
+    ax, ay = lens.deflection(tx, ty)
+    rx = thetaE * numpy.cos(phi) + (ke + g1) * tx + g2 * ty
+    ry = thetaE * numpy.sin(phi) + g2 * tx + (ke - g1) * ty
+    assert numpy.all(numpy.hypot(ax - rx, ay - ry) < 1e-10 * numpy.hypot(rx, ry))
+    bx, by = lens.source_position(tx, ty)
+    assert numpy.all(numpy.hypot(bx - tx + rx, by - ty + ry) < 1e-10 * theta)
+    s1, s2 = lens.shear(tx, ty)
+    r1 = -kappa * numpy.cos(2.0 * phi) + g1
+    r2 = -kappa * numpy.sin(2.0 * phi) + g2
+    assert numpy.all(numpy.hypot(s1 - r1, s2 - r2) < 1e-9 * numpy.hypot(r1, r2))
+    mu = lens.magnification(tx, ty)
+    ref = 1.0 / ((1.0 - kappa - ke) ** 2.0 - r1**2.0 - r2**2.0)
+    assert numpy.all(numpy.fabs(mu / ref - 1.0) < 1e-7)
+    pxx, pxy, pyy = lens.hessian(tx, ty)
+    assert numpy.all(numpy.fabs(0.5 * (pxx + pyy) / (kappa + ke) - 1.0) < 1e-9), (
+        "Half the trace of the Hessian of a Lens is not its convergence"
+    )
+    # the external terms add (kappa_ext + gamma_1, gamma_2, kappa_ext - gamma_1)
+    # to the Hessian everywhere: gamma_1 > 0 stretches along x
+    bare = lensing.Lens(pot, Dd, Ds, Dds)
+    qxx, qxy, qyy = bare.hessian(tx, ty)
+    assert numpy.all(numpy.fabs(pxx - qxx - (ke + g1)) < 1e-13)
+    assert numpy.all(numpy.fabs(pxy - qxy - g2) < 1e-13)
+    assert numpy.all(numpy.fabs(pyy - qyy - (ke - g1)) < 1e-13)
+    only_g1 = lensing.Lens(
+        potential.PowerSphericalPotential(alpha=2.0, amp=1e-12),
+        Dd,
+        Ds,
+        Dds,
+        shear=(0.1, 0.0),
+    )
+    # a source offset of (d,d) is seen at (d/[1-g1], d/[1+g1]): wider in x
+    wx, wy = 1e-6 / 0.9, 1e-6 / 1.1
+    bx, by = only_g1.source_position(wx, wy)
+    assert numpy.fabs(bx / 1e-6 - 1.0) < 1e-6 and numpy.fabs(by / 1e-6 - 1.0) < 1e-6
+    # scalars give scalars
+    assert isinstance(lens.convergence(tx[0], ty[0]), float)
+    return None
+
+
+def test_Lens_agrees_with_functions():
+    # Without external terms, the methods at angle theta are the functions
+    # at the length D_d theta
+    pot = potential.TriaxialNFWPotential(
+        amp=4e6, a=2.0, b=0.8, c=0.6, zvec=[0.3, -0.5, 0.8], pa=0.7
+    ) + potential.MiyamotoNagaiPotential(amp=3e5, a=0.5, b=0.3)
+    Dd, Ds, Dds = 1e5, 2e5, 1.3e5
+    lens = lensing.Lens(pot, Dd, Ds, Dds)
+    x, y = numpy.array([0.5, -0.3, 0.05]), numpy.array([0.2, 0.6, -0.02])
+    tx, ty = x / Dd, y / Dd
+    args = (Dd, Ds, Dds)
+
+    def same(a, b):
+        a, b = numpy.array(a), numpy.array(b)
+        return numpy.all(numpy.fabs(a - b) <= 1e-13 * numpy.fabs(b))
+
+    assert same(lens.convergence(tx, ty), lensing.convergence(pot, x, y, *args))
+    assert same(lens.deflection(tx, ty), lensing.reduced_deflection(pot, x, y, *args))
+    assert same(lens.shear(tx, ty), lensing.shear(pot, x, y, *args))
+    assert same(lens.magnification(tx, ty), lensing.magnification(pot, x, y, *args))
+    assert same(
+        lens.critical_surface_density(),
+        lensing.critical_surface_density(pot, *args),
+    )
+    # keywords of the projections are passed on
+    assert same(
+        lens.convergence(tx, ty, method="los", n=200, rmin=1e-9),
+        lensing.convergence(pot, x, y, *args, method="los", n=200, rmin=1e-9 * Dd),
+    )
+    # the Hessian is the derivative of the deflection, also with shear
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.04, 0.03), kappa_ext=-0.02)
+    h = 1e-6 / Dd
+    pxx, pxy, pyy = lens.hessian(tx, ty)
+    axp, ayp = lens.deflection(tx + h, ty)
+    axm, aym = lens.deflection(tx - h, ty)
+    bxp, byp = lens.deflection(tx, ty + h)
+    bxm, bym = lens.deflection(tx, ty - h)
+    assert numpy.all(numpy.fabs((axp - axm) / 2.0 / h - pxx) < 1e-6 * numpy.fabs(pxx))
+    assert numpy.all(numpy.fabs((byp - bym) / 2.0 / h - pyy) < 1e-6 * numpy.fabs(pyy))
+    assert numpy.all(numpy.fabs((ayp - aym) / 2.0 / h - pxy) < 1e-6 * numpy.fabs(pxx))
+    assert numpy.all(numpy.fabs((bxp - bxm) / 2.0 / h - pxy) < 1e-6 * numpy.fabs(pxx))
+    return None
