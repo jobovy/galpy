@@ -42,7 +42,12 @@ pytestmark = [
     pytest.mark.skipif(not BACKENDS, reason="no array backend installed"),
 ]
 
-_FUNCS = (lensing.surface_density, lensing.deflection, lensing.hessian)
+_FUNCS = (
+    lensing.surface_density,
+    lensing.deflection,
+    lensing.hessian,
+    lensing.lensing_potential,
+)
 _X = numpy.array([[0.4, -1.1, 0.2], [0.03, 2.0, -0.5]])
 _Y = numpy.array([[0.7, 0.3, -0.2], [0.01, -0.4, 1.0]])
 
@@ -131,6 +136,36 @@ def test_derivative_of_deflection_is_hessian(name, point):
         _arr(name, point),
     ):
         numpy.testing.assert_allclose(as_numpy(jac), want, atol=1e-11 * hxx)
+
+
+@pytest.mark.parametrize("point", [(0.4, 0.7), (1.0, 0.0), (0.0, 0.0)])
+@pytest.mark.parametrize("name", BACKENDS)
+def test_derivative_of_lensing_potential_is_deflection(name, point):
+    # also at the reference position and at the center (R = rmin), where the
+    # path quadrature is good to 2e-9
+    pot, kw = PlummerPotential(amp=2.0, b=0.6), {"rmin": 1e-4}
+    want = numpy.array(lensing.deflection(pot, *point, **kw))
+    for jac in _jacobians(
+        name,
+        lambda q: lensing.lensing_potential(pot, q[0], q[1], **kw),
+        _arr(name, point),
+    ):
+        numpy.testing.assert_allclose(as_numpy(jac), want, rtol=0.0, atol=1e-8)
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_lensing_potential_parameter_and_reference_gradient(name):
+    # Plummer: 2 M ln[(b^2+R^2)/(b^2+Rref^2)], at Python-float positions
+    def psi(p):
+        return lensing.lensing_potential(
+            PlummerPotential(amp=2.0, b=p[0]), 0.4, 0.7, ref=(p[1], p[2])
+        )
+
+    b, xr, yr = 0.6, -0.5, 0.8
+    num, den = b**2.0 + 0.65, b**2.0 + xr**2.0 + yr**2.0
+    want = 8.0 * numpy.array([b / num - b / den, -xr / den, -yr / den])
+    for jac in _jacobians(name, psi, _arr(name, (b, xr, yr))):
+        numpy.testing.assert_allclose(as_numpy(jac), want, atol=1e-10)
 
 
 @pytest.mark.parametrize("name", BACKENDS)
