@@ -21741,6 +21741,7 @@ def _lensing_with_numpy_output():
 
     out = types.SimpleNamespace(**wrap_all(lensing))
     out.ellipsoidal = types.SimpleNamespace(**wrap_all(lensing.ellipsoidal))
+    out.Lens = type("Lens", (lensing.Lens,), wrap_all(lensing.Lens))
     return out
 
 
@@ -21754,6 +21755,29 @@ def _lensing_same_as_float_output(out, ref, unit):
     assert isinstance(out, units.Quantity), "Output is not a Quantity by default"
     assert out.unit == unit, f"Output has units {out.unit}, not {unit}"
     assert numpy.all(numpy.fabs(out.value - ref) <= 1e-12 * numpy.fabs(ref))
+    return None
+
+
+def test_physical_conversion_lensing_quantities_units():
+    # Units of the quantities added to physical_conversion for galpy.lensing
+    # (their factors are tested in test_conversion.py:
+    # test_physical_conversion_lensing_quantities)
+    from galpy.potential import NFWPotential
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    pot = NFWPotential(amp=1.0, a=2.0, ro=ro, vo=vo)
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    for quantity, fac, unit in [
+        ("angle-arcsec", arcsec, units.arcsec),
+        ("angle2-arcsec2", arcsec**2.0, units.arcsec**2),
+        ("velocity2distance", vo**2.0 * ro, (units.km / units.s) ** 2 * units.kpc),
+    ]:
+        func = conversion.physical_conversion(quantity)(lambda obj, **kwargs: 2.0)
+        out = func(pot, quantity=True)
+        assert numpy.fabs(out.to(unit).value / (2.0 * fac) - 1.0) < 1e-14, (
+            f"physical_conversion of {quantity} has the wrong unit"
+        )
     return None
 
 
@@ -21799,6 +21823,66 @@ def test_lensing_quantity_output_by_default():
             func(pot, tx, ty, Dd, Ds, Dds, quantity=False),
             unit,
         )
+    return None
+
+
+def test_lensing_Lens_quantity_output_by_default():
+    # As test_lensing_quantity_output_by_default, for the methods of Lens
+    from galpy import potential
+
+    lensing = _lensing_with_numpy_output()
+
+    pot = potential.TriaxialNFWPotential(
+        amp=20.0, a=2.0, b=0.8, c=0.6, ro=8.0, vo=220.0
+    )
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.03, -0.02), kappa_ext=0.02)
+    one = units.dimensionless_unscaled
+    tx = numpy.array([0.4, -0.7]) * units.arcsec
+    ty = numpy.array([0.3, 0.9]) * units.arcsec
+    for name, unit in [
+        ("deflection", units.arcsec),
+        ("hessian", one),
+        ("convergence", one),
+        ("shear", one),
+        ("magnification", one),
+        ("source_position", units.arcsec),
+    ]:
+        func = getattr(lens, name)
+        _lensing_same_as_float_output(func(tx, ty), func(tx, ty, quantity=False), unit)
+    _lensing_same_as_float_output(
+        lens.critical_surface_density(),
+        lens.critical_surface_density(quantity=False),
+        units.Msun / units.pc**2,
+    )
+    return None
+
+
+def test_lensing_Lens_potentials_quantity_output_by_default():
+    # As test_lensing_quantity_output_by_default, for the lensing and Fermat
+    # potentials
+    from galpy import potential
+
+    lensing = _lensing_with_numpy_output()
+
+    pot = potential.TriaxialNFWPotential(
+        amp=20.0, a=2.0, b=0.8, c=0.6, ro=8.0, vo=220.0
+    )
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.03, -0.02), kappa_ext=0.02)
+    tx = numpy.array([0.4, -0.7]) * units.arcsec
+    ty = numpy.array([0.3, 0.9]) * units.arcsec
+    bx, by = 0.05 * units.arcsec, 0.02 * units.arcsec
+    _lensing_same_as_float_output(
+        lens.lensing_potential(tx, ty),
+        lens.lensing_potential(tx, ty, quantity=False),
+        units.arcsec**2,
+    )
+    _lensing_same_as_float_output(
+        lens.fermat_potential(tx, ty, bx, by),
+        lens.fermat_potential(tx, ty, bx, by, quantity=False),
+        units.arcsec**2,
+    )
     return None
 
 
@@ -22101,4 +22185,209 @@ def test_lensing_physical_output_and_angles(monkeypatch):
         )
         < 1e-10
     )
+    return None
+
+
+def test_lensing_Lens_units(monkeypatch):
+    _lensing_float_output(monkeypatch)
+    from galpy import potential
+
+    lensing = _lensing_with_numpy_output()
+
+    ro, vo = 8.0, 220.0
+    kw = {"amp": 2e6, "a": 1.2, "b": 0.8, "c": 0.6}
+    pot = potential.TriaxialHernquistPotential(ro=ro, vo=vo, **kw)
+    pot_int = potential.TriaxialHernquistPotential(**kw)
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.05, -0.02), kappa_ext=0.03)
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    # positions: angles, lengths in the lens plane, and radians agree
+    tx, ty = (
+        numpy.array([0.3, -0.5]) * units.arcsec,
+        numpy.array([-700.0, 200.0]) * units.mas,
+    )
+    rx, ry = tx.to(units.rad).value, ty.to(units.rad).value
+    lx, ly = rx * Dd.to(units.kpc), (ry * Dd).to(units.pc)
+
+    def same(a, b):
+        a, b = numpy.array(a), numpy.array(b)
+        return numpy.all(numpy.fabs(a - b) <= 1e-12 * numpy.fabs(b))
+
+    for name in [
+        "convergence",
+        "deflection",
+        "source_position",
+        "hessian",
+        "shear",
+        "magnification",
+    ]:
+        func = getattr(lens, name)
+        out = func(tx, ty)
+        assert same(func(rx, ry), out), f"Lens.{name} with radians differs"
+        assert same(func(lx, ly), out), f"Lens.{name} with lengths differs"
+        # physical output: arcsec for angles, nothing for the rest
+        internal = numpy.array(func(tx, ty, use_physical=False))
+        fac = arcsec if name in ["deflection", "source_position"] else 1.0
+        assert same(out, internal * fac), f"Physical output of Lens.{name} is wrong"
+        outq = func(tx, ty, quantity=True)
+        for q in outq if isinstance(outq, tuple) else (outq,):
+            assert isinstance(q, units.Quantity)
+            assert q.unit == (
+                units.arcsec if fac != 1.0 else units.dimensionless_unscaled
+            )
+    # rmin as an angle or a length
+    assert same(
+        lens.convergence(tx, ty, rmin=1.0 * units.mas),
+        lens.convergence(tx, ty, rmin=(1.0 * units.mas).to(units.rad).value * Dd),
+    )
+    # a potential without units: radians, and distances in units of ro
+    lens_int = lensing.Lens(pot_int, 1e5, 1.75e5, 1.125e5)
+    lens_ro = lensing.Lens(pot_int, Dd, Ds, Dds, ro=ro, vo=vo)
+    assert same(
+        lens_int.deflection(rx, ry), numpy.array(lens_ro.deflection(rx, ry)) / arcsec
+    )
+    assert same(lens.critical_surface_density(), lens_ro.critical_surface_density())
+    assert isinstance(lens.critical_surface_density(quantity=True), units.Quantity)
+    # units that disagree with those of the potential, and bad distances
+    with pytest.raises(AssertionError, match="not consistent"):
+        lensing.Lens(pot, Dd, Ds, Dds, ro=9.0)
+    with pytest.raises(ValueError, match="must be positive"):
+        lensing.Lens(pot, Dd, -Ds, Dds)
+    return None
+
+
+def test_lensing_Lens_potential_and_time_delays(monkeypatch):
+    _lensing_float_output(monkeypatch)
+    from galpy import potential
+
+    lensing = _lensing_with_numpy_output()
+
+    ro, vo = 8.0, 220.0
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    # The gradient of the lensing potential is the reduced deflection, with
+    # external shear and convergence, for a triaxial halo plus a disk
+    pot = potential.TriaxialNFWPotential(
+        amp=4e6, a=2.0, b=0.8, c=0.6, zvec=[0.3, -0.5, 0.8], pa=0.7, ro=ro, vo=vo
+    ) + potential.MiyamotoNagaiPotential(amp=3e5, a=0.5, b=0.3, ro=ro, vo=vo)
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.04, 0.03), kappa_ext=-0.02, zd=0.3)
+    tx, ty = (
+        numpy.array([0.9, -0.5, 0.2]) / arcsec,
+        numpy.array([0.3, 1.1, -0.4]) / arcsec,
+    )
+    h = 1e-4 / arcsec
+    kw = {"use_physical": False}
+    ax, ay = lens.deflection(tx, ty, **kw)
+    dx = (
+        lens.lensing_potential(tx + h, ty, **kw)
+        - lens.lensing_potential(tx - h, ty, **kw)
+    ) / (2.0 * h)
+    dy = (
+        lens.lensing_potential(tx, ty + h, **kw)
+        - lens.lensing_potential(tx, ty - h, **kw)
+    ) / (2.0 * h)
+    assert numpy.all(numpy.hypot(dx - ax, dy - ay) < 1e-7 * numpy.hypot(ax, ay)), (
+        "Gradient of the lensing potential of a Lens is not its reduced deflection"
+    )
+    # zero at the reference position, which can be an angle or a length
+    ref = (0.5 * units.arcsec, 0.2 * units.arcsec)
+    assert numpy.fabs(lens.lensing_potential(*ref, ref=ref)) < 1e-15
+    # differences do not depend on the reference
+    psi = lens.lensing_potential(tx, ty)
+    psi_ref = lens.lensing_potential(tx, ty, ref=ref)
+    assert numpy.all(
+        numpy.fabs((psi - psi[0]) - (psi_ref - psi_ref[0]))
+        < 1e-9 * numpy.amax(numpy.fabs(psi - psi[0]))
+    )
+    # physical output: arcsec^2
+    assert numpy.all(
+        numpy.fabs(psi - lens.lensing_potential(tx, ty, **kw) * arcsec**2.0)
+        < 1e-13 * numpy.fabs(psi)
+    )
+    assert lens.lensing_potential(tx, ty, quantity=True).unit == units.arcsec**2
+    # Fermat potential: |theta - beta|^2 / 2 - psi, for a given source and
+    # for the source of each ray
+    bx, by = 0.1 / arcsec, -0.05 / arcsec
+    fermat = lens.fermat_potential(tx, ty, bx, by, **kw)
+    assert numpy.all(
+        numpy.fabs(
+            fermat
+            - 0.5 * ((tx - bx) ** 2.0 + (ty - by) ** 2.0)
+            + lens.lensing_potential(tx, ty, **kw)
+        )
+        < 1e-13 * numpy.fabs(fermat)
+    )
+    sx, sy = lens.source_position(tx, ty, **kw)
+    own = lens.fermat_potential(tx, ty, **kw)
+    each = numpy.array(
+        [
+            lens.fermat_potential(tx[ii], ty[ii], sx[ii], sy[ii], **kw)
+            for ii in range(len(tx))
+        ]
+    )
+    assert numpy.all(numpy.fabs(own - each) < 1e-12 * numpy.fabs(each))
+    # the source position can be given with units
+    assert numpy.all(
+        numpy.fabs(
+            lens.fermat_potential(tx, ty, 0.1 * units.arcsec, -50.0 * units.mas, **kw)
+            - fermat
+        )
+        < 1e-12 * numpy.fabs(fermat)
+    )
+    # arrival time = (1 + zd) Dd Ds / (c Dds) x Fermat potential
+    tdist = ((1.0 + 0.3) * Dd * Ds / Dds / constants.c).to(units.Gyr).value
+    assert numpy.all(
+        numpy.fabs(lens.arrival_time(tx, ty, bx, by) - tdist * fermat)
+        < 1e-10 * numpy.fabs(tdist * fermat)
+    ), "Arrival time is not the time-delay distance times the Fermat potential"
+    # no deflector redshift: everything but the times works
+    nozd = lensing.Lens(pot, Dd, Ds, Dds)
+    nozd.fermat_potential(tx, ty)
+    with pytest.raises(ValueError, match="require the deflector redshift"):
+        nozd.arrival_time(tx, ty)
+    with pytest.raises(ValueError, match="require the deflector redshift"):
+        nozd.time_delays(tx, ty)
+
+    # Singular isothermal sphere: images of a source at beta < theta_E are
+    # at beta + theta_E and beta - theta_E, with delay
+    # (1 + zd) Dd Ds / (c Dds) 2 theta_E beta, the nearer image later
+    sis = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
+    lens = lensing.Lens(sis, Dd, Ds, Dds, zd=0.3)
+    thetaE = numpy.hypot(*lens.deflection(1.0 * units.arcsec, 0.0 * units.arcsec))
+    beta = 0.3 * thetaE
+    x = numpy.array([beta + thetaE, beta - thetaE]) * units.arcsec
+    y = numpy.zeros(2) * units.arcsec
+    ref = (tdist * 2.0 * thetaE * beta / arcsec**2.0 * units.Gyr).to(units.day).value
+    delays = lens.time_delays(x, y, quantity=True).to(units.day).value
+    assert delays[0] == 0.0
+    assert numpy.fabs(delays[1] / ref - 1.0) < 1e-10, (
+        "Time delay of the singular isothermal sphere is wrong"
+    )
+    # the same for the source given explicitly, in Gyr as plain output, and
+    # independent of the zero point of the potential
+    assert (
+        numpy.fabs(
+            lens.time_delays(x, y, beta * units.arcsec, 0.0 * units.arcsec)[1]
+            * units.Gyr.to(units.day)
+            / ref
+            - 1.0
+        )
+        < 1e-10
+    )
+    assert (
+        numpy.fabs(
+            lens.time_delays(x, y, ref=(0.7 * units.arcsec, -0.3 * units.arcsec))[1]
+            * units.Gyr.to(units.day)
+            / ref
+            - 1.0
+        )
+        < 1e-9
+    )
+    # several sources at once: images along the last axis
+    xx = numpy.array(
+        [[beta + thetaE, beta - thetaE], [2.0 * beta + thetaE, 2.0 * beta - thetaE]]
+    )
+    out = lens.time_delays(xx * units.arcsec, 0.0 * xx * units.arcsec)
+    assert out.shape == (2, 2)
+    assert numpy.fabs(out[1, 1] / out[0, 1] - 2.0) < 1e-9
     return None

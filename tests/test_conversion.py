@@ -780,3 +780,29 @@ def test_physical_compatible_combos():
         "pot_default_phys does not behave as expected for combinations of different objects"
     )
     return None
+
+
+def test_physical_conversion_lensing_quantities():
+    # The quantities added for galpy.lensing: conversion factors, and no
+    # conversion when ro and vo are not set (their units are tested in
+    # test_quantity.py: test_physical_conversion_lensing_quantities_units)
+    from galpy.potential import NFWPotential
+
+    ro, vo = 8.0, 220.0
+    pot = NFWPotential(amp=1.0, a=2.0, ro=ro, vo=vo)
+    nounits = NFWPotential(amp=1.0, a=2.0)
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    for quantity, fac in [
+        ("angle-arcsec", arcsec),
+        ("angle2-arcsec2", arcsec**2.0),
+        ("velocity2distance", vo**2.0 * ro),
+    ]:
+        func = conversion.physical_conversion(quantity)(lambda obj, **kwargs: 2.0)
+        assert numpy.fabs(func(pot) / (2.0 * fac) - 1.0) < 1e-14, (
+            f"physical_conversion of {quantity} has the wrong factor"
+        )
+        assert func(pot, use_physical=False) == 2.0
+        assert func(nounits) == 2.0, (
+            f"physical_conversion of {quantity} converts without ro and vo set"
+        )
+    return None

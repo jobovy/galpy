@@ -492,3 +492,101 @@ def test_physical_output(name):
         assert_jit_matches_eager(
             lambda x: lensing.reduced_deflection(pot, x, y, *dist, ro=ro, vo=vo)[0], x
         )
+
+
+def _lens(q, pot=None):
+    # parameters: Dd, Ds, Dds, shear (2), external convergence, amplitude
+    return lensing.Lens(
+        TriaxialNFWPotential(amp=q[6], a=1.5, b=0.8, c=0.6) if pot is None else pot,
+        1e5 * q[0],
+        1e5 * q[1],
+        1e5 * q[2],
+        shear=(q[3], q[4]),
+        kappa_ext=q[5],
+        zd=0.5,
+    )
+
+
+_LENS_Q = numpy.array([1.0, 1.8, 1.3, 0.05, -0.03, 0.02, 5.0])
+_LENS_X = numpy.array([0.4e-5, -0.7e-5, 1.1e-5])
+_LENS_Y = numpy.array([0.7e-5, 0.2e-5, -0.6e-5])
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "convergence",
+        "deflection",
+        "source_position",
+        "hessian",
+        "shear",
+        "magnification",
+        "lensing_potential",
+        "fermat_potential",
+        "arrival_time",
+        "time_delays",
+    ],
+)
+@pytest.mark.parametrize("name", BACKENDS)
+def test_lens(name, method):
+    # Values, derivatives with respect to position, distances, external shear
+    # and convergence, and the potential, and the compiled function
+    source = (
+        {"xs": 0.1e-5, "ys": numpy.array([0.2e-5, 0.2e-5, 0.2e-5])}
+        if method in ("fermat_potential", "arrival_time", "time_delays")
+        else {}
+    )
+
+    def f(p):
+        x = p[7] * _arr(name, _LENS_X)
+        out = getattr(_lens(p), method)(x, _LENS_Y, **source)
+        return _stacked(name, out)
+
+    def fnp(p):
+        return _np(getattr(_lens(p), method)(p[7] * _LENS_X, _LENS_Y, **source))
+
+    p0 = numpy.append(_LENS_Q, 1.0)
+    ref = fnp(p0)
+    scale = numpy.amax(numpy.fabs(ref))
+    numpy.testing.assert_allclose(
+        as_numpy(f(_arr(name, p0))), ref, rtol=1e-11, atol=1e-13 * scale
+    )
+    # NumPy lens with backend positions, and the reverse
+    for lens, x in (
+        (_lens(_LENS_Q), _arr(name, _LENS_X)),
+        (_lens(_arr(name, _LENS_Q)), _LENS_X),
+    ):
+        out = getattr(lens, method)(x, _LENS_Y, **source)
+        assert not isinstance(out[0] if isinstance(out, tuple) else out, numpy.ndarray)
+        numpy.testing.assert_allclose(_np(out), ref, rtol=1e-11, atol=1e-13 * scale)
+    if name == "jax":
+        assert_jit_matches_eager(f, _arr(name, p0), rtol=1e-10, atol=1e-12 * scale)
+    h = 1e-3 * numpy.eye(8)
+    fd = numpy.stack(
+        [
+            (8.0 * (fnp(p0 + d) - fnp(p0 - d)) - (fnp(p0 + 2 * d) - fnp(p0 - 2 * d)))
+            / 12e-3
+            for d in h
+        ],
+        axis=-1,
+    )
+    for jac in _jacobians(name, f, _arr(name, p0)):
+        numpy.testing.assert_allclose(
+            as_numpy(jac), fd, rtol=0.0, atol=1e-7 * numpy.amax(numpy.fabs(fd))
+        )
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_lens_ray_source_and_critical_surface_density(name):
+    # The source position of each ray when none is given, and Sigma_cr
+    lens, blens = _lens(_LENS_Q), _lens(_arr(name, _LENS_Q))
+    numpy.testing.assert_allclose(
+        as_numpy(blens.fermat_potential(_arr(name, _LENS_X), _LENS_Y)),
+        lens.fermat_potential(_LENS_X, _LENS_Y),
+        rtol=1e-11,
+    )
+    numpy.testing.assert_allclose(
+        as_numpy(blens.critical_surface_density()),
+        lens.critical_surface_density(),
+        rtol=1e-14,
+    )
