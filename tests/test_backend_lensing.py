@@ -462,3 +462,33 @@ def test_distances_must_be_positive(name):
     pot = NFWPotential(amp=1.3, a=2.0)
     with pytest.raises(ValueError, match="must be positive"):
         lensing.critical_surface_density(pot, _arr(name, -1.0), 2.0, 1.0)
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_physical_output(name):
+    # Same conversion as for NumPy input, also of a gradient and when compiled
+    ro, vo = 8.0, 220.0
+    pot = MiyamotoNagaiPotential(a=0.5, b=0.3) + TriaxialNFWPotential(b=0.8, c=0.6)
+    dist = (1.0, 2.0, 1.5)
+    x, y = _arr(name, _X), _arr(name, _Y)
+    cases = [(func, (x, y), (_X, _Y)) for func in _FUNCS]
+    cases += [
+        (lensing.reduced_deflection, (x, y, *dist), (_X, _Y, *dist)),
+        (lensing.convergence, (x, y, *dist), (_X, _Y, *dist)),
+        (lensing.critical_surface_density, tuple(_arr(name, d) for d in dist), dist),
+    ]
+    for func, args, nargs in cases:
+        for kwargs in (
+            {"ro": ro, "vo": vo},
+            {"ro": ro, "vo": vo, "use_physical": False},
+        ):
+            out, expected = func(pot, *args, **kwargs), func(pot, *nargs, **kwargs)
+            if not isinstance(out, tuple):
+                out, expected = (out,), (expected,)
+            for o, e in zip(out, expected):
+                assert not isinstance(o, numpy.ndarray)
+                numpy.testing.assert_allclose(as_numpy(o), e, rtol=1e-11, atol=1e-13)
+    if name == "jax":
+        assert_jit_matches_eager(
+            lambda x: lensing.reduced_deflection(pot, x, y, *dist, ro=ro, vo=vo)[0], x
+        )

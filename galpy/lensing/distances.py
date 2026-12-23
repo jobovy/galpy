@@ -24,14 +24,17 @@
 #       beta = theta - alpha(theta),
 #           alpha = (D_ds / [c^2 D_s]) x 2 int dz grad_perp Phi .
 #
-#   Everything here is in galpy's internal units: lens-plane positions are
+#   The computations are in galpy's internal units: lens-plane positions are
 #   lengths in the lens plane (x = D_d theta_x) and the distances are
 #   lengths, all in units of ro or given as astropy Quantities with units
-#   of length (angles are not accepted as positions). The speed of light in
+#   of length; positions can also be Quantities with units of angle. The speed of light in
 #   internal units is c / vo, which is the only place where the velocity
 #   scale enters; the Hubble constant and the
 #   cosmology only enter through the distances, which are always given
-#   explicitly.
+#   explicitly. Output: the convergence, shear, and magnification are
+#   dimensionless; with galpy's physical output on (ro and vo set for the
+#   potential or given), the reduced deflection is in arcseconds instead
+#   of radians and the critical surface density in Msun/pc^2.
 ###############################################################################
 import math
 
@@ -90,19 +93,33 @@ def _lensing_strength(Pot, Dd, Ds, Dds, ro=None, vo=None):
     return Dd * Dds / Ds / c**2.0, Dd, ro, vo
 
 
-def _parse_positions(Pot, x, y, kwargs, ro, vo, strength):
-    # Lengths with units to internal units with the ro and vo in use here,
-    # which may differ from those of Pot that the projections would use
-    x, y = projection._parse_lengths(Pot, x, y, ro=ro, vo=vo)
+def _parse_positions(Pot, x, y, kwargs, ro, vo, strength, Dd):
+    # Positions with units to internal units: angles with the distance to
+    # the deflector, x = D_d theta_x, and lengths with the ro and vo in use
+    # here, which may differ from those of Pot that the projections would use
+    def angle_to_length(pos):
+        if (
+            conversion._APY_LOADED
+            and isinstance(pos, conversion.units.Quantity)
+            and pos.unit.physical_type == "angle"
+        ):
+            return conversion.parse_angle(pos) * Dd
+        return pos
+
+    x, y = projection._parse_lengths(
+        Pot, angle_to_length(x), angle_to_length(y), ro=ro, vo=vo
+    )
     if "rmin" in kwargs:
         kwargs = dict(kwargs)
-        (kwargs["rmin"],) = projection._parse_lengths(Pot, kwargs["rmin"], ro=ro, vo=vo)
+        (kwargs["rmin"],) = projection._parse_lengths(
+            Pot, angle_to_length(kwargs["rmin"]), ro=ro, vo=vo
+        )
     if is_backend_array(strength):  # backend distances, ro, or vo
         x, y = coerce_coords(get_namespace(strength), x, y)
     return x, y, kwargs
 
 
-def critical_surface_density(Pot, Dd, Ds, Dds, ro=None, vo=None):
+def _critical_surface_density(Pot, Dd, Ds, Dds, ro=None, vo=None):
     """
     The critical surface density for lensing.
 
@@ -124,7 +141,7 @@ def critical_surface_density(Pot, Dd, Ds, Dds, ro=None, vo=None):
     Returns
     -------
     float
-        Sigma_cr = c^2 D_s / (4 pi G D_d D_ds) in internal units (multiply by galpy.util.conversion.surfdens_in_msolpc2(vo,ro) for Msun/pc^2).
+        Sigma_cr = c^2 D_s / (4 pi G D_d D_ds) in internal units, or in Msun/pc^2 when ro and vo are set for Pot or given (galpy's physical output; ``use_physical=False`` gives internal units).
 
     Notes
     -----
@@ -135,7 +152,7 @@ def critical_surface_density(Pot, Dd, Ds, Dds, ro=None, vo=None):
     return 1.0 / (4.0 * math.pi * strength)
 
 
-def convergence(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
+def _convergence(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     """
     The convergence kappa = Sigma / Sigma_cr.
 
@@ -144,7 +161,7 @@ def convergence(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); the line of sight is its z axis.
     x : float, array, or Quantity
-        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units or as a Quantity with units of length.
+        Lens-plane x position, a length in the lens plane (D_d times the angle) in internal units or as a Quantity with units of length, or an angle as a Quantity with units of angle.
     y : float, array, or Quantity
         Lens-plane y position, as x.
     Dd : float or Quantity
@@ -170,12 +187,12 @@ def convergence(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    strength, _, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
-    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo, strength)
-    return (4.0 * math.pi * strength) * projection.surface_density(Pot, x, y, **kwargs)
+    strength, Dd, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo, strength, Dd)
+    return (4.0 * math.pi * strength) * projection._surface_density(Pot, x, y, **kwargs)
 
 
-def reduced_deflection(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
+def _reduced_deflection(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     """
     The reduced deflection angle alpha of the lens equation beta = theta - alpha(theta).
 
@@ -184,7 +201,7 @@ def reduced_deflection(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); the line of sight is its z axis.
     x : float, array, or Quantity
-        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units or as a Quantity with units of length.
+        Lens-plane x position, a length in the lens plane (D_d times the angle) in internal units or as a Quantity with units of length, or an angle as a Quantity with units of angle.
     y : float, array, or Quantity
         Lens-plane y position, as x.
     Dd : float or Quantity
@@ -203,7 +220,7 @@ def reduced_deflection(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     Returns
     -------
     tuple of floats or numpy.ndarrays
-        (alpha_x, alpha_y) in radians.
+        (alpha_x, alpha_y) in radians, or in arcseconds when ro and vo are set for Pot or given (galpy's physical output: floats, or Quantities when galpy's astropy-units setting is on; ``use_physical=False`` gives radians).
 
     Notes
     -----
@@ -211,12 +228,12 @@ def reduced_deflection(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
 
     """
     strength, Dd, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
-    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo, strength)
-    ax, ay = projection.deflection(Pot, x, y, **kwargs)
+    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo, strength, Dd)
+    ax, ay = projection._deflection(Pot, x, y, **kwargs)
     return strength / Dd * ax, strength / Dd * ay
 
 
-def shear(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
+def _shear(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     """
     The shear (gamma_1, gamma_2).
 
@@ -225,7 +242,7 @@ def shear(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); the line of sight is its z axis.
     x : float, array, or Quantity
-        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units or as a Quantity with units of length.
+        Lens-plane x position, a length in the lens plane (D_d times the angle) in internal units or as a Quantity with units of length, or an angle as a Quantity with units of angle.
     y : float, array, or Quantity
         Lens-plane y position, as x.
     Dd : float or Quantity
@@ -251,13 +268,13 @@ def shear(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    strength, _, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
-    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo, strength)
-    hxx, hxy, hyy = projection.hessian(Pot, x, y, **kwargs)
+    strength, Dd, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo, strength, Dd)
+    hxx, hxy, hyy = projection._hessian(Pot, x, y, **kwargs)
     return 0.5 * strength * (hxx - hyy), strength * hxy
 
 
-def magnification(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
+def _magnification(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     """
     The signed magnification of a point-like image.
 
@@ -266,7 +283,7 @@ def magnification(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); the line of sight is its z axis.
     x : float, array, or Quantity
-        Lens-plane x position, a length in the lens plane (D_d times the angle), in internal units or as a Quantity with units of length.
+        Lens-plane x position, a length in the lens plane (D_d times the angle) in internal units or as a Quantity with units of length, or an angle as a Quantity with units of angle.
     y : float, array, or Quantity
         Lens-plane y position, as x.
     Dd : float or Quantity
@@ -292,9 +309,24 @@ def magnification(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    strength, _, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
-    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo, strength)
-    hxx, hxy, hyy = projection.hessian(Pot, x, y, **kwargs)
+    strength, Dd, ro, vo = _lensing_strength(Pot, Dd, Ds, Dds, ro=ro, vo=vo)
+    x, y, kwargs = _parse_positions(Pot, x, y, kwargs, ro, vo, strength, Dd)
+    hxx, hxy, hyy = projection._hessian(Pot, x, y, **kwargs)
     return 1.0 / (
         (1.0 - strength * hxx) * (1.0 - strength * hyy) - (strength * hxy) ** 2.0
     )
+
+
+#
+# Public functions: the above with galpy's handling of physical output
+#
+_physical_output = projection._physical_output
+critical_surface_density = _physical_output(
+    "surfacedensity", name="critical_surface_density"
+)(_critical_surface_density)
+convergence = _physical_output("dimensionless", name="convergence")(_convergence)
+reduced_deflection = _physical_output(
+    "angle-arcsec", "angle-arcsec", name="reduced_deflection"
+)(_reduced_deflection)
+shear = _physical_output("dimensionless", "dimensionless", name="shear")(_shear)
+magnification = _physical_output("dimensionless", name="magnification")(_magnification)

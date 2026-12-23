@@ -804,6 +804,8 @@ _roNecessary = {
     "forcederivative": True,
     "angle": True,
     "angle_deg": True,
+    "angle-arcsec": True,
+    "velocity2distance": True,
     "proper-motion_masyr": True,
     "phasespacedensity": True,
     "phasespacedensity2d": True,
@@ -965,6 +967,14 @@ def physical_conversion(quantity, pop=False):
                     fac = 1.0
                     if _apy_units:
                         u = units.deg
+                elif quantity.lower() == "angle-arcsec":  # rad to arcsec
+                    fac = 180.0 * 3600.0 / numpy.pi
+                    if _apy_units:
+                        u = units.arcsec
+                elif quantity.lower() == "velocity2distance":
+                    fac = vo**2.0 * ro
+                    if _apy_units:
+                        u = (units.km / units.s) ** 2 * units.kpc
                 elif quantity.lower() == "proper-motion_masyr":  # already in mas/yr
                     fac = 1.0
                     if _apy_units:
