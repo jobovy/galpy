@@ -292,33 +292,53 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
             )
         return diff
 
-    nodes, weights = _whole_line_rule(n)
-    integrands = integrate(nodes, weights)
-    # (arrays also for a single position, to assign to below)
-    out = [numpy.array(numpy.sum(integrand, axis=-1)) for integrand in integrands]
-    # Error estimate: the same with half the nodes
-    diff = numpy.array(estimate(integrands, integrate(*_whole_line_rule(n // 2))))
-    bad = diff > _HALF_RULE_TOL
-    if numpy.any(bad):
-        # Those positions again with nodes spread in ln |z|, for a model
-        # with a scale far beyond R (see _log_line_rule); with 2n nodes,
-        # whose estimate from n nodes is that of the result. Used where its
-        # estimate, including the share of the part cut off, is the smaller
+    def first_rule(index=Ellipsis):
+        # Nodes on the scale of R (see _whole_line_rule); the estimate is
+        # the difference with half the nodes
+        integrands = integrate(*_whole_line_rule(n), index)
+        return (
+            [numpy.sum(integrand, axis=-1) for integrand in integrands],
+            estimate(integrands, integrate(*_whole_line_rule(n // 2), index)),
+        )
+
+    def second_rule(index=Ellipsis):
+        # Nodes spread in ln |z|, for a model with a scale far beyond R
+        # (see _log_line_rule): 2n nodes, whose estimate from n nodes is
+        # then that of the result, to which the share of the part of the
+        # integrand next to the cut is added
         nodes, weights, tail = _log_line_rule(2 * n)
-        integrands = integrate(nodes, weights, bad)
-        other = estimate(integrands, integrate(*_log_line_rule(n)[:2], bad))
+        integrands = integrate(nodes, weights, index)
+        diff = estimate(integrands, integrate(*_log_line_rule(n)[:2], index))
         for full in integrands:
             norm = numpy.sum(numpy.fabs(full), axis=-1)
-            other = numpy.maximum(
-                other,
+            diff = numpy.maximum(
+                diff,
                 numpy.sum(numpy.fabs(full[..., tail]), axis=-1)
                 / numpy.where(norm > 0.0, norm, 1.0),
             )
-        better = other < diff[bad]
-        for result, full in zip(out, integrands):
-            result[bad] = numpy.where(better, numpy.sum(full, axis=-1), result[bad])
-        diff[bad] = numpy.where(better, other, diff[bad])
-    nbad, maxdiff = numpy.sum(diff > _HALF_RULE_TOL), numpy.amax(diff, initial=0.0)
+        return [numpy.sum(integrand, axis=-1) for integrand in integrands], diff
+
+    # (arrays also for a single position, to assign to below)
+    out, diff = first_rule()
+    out, diff = [numpy.array(result) for result in out], numpy.array(diff)
+    # A position has failed unless its estimate is within the tolerance (so
+    # also when the estimate is not finite)
+    bad = ~(diff <= _HALF_RULE_TOL)
+    if numpy.any(bad):
+        # The second rule for those positions. One choice for each position,
+        # the same for all functions integrated together: the second rule
+        # where its estimate is finite and the smaller one (or the first is
+        # not finite)
+        other, otherdiff = second_rule(bad)
+        better = numpy.isfinite(otherdiff) & ~(otherdiff >= diff[bad])
+        for result, second in zip(out, other):
+            result[bad] = numpy.where(better, second, result[bad])
+        diff[bad] = numpy.where(better, otherdiff, diff[bad])
+    bad = ~(diff <= _HALF_RULE_TOL)
+    nbad = numpy.sum(bad)
+    maxdiff = numpy.amax(
+        numpy.where(numpy.isfinite(diff), diff, numpy.inf), initial=0.0
+    )
     if nbad > 0:
         warnings.warn(
             f"galpy.lensing: the line-of-sight quadrature is not converged at {nbad} of {R.size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase n",

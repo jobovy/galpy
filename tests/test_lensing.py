@@ -452,6 +452,57 @@ def test_only_scalar_only_potentials_fall_back_to_loop():
     return None
 
 
+def test_line_of_sight_rules_with_estimates_that_are_not_finite(monkeypatch):
+    # The choice between the two rules of the line-of-sight integral when
+    # an estimate is not finite: a first rule without a finite estimate has
+    # failed, and a second rule without a finite estimate is never used.
+    # The rules are told apart by how far their nodes reach (|z| / R up to
+    # about 1e10 and 2e32 for n = 400)
+    from galpy.lensing import projection
+
+    evaluate = projection._evaluate_on_nodes
+    poison = {"first": False, "second": False}
+
+    def poisoned(func, Pot, R, z, phi, t):
+        out = numpy.array(evaluate(func, Pot, R, z, phi, t))
+        first = numpy.amax(numpy.fabs(z / R)) < 1e20
+        if poison["first" if first else "second"]:
+            out[::7] = numpy.nan
+        return out
+
+    monkeypatch.setattr(projection, "_evaluate_on_nodes", poisoned)
+    M, a = 1.3, 2.0
+    plummer = potential.PlummerPotential(amp=M, b=a)
+    xs = numpy.array([0.5, 1e-12, 3.0])
+    exact = 4.0 * M * xs / (xs**2.0 + a**2.0)
+    # First rule not finite everywhere: the second is used, without a
+    # warning, for both components and all entries of the Hessian
+    poison["first"] = True
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        ax, ay = lensing.deflection(plummer, xs, 0.0 * xs)
+        hxx, hxy, hyy = lensing.hessian(plummer, xs, 0.0 * xs)
+        sigma = lensing.surface_density(plummer, xs, 0.0 * xs)
+    assert numpy.all(numpy.fabs(ax / exact - 1.0) < 1e-10) and numpy.all(ay == 0.0)
+    assert numpy.all(
+        numpy.fabs((hxx + hyy) / (8.0 * numpy.pi * sigma) - 1.0) < 1e-10
+    ), "Entries of the Hessian are not all from the same rule"
+    # Second rule not finite: it is not used. The converged positions are
+    # those of the first rule, the other keeps the first rule's (wrong but
+    # finite) value, with the warning
+    poison["first"], poison["second"] = False, True
+    with pytest.warns(galpyWarning, match="not converged at 1 of 3"):
+        ax, _ = lensing.deflection(plummer, xs, 0.0 * xs)
+    assert numpy.all(numpy.isfinite(ax))
+    assert numpy.all(numpy.fabs(ax[::2] / exact[::2] - 1.0) < 1e-10)
+    assert numpy.fabs(ax[1] / exact[1] - 1.0) > 0.5
+    # Neither finite: the warning, for all positions
+    poison["first"] = True
+    with pytest.warns(galpyWarning, match="not converged at 3 of 3.*up to inf"):
+        lensing.deflection(plummer, xs, 0.0 * xs)
+    return None
+
+
 def test_n_too_small_raises():
     # The convergence check needs n//2 >= 1 nodes
     pot = _LosNFWPotential(amp=1.0, a=2.0)
