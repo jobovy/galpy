@@ -7,9 +7,17 @@
 #                                 with m^2 = x^2+y^2/b^2+z^2/c^2
 #
 ###############################################################################
-import numpy
+import math
 
-from ..backend import get_namespace
+import numpy
+from scipy import optimize
+
+from ..backend import (
+    as_backend_constant,
+    coerce_coords,
+    get_namespace,
+    is_backend_array,
+)
 from ..backend import special as _bspecial
 from ..util import conversion
 from .EllipsoidalPotential import EllipsoidalPotential
@@ -100,6 +108,52 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
         self.hasC_dxdv3d = self.hasC_dxdv
         self.hasC_dens = self.hasC  # works if mdens is defined, necessary for hasC
         return None
+
+    @staticmethod
+    def _gl_nodes(glorder, b, c, inner_slope, maxp=numpy.inf):
+        # The nodes of EllipsoidalPotential are for densities that fall as a
+        # power law: they turn the cut-off of a Gaussian at s ~ sigma / r into
+        # an edge. Gauss-Legendre in s resolves it out to r ~ 50 sigma. For a
+        # very flattened Gaussian, the factors 1 - e^2 s^2, e^2 = 1 - q^2 with
+        # q = min(1,b,c), are too close to zero at s = 1 for this; then use
+        #
+        #   s = tanh(k v) / tanh(k)
+        #
+        # with the smallest k that moves their zero from s = 1/e to v = v0,
+        # where glorder nodes in v integrate them to ~exp(-30)
+        v, w = numpy.polynomial.legendre.leggauss(glorder)
+        v, w = 0.5 * v + 0.5, w * 0.5
+        v0 = 0.5 + 0.5 * math.cosh(15.0 / glorder)
+        params = [p for p in (b, c) if is_backend_array(p)]
+        if len(params) == 0:
+            e = numpy.sqrt(1.0 - min(1.0, b, c) ** 2.0)
+            if e * v0 <= 1.0:
+                return v, w
+            k = optimize.brentq(
+                lambda k: e * numpy.tanh(k * v0) - numpy.tanh(k),
+                1e-8,
+                numpy.arctanh(e),
+            )
+            w = w * (k / numpy.tanh(k) / numpy.cosh(k * v) ** 2.0)
+            return numpy.tanh(k * v) / numpy.tanh(k), w
+        # the same for values that are not known (jax.jit, vmap); a few
+        # bisections are enough, because every k gives a valid rule
+        xp = get_namespace(*params)
+        b, c = coerce_coords(xp, b, c)
+        q = xp.where(b < c, b, c)
+        q = xp.where(q < 1.0, q, 1.0)
+        e = xp.sqrt(1.0 - q**2.0)
+        stretch = e * v0 > 1.0
+        e = xp.where(stretch, e, 0.99)
+        low, high = 0.0 * e, xp.atanh(e)
+        for _ in range(12):
+            k = 0.5 * (low + high)
+            above = e * xp.tanh(k * v0) > xp.tanh(k)
+            low, high = xp.where(above, k, low), xp.where(above, high, k)
+        v, w = (as_backend_constant(xp, a, e) for a in (v, w))
+        x = xp.where(stretch, xp.tanh(high * v) / xp.tanh(high), v)
+        w = xp.where(stretch, w * high / xp.tanh(high) / xp.cosh(high * v) ** 2.0, w)
+        return x, w
 
     def _psi(self, m):
         """\\psi(m) = -\\int_m^\\infty d m^2 \rho(m^2)"""

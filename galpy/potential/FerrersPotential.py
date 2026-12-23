@@ -131,11 +131,11 @@ class FerrersPotential(Potential):
         self._rhoc_M = gamma(n_ + 2.5) / gamma(n_ + 1) / numpy.pi**1.5 / a**3 / b / c
         if _normalize_requested(normalize):  # pragma: no cover
             self.normalize(normalize)
-        # a traced or grad-tracking b is never taken as axisymmetric
+        # a traced (or mapped) or grad-tracking b is never taken as axisymmetric
         if (
             under_trace(b)
             or requires_backend_grad(b)
-            or concretely_true(abs(self._b - 1.0) > 10.0**-10.0)
+            or not concretely_true(abs(self._b - 1.0) <= 10.0**-10.0)
         ):
             self.isNonAxi = True
         return None

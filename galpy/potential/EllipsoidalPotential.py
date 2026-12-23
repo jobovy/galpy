@@ -137,13 +137,13 @@ class EllipsoidalPotential(Potential):
         self._setup_zvec_pa(zvec, pa)
         # Setup integration
         self._setup_gl(glorder, inner_slope)
-        # a traced or grad-tracking b is never taken as axisymmetric (b = 1 would
-        # drop phi, and with it d/db)
+        # a traced (or mapped) or grad-tracking b is never taken as axisymmetric
+        # (b = 1 would drop phi, and with it d/db)
         if (
             not self._aligned
             or under_trace(b)
             or requires_backend_grad(b)
-            or concretely_true(abs(self._b - 1.0) > 10.0**-10.0)
+            or not concretely_true(abs(self._b - 1.0) <= 10.0**-10.0)
         ):
             self.isNonAxi = True
         return None
@@ -165,6 +165,10 @@ class EllipsoidalPotential(Potential):
             self._rot = _zvec_pa_rotation(zvec, pa)
         return None
 
+    @staticmethod
+    def _gl_nodes(glorder, b, c, inner_slope, maxp=numpy.inf):
+        return _gl_nodes(glorder, b, c, inner_slope, maxp=maxp)
+
     def _setup_gl(self, glorder, inner_slope=0.0):
         self._glorder = glorder
         if self._glorder is None:
@@ -175,11 +179,11 @@ class EllipsoidalPotential(Potential):
         params = tuple(stop_gradient(p) for p in (self._b, self._c, inner_slope))
         if all(has_concrete_truth_value(p < 3.0) for p in params):
             params = tuple(as_numpy(p) for p in params)
-        self._glx, self._glw = _gl_nodes(self._glorder, *params)
+        self._glx, self._glw = self._gl_nodes(self._glorder, *params)
         # nodes at which the potential and forces, and the second derivatives,
         # and their derivatives do not overflow in float32
         self._gl_float32 = tuple(
-            _gl_nodes(self._glorder, *params, maxp=maxp) for maxp in (2.0, 1.0)
+            self._gl_nodes(self._glorder, *params, maxp=maxp) for maxp in (2.0, 1.0)
         )
         return None
 
