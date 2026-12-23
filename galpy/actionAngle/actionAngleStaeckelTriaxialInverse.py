@@ -45,7 +45,7 @@ import numpy
 from numpy.polynomial import chebyshev
 from scipy.fft import dct
 from scipy.interpolate import PPoly
-from scipy.special import ellipkm1
+from scipy.special import ellipkm1, elliprf
 
 from ..potential.Potential import (
     _check_potential_list_and_deprecate,
@@ -1082,11 +1082,13 @@ class _Family:
         s = (tx if k == 0 else -tx if mirror else ty if k == 1 else tau) / scale[
             :, None
         ]
-        poly, dpoly = _chebyshev(2.0 * s - 1.0, _NTAU)
+        # (constant beyond the range of the tables, which only occurs in _momenta2)
+        inside = s <= 1.0
+        poly, dpoly = _chebyshev(2.0 * numpy.minimum(s, 1.0) - 1.0, _NTAU)
         logG = numpy.einsum("tpn,pt->pn", poly, table)
         if dtable is None:
             return logG, None
-        slope = 2.0 * s * numpy.einsum("tpn,pt->pn", dpoly, table)
+        slope = 2.0 * s * inside * numpy.einsum("tpn,pt->pn", dpoly, table)
         return logG, numpy.einsum("tpn,lpt->lpn", poly, dtable) - (
             slope * dscale[:, :, None]
         )
@@ -1243,17 +1245,6 @@ class _Family:
                 "of a tube, which has to be non-zero"
             )
 
-    def middle(self):
-        """The absolute values of the actions of a torus in the middle of the range"""
-        return self._tori(0.5 * (self._lo + self._hi)[:, None])["J"]
-
-    def evaluate(self, js, theta):
-        """(R,vR,vT,z,vz,phi), NaN for actions outside of the range of the family"""
-        bad = self._find_labels(numpy.fabs(js))[1]
-        xv = self(numpy.where(bad, self.middle(), js), theta, 100)[:6]
-        xv[:, bad] = numpy.nan
-        return xv
-
     def _labels(self, js):
         """The labels of the tori with (positive) actions js"""
         x, bad = self._find_labels(js)
@@ -1316,6 +1307,163 @@ class _Family:
                 break
         return x, bad
 
+    # the torus through a point
+
+    def invert(self, y, p, signs, limits):
+        """(J,Omega,theta), NaN if there is no torus of the family, at coordinates
+        (u,p,q) and momenta y and p for a point reflected to x,y,z >= 0 by signs, from
+        the limits of (u,p,q) in a similar potential"""
+        # the tori: p_k^2(y_k;x) = p_k^2
+        x, bad = self._find_torus(numpy.array(y), numpy.array(p) ** 2.0, limits)
+        t = self._tori(x, integrals=True)
+        # the coordinates and momenta for the positive sense of rotation
+        signs = signs.copy()
+        rotates = self._motions.index("rotation") if "rotation" in self._motions else 0
+        pair = signs[1] * signs[0 if rotates == 1 else 2]
+        rotation = numpy.where(pair * p[rotates] < 0.0, -1.0, 1.0)
+        sign = numpy.ones_like(x)
+        if rotates > 0:
+            sign[rotates] = rotation
+            signs[rotates] *= rotation
+        phi = numpy.empty_like(x)
+        for k, motion in enumerate(self._motions):
+            width, s0, m1, K = t["motion"][k]
+            tau, tx, ty = self._torus._tau(k, y[k])
+            from1, to2 = (
+                numpy.clip(side * ((tau, ty, tx)[focus] - offset), 0.0, width)
+                for side, (focus, offset) in zip(
+                    (1.0, -1.0), t["points"][4 - 2 * k : 6 - 2 * k]
+                )
+            )
+            # the phase of the elliptic motion at tau
+            sn2 = from1 / (from1 + s0 * to2)
+            cn2 = s0 * to2 / (from1 + s0 * to2)
+            phase = numpy.sqrt(sn2) * elliprf(cn2, cn2 + m1 * sn2, 1.0) / K
+            # and in the whole period
+            if motion == "radial":
+                phi[k] = numpy.pi * numpy.where(p[k] < 0.0, 2.0 - phase, phase)
+                continue
+            # signs of the coordinate, and of the momentum or cosine
+            if motion == "plane":
+                back, forth = signs[k], signs[k] * p[k]
+            elif motion == "mirror":
+                phase, back, forth = 1.0 - phase, signs[0], -signs[0] * p[k]
+            else:
+                back, forth = signs[k], signs[k - 1]
+            v = _HALFPI * numpy.where(forth < 0.0, 2.0 - phase, phase)
+            phi[k] = numpy.where(back < 0.0, 2.0 * numpy.pi - v, v)
+        out = numpy.vstack(
+            (
+                t["J"] * sign,
+                self._frequencies(t) * sign,
+                (self._angles(t, phi)[0] * sign) % (2.0 * numpy.pi),
+            )
+        )
+        out[:, bad] = numpy.nan
+        return out
+
+    def _momenta2(self, x, y):
+        """p_k^2 at y_k and the derivatives with respect to the labels [k,label]"""
+        basis, dbasis = self._basis(x, self._n)
+        tables, dtables = basis @ self._coeffs, dbasis @ self._coeffs
+        points = [p for rk in self._turning_points(x) for p in rk]
+        p2, dp2 = numpy.empty_like(x), numpy.empty((3, *x.shape))
+        for k in range(3):
+            tau, tx, ty = (v[:, None] for v in self._torus._tau(k, y[k]))
+            start = 1 + k * _NTAU
+            logG, dlogG = self._logG(
+                k,
+                x,
+                tau,
+                tx,
+                ty,
+                tables[:, start : start + _NTAU],
+                dtables[:, :, start : start + _NTAU],
+            )
+            near = (tau, ty, tx)
+            r = [near[focus] - offset[:, None] for focus, offset in points]
+            factors = self._factors(x, r, tx, ty)
+            Q = numpy.prod([q for q, _ in factors], axis=0)
+            dQ = sum(
+                dq
+                * numpy.prod([o for j, (o, _) in enumerate(factors) if j != i], axis=0)
+                for i, (_, dq) in enumerate(factors)
+            )
+            weight = -2.0 * self._torus._w(k, tau) * numpy.exp(logG)
+            p2[k] = (weight * Q)[:, 0]
+            dp2[k] = (weight * (dQ + Q * dlogG))[:, :, 0]
+        return p2, dp2
+
+    def _find_torus(self, y, target, limits):
+        """The labels of the tori with p_k^2 = target at y_k, and whether there are
+        none, with Newton's method from the labels that correspond to the limits and
+        then from the tori of the grid that are closest"""
+        x, bad = self._newton_torus(y, target, self._limits_labels(limits))
+        todo = numpy.flatnonzero(bad)
+        if len(todo) > 0:
+            nodes = self._nodes[0]
+            n = nodes.shape[1]
+            misfit = []
+            for i in todo:
+                p2, dp2 = self._momenta2(
+                    nodes, numpy.repeat(y[:, i : i + 1], n, axis=1)
+                )
+                size = numpy.sum(numpy.fabs(dp2), axis=1)
+                misfit.append(
+                    numpy.sum(((p2 - target[:, i : i + 1]) / size) ** 2.0, axis=0)
+                )
+            starts = numpy.argsort(misfit, axis=1)[:, : 8 * _NSTART]
+            for start in starts.T:
+                left = bad[todo]
+                if numpy.any(left):
+                    idx = todo[left]
+                    x[:, idx], bad[idx] = self._newton_torus(
+                        y[:, idx], target[:, idx], nodes[:, start[left]]
+                    )
+        return x, bad
+
+    def _newton_torus(self, y, target, x, maxiter=50):
+        """Newton's method for _find_torus from the labels x"""
+        lo, hi = self._edges()
+        x = numpy.clip(x, lo + 1e-3 * (hi - lo), hi - 1e-3 * (hi - lo))
+        p2, dp2 = self._momenta2(x, y)
+        size = numpy.sum(numpy.fabs(dp2), axis=1)
+        misfit = lambda p2, i: numpy.max(
+            numpy.fabs(p2 - target[:, i]) / size[:, i], axis=0
+        )
+        res = misfit(p2, numpy.arange(x.shape[1]))
+        limit = 0.25 * (hi - lo)
+        todo = numpy.flatnonzero(~(res < 1e-14))
+        for _ in range(maxiter):
+            if len(todo) == 0:
+                break
+            step = numpy.linalg.solve(
+                dp2[:, :, todo].transpose((2, 0, 1)),
+                (p2 - target)[:, todo].T[:, :, None],
+            )[:, :, 0].T
+            step = numpy.clip(step, -limit, limit)
+            # a third of a step that makes the difference larger; points for which no
+            # step improves it have converged to round-off, or do not converge
+            moved = numpy.zeros(len(todo), dtype=bool)
+            left = numpy.arange(len(todo))
+            for _ in range(10):
+                idx = todo[left]
+                new = self._inside(x[:, idx], x[:, idx] - step[:, left], lo, hi)
+                p2new, dp2new = self._momenta2(new, y[:, idx])
+                resnew = misfit(p2new, idx)
+                ok = resnew < res[idx]
+                good = idx[ok]
+                x[:, good], p2[:, good] = new[:, ok], p2new[:, ok]
+                dp2[:, :, good], res[good] = dp2new[:, :, ok], resnew[ok]
+                moved[left[ok]] = True
+                # (already at round-off)
+                left = left[~ok & (res[idx] > 1e-12)]
+                if len(left) == 0:
+                    break
+                step[:, left] /= 3.0
+            todo = todo[moved & ~(res[todo] < 1e-14)]
+        return x, ~(res < 1e-10)
+
     def _edges(self):
         """The range of the labels, but not a boundary itself, to which 1-a and, for
         the second label of the inner long-axis tubes, b^2 are the distances"""
@@ -1333,6 +1481,20 @@ class _Family:
             hi[1:] - 0.05 * (hi[1:] - x[1:]),
         )
         return new
+
+    def _limits_labels(self, limits):
+        """The labels of the torus with these limits of (u,p,q)"""
+        (u1, u2), (p1, p2), (_, q2) = limits
+        X, a, b = numpy.sinh(u2) ** 2.0, numpy.sin(p2) ** 2.0, numpy.sin(q2) ** 2.0
+        if self._motions[0] == "radial":
+            X1 = numpy.sinh(u1) ** 2.0
+            X, a = 0.5 * (X1 + X), ((X - X1) / (X + X1)) ** 2.0
+        if self._motions[1] == "mirror":
+            b = numpy.cos(p1) ** 2.0
+        elif self._motions[1] == "radial":
+            a = numpy.sin(p2 - p1) ** 2.0
+            b = 0.5 - 0.5 * numpy.cos(p1 + p2) / numpy.cos(p2 - p1)
+        return numpy.array([numpy.log(X), a, b])
 
     # the energy
 
