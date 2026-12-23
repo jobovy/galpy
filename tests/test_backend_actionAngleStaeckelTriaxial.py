@@ -263,6 +263,8 @@ def test_estimateDelta(backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+# torch-internal, under -W error: the first jvp uses torch.jit.script
+@pytest.mark.filterwarnings("ignore:.*torch.jit.script.*")
 def test_notfinite_and_inconsistent(backend):
     # Points that are not finite only affect their own output and derivatives,
     # also when the values are not known (jax)
