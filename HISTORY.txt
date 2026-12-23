@@ -904,7 +904,10 @@ at release.]
   wrong shape (or raised an error) when evaluated at the same points in a
   different shape.
 
-- [slot 70]
+- Fixed the potential, density, and forces of rotated ellipsoidal potentials
+  (e.g., ``TriaxialNFWPotential`` with ``zvec`` and/or ``pa``) at input arrays
+  of two or more dimensions, which gave wrong values without an error for
+  some shapes (e.g., (3,N)) and raised an error for the others.
 
 - [slot 71]
 
