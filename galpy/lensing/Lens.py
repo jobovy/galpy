@@ -850,7 +850,7 @@ class Lens:
     @physical_conversion("angle2-arcsec2")
     def fermat_potential(self, x, y, xs=None, ys=None, **kwargs):
         """
-        The Fermat potential phi = |theta - beta|^2 / 2 - psi(theta) of rays seen at theta from a source at beta.
+        The Fermat potential ``phi = |theta - beta|^2 / 2 - psi(theta)`` of rays seen at theta from a source at beta.
 
         Parameters
         ----------
