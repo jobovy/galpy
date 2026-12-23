@@ -181,7 +181,7 @@ jobs:
             REQUIRES_JAX: false
           - os: ubuntu-latest
             python-version: "3.14"
-            TEST_FILES: tests/test_streamgapdf.py
+            TEST_FILES: tests/test_streamgapdf.py tests/test_actiondf.py tests/test_galaxymodels.py
             REQUIRES_PYNBODY: false
             REQUIRES_ASTROPY: false
             REQUIRES_ASTROQUERY: false
