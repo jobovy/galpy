@@ -18348,11 +18348,7 @@ def test_actionAngleLiftInverse_resonance_band():
     with pytest.warns(galpyWarning, match="did not converge: its last step"):
         actionAngleLiftInverse(nmodes=(32, 32), resonance_band=0.02, maxiter=1, **kw)
     # only for tori from the Staeckel approximation, with all terms
-    for extra in (
-        dict(start="previous"),
-        dict(resonant_terms=[(2, -2)]),
-        dict(setup_interp=True, jrs=[0.03, 0.04], Lzs=[0.8, 0.9], jzs=[0.02, 0.03]),
-    ):
+    for extra in (dict(start="previous"), dict(resonant_terms=[(2, -2)])):
         with pytest.raises(ValueError, match="resonance_band= is for tori"):
             actionAngleLiftInverse(**{**kw, **extra}, resonance_band=0.02)
     return None
@@ -18387,6 +18383,50 @@ def test_actionAngleLiftInverse_resonance_band_resonance():
     assert 1e-6 < errs[-1] < 0.05 * errs[0]
     Or, _, Oz = aAL.Freqs(jr, lz, jz)
     assert numpy.fabs(Or / Oz - 1.0) < 0.01
+    ts = numpy.linspace(0.0, 40.0 * numpy.pi / Or, 2001)
+    o = Orbit(list(aAL(jr, lz, jz, 0.3, 0.0, 1.0)))
+    o.integrate(ts, MWPotential2014, method="dop853_c")
+    R, vR, _, z, vz, _ = aAL(jr, lz, jz, 0.3 + Or * ts, 0.0, 1.0 + Oz * ts)
+    dev = numpy.sqrt((o.R(ts) - R) ** 2 + (o.z(ts) - z) ** 2)
+    assert dev.max() > 1e-3
+    assert numpy.fabs(o.R(ts).max() / R.max() - 1.0) < 0.02
+    assert numpy.fabs(numpy.fabs(o.z(ts)).max() / numpy.fabs(z).max() - 1.0) < 0.02
+    return None
+
+
+def test_actionAngleLiftInverse_resonance_band_family():
+    # A family with resonance_band= on a box that the 1:1 resonance of the
+    # radial and vertical frequencies crosses: the modes of the resonance are
+    # tied at all nodes, all nodes converge, and the family holds a torus at
+    # the resonance, around which the trapped orbit librates
+    import warnings
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014,
+            jrs=[0.03, 0.046],
+            Lzs=[0.78, 0.82],
+            jzs=[0.045, 0.07],
+            setup_interp=True,
+            nnodes=(3, 2, 3),
+            nmodes=(16, 32),
+            resonance_band=0.02,
+        )
+    # the 1:1 and its harmonics, whatever the nodes
+    assert aAL.resonances(0.04, 0.8, 0.0575) == [(k, -k) for k in range(2, 17, 2)]
+    ratio = [
+        aAL.Freqs(0.04, 0.8, jz)[0] / aAL.Freqs(0.04, 0.8, jz)[2]
+        for jz in (0.046, 0.0575, 0.069)
+    ]
+    assert ratio[0] < 0.99 and numpy.fabs(ratio[1] - 1.0) < 0.01 and ratio[2] > 1.01
+    jr, lz, jz = 0.04, 0.8, 0.0575
+    Or, _, Oz = aAL.Freqs(jr, lz, jz)
     ts = numpy.linspace(0.0, 40.0 * numpy.pi / Or, 2001)
     o = Orbit(list(aAL(jr, lz, jz, 0.3, 0.0, 1.0)))
     o.integrate(ts, MWPotential2014, method="dop853_c")

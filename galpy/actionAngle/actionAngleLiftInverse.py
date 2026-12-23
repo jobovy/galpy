@@ -164,7 +164,7 @@ class _TorusGrid:
             f = f - 2.0 * (self.mean(f * numpy.conj(ph))[..., None, None] * ph).real
         return f
 
-    def solve(self, v, Om, cut, drop=(), band=None, tied=None):
+    def solve(self, v, Om, cut, drop=(), band=None, tied=None, pinned=()):
         """u with Omega . du/dtheta = v - <v> and <u> = 0; modes of the
         angles whose divisor is below cut |Omega| and the modes in drop are
         left out. With band, no mode is left out for its divisor d: a mode
@@ -172,7 +172,9 @@ class _TorusGrid:
         w = _window(d / band / |Omega|) and, with the weight 1 - w, is tied
         to the value that leaves u + tied without it (tied=None: to zero),
         w (i d u - v) + (1 - w) |Omega| (u + tied) = 0; the modes outside
-        the band obey the equation itself"""
+        the band obey the equation itself; the modes (n_R, n_z) in pinned
+        (n_R the nearest integer to the mode number of the radial angle)
+        are tied fully, whatever their divisor"""
         W = numpy.fft.fft2(self.c * self.without(v - self.mean(v), drop))[
             self._ir[:, None], self._iz[None, :]
         ]
@@ -184,6 +186,9 @@ class _TorusGrid:
             a = numpy.where(ok, (Xinv @ W) / numpy.where(ok, 1j * div, 1.0), 0.0)
         else:
             w = _window(div / band / size)
+            n, m = numpy.rint(lam)[:, None], self.nz[:, self._iz]
+            for a, b in pinned:
+                w = numpy.where(((n == a) & (m == b)) | ((n == -a) & (m == -b)), 0.0, w)
             a = w * (Xinv @ W)
             if tied is not None:
                 a -= (
@@ -433,7 +438,9 @@ class _LiftedTorus:
         )
         return D, N, T
 
-    def step(self, K, Om, J, cut, drop=(), detect=False, band=None, ref=None):
+    def step(
+        self, K, Om, J, cut, drop=(), detect=False, band=None, ref=None, pinned=()
+    ):
         """One Newton step at the actions J -> the corrections of K and of
         the frequencies, and the terms left out: those in drop and, with
         detect, the resonances that are active at K. With band, the modes
@@ -456,13 +463,13 @@ class _LiftedTorus:
                 [-_symp(N[:, i], K - ref) for i in range(2)],
             ]
         eta = numpy.array(
-            [G.solve(EN[i], Om, cut, drop, band, tied[0][i]) for i in range(2)]
+            [G.solve(EN[i], Om, cut, drop, band, tied[0][i], pinned) for i in range(2)]
         )
         eta += (J - self.actions(K))[:, None, None]
         rhs = numpy.einsum("ij...,j...->i...", T, eta) + ED
         dOm = G.mean(rhs)
         xi = numpy.array(
-            [G.solve(rhs[i], Om, cut, drop, band, tied[1][i]) for i in range(2)]
+            [G.solve(rhs[i], Om, cut, drop, band, tied[1][i], pinned) for i in range(2)]
         )
         dK = numpy.einsum("ci...,i...->c...", D, xi) + numpy.einsum(
             "ci...,i...->c...", N, eta
@@ -501,10 +508,10 @@ class _LiftedTorus:
             errs.append(en)
         return K, Om, numpy.array(errs), list(out)
 
-    def lift_tied(self, K0, ref, J, tol, maxiter, band, depth=8):
+    def lift_tied(self, K0, ref, J, tol, maxiter, band, pinned=(), depth=8):
         """The iteration of lift from K0 with the modes whose divisor lies
-        within band |Omega| of zero tied to those of the torus ref (see
-        _TorusGrid.solve) -> K, the frequencies, the invariance errors of
+        within band |Omega| of zero, and the modes in pinned, tied to those
+        of the torus ref (see _TorusGrid.solve) -> K, the frequencies, the invariance errors of
         the iterates, and the sizes of the steps (rms over the torus
         relative to the rms of ref). Near a resonance the invariance error
         does not go to zero, and the iteration is that of a fixed point,
@@ -517,7 +524,7 @@ class _LiftedTorus:
         scale = numpy.sqrt(G.mean((ref**2).sum(axis=0)))
         errs, steps, xs, fs = [self.error(K, Om)], [], [], []
         for _ in range(maxiter):
-            dK, dOm, _ = self.step(K, Om, J, 0.0, band=band, ref=ref)
+            dK, dOm, _ = self.step(K, Om, J, 0.0, band=band, ref=ref, pinned=pinned)
             dK = G.trunc(dK)
             steps.append(numpy.sqrt(G.mean((dK**2).sum(axis=0))) / scale)
             if len(steps) > 1 and steps[-1] < 0.1 * steps[-2]:
@@ -537,7 +544,7 @@ class _LiftedTorus:
                 break
         return K, Om, numpy.array(errs), numpy.array(steps)
 
-    def derivatives(self, K, Om, cut, drop=(), band=None):
+    def derivatives(self, K, Om, cut, drop=(), band=None, pinned=()):
         """The derivatives of the torus K and of its frequencies with
         respect to (J_R, L_z, J_z): dK as [3, 4, Nr, Nz] and the Hessian
         dOmega_i / dJ_j of the Hamiltonian in the actions in the order
@@ -553,7 +560,10 @@ class _LiftedTorus:
                     [0.0 * K[0], 0.0 * K[0], 2.0 * self.Lz / K[0] ** 3, 0.0 * K[0]]
                 )
                 eta = numpy.array(
-                    [G.solve(_symp(D[:, j], dX), Om, cut, drop, band) for j in range(2)]
+                    [
+                        G.solve(_symp(D[:, j], dX), Om, cut, drop, band, None, pinned)
+                        for j in range(2)
+                    ]
                 )
                 src = -numpy.array([_symp(N[:, j], dX) for j in range(2)])
             else:
@@ -561,7 +571,9 @@ class _LiftedTorus:
                 eta[i] = 1.0
                 src = 0.0
             rhs = numpy.einsum("ij...,j...->i...", T, eta) + src
-            xi = numpy.array([G.solve(rhs[j], Om, cut, drop, band) for j in range(2)])
+            xi = numpy.array(
+                [G.solve(rhs[j], Om, cut, drop, band, None, pinned) for j in range(2)]
+            )
             dK.append(
                 numpy.einsum("ci...,i...->c...", D, xi)
                 + numpy.einsum("ci...,i...->c...", N, eta)
@@ -641,7 +653,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         cut : float, optional
             Fourier modes whose divisor n . Omega is smaller than cut times the size of the frequencies are left out of a Newton step.
         resonance_band : float, optional
-            If set, a torus is set up at any actions, also at a resonance: a Fourier mode whose divisor d = n . Omega is within resonance_band times the size of the frequencies of zero is tied to that mode of the torus of the Staeckel approximation, smoothly and fully at d = 0, and no mode is left out (cut is not used). The modes outside the band obey the invariance equation itself, so that away from resonances the torus is that of the potential to within the modes inside the band that it holds; near a resonance it is a torus close to the orbits, and invariance_error tells how far it is from one of the potential; the iteration stops when a step changes the torus by less than ten times tol. For tori from start="staeckel" without resonant_terms.
+            If set, a torus is set up at any actions, also at a resonance: a Fourier mode whose divisor d = n . Omega is within resonance_band times the size of the frequencies of zero is tied to that mode of the torus of the Staeckel approximation, smoothly and fully at d = 0, and no mode is left out (cut is not used). The modes outside the band obey the invariance equation itself, so that away from resonances the torus is that of the potential to within the modes inside the band that it holds; near a resonance it is a torus close to the orbits, and invariance_error tells how far it is from one of the potential; the iteration stops when a step changes the torus by less than ten times tol. For tori from start="staeckel" without resonant_terms. With setup_interp, the modes (n_R, n_z) up to n_R = 16 whose divisor comes within 2.5 resonance_band of zero at any node are tied at all nodes (resonances returns them), so that the family is smooth across the resonances in its box; its tori are then those of the potential without the terms of these resonances.
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -708,12 +720,11 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._maxmodes, self._mode_tol = maxmodes, mode_tol
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
         self._band = resonance_band
-        if resonance_band is not None and (
-            setup_interp or start != "staeckel" or resonant_terms
-        ):
+        self._pinned = ()
+        if resonance_band is not None and (start != "staeckel" or resonant_terms):
             raise ValueError(
                 'resonance_band= is for tori from start="staeckel" without '
-                "resonant_terms= and without setup_interp=True"
+                "resonant_terms="
             )
         self._terms = tuple(
             sorted(
@@ -742,12 +753,16 @@ class actionAngleLiftInverse(actionAngleInverse):
                 self._family["delta"] = estimateDeltaStaeckel(
                     self._pot, K0[0].ravel(), K0[1].ravel()
                 )
+            if self._band is not None:
+                self._pinned = self._family_pinned(delta, e)
         for args in zip(self._jrs, self._Lzs, self._jzs, delta):
             if family is not None:
                 prev = family._family_state(*args[:3], self._oversample)
             torus, state = self._setup_torus(*args, prev=prev, e=e, nmodes=modes)
             self._tori.append(torus)
-            if start == "previous" or (setup_interp and not self._terms):
+            if start == "previous" or (
+                setup_interp and not self._terms and self._band is None
+            ):
                 # (the part of a torus in the terms left out is that of its
                 # start: only the Staeckel approximation's is a function of
                 # the actions)
@@ -794,6 +809,31 @@ class actionAngleLiftInverse(actionAngleInverse):
         a, b, c = numpy.array(order).T
         return u[0][a] ** 2.0, u[1][b], u[2][c] ** 2.0, order
 
+    def _family_pinned(self, delta, e):
+        """The modes (n_R, n_z) that all tori of a family with
+        resonance_band tie to the Staeckel approximation: those up to n_R =
+        16 and |n_z| = 32 (n_z even: the potential is symmetric in z) whose
+        divisor, at the frequencies of the Staeckel approximation, comes
+        within 2.5 resonance_band |Omega| of zero at a node or changes sign
+        between nodes (the nodes include the corners of the box). A mode is
+        then either tied at all nodes or at none, and the tori vary
+        smoothly over the box"""
+        G = _TorusGrid((16, 16), (3, 3), *e)
+        n, m = numpy.meshgrid(numpy.arange(17), numpy.arange(-32, 33, 2), indexing="ij")
+        div = []
+        for jr, Lz, jz, d in zip(self._jrs, self._Lzs, self._jzs, delta):
+            d = self._start_parameters(jr, Lz, jz, d)[0]
+            Om = _LiftedTorus(self._pot, Lz, G).frequencies(
+                self._staeckel_torus(jr, Lz, jz, d, G)
+            )
+            div.append((n * Om[0] + m * Om[1]) / numpy.hypot(*Om))
+        div = numpy.array(div)
+        near = (div.min(axis=0) < 2.5 * self._band) & (
+            div.max(axis=0) > -2.5 * self._band
+        )
+        near &= (n > 0) | (m > 0)
+        return tuple(zip(n[near].tolist(), m[near].tolist()))
+
     def _setup_family(self, order):
         """The tables of a family from its tori: Fourier coefficients,
         frequencies, and Hessians at the nodes, in the order of the grid"""
@@ -837,6 +877,10 @@ class actionAngleLiftInverse(actionAngleInverse):
             [bool(set(t["resonances"]) - set(self._terms)) for t in self._tori]
         )[idx]
         good = (errs <= 30.0 * max(numpy.median(errs), self._tol)) & ~inside
+        if self._band is not None:
+            # (tori with tied modes are not tori of the potential: their
+            # errors are the tied terms)
+            good = numpy.array([t["converged"] for t in self._tori])[idx]
         fam["good"] = good
         if good.all():
             return
@@ -1143,6 +1187,11 @@ class actionAngleLiftInverse(actionAngleInverse):
             )
         J = numpy.array([jr, jz])
 
+        # (a family's tori are tied in the same modes everywhere; outside
+        # these only the smallest divisors are)
+        band = self._cut if self._interp and self._band is not None else self._band
+        converged = True
+
         def lift(detect):
             # the iteration at each number of modes -> the grid, the torus,
             # its frequencies, the errors of all iterates, the terms left out
@@ -1163,12 +1212,15 @@ class actionAngleLiftInverse(actionAngleInverse):
                         # (a step is the error of the iterate before it)
                         10.0 * self._tol,
                         self._maxiter,
-                        self._band,
+                        band,
+                        self._pinned,
                     )
                 errs = numpy.append(errs, err[len(errs) > 0 :])
                 new = more(G.tails(K), self._mode_tol)
                 if new == modes:
                     if self._band is not None and not steps[-1] <= 10.0 * self._tol:
+                        nonlocal converged
+                        converged = False
                         warnings.warn(
                             f"The torus (J_R, L_z, J_z) = ({jr}, {Lz}, {jz}) did "
                             f"not converge: its last step is {steps[-1]:.1e}",
@@ -1215,11 +1267,13 @@ class actionAngleLiftInverse(actionAngleInverse):
                     galpyWarning,
                 )
         G = torus.G
-        Omphi, dphi = torus.azimuth(K, Om, self._cut, self._band)
+        Omphi, dphi = torus.azimuth(K, Om, self._cut, band)
         # (a ten times larger cut on the divisors: a mode just above the
         # cut would otherwise put the torus's truncation error, amplified,
         # into the derivatives that a next torus starts from)
-        dK, hess = torus.derivatives(K, Om, 10.0 * self._cut, resonances, self._band)
+        dK, hess = torus.derivatives(
+            K, Om, 10.0 * self._cut, resonances, band, self._pinned
+        )
         coeffs, nr, nz = G.coefficients(numpy.concatenate([K, dphi[None]]))
         return dict(
             coeffs=coeffs,
@@ -1231,6 +1285,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             errors=errs,
             hessian=hess,
             resonances=[tuple(int(k) for k in n) for n in resonances],
+            converged=converged,
             terms=numpy.abs(torus.terms(K, resonances)),
         ), dict(
             G=G,
@@ -1470,14 +1525,14 @@ class actionAngleLiftInverse(actionAngleInverse):
         Returns
         -------
         list of tuple
-            The resonances (n_R, n_z), with n_R Omega_R + n_z Omega_z close to zero, whose terms were left out: those of resonant_terms= and those within whose islands the torus was found to lie; empty for a torus of the potential itself. A torus within an island does not exist in the potential; the torus that is set up is that of the potential without the Fourier terms (n_R, n_z) of the Hamiltonian, around which the trapped orbits librate. For a family: the terms of resonant_terms=.
+            The resonances (n_R, n_z), with n_R Omega_R + n_z Omega_z close to zero, whose terms were left out: those of resonant_terms= and those within whose islands the torus was found to lie; empty for a torus of the potential itself; for a family with resonance_band=, the modes that are tied to the Staeckel approximation at all nodes. A torus within an island does not exist in the potential; the torus that is set up is that of the potential without the Fourier terms (n_R, n_z) of the Hamiltonian, around which the trapped orbits librate. For a family: the terms of resonant_terms=.
 
         Notes
         -----
         - 2026-12-07 - Written - Bovy (UofT)
         """
         if self._interp:
-            return list(self._terms)
+            return list(self._terms or self._pinned)
         return self._torus(jr, jphi, jz)["resonances"]
 
     def resonance_distance(self, jr, jphi, jz):

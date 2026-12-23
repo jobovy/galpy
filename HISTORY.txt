@@ -759,7 +759,8 @@ at release.]
   families of tori interpolated over a box of actions; with
   resonance_band= a torus is set up at any actions, also at a resonance,
   by tying the Fourier modes with small divisors smoothly to those of the
-  Staeckel approximation. Added
+  Staeckel approximation, and a family is smooth across the resonances in
+  its box, whose modes are tied at all of its nodes. Added
   actionAngleLift, the forward transformation through such a family.
 
 - Added the methods SOS and plotSOS to the inverse action-angle classes
