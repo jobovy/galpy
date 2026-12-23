@@ -1109,10 +1109,12 @@ def _path_integrate(xp, integrand, R, npath):
         leg, index = numpy.tile(leg[split], 2), numpy.tile(index[split], 2)
     with numpy.errstate(divide="ignore", invalid="ignore"):
         diff = numpy.where(diff > 0.0, diff / scale, 0.0)
-    bad = ~(diff <= _HALF_RULE_TOL)
+    # Not for a position that is itself not finite (the result there is
+    # not finite either): more nodes cannot help
+    bad = ~(diff <= _HALF_RULE_TOL) & numpy.isfinite(scale)
     if numpy.any(bad):
         warnings.warn(
-            f"galpy.lensing: path integral of the lensing potential not converged at {numpy.sum(bad)} position(s) after {_PATH_MAX_BISECTIONS} bisections of the path: largest difference between the rules with {npath + 1} and {npath // 2 + 1} nodes on a panel is {numpy.nanmax(diff[bad]):.1e} (relative to the integral of the size of the deflection along the path; tolerance {_HALF_RULE_TOL:g}); increase npath",
+            f"galpy.lensing: path integral of the lensing potential not converged at {numpy.sum(bad)} position(s) after {_PATH_MAX_BISECTIONS} bisections of the path: largest difference between the rules with {npath + 1} and {npath // 2 + 1} nodes on a panel is {numpy.amax(diff[bad]):.1e} (relative to the integral of the size of the deflection along the path; tolerance {_HALF_RULE_TOL:g}); increase npath",
             galpyWarning,
         )
     return out
