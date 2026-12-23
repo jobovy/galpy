@@ -8,7 +8,7 @@
 #
 ###############################################################################
 import numpy
-from scipy import special
+from scipy import optimize, special
 
 from ..util import conversion
 from .EllipsoidalPotential import EllipsoidalPotential
@@ -96,6 +96,35 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
         # (aligned frame only)
         self.hasC_dxdv3d = self.hasC_dxdv
         self.hasC_dens = self.hasC  # works if mdens is defined, necessary for hasC
+        return None
+
+    def _setup_gl(self, glorder, inner_slope=0.0):
+        # The nodes of EllipsoidalPotential are for densities that fall as a
+        # power law: they turn the cut-off of a Gaussian at s ~ sigma / r into
+        # an edge. Gauss-Legendre in s resolves it out to r ~ 50 sigma. For a
+        # very flattened Gaussian, the factors 1 - e^2 s^2, e^2 = 1 - q^2 with
+        # q = min(1,b,c), are too close to zero at s = 1 for this; then use
+        #
+        #   s = tanh(k v) / tanh(k)
+        #
+        # with the smallest k that moves their zero from s = 1/e to v = v0,
+        # where glorder nodes in v integrate them to ~exp(-30)
+        self._glorder = glorder
+        if self._glorder is None:
+            self._glx, self._glw = None, None
+            return None
+        v, w = numpy.polynomial.legendre.leggauss(self._glorder)
+        self._glx, self._glw = 0.5 * v + 0.5, w * 0.5
+        e = numpy.sqrt(1.0 - min(1.0, self._b, self._c) ** 2.0)
+        v0 = 0.5 + 0.5 * numpy.cosh(15.0 / self._glorder)
+        if e * v0 > 1.0:
+            k = optimize.brentq(
+                lambda k: e * numpy.tanh(k * v0) - numpy.tanh(k),
+                1e-8,
+                numpy.arctanh(e),
+            )
+            self._glw *= k / numpy.tanh(k) / numpy.cosh(k * self._glx) ** 2.0
+            self._glx = numpy.tanh(k * self._glx) / numpy.tanh(k)
         return None
 
     def _psi(self, m):

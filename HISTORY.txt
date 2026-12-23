@@ -918,7 +918,9 @@ at release.]
   and of up to 24 per cent for axis ratios of 0.02. Other values change at the
   level of the previous quadrature error. The potential of a
   ``TwoPowerTriaxialPotential`` with ``alpha=2`` is no longer infinite at very
-  small radii. Subclasses of
+  small radii. The nodes of ``TriaxialGaussianPotential`` only change for
+  axis ratios below 0.2 (before, errors of 8 per cent at an axis ratio of 0.05).
+  Subclasses of
   ``EllipsoidalPotential`` with a non-integer central slope can pass it as
   ``inner_slope=``.
 
