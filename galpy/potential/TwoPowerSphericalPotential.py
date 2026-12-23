@@ -21,7 +21,11 @@ from ..util.special import (
     incomplete_beta_split,
 )
 from ._smallr import power_series, radial_limits, small_r_select
-from .Potential import Potential, kms_to_kpcGyrDecorator
+from .Potential import (
+    Potential,
+    _surfdens_at_infinite_height,
+    kms_to_kpcGyrDecorator,
+)
 
 # NFW's closed forms subtract terms of order 1/r^2 that cancel to leading
 # order, losing ~eps/x^2 (force, mass) and ~eps/x^3 (second derivatives) at
@@ -715,25 +719,29 @@ class HernquistPotential(DehnenSphericalPotential):
             / 2.0
         )
 
+    def _surfdens_infinite(self, R):
+        # The limit z -> +infinity of _surfdens: the projection along the
+        # entire line of sight
+        if R == self.a:
+            return 1.0 / 15.0 / numpy.pi / self.a**2.0
+        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
+        return (
+            self.a
+            * (
+                (2.0 * self.a**2.0 + R**2.0)
+                * Rma**-5
+                * (numpy.pi / 2.0 - numpy.arctan(self.a / Rma))
+                - 3.0 * self.a / (self.a**2.0 - R**2.0) ** 2.0
+            ).real
+            / 4.0
+            / numpy.pi
+        )
+
     def _surfdens(self, R, z, phi=0.0, t=0.0):
+        if numpy.any(numpy.isinf(z)):
+            return _surfdens_at_infinite_height(self, R, z, phi, t)
         r = numpy.sqrt(R**2.0 + z**2.0)
         Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        if numpy.isinf(z):
-            # Limit z -> infinity of the expressions below: the projection
-            # along the entire line of sight
-            if Rma == 0.0:
-                return 1.0 / 15.0 / numpy.pi / self.a**2.0
-            return (
-                self.a
-                * (
-                    (2.0 * self.a**2.0 + R**2.0)
-                    * Rma**-5
-                    * (numpy.pi / 2.0 - numpy.arctan(self.a / Rma))
-                    - 3.0 * self.a / (self.a**2.0 - R**2.0) ** 2.0
-                ).real
-                / 4.0
-                / numpy.pi
-            )
         if Rma == 0.0:
             return (
                 (
@@ -880,26 +888,30 @@ class JaffePotential(DehnenSphericalPotential):
             * (self.a + sqrtRz) ** -2.0
         )
 
+    def _surfdens_infinite(self, R):
+        # The limit z -> +infinity of _surfdens: the projection along the
+        # entire line of sight
+        if R == self.a:
+            return (1.5 * numpy.pi - 4.0) / 6.0 / numpy.pi / self.a**2.0
+        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
+        return (
+            (
+                (2.0 * self.a**2.0 - R**2.0)
+                * Rma**-3
+                * (numpy.pi / 2.0 - numpy.arctan(self.a / Rma))
+                + numpy.pi / 2.0 / R
+                - self.a / (R**2 - self.a**2)
+            ).real
+            / self.a
+            / 2.0
+            / numpy.pi
+        )
+
     def _surfdens(self, R, z, phi=0.0, t=0.0):
+        if numpy.any(numpy.isinf(z)):
+            return _surfdens_at_infinite_height(self, R, z, phi, t)
         r = numpy.sqrt(R**2.0 + z**2.0)
         Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        if numpy.isinf(z):
-            # Limit z -> infinity of the expressions below: the projection
-            # along the entire line of sight
-            if Rma == 0.0:
-                return (1.5 * numpy.pi - 4.0) / 6.0 / numpy.pi / self.a**2.0
-            return (
-                (
-                    (2.0 * self.a**2.0 - R**2.0)
-                    * Rma**-3
-                    * (numpy.pi / 2.0 - numpy.arctan(self.a / Rma))
-                    + numpy.pi / 2.0 / R
-                    - self.a / (R**2 - self.a**2)
-                ).real
-                / self.a
-                / 2.0
-                / numpy.pi
-            )
         if Rma == 0.0:
             return (
                 (
@@ -1173,22 +1185,26 @@ class NFWPotential(TwoPowerSphericalPotential):
             * (self.a + sqrtRz) ** -2.0
         )
 
+    def _surfdens_infinite(self, R):
+        # The limit z -> +infinity of _surfdens: the projection along the
+        # entire line of sight
+        if R == self.a:
+            return 1.0 / 6.0 / numpy.pi / self.a**2.0
+        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
+        return (
+            (
+                self.a * Rma**-3 * (numpy.arctan(self.a / Rma) - numpy.pi / 2.0)
+                + 1.0 / (R**2.0 - self.a**2.0)
+            ).real
+            / 2.0
+            / numpy.pi
+        )
+
     def _surfdens(self, R, z, phi=0.0, t=0.0):
+        if numpy.any(numpy.isinf(z)):
+            return _surfdens_at_infinite_height(self, R, z, phi, t)
         r = numpy.sqrt(R**2.0 + z**2.0)
         Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        if numpy.isinf(z):
-            # Limit z -> infinity of the expressions below: the projection
-            # along the entire line of sight
-            if Rma == 0.0:
-                return 1.0 / 6.0 / numpy.pi / self.a**2.0
-            return (
-                (
-                    self.a * Rma**-3 * (numpy.arctan(self.a / Rma) - numpy.pi / 2.0)
-                    + 1.0 / (R**2.0 - self.a**2.0)
-                ).real
-                / 2.0
-                / numpy.pi
-            )
         if Rma == 0.0:
             za2 = (z / self.a) ** 2
             return (

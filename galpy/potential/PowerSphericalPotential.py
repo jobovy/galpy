@@ -11,7 +11,7 @@ from scipy import special
 
 from ..util import conversion
 from ._smallr import radial_limits
-from .Potential import Potential
+from .Potential import Potential, _surfdens_at_infinite_height
 
 
 class PowerSphericalPotential(Potential):
@@ -370,6 +370,20 @@ class PowerSphericalPotential(Potential):
             / r ** (self.alpha + 1.0 - 2.0 * beta)
         )
 
+    def _surfdens_infinite(self, R):
+        # The limit z -> +infinity of _surfdens: the projection along the
+        # entire line of sight, which diverges for alpha <= 1
+        if self.alpha <= 1.0:
+            return numpy.inf + 0.0 * R
+        return (
+            (3.0 - self.alpha)
+            / 4.0
+            / numpy.sqrt(numpy.pi)
+            * R ** (1.0 - self.alpha)
+            * special.gamma(0.5 * (self.alpha - 1.0))
+            / special.gamma(0.5 * self.alpha)
+        )
+
     def _surfdens(self, R, z, phi=0.0, t=0.0):
         """
         Evaluate the surface density for this potential.
@@ -394,19 +408,8 @@ class PowerSphericalPotential(Potential):
         -----
         - 2018-08-19: Written by Bovy (UofT)
         """
-        if numpy.isinf(z):
-            # Limit z -> infinity of the expression below: the projection
-            # along the entire line of sight, which diverges for alpha <= 1
-            if self.alpha <= 1.0:
-                return numpy.inf
-            return (
-                (3.0 - self.alpha)
-                / 4.0
-                / numpy.sqrt(numpy.pi)
-                * R ** (1.0 - self.alpha)
-                * special.gamma(0.5 * (self.alpha - 1.0))
-                / special.gamma(0.5 * self.alpha)
-            )
+        if numpy.any(numpy.isinf(z)):
+            return _surfdens_at_infinite_height(self, R, z, phi, t)
         return (
             (3.0 - self.alpha)
             / 2.0

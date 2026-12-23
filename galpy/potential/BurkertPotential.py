@@ -6,6 +6,7 @@ from scipy import special
 
 from ..util import conversion
 from ._smallr import radial_limits, small_r_select
+from .Potential import _surfdens_at_infinite_height
 from .SphericalPotential import SphericalPotential
 
 # Below this x = r/a, Phi and the radial force use cancellation-free forms (the
@@ -193,33 +194,38 @@ class BurkertPotential(SphericalPotential):
         x = r / self.a
         return 1.0 / (1.0 + x) / (1.0 + x**2.0)
 
+    def _surfdens_infinite(self, R):
+        # The limit z -> +infinity of _surfdens: the projection along the
+        # entire line of sight
+        if R == self.a:
+            return (
+                self.a
+                / 2.0
+                * (
+                    numpy.pi / numpy.sqrt(2.0)
+                    - 2.0
+                    + numpy.sqrt(2.0) * numpy.arctanh(1.0 / numpy.sqrt(2.0))
+                )
+            )
+        Rpa = numpy.sqrt(R**2.0 + self.a**2.0)
+        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
+        return (
+            self.a**2.0
+            * (
+                numpy.arctan(self.a / Rma) / Rma
+                + numpy.arctanh(self.a / Rpa) / Rpa
+                - numpy.pi / 2.0 / Rma
+                + numpy.pi / 2.0 / Rpa
+            ).real
+        )
+
     def _surfdens(self, R, z, phi=0.0, t=0.0):
+        if numpy.any(numpy.isinf(z)):
+            return _surfdens_at_infinite_height(self, R, z, phi, t)
         r = numpy.sqrt(R**2.0 + z**2.0)
         x = r / self.a
         Rpa = numpy.sqrt(R**2.0 + self.a**2.0)
         Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        if numpy.isinf(z):
-            # Limit z -> infinity of the expressions below: the projection
-            # along the entire line of sight
-            if Rma == 0:
-                return (
-                    self.a
-                    / 2.0
-                    * (
-                        numpy.pi / numpy.sqrt(2.0)
-                        - 2.0
-                        + numpy.sqrt(2.0) * numpy.arctanh(1.0 / numpy.sqrt(2.0))
-                    )
-                )
-            return (
-                self.a**2.0
-                * (
-                    numpy.arctan(self.a / Rma) / Rma
-                    + numpy.arctanh(self.a / Rpa) / Rpa
-                    - numpy.pi / 2.0 / Rma
-                    + numpy.pi / 2.0 / Rpa
-                ).real
-            )
         if Rma == 0:
             za = z / self.a
             return (

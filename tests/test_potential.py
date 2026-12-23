@@ -2146,6 +2146,59 @@ def test_surfdens_infinite_height():
         p = potential.PowerSphericalPotential(amp=2.0, alpha=alpha)
         assert p.surfdens(0.7, numpy.inf, use_physical=False) == numpy.inf
     assert potential.KeplerPotential(amp=2.0).surfdens(0.7, numpy.inf) == 0.0
+    # A negative infinite height: the explicit surface densities are odd in z
+    for p in pots:
+        assert p.surfdens(0.3, -numpy.inf, use_physical=False) == -p.surfdens(
+            0.3, numpy.inf, use_physical=False
+        )
+        assert p.surfdens(0.3, -2.0, use_physical=False) == -p.surfdens(
+            0.3, 2.0, use_physical=False
+        )
+    # Arrays of heights: each height separately, the finite ones exactly as
+    # without an infinite one among them, and a scalar for a scalar
+    pots.append(potential.KeplerPotential(amp=2.0))
+    for p in pots:
+        for R in [0.3, a]:
+            assert numpy.ndim(p.surfdens(R, numpy.inf, use_physical=False)) == 0
+            finite = numpy.array([0.5, -2.0, 7.0])
+            mixed = numpy.array([0.5, numpy.inf, -2.0, -numpy.inf, 7.0])
+            each = numpy.array([p.surfdens(R, z, use_physical=False) for z in mixed])
+            assert numpy.all(numpy.isfinite(each))
+            assert numpy.array_equal(p.surfdens(R, mixed, use_physical=False), each), (
+                f"surfdens of {type(p).__name__} for an array of heights with infinite ones is not that of each height"
+            )
+            assert numpy.array_equal(
+                p.surfdens(R, finite, use_physical=False), each[::2]
+            ), (
+                f"surfdens of {type(p).__name__} for an array of finite heights is not that of each height"
+            )
+    # Arrays of radii and heights, for the potentials that accept them
+    Rs = numpy.array([0.3, a, 2.0, 0.7])
+    for p in pots:
+        if isinstance(
+            p,
+            (
+                potential.HernquistPotential,
+                potential.JaffePotential,
+                potential.NFWPotential,
+                potential.BurkertPotential,
+            ),
+        ):
+            continue
+        for zs in [
+            numpy.array([0.5, 2.0, 7.0, 1.0]),
+            numpy.array([0.5, numpy.inf, -numpy.inf, 1.0]),
+            numpy.inf,
+        ]:
+            each = numpy.array(
+                [
+                    p.surfdens(R, z, use_physical=False)
+                    for R, z in zip(Rs, zs * numpy.ones(4))
+                ]
+            )
+            assert numpy.array_equal(p.surfdens(Rs, zs, use_physical=False), each), (
+                f"surfdens of {type(p).__name__} for arrays of radii and heights is not that of each pair"
+            )
     # Also through the function for lists of potentials
     assert (
         numpy.fabs(

@@ -41,6 +41,44 @@ if _APY_LOADED:
 _INF = 10**12.0
 
 
+def _surfdens_at_infinite_height(pot, R, z, phi, t):
+    """
+    Evaluate the explicit surface density of a potential when one or more of the heights is infinite.
+
+    Parameters
+    ----------
+    pot : Potential
+        Potential with a _surfdens method for finite heights and a _surfdens_infinite(R) method that gives its limit for z -> +infinity.
+    R : float or numpy.ndarray
+        Cylindrical Galactocentric radius.
+    z : float or numpy.ndarray
+        Vertical height, with one or more infinite values.
+    phi : float
+        Azimuth.
+    t : float
+        Time.
+
+    Returns
+    -------
+    float or numpy.ndarray
+        pot._surfdens(R, z, phi=phi, t=t), with the limit at the infinite heights (with the sign of z, as the explicit surface densities are odd in z) and the unchanged finite expression at the others.
+
+    Notes
+    -----
+    - 2026-12-23 - Written - Bovy (UofT)
+
+    """
+    limit = numpy.sign(z) * pot._surfdens_infinite(R)
+    if numpy.ndim(z) == 0:
+        return limit
+    infinite = numpy.isinf(z)
+    return numpy.where(
+        infinite,
+        limit,
+        pot._surfdens(R, numpy.where(infinite, 1.0, z), phi=phi, t=t),
+    )
+
+
 def check_potential_inputs_not_arrays(func):
     """
     Decorator to check inputs and throw TypeError if any of the inputs are arrays for Potentials that do not support array evaluation.
