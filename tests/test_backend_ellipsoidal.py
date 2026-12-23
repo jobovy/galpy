@@ -781,3 +781,84 @@ def test_perfectellipsoid_oblate_delta_gradient(backend_name):
         )
         got = [float(g)]
     numpy.testing.assert_allclose(got, ref, rtol=1e-14)
+
+
+# Quadrature nodes adapted to the central slope and the flattening
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+@pytest.mark.parametrize("method", ["Rforce", "z2deriv"])
+def test_quadrature_nodes_traced_parameters(method):
+    # the nodes for b, c, and alpha that are not known are those on numpy: a
+    # steep and flattened potential, a shallow one, and one at the overflow limit
+    params = numpy.array([[0.8, 0.05, 2.5], [1.3, 1.2, 0.7], [0.9, 0.7, 2.95]])
+    x = tuple(jnp.asarray(c) for c in _TRIAX_COORDS)
+
+    def f(q, x=x):
+        pot = PowerTriaxialPotential(alpha=q[2], b=q[0], c=q[1])
+        return getattr(pot, method)(x[0], x[1], phi=x[2])
+
+    ref = [f(q, x=tuple(_TRIAX_COORDS)) for q in params]
+    numpy.testing.assert_allclose(jax.vmap(f)(jnp.asarray(params)), ref, rtol=1e-12)
+    numpy.testing.assert_allclose(
+        jax.jit(f)(jnp.asarray(params[0])), ref[0], rtol=1e-12
+    )
+
+
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+@pytest.mark.parametrize(
+    "pot",
+    [
+        TriaxialNFWPotential(a=2.0, b=0.8, c=0.6),
+        TriaxialJaffePotential(a=2.0, b=0.8, c=0.6),
+        PowerTriaxialPotential(alpha=2.5, b=0.8, c=0.6),
+    ],
+)
+def test_float32_accurate_and_no_overflow(backend_name, pot):
+    # float32 has nodes less close to the center: the potential and forces have
+    # float32 accuracy, and the derivatives of second derivatives are finite
+    R, z, phi = 0.01, 0.002, 0.3
+    asf32 = (
+        (lambda v: jnp.asarray(v, dtype=jnp.float32))
+        if backend_name == "jax"
+        else (lambda v: torch.tensor(v, dtype=torch.float32))
+    )
+    grad = jax.grad if backend_name == "jax" else torch.func.grad
+    for name in ["__call__", "Rforce", "zforce"]:
+        out = getattr(pot, name)(asf32(R), asf32(z), phi=asf32(phi))
+        assert "float32" in str(out.dtype)
+        numpy.testing.assert_allclose(
+            as_numpy(out), getattr(pot, name)(R, z, phi=phi), rtol=1e-6
+        )
+    for name in ["Rforce", "R2deriv", "z2deriv"]:
+        deriv = grad(lambda q: getattr(pot, name)(q, asf32(z), phi=asf32(phi)))(
+            asf32(R)
+        )
+        assert numpy.isfinite(as_numpy(deriv))
+
+
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+def test_twopower_alpha2_small_radii(backend_name):
+    # the potential for alpha = 2 where hyp2f1 overflows, and its derivatives
+    # with respect to radius (the force) and beta
+    asarr = (
+        jnp.asarray
+        if backend_name == "jax"
+        else (lambda v: torch.tensor(v, dtype=torch.float64))
+    )
+    grad = jax.grad if backend_name == "jax" else torch.func.grad
+
+    def phi(R, beta):
+        return TwoPowerTriaxialPotential(a=1.5, alpha=2.0, beta=beta)(R, asarr(0.0))
+
+    ref = TriaxialJaffePotential(a=1.5)
+    for R in [1e-9, 1e-3]:
+        numpy.testing.assert_allclose(
+            as_numpy(phi(asarr(R), 4.0)), ref(R, 0.0), rtol=1e-11
+        )
+        numpy.testing.assert_allclose(
+            as_numpy(grad(phi)(asarr(R), 4.0)), -ref.Rforce(R, 0.0), rtol=1e-9
+        )
+        deriv = as_numpy(grad(lambda b: phi(asarr(R), b))(asarr(4.0)))
+        fd = (phi(R, 4.0 + 1e-4) - phi(R, 4.0 - 1e-4)) / 2e-4
+        numpy.testing.assert_allclose(deriv, as_numpy(fd), rtol=1e-6)

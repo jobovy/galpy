@@ -20,9 +20,12 @@ from ..backend import (
     is_backend_array,
 )
 from ..backend._namespaces import (
+    as_numpy,
     concretely_true,
     eager_value_memo,
+    has_concrete_truth_value,
     requires_backend_grad,
+    stop_gradient,
     under_trace,
 )
 from ..backend.quadrature import quad as bquad
@@ -89,6 +92,7 @@ class EllipsoidalPotential(Potential):
         ro=None,
         vo=None,
         amp_units=None,
+        inner_slope=0.0,
     ):
         """
         Initialize an ellipsoidal potential.
@@ -113,6 +117,8 @@ class EllipsoidalPotential(Potential):
             Velocity scale for translation into internal units (default from configuration file).
         amp_units : str, optional
             Type of units that amp should have if it has units (passed to Potential.__init__).
+        inner_slope : float, optional
+            Slope alpha < 3 of the central density, m^-alpha, for which the quadrature is set up; only necessary for non-integer slopes (default: 0).
 
         Notes
         -----
@@ -130,7 +136,7 @@ class EllipsoidalPotential(Potential):
         # Setup rotation
         self._setup_zvec_pa(zvec, pa)
         # Setup integration
-        self._setup_gl(glorder)
+        self._setup_gl(glorder, inner_slope)
         # a traced or grad-tracking b is never taken as axisymmetric (b = 1 would
         # drop phi, and with it d/db)
         if (
@@ -159,16 +165,32 @@ class EllipsoidalPotential(Potential):
             self._rot = _zvec_pa_rotation(zvec, pa)
         return None
 
-    def _setup_gl(self, glorder):
+    def _setup_gl(self, glorder, inner_slope=0.0):
         self._glorder = glorder
         if self._glorder is None:
             self._glx, self._glw = None, None
-        else:
-            self._glx, self._glw = numpy.polynomial.legendre.leggauss(self._glorder)
-            # Interval change
-            self._glx = 0.5 * self._glx + 0.5
-            self._glw *= 0.5
+            return None
+        # the nodes only depend on the parameters to resolve the integrand: they
+        # carry no derivative, and are numpy unless a value is not known
+        params = tuple(stop_gradient(p) for p in (self._b, self._c, inner_slope))
+        if all(has_concrete_truth_value(p < 3.0) for p in params):
+            params = tuple(as_numpy(p) for p in params)
+        self._glx, self._glw = _gl_nodes(self._glorder, *params)
+        # nodes at which the potential and forces, and the second derivatives,
+        # and their derivatives do not overflow in float32
+        self._gl_float32 = tuple(
+            _gl_nodes(self._glorder, *params, maxp=maxp) for maxp in (2.0, 1.0)
+        )
         return None
+
+    def _gl(self, *coords, second=False):
+        """The nodes and weights for coordinates of this precision, for the
+        potential and forces or for the second derivatives"""
+        if self._glorder is not None and any(
+            is_backend_array(x) and "float32" in str(x.dtype) for x in coords
+        ):
+            return self._gl_float32[second]
+        return self._glx, self._glw
 
     def _rotate_to_aligned(self, x, y, z, xp):
         """Rotate (x,y,z) into the aligned density frame using ``self._rot``.
@@ -213,14 +235,13 @@ class EllipsoidalPotential(Potential):
         aligned coordinate frame"""
         if xp is None:
             xp = get_namespace(x, y, z)
+        glx, glw = self._gl(x, y, z)
         return (
             2.0
             * math.pi
             * self._b
             * self._c
-            * _potInt(
-                x, y, z, self._psi, self._b2, self._c2, xp, glx=self._glx, glw=self._glw
-            )
+            * _potInt(x, y, z, self._psi, self._b2, self._c2, xp, glx=glx, glw=glw)
         )
 
     def _compute_forces(self, x, y, z, xp):
@@ -247,6 +268,7 @@ class EllipsoidalPotential(Potential):
             xa, ya, za = x, y, z
         else:
             xa, ya, za = self._rotate_to_aligned(x, y, z, xp)
+        glx, glw = self._gl(x, y, z)
         prefac = -4.0 * math.pi * self._b * self._c
         Fx, Fy, Fz = _forceInt_all(
             xa,
@@ -256,8 +278,8 @@ class EllipsoidalPotential(Potential):
             self._b2,
             self._c2,
             xp,
-            glx=self._glx,
-            glw=self._glw,
+            glx=glx,
+            glw=glw,
         )
         Fx = prefac * Fx
         Fy = prefac * Fy
@@ -323,6 +345,7 @@ class EllipsoidalPotential(Potential):
         return self._2ndderivs_xyz(x, y, z, xp, new_hash)
 
     def _2ndderivs_xyz(self, x, y, z, xp, new_hash=None):
+        glx, glw = self._gl(x, y, z, second=True)
         prefac = 4.0 * math.pi * self._b * self._c
         xx, xy, xz, yy, yz, zz = _2ndDerivInt_all(
             x,
@@ -333,8 +356,8 @@ class EllipsoidalPotential(Potential):
             self._b2,
             self._c2,
             xp,
-            glx=self._glx,
-            glw=self._glw,
+            glx=glx,
+            glw=glw,
         )
         xx = prefac * xx
         xy = prefac * xy
@@ -474,6 +497,46 @@ class EllipsoidalPotential(Potential):
         return 0.0
 
 
+def _gl_nodes(glorder, b, c, inner_slope, maxp=numpy.inf):
+    # Nodes and weights for the integrals over s in [0,1], also used in C.
+    # Gauss-Legendre in u in [0,1] after the substitution
+    #
+    #   s = 1 / sqrt(1 + q^2 sinh^2[p ln u]) ,  q = min(1,b,c)
+    #
+    # For s -> 0 (small m), s ~ u^p: with p >= 4 and p (3-alpha) an
+    # integer, a density ~ m^-alpha gives a smooth integrand, and small m
+    # is resolved far outside the scale radius. The sinh resolves the
+    # factors 1 - (1-c^2) s^2 of a flattened potential for s -> 1.
+    # rho' / m ~ m^-(alpha+2) must not overflow.
+    u, w = numpy.polynomial.legendre.leggauss(glorder)
+    u, w = 0.5 * u + 0.5, 0.5 * w
+    params = [p for p in (b, c, inner_slope) if is_backend_array(p)]
+    if len(params) == 0:
+        p = 4.0
+        if inner_slope < 3.0:
+            p = numpy.ceil(4.0 * (3.0 - inner_slope)) / (3.0 - inner_slope)
+            p = min(p, -250.0 / (max(inner_slope, 0.0) + 2.0) / numpy.log10(u[0]))
+        p = min(p, maxp)
+        q = min(1.0, b, c)
+        qsinh = q * numpy.sinh(-p * numpy.log(u))
+        x = 1.0 / numpy.sqrt(1.0 + qsinh**2.0)
+        return x, w * p / u * x**3.0 * qsinh * q * numpy.cosh(p * numpy.log(u))
+    # the same for values that are not known (jax.jit, vmap)
+    xp = get_namespace(*params)
+    b, c, slope = coerce_coords(xp, b, c, inner_slope)
+    below = xp.where(slope < 3.0, 3.0 - slope, 1.0)
+    p = xp.ceil(4.0 * below) / below
+    limit = -250.0 / (xp.where(slope > 0.0, slope, 0.0) + 2.0) / math.log10(u[0])
+    p = xp.where(p < limit, p, limit)
+    p = xp.where(p < maxp, p, maxp)
+    q = xp.where(b < c, b, c)
+    q = xp.where(q < 1.0, q, 1.0)
+    logu, winv = (as_backend_constant(xp, a, p) for a in (numpy.log(u), w / u))
+    qsinh = q * xp.sinh(-p * logu)
+    x = 1.0 / xp.sqrt(1.0 + qsinh**2.0)
+    return x, winv * p * x**3.0 * qsinh * q * xp.cosh(p * logu)
+
+
 def _gl_node_factors(xp, ref, glx, glw, b2, c2):
     # Backend node factors for the vectorised GL sum, each an (nglx,) backend
     # array anchored on ``ref``: the combined weight/denominator and the three
@@ -481,7 +544,7 @@ def _gl_node_factors(xp, ref, glx, glw, b2, c2):
     # per-node factors are numpy -> as_backend_constant (a genuine array, not a
     # weak scalar, so exact backend dtype is intended).
     s2 = glx**2
-    if is_backend_array(b2) or is_backend_array(c2):  # differentiable in b, c
+    if any(is_backend_array(a) for a in (b2, c2, glx)):  # differentiable in b, c
         s2 = as_backend_constant(xp, s2, ref)
         t = 1.0 / s2 - 1.0
         denom = xp.sqrt((1.0 + (b2 - 1.0) * s2) * (1.0 + (c2 - 1.0) * s2))

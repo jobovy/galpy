@@ -173,6 +173,10 @@ def gammaln(x):
     return _dispatch("gammaln", (x,), _no_fallback("gammaln"))
 
 
+def digamma(x):
+    return _dispatch("digamma", (x,), _no_fallback("digamma"))
+
+
 def gamma(x):
     return _dispatch("gamma", (x,), "gamma.gamma_fallback")
 

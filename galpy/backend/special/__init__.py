@@ -14,6 +14,7 @@
 ###############################################################################
 from ._router import (
     assoc_legendre,
+    digamma,
     ellipe,
     ellipk,
     ellipkm1,
@@ -41,6 +42,7 @@ from ._router import (
 
 __all__ = [
     "gamma",
+    "digamma",
     "gammaln",
     "gammainc",
     "gammaincc",

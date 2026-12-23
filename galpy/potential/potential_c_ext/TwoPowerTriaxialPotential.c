@@ -1,6 +1,8 @@
 #include <stdbool.h>
 #include <math.h>
+#include <gsl/gsl_math.h>
 #include <gsl/gsl_sf_gamma.h>
+#include <gsl/gsl_sf_psi.h>
 #include <galpy_potentials.h>
 #include "wrap_xsf.h"
 //TriaxialHernquistPotential
@@ -81,6 +83,10 @@ double TwoPowerTriaxialPotentialpsi(double m,double * args){
   if ( fabs(twominusalpha) < 1e-10 ) {
     // Special case: twominusalpha == 0
     aom= a / m;
+    // m/a -> 0 limit, where hyp2f1 loses precision and overflows
+    if ( aom > 1e7 )
+      return -2. * a2 * ( log(aom) - gsl_sf_psi(betaminusalpha) - M_EULER
+			  + betaminusalpha / aom );
     return -2. * a2 * pow(aom, betaminusalpha) / betaminusalpha
            * hyp2f1(betaminusalpha, betaminusalpha, betaminusalpha + 1., -aom);
   } else {

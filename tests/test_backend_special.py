@@ -64,6 +64,7 @@ _XG = numpy.array([0.05, 0.5, 1.5, 3.0, 6.0])
 
 UNARY = [
     ("gammaln", gsp.gammaln, scipy_special.gammaln, _POS),
+    ("digamma", gsp.digamma, scipy_special.digamma, _POS),
     ("gamma", gsp.gamma, scipy_special.gamma, _GAMMA_X),
     ("erf", gsp.erf, scipy_special.erf, _REAL),
     ("erfc", gsp.erfc, scipy_special.erfc, _REAL),
@@ -190,7 +191,7 @@ def test_fallback_table_matches_installed_backends():
     tier12 = [
         "gammaln", "gamma", "gammainc", "gammaincc", "erf", "erfc", "i0", "i1",
         "hyp2f1", "hyp1f1", "ellipk", "ellipe", "k0", "k1", "kn", "iv", "sici",
-        "exp1",
+        "exp1", "digamma",
     ]  # fmt: skip
     for backend in AD_BACKENDS:
         xp = _asarray(backend, 1.0)
