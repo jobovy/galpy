@@ -1044,8 +1044,11 @@ class Lens:
 
         """
         bx, by, kwargs = self._parse_angles(xs, ys, kwargs)
-        extent = _values(self._parse_angles(extent, 0.0, {})[0])
-        center = _values(*self._parse_angles(center[0], center[1], {})[:2])
+        # floats, because a 0-d array does not combine with a torch tensor
+        extent = float(_values(self._parse_angles(extent, 0.0, {})[0]))
+        center = tuple(
+            float(c) for c in _values(*self._parse_angles(center[0], center[1], {})[:2])
+        )
         fields = (self._Dd, self._strength, self._shear, self._kappa_ext)
         tx, ty = _image_starting_points(
             self._pot, bx, by, *fields, center, extent, ngrid, **kwargs
@@ -1081,8 +1084,11 @@ class Lens:
 
     def _critical_curves(self, extent, center, ngrid, niter, kwargs):
         ref, _, kwargs = self._parse_angles(0.0, 0.0, kwargs)
-        extent = _values(self._parse_angles(extent, 0.0, {})[0])
-        center = _values(*self._parse_angles(center[0], center[1], {})[:2])
+        # floats, because a 0-d array does not combine with a torch tensor
+        extent = float(_values(self._parse_angles(extent, 0.0, {})[0]))
+        center = tuple(
+            float(c) for c in _values(*self._parse_angles(center[0], center[1], {})[:2])
+        )
         return (
             _critical_curves(
                 self._pot,
