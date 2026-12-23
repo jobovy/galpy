@@ -1455,6 +1455,23 @@ def test_Lens_critical_curve_not_around_the_center_of_the_grid():
     return None
 
 
+def test_Lens_source_position_needs_both_coordinates():
+    # One coordinate of the source alone is an error (it was ignored, and
+    # the source position of each ray used instead)
+    lens = lensing.Lens(potential.HernquistPotential(amp=4e6, a=2.0), 1e5, 2e5, 1.3e5)
+    x, y = numpy.array([0.5, -0.3]) / 1e5, numpy.array([0.2, 0.6]) / 1e5
+    for kwargs in [{"xs": 1e-6}, {"ys": 1e-6}]:
+        with pytest.raises(ValueError, match="give both xs and ys"):
+            lens.fermat_potential(x, y, **kwargs)
+    # both, and neither
+    own = lens.fermat_potential(x, y)
+    bx, by = lens.source_position(x, y)
+    for k in range(2):
+        given = lens.fermat_potential(x[k], y[k], xs=bx[k], ys=by[k])
+        assert numpy.fabs(given / own[k] - 1.0) < 1e-12
+    return None
+
+
 def test_Lens_refine_images_fixed_form():
     # The refinement is a fixed number of Newton steps on given points: it
     # converges quadratically and returns the residual
