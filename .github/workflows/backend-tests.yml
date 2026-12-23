@@ -161,7 +161,7 @@ jobs:
           # test_actionAngleTorus.py is EXCLUDED from the all-backend goal (it
           # wraps the external C++ Torus library -- never backend-agnostic).
           - tests/test_conversion.py tests/test_galpypaper.py tests/test_import.py tests/test_interp_potential.py tests/test_kuzminkutuzov.py  tests/test_util.py
-          - tests/test_SpiralArmsPotential.py tests/test_scf.py tests/test_MultipoleExpansionPotential.py tests/test_snapshotpotential.py
+          - tests/test_SpiralArmsPotential.py tests/test_scf.py tests/test_MultipoleExpansionPotential.py tests/test_cylspline.py tests/test_snapshotpotential.py
           # test_potential.py: #977 parametrized its per-potential loop-tests
           # (~1300 jax cases) -> serial jax (~3h) overflows the 75-min session-
           # timeout. Split into 5 serial sub-shards via pytest-split (single
@@ -202,7 +202,7 @@ jobs:
         # that combination (for BOTH backends); it does NOT add a new job. Only
         # the shards that need an extra are listed; the rest default to false.
         include:
-          - TEST_FILES: tests/test_SpiralArmsPotential.py tests/test_scf.py tests/test_MultipoleExpansionPotential.py tests/test_snapshotpotential.py
+          - TEST_FILES: tests/test_SpiralArmsPotential.py tests/test_scf.py tests/test_MultipoleExpansionPotential.py tests/test_cylspline.py tests/test_snapshotpotential.py
             REQUIRES_PYNBODY: true
           # all 5 test_potential split-groups need pynbody (the SnapshotRZPotential
           # tests may land in any group under pytest-split's partition).
