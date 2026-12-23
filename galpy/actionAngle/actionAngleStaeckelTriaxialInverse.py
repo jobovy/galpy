@@ -309,7 +309,7 @@ class _Torus:
     def _set_labels(self, labels):
         """Set up the torus with these labels (see _turning_points)"""
         limits = self._turning_points(labels)
-        self._model._set_reference(*_reference(*limits[:2], self._long_axis))
+        self._model._set_reference(*_reference(*limits, self._long_axis))
         self._ca, rows, rhs = [], [], []
         for k, (motion, (lo, hi)) in enumerate(zip(self._motions, limits)):
             # center and amplitude of y_k, or of pi/2-y_k for "mirror"
