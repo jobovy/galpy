@@ -1409,6 +1409,30 @@ def test_Lens_agrees_with_functions():
     return None
 
 
+def test_Lens_critical_curve_not_around_the_center_of_the_grid():
+    # A critical curve that does not enclose the center of the search grid
+    # crosses the azimuth at which the polar grid closes twice, so it is
+    # traced in two pieces that have to be joined: the Einstein ring of a
+    # singular isothermal sphere, searched from a center outside the ring
+    from galpy.util import conversion
+
+    pot = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0)
+    Dd, Ds, Dds = 1e5, 1.75e5, 1.1e5
+    c = conversion._CIN10p5KMS * 1e5 / 220.0
+    thetaE = 2.0 * numpy.pi / c**2.0 * Dds / Ds
+    lens = lensing.Lens(pot, Dd, Ds, Dds)
+    for center in [(-1.5 * thetaE, 0.0), (0.4 * thetaE, 2.0 * thetaE)]:
+        curves = lens.critical_curves(4.0 * thetaE, center=center, ngrid=128)
+        assert len(curves) == 1, "Einstein ring is not traced as a single curve"
+        tx, ty = curves[0]
+        assert numpy.all(numpy.fabs(numpy.hypot(tx, ty) / thetaE - 1.0) < 1e-8)
+        # closed, and all the way around
+        assert numpy.hypot(tx[0] - tx[-1], ty[0] - ty[-1]) < 1e-12 * thetaE
+        phi = numpy.unwrap(numpy.arctan2(ty, tx))
+        assert numpy.fabs(numpy.fabs(phi[-1] - phi[0]) - 2.0 * numpy.pi) < 1e-8
+    return None
+
+
 def test_Lens_refine_images_fixed_form():
     # The refinement is a fixed number of Newton steps on given points: it
     # converges quadratically and returns the residual
