@@ -19286,7 +19286,7 @@ def test_actionAngleStaeckelTriaxialInverse_interp_errors():
     with pytest.raises(RuntimeError, match="exist: decrease shape_max") as err:
         actionAngleStaeckelTriaxialInverse(**kw_large)
     shape_max = float(str(err.value).split("are at most ")[1].split()[0])
-    actionAngleStaeckelTriaxialInverse(shape_max=shape_max, mm_npt=8, **kw_large)
+    actionAngleStaeckelTriaxialInverse(shape_max=0.6 * shape_max, mm_npt=8, **kw_large)
     aAI = actionAngleStaeckelTriaxialInverse(Rmin=1.5, Rmax=2.0, mm_npt=8, **kw)
     with pytest.raises(ValueError, match="outside the range of the family"):
         aAI(0.1, 30.0, 0.1, 0.1, 0.2, 0.3)
@@ -19628,6 +19628,40 @@ def test_actionAngleStaeckelTriaxialInverse_interp_accuracy():
 
 # Test that the frequency of an action close to zero is that of small oscillations, also
 # in a potential that is not a Staeckel potential
+def test_actionAngleStaeckelTriaxialInverse_interp_disk():
+    # In a disk, the potential changes over a height that is small compared to
+    # the heights of the tori
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+
+    kw = {
+        "pot": KuzminKutuzovStaeckelPotential(normalize=1.0, ac=15.0, Delta=0.5),
+        "delta1": 0.0,
+        "delta2": 0.5,
+    }
+    aAI = actionAngleStaeckelTriaxialInverse(
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        Rmin=0.9,
+        Rmax=1.3,
+        nR=4,
+        nshape=7,
+        shape_max=0.7,
+        mm_npt=16,
+        **kw,
+    )
+    js = numpy.array([[0.06, 0.1, 0.05], [0.8, 0.7, 0.6], [0.1, 0.06, 0.2]])
+    xv = aAI(*js, 0.3, 0.4, 0.5)
+    freqs = numpy.array(actionAngleStaeckelTriaxial(**kw).actionsFreqs(*xv)[3:])
+    assert numpy.all(numpy.fabs(numpy.array(aAI.Freqs(*js)) / freqs - 1.0) < 0.01), (
+        "Frequencies of a family of tori in a disk are not accurate"
+    )
+    return None
+
+
 def test_actionAngleStaeckelTriaxialInverse_interp_smallaction():
     from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
     from galpy.potential import LogarithmicHaloPotential
