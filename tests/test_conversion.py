@@ -784,17 +784,17 @@ def test_physical_compatible_combos():
 
 def test_physical_conversion_lensing_quantities():
     # The quantities added for galpy.lensing: conversion factors, and no
-    # conversion when ro and vo are not set (their units are tested in
-    # test_quantity.py: test_physical_conversion_lensing_quantities_units)
+    # conversion when ro and vo are not set; angles are in radians as floats,
+    # with or without ro and vo set (as Quantities they are in arcsec, tested
+    # in test_quantity.py: test_physical_conversion_lensing_quantities_units)
     from galpy.potential import NFWPotential
 
     ro, vo = 8.0, 220.0
     pot = NFWPotential(amp=1.0, a=2.0, ro=ro, vo=vo)
     nounits = NFWPotential(amp=1.0, a=2.0)
-    arcsec = 180.0 * 3600.0 / numpy.pi
     for quantity, fac in [
-        ("angle-arcsec", arcsec),
-        ("angle2-arcsec2", arcsec**2.0),
+        ("angle-arcsec", 1.0),
+        ("angle2-arcsec2", 1.0),
         ("velocity2distance", vo**2.0 * ro),
     ]:
         func = conversion.physical_conversion(quantity)(lambda obj, **kwargs: 2.0)
