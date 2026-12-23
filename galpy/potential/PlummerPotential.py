@@ -75,6 +75,10 @@ class PlummerPotential(Potential):
 
     def _surfdens(self, R, z, phi=0.0, t=0.0):
         Rb = R**2.0 + self._b2
+        if numpy.isinf(z):
+            # Limit z -> infinity of the expression below: the projection
+            # along the entire line of sight
+            return self._b2 / Rb**2.0 / numpy.pi
         return (
             self._b2
             * z

@@ -120,6 +120,20 @@ class IsochronePotential(Potential):
         return radial_limits(R**2.0 + z**2.0, dens, atinf=0.0)
 
     def _surfdens(self, R, z, phi=0.0, t=0.0):
+        if numpy.isinf(z):
+            # Limit z -> infinity of the expression below: the projection
+            # along the entire line of sight
+            return (
+                self.b
+                * (
+                    numpy.pi / 2.0
+                    - numpy.arctan(self.b / R)
+                    - self.b * R / (self.b**2 + R**2)
+                )
+                / R**3
+                / 2.0
+                / numpy.pi
+            )
         r2 = R**2.0 + z**2.0
         rb = numpy.sqrt(r2 + self.b2)
         return (

@@ -718,6 +718,22 @@ class HernquistPotential(DehnenSphericalPotential):
     def _surfdens(self, R, z, phi=0.0, t=0.0):
         r = numpy.sqrt(R**2.0 + z**2.0)
         Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
+        if numpy.isinf(z):
+            # Limit z -> infinity of the expressions below: the projection
+            # along the entire line of sight
+            if Rma == 0.0:
+                return 1.0 / 15.0 / numpy.pi / self.a**2.0
+            return (
+                self.a
+                * (
+                    (2.0 * self.a**2.0 + R**2.0)
+                    * Rma**-5
+                    * (numpy.pi / 2.0 - numpy.arctan(self.a / Rma))
+                    - 3.0 * self.a / (self.a**2.0 - R**2.0) ** 2.0
+                ).real
+                / 4.0
+                / numpy.pi
+            )
         if Rma == 0.0:
             return (
                 (
@@ -867,6 +883,23 @@ class JaffePotential(DehnenSphericalPotential):
     def _surfdens(self, R, z, phi=0.0, t=0.0):
         r = numpy.sqrt(R**2.0 + z**2.0)
         Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
+        if numpy.isinf(z):
+            # Limit z -> infinity of the expressions below: the projection
+            # along the entire line of sight
+            if Rma == 0.0:
+                return (1.5 * numpy.pi - 4.0) / 6.0 / numpy.pi / self.a**2.0
+            return (
+                (
+                    (2.0 * self.a**2.0 - R**2.0)
+                    * Rma**-3
+                    * (numpy.pi / 2.0 - numpy.arctan(self.a / Rma))
+                    + numpy.pi / 2.0 / R
+                    - self.a / (R**2 - self.a**2)
+                ).real
+                / self.a
+                / 2.0
+                / numpy.pi
+            )
         if Rma == 0.0:
             return (
                 (
@@ -1143,6 +1176,19 @@ class NFWPotential(TwoPowerSphericalPotential):
     def _surfdens(self, R, z, phi=0.0, t=0.0):
         r = numpy.sqrt(R**2.0 + z**2.0)
         Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
+        if numpy.isinf(z):
+            # Limit z -> infinity of the expressions below: the projection
+            # along the entire line of sight
+            if Rma == 0.0:
+                return 1.0 / 6.0 / numpy.pi / self.a**2.0
+            return (
+                (
+                    self.a * Rma**-3 * (numpy.arctan(self.a / Rma) - numpy.pi / 2.0)
+                    + 1.0 / (R**2.0 - self.a**2.0)
+                ).real
+                / 2.0
+                / numpy.pi
+            )
         if Rma == 0.0:
             za2 = (z / self.a) ** 2
             return (

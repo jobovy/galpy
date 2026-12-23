@@ -198,6 +198,28 @@ class BurkertPotential(SphericalPotential):
         x = r / self.a
         Rpa = numpy.sqrt(R**2.0 + self.a**2.0)
         Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
+        if numpy.isinf(z):
+            # Limit z -> infinity of the expressions below: the projection
+            # along the entire line of sight
+            if Rma == 0:
+                return (
+                    self.a
+                    / 2.0
+                    * (
+                        numpy.pi / numpy.sqrt(2.0)
+                        - 2.0
+                        + numpy.sqrt(2.0) * numpy.arctanh(1.0 / numpy.sqrt(2.0))
+                    )
+                )
+            return (
+                self.a**2.0
+                * (
+                    numpy.arctan(self.a / Rma) / Rma
+                    + numpy.arctanh(self.a / Rpa) / Rpa
+                    - numpy.pi / 2.0 / Rma
+                    + numpy.pi / 2.0 / Rpa
+                ).real
+            )
         if Rma == 0:
             za = z / self.a
             return (

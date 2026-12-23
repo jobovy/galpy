@@ -394,6 +394,19 @@ class PowerSphericalPotential(Potential):
         -----
         - 2018-08-19: Written by Bovy (UofT)
         """
+        if numpy.isinf(z):
+            # Limit z -> infinity of the expression below: the projection
+            # along the entire line of sight, which diverges for alpha <= 1
+            if self.alpha <= 1.0:
+                return numpy.inf
+            return (
+                (3.0 - self.alpha)
+                / 4.0
+                / numpy.sqrt(numpy.pi)
+                * R ** (1.0 - self.alpha)
+                * special.gamma(0.5 * (self.alpha - 1.0))
+                / special.gamma(0.5 * self.alpha)
+            )
         return (
             (3.0 - self.alpha)
             / 2.0
