@@ -452,6 +452,44 @@ def test_only_scalar_only_potentials_fall_back_to_loop():
     return None
 
 
+def test_line_of_sight_components_are_checked_separately():
+    # A thin disk that the line-of-sight quadrature misses must give the
+    # warning also when it is one component of a sum: in the sum of the
+    # integrands, the rules agree on the halo, such that the estimate of
+    # the sum looks converged while the disk is missing
+    disk = potential.MiyamotoNagaiPotential(amp=1.0, a=0.4, b=1e-6)
+    halo = potential.HernquistPotential(amp=2.0, a=4.0)
+    x, y = 96.0, 0.0
+    # The disk alone warns, the halo alone does not
+    with pytest.warns(galpyWarning, match="line-of-sight quadrature is not converged"):
+        disk_alone = lensing.surface_density(disk, x, y, method="los")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        halo_alone = lensing.surface_density(halo, x, y, method="los")
+    # ... and that is a real failure: the disk is a Kuzmin disk here
+    kuzmin = 0.4 / (2.0 * numpy.pi * (x**2.0 + 0.4**2.0) ** 1.5)
+    assert numpy.fabs(disk_alone / kuzmin - 1.0) > 1e-3, (
+        "The thin disk of this test is integrated correctly; the test needs a case that is not"
+    )
+    # for which the disk is a share of the total far above the tolerance
+    assert kuzmin / halo_alone > 1e-3
+    for pot in (disk + halo, halo + disk):
+        with pytest.warns(
+            galpyWarning, match="line-of-sight quadrature is not converged at 1 of 1"
+        ):
+            both = lensing.surface_density(pot, x, y, method="los")
+        assert numpy.fabs(both / (disk_alone + halo_alone) - 1.0) < 1e-14, (
+            "Line-of-sight projection of a sum is not the sum of those of its components"
+        )
+    # Arrays: the count is that of positions, not of positions and components
+    xs = numpy.array([96.0, 0.5, 80.0])
+    with pytest.warns(
+        galpyWarning, match="line-of-sight quadrature is not converged at 3 of 3"
+    ):
+        lensing.surface_density(disk + halo, xs, 0.0 * xs, method="los")
+    return None
+
+
 def test_line_of_sight_rules_with_estimates_that_are_not_finite(monkeypatch):
     # The choice between the two rules of the line-of-sight integral when
     # an estimate is not finite: a first rule without a finite estimate has
