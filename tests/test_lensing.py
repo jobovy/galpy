@@ -2526,3 +2526,110 @@ def test_circular_nfw_hernquist_closed_form():
         is None
     )
     return None
+
+
+def test_lensing_potential_closed_forms():
+    # Power laws at any orientation and NFW and Hernquist profiles with a
+    # circular projection have the lensing potential in closed form
+    import mpmath
+
+    from galpy.lensing import ellipsoidal, projection
+
+    mpmath.mp.dps = 70
+
+    def nfw(x):
+        if x < 1:
+            return mpmath.log(x / 2) ** 2 - mpmath.acosh(1 / x) ** 2
+        return mpmath.log(x / 2) ** 2 + mpmath.acos(1 / x) ** 2
+
+    def hernquist(x):
+        if x < 1:
+            return mpmath.log(x / 2) + mpmath.acosh(1 / x) / mpmath.sqrt(1 - x * x)
+        return mpmath.log(x / 2) + mpmath.acos(1 / x) / mpmath.sqrt(x * x - 1)
+
+    rng = numpy.random.default_rng(5)
+    xs = numpy.concatenate(
+        [
+            10.0 ** rng.uniform(-14.0, 14.0, 300),
+            1.0 + rng.uniform(-0.3, 0.3, 100),
+            1.0 + 10.0 ** rng.uniform(-14.0, -1.0, 50) * rng.choice([-1.0, 1.0], 50),
+        ]
+    )
+    xs = xs[xs != 1.0]
+    for hern, func in ((False, nfw), (True, hernquist)):
+        expect = numpy.array([float(func(mpmath.mpf(float(x)))) for x in xs])
+        assert numpy.all(
+            numpy.fabs(ellipsoidal._circular_potential(xs, hern) / expect - 1.0) < 1e-13
+        ), "Lensing potential of a circular NFW or Hernquist lens is not accurate"
+    # Against the integral of the deflection along the path, which is what
+    # was done before and is still done without the closed forms; the path
+    # is not used otherwise
+    x, y = rng.uniform(-3.0, 3.0, (2, 12))
+    ref = (0.8, -0.5)
+    disk = potential.MiyamotoNagaiPotential(a=0.5, b=0.3, normalize=0.4)
+    for pot in (
+        potential.NFWPotential(a=2.0, normalize=1.0),
+        potential.HernquistPotential(a=1.3, amp=2.0),
+        potential.TriaxialHernquistPotential(a=0.7, b=1.0, c=1.4, amp=3.0),
+        potential.PowerSphericalPotential(alpha=1.6, amp=1.3),
+        potential.PowerTriaxialPotential(
+            alpha=2.3, b=0.7, c=0.5, normalize=1.0, zvec=[0.3, 0.2, 1.0], pa=0.4
+        ),
+        potential.NFWPotential(a=2.0, normalize=0.6)
+        + potential.PowerTriaxialPotential(alpha=2.0, b=0.7, c=0.7, normalize=0.4),
+    ):
+        psi = lensing.lensing_potential(pot, x, y, ref=ref)
+        assert psi.shape == x.shape
+        assert numpy.ndim(lensing.lensing_potential(pot, x[0], y[0], ref=ref)) == 0
+        assert numpy.fabs(lensing.lensing_potential(pot, *ref, ref=ref)) < 1e-14
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            # no deflection is evaluated
+            monkeypatch.setattr(projection, "_path_integrate", None)
+            assert numpy.all(lensing.lensing_potential(pot, x, y, ref=ref) == psi)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(
+                ellipsoidal, "_closed_form_potential", lambda *args: None
+            )
+            path = lensing.lensing_potential(pot, x, y, ref=ref)
+        assert numpy.all(
+            numpy.fabs(psi - path) < 1e-12 * numpy.amax(numpy.fabs(path))
+        ), "Closed-form lensing potential does not agree with the path integral"
+    # and against the line-of-sight projection for the spherical ones
+    for pot in (
+        potential.NFWPotential(a=2.0, normalize=1.0),
+        potential.HernquistPotential(a=1.3, amp=2.0),
+    ):
+        assert numpy.all(
+            numpy.fabs(
+                lensing.lensing_potential(pot, x, y, ref=ref)
+                - lensing.lensing_potential(pot, x, y, ref=ref, method="los")
+            )
+            < 1e-8
+        ), (
+            "Closed-form lensing potential does not agree with the line-of-sight projection"
+        )
+    # In a sum with a component without a closed form, the path integral
+    # is for that component only
+    pot = potential.NFWPotential(a=2.0, normalize=0.6) + disk
+    psi = lensing.lensing_potential(pot, x, y, ref=ref)
+    parts = lensing.lensing_potential(
+        pot[0], x, y, ref=ref
+    ) + lensing.lensing_potential(disk, x, y, ref=ref)
+    assert numpy.all(numpy.fabs(psi - parts) < 1e-13 * numpy.amax(numpy.fabs(psi)))
+    # method is still checked when no path integral is done
+    with pytest.raises(ValueError, match="method must be None"):
+        lensing.lensing_potential(pot[0], x, y, method="closed")
+    # Not circular, or another profile: no closed form
+    assert (
+        ellipsoidal._closed_form_potential(
+            potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6), x, y
+        )
+        is None
+    )
+    assert (
+        ellipsoidal._closed_form_potential(
+            ellipsoidal._as_ellipsoidal(potential.JaffePotential(a=1.0)), x, y
+        )
+        is None
+    )
+    return None

@@ -1108,6 +1108,35 @@ def _lensing_potential(
         raise ValueError(
             "galpy.lensing.lensing_potential: npath must be an even integer of at least 4"
         )
+    # Components with a lensing potential in closed form; the path integral
+    # is for the others
+    closed = 0.0
+    # (also checks method, which the path integral may not get to see)
+    _split_components(Pot, method)
+    if method != "los":
+        from . import ellipsoidal
+
+        components, rest = list(flatten(Pot)), []
+        for component in components:
+            form = ellipsoidal._as_ellipsoidal(component)
+            value = (
+                None if form is None else ellipsoidal._closed_form_potential(form, x, y)
+            )
+            if value is None:
+                rest.append(component)
+            else:
+                closed = (
+                    closed
+                    + value
+                    - ellipsoidal._closed_form_potential(
+                        form, numpy.asarray(ref[0]), numpy.asarray(ref[1])
+                    )
+                )
+        if len(rest) == 0:
+            out = closed + numpy.zeros(R.shape)
+            return out[()] if scalar else out
+        if len(rest) < len(components):
+            Pot = rest[0] if len(rest) == 1 else functools.reduce(operator.add, rest)
     shape = R.shape
     R, phi = R.ravel(), phi.ravel()
     # Leg 1: along the circle R=Rref from phiref to phi, the short way around
@@ -1138,7 +1167,7 @@ def _lensing_potential(
             numpy.sqrt(ax**2.0 + ay**2.0) * numpy.fabs(jac),
         )
 
-    out = _path_integrate(integrand, R.size, npath).reshape(shape)
+    out = closed + _path_integrate(integrand, R.size, npath).reshape(shape)
     return out[()] if scalar else out
 
 
