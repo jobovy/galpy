@@ -19565,7 +19565,7 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family(orbit_class):
 # frequencies, but not for one that is not
 def test_actionAngleStaeckelTriaxialInverse_interp_accuracy():
     from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
-    from galpy.potential import LogarithmicHaloPotential
+    from galpy.potential import LogarithmicHaloPotential, PerfectEllipsoidPotential
 
     kw = {
         "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
@@ -19580,6 +19580,17 @@ def test_actionAngleStaeckelTriaxialInverse_interp_accuracy():
     with pytest.warns(galpyWarning, match="estimated to have errors of"):
         actionAngleStaeckelTriaxialInverse(
             orbit_class="outer long-axis tube", nshape=4, **kw
+        )
+    # Also for a large range of sizes with few of them
+    with pytest.warns(galpyWarning, match="estimated to have errors of"):
+        actionAngleStaeckelTriaxialInverse(
+            pot=PerfectEllipsoidPotential(normalize=1.0, a=1.0, b=0.8, c=0.6),
+            orbit_class="short-axis tube",
+            setup_interp=True,
+            shape_max=0.7,
+            nR=4,
+            nshape=5,
+            mm_npt=16,
         )
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
