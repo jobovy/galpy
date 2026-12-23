@@ -21,11 +21,7 @@ from ..util.special import (
     incomplete_beta_split,
 )
 from ._smallr import power_series, radial_limits, small_r_select
-from .Potential import (
-    Potential,
-    _surfdens_at_infinite_height,
-    kms_to_kpcGyrDecorator,
-)
+from .Potential import Potential, kms_to_kpcGyrDecorator
 
 # NFW's closed forms subtract terms of order 1/r^2 that cancel to leading
 # order, losing ~eps/x^2 (force, mass) and ~eps/x^3 (second derivatives) at
@@ -184,6 +180,100 @@ if _APY_LOADED:
     from astropy import units
 if _JAX_LOADED:
     import jax.numpy as jnp
+
+
+# Explicit surface densities of the Hernquist, Jaffe, and NFW profiles
+# Sigma(R,z) = int_{-z}^{z} dz' rho(sqrt(R^2+z'^2)). With z' = R sinh(u) and
+# t = tanh(u/2), R cosh(u) + a = [A + B t^2] / (1 - t^2) with A = a + R and
+# B = R - a, so each is int_0^T dt of a rational function of t^2, with
+# T = tanh(u_z/2) = z / (r + R) in [-1, 1] (and T = +/-1 for an infinite z):
+#
+#   Hernquist: a / pi   int_0^T dt (1-t^2)^2 / (A + B t^2)^3
+#   NFW:       1 / pi   int_0^T dt (1-t^2)   / (A + B t^2)^2
+#   Jaffe:     a/(pi R) int_0^T dt (1-t^2)^2 / [(1+t^2) (A + B t^2)^2]
+#
+# The integrand is regular at R = a (B = 0) and on the sphere r = a, where the
+# expressions in terms of arctan[z/sqrt(R^2-a^2)] used before lost all digits
+# to cancellation. It is evaluated in one of two ways:
+#
+#   * R < a and x = T sqrt(-B/A) > 1/2: in closed form, from
+#     K_k = int_0^T dt / (A + B t^2)^k with K_1 = arctanh(x) / sqrt(-A B),
+#     K_2 = [T / s + K_1] / (2A), K_3 = [T / s^2 + 3 K_2] / (4A), and
+#     s = A + B T^2. For R -> 0 and z >> R, x -> 1 and s -> 0: s is computed
+#     as 2 R (a + r) / (r + R), which is exact, and
+#     arctanh(x) = ln[(1 + x) / sqrt(s / A)]. The combinations of the K_k
+#     lose at most a factor (A/B)^2 <= 16 of round-off;
+#   * otherwise: by Gauss-Legendre quadrature in t on [0, T]. The poles of the
+#     integrand are at t = +/- i sqrt(A/B) (R > a; modulus >= 1) or
+#     +/- sqrt(-A/B) (R < a; at least 2 T away from zero), and at +/- i for
+#     Jaffe, so the error of an n-point rule decreases at least as 4.6^(-2n):
+#     24 nodes give round-off for all R and z in this branch.
+_SURFDENS_NODES, _SURFDENS_WEIGHTS = numpy.polynomial.legendre.leggauss(24)
+_SURFDENS_NODES = 0.5 * (_SURFDENS_NODES + 1.0)
+_SURFDENS_WEIGHTS = 0.5 * _SURFDENS_WEIGHTS
+_SURFDENS_CLOSED_XMIN = 0.5
+
+
+def _surfdens_halfangle(R, z, a):
+    """
+    Quantities of the substitution t = tanh(u/2), z = R sinh(u), for the surface density of a profile with scale radius a.
+
+    Parameters
+    ----------
+    R : float or numpy.ndarray
+        Cylindrical Galactocentric radius.
+    z : float or numpy.ndarray
+        Vertical height; can be infinite.
+    a : float
+        Scale radius.
+
+    Returns
+    -------
+    tuple
+        (T, A, B, q, closed, Bs, K1, R, origin): T = z / (r + R); A = a + R; B = R - a; q = (A + B T^2) / (2R) computed without cancellation; closed, where the closed form is used; Bs, B there and -A elsewhere (so that the closed form is finite everywhere); K1 = int_0^T dt / (A + Bs t^2); R with R = 0 replaced by one; origin, where R = 0.
+
+    Notes
+    -----
+    - 2026-12-23 - Written - Bovy (UofT)
+
+    """
+    R, z = numpy.broadcast_arrays(
+        numpy.asarray(R, dtype="float"), numpy.asarray(z, dtype="float")
+    )
+    origin = R == 0.0
+    R = numpy.where(origin, 1.0, R)
+    infinite = numpy.isinf(z)
+    zf = numpy.where(infinite, 1.0, z)
+    rpR = numpy.sqrt(R**2.0 + zf**2.0) + R
+    T = numpy.where(infinite, numpy.sign(z), zf / rpR)
+    A, B = a + R, R - a
+    q = numpy.where(infinite, 1.0, (a + rpR - R) / rpR)
+    closed = (B < 0.0) & (T**2.0 * -B > _SURFDENS_CLOSED_XMIN**2.0 * A)
+    Bs = numpy.where(closed, B, -A)
+    x = numpy.fabs(T) * numpy.sqrt(-Bs / A)
+    K1 = (
+        numpy.sign(T)
+        * numpy.log((1.0 + x) / numpy.sqrt(numpy.where(closed, 2.0 * R * q / A, 1.0)))
+        / numpy.sqrt(-A * Bs)
+    )
+    return T, A, B, q, closed, Bs, K1, R, origin
+
+
+def _surfdens_quadrature(integrand, T, A, B):
+    # int_0^T dt integrand(t, A, B) with the Gauss-Legendre rule above
+    t = T[..., None] * _SURFDENS_NODES
+    return T * numpy.sum(
+        _SURFDENS_WEIGHTS * integrand(t, A[..., None], B[..., None]), axis=-1
+    )
+
+
+def _surfdens_finish(out, T, origin):
+    # The surface density on the axis is infinite for these profiles (zero
+    # for z = 0); a scalar for scalar inputs
+    out = numpy.where(
+        origin, numpy.where(T == 0.0, 0.0, numpy.sign(T) * numpy.inf), out
+    )
+    return out[()] if out.ndim == 0 else out
 
 
 class TwoPowerSphericalPotential(Potential):
@@ -719,62 +809,24 @@ class HernquistPotential(DehnenSphericalPotential):
             / 2.0
         )
 
-    def _surfdens_infinite(self, R):
-        # The limit z -> +infinity of _surfdens: the projection along the
-        # entire line of sight
-        if R == self.a:
-            return 1.0 / 15.0 / numpy.pi / self.a**2.0
-        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        return (
-            self.a
-            * (
-                (2.0 * self.a**2.0 + R**2.0)
-                * Rma**-5
-                * (numpy.pi / 2.0 - numpy.arctan(self.a / Rma))
-                - 3.0 * self.a / (self.a**2.0 - R**2.0) ** 2.0
-            ).real
-            / 4.0
-            / numpy.pi
-        )
-
     def _surfdens(self, R, z, phi=0.0, t=0.0):
-        if numpy.any(numpy.isinf(z)):
-            return _surfdens_at_infinite_height(self, R, z, phi, t)
-        r = numpy.sqrt(R**2.0 + z**2.0)
-        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        if Rma == 0.0:
-            return (
-                (
-                    -12.0 * self.a**3
-                    - 5.0 * self.a * z**2
-                    + numpy.sqrt(1.0 + z**2 / self.a**2)
-                    * (12.0 * self.a**3 - self.a * z**2 + 2 / self.a * z**4)
-                )
-                / 30.0
-                / numpy.pi
-                * z**-5.0
+        T, A, B, q, closed, Bs, K1, R, origin = _surfdens_halfangle(R, z, self.a)
+        cK2 = T / (2.0 * A * q) + R * K1 / A
+        out = (
+            self.a
+            / numpy.pi
+            * numpy.where(
+                closed,
+                (T / (4.0 * A * q**2.0) + (1.5 * R / A - 2.0) * cK2 + K1) / Bs**2.0,
+                _surfdens_quadrature(
+                    lambda t, A, B: (1.0 - t**2.0) ** 2.0 / (A + B * t**2.0) ** 3.0,
+                    T,
+                    A,
+                    B,
+                ),
             )
-        else:
-            return (
-                self.a
-                * (
-                    (2.0 * self.a**2.0 + R**2.0)
-                    * Rma**-5
-                    * (numpy.arctan(z / Rma) - numpy.arctan(self.a * z / r / Rma))
-                    + z
-                    * (
-                        5.0 * self.a**3.0 * r
-                        - 4.0 * self.a**4
-                        + self.a**2 * (2.0 * r**2.0 + R**2)
-                        - self.a * r * (5.0 * R**2.0 + 3.0 * z**2.0)
-                        + R**2.0 * r**2.0
-                    )
-                    / (self.a**2.0 - R**2.0) ** 2.0
-                    / (r**2 - self.a**2.0) ** 2.0
-                ).real
-                / 4.0
-                / numpy.pi
-            )
+        )
+        return _surfdens_finish(out, T, origin)
 
     def _mass(self, R, z=None, t=0.0):
         if z is not None:
@@ -888,58 +940,29 @@ class JaffePotential(DehnenSphericalPotential):
             * (self.a + sqrtRz) ** -2.0
         )
 
-    def _surfdens_infinite(self, R):
-        # The limit z -> +infinity of _surfdens: the projection along the
-        # entire line of sight
-        if R == self.a:
-            return (1.5 * numpy.pi - 4.0) / 6.0 / numpy.pi / self.a**2.0
-        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        return (
-            (
-                (2.0 * self.a**2.0 - R**2.0)
-                * Rma**-3
-                * (numpy.pi / 2.0 - numpy.arctan(self.a / Rma))
-                + numpy.pi / 2.0 / R
-                - self.a / (R**2 - self.a**2)
-            ).real
-            / self.a
-            / 2.0
-            / numpy.pi
-        )
-
     def _surfdens(self, R, z, phi=0.0, t=0.0):
-        if numpy.any(numpy.isinf(z)):
-            return _surfdens_at_infinite_height(self, R, z, phi, t)
-        r = numpy.sqrt(R**2.0 + z**2.0)
-        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        if Rma == 0.0:
-            return (
-                (
-                    3.0 * z**2.0
-                    - 2.0 * self.a**2.0
-                    + 2.0
-                    * numpy.sqrt(1.0 + (z / self.a) ** 2.0)
-                    * (self.a**2.0 - 2.0 * z**2.0)
-                    + 3.0 * z**3.0 / self.a * numpy.arctan(z / self.a)
+        T, A, B, q, closed, Bs, K1, R, origin = _surfdens_halfangle(R, z, self.a)
+        cK2 = T / (2.0 * A * q) + R * K1 / A
+        out = (
+            self.a
+            / numpy.pi
+            * numpy.where(
+                closed,
+                numpy.arctan(T) / self.a**2.0 / R
+                + (2.0 * self.a - R) * K1 / self.a**2.0 / Bs
+                - cK2 / self.a / Bs,
+                _surfdens_quadrature(
+                    lambda t, A, B: (
+                        (1.0 - t**2.0) ** 2.0 / (1.0 + t**2.0) / (A + B * t**2.0) ** 2.0
+                    ),
+                    T,
+                    A,
+                    B,
                 )
-                / self.a
-                / z**3.0
-                / 6.0
-                / numpy.pi
+                / R,
             )
-        else:
-            return (
-                (
-                    (2.0 * self.a**2.0 - R**2.0)
-                    * Rma**-3
-                    * (numpy.arctan(z / Rma) - numpy.arctan(self.a * z / r / Rma))
-                    + numpy.arctan(z / R) / R
-                    - self.a * z / (R**2 - self.a**2) / (r + self.a)
-                ).real
-                / self.a
-                / 2.0
-                / numpy.pi
-            )
+        )
+        return _surfdens_finish(out, T, origin)
 
     def _mass(self, R, z=None, t=0.0):
         if z is not None:
@@ -1185,46 +1208,20 @@ class NFWPotential(TwoPowerSphericalPotential):
             * (self.a + sqrtRz) ** -2.0
         )
 
-    def _surfdens_infinite(self, R):
-        # The limit z -> +infinity of _surfdens: the projection along the
-        # entire line of sight
-        if R == self.a:
-            return 1.0 / 6.0 / numpy.pi / self.a**2.0
-        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        return (
-            (
-                self.a * Rma**-3 * (numpy.arctan(self.a / Rma) - numpy.pi / 2.0)
-                + 1.0 / (R**2.0 - self.a**2.0)
-            ).real
-            / 2.0
+    def _surfdens(self, R, z, phi=0.0, t=0.0):
+        T, A, B, q, closed, Bs, K1, R, origin = _surfdens_halfangle(R, z, self.a)
+        cK2 = T / (2.0 * A * q) + R * K1 / A
+        out = (
+            numpy.where(
+                closed,
+                (cK2 - K1) / Bs,
+                _surfdens_quadrature(
+                    lambda t, A, B: (1.0 - t**2.0) / (A + B * t**2.0) ** 2.0, T, A, B
+                ),
+            )
             / numpy.pi
         )
-
-    def _surfdens(self, R, z, phi=0.0, t=0.0):
-        if numpy.any(numpy.isinf(z)):
-            return _surfdens_at_infinite_height(self, R, z, phi, t)
-        r = numpy.sqrt(R**2.0 + z**2.0)
-        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        if Rma == 0.0:
-            za2 = (z / self.a) ** 2
-            return (
-                self.a
-                * (2.0 + numpy.sqrt(za2 + 1.0) * (za2 - 2.0))
-                / 6.0
-                / numpy.pi
-                / z**3
-            )
-        else:
-            return (
-                (
-                    self.a
-                    * Rma**-3
-                    * (numpy.arctan(self.a * z / r / Rma) - numpy.arctan(z / Rma))
-                    + z / (r + self.a) / (R**2.0 - self.a**2.0)
-                ).real
-                / 2.0
-                / numpy.pi
-            )
+        return _surfdens_finish(out, T, origin)
 
     def _mass(self, R, z=None, t=0.0):
         if z is not None:

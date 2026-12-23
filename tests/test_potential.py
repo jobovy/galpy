@@ -2227,6 +2227,137 @@ def test_surfdens_infinite_height():
     return None
 
 
+# Test that the explicit surface densities of the Hernquist, Jaffe, and NFW
+# profiles are accurate where the expressions used before canceled: close to
+# R = a, close to the sphere r = a, at small R, and for |z| << R
+def test_surfdens_hernquist_jaffe_nfw_no_cancellation():
+    from scipy import integrate
+
+    a = 1.3
+    pots = [
+        potential.HernquistPotential(amp=2.0, a=a),
+        potential.JaffePotential(amp=2.0, a=a),
+        potential.NFWPotential(amp=2.0, a=a),
+    ]
+
+    def direct(p, R, z):
+        # 2 int_0^z dz' rho, in pieces that resolve R and a, and the
+        # remainder to infinity
+        edges = numpy.concatenate(
+            ([0.0], numpy.geomspace(1e-3 * min(R, a), 1e6 * max(R, a), 55))
+        )
+        edges = numpy.append(edges[edges < z], min(z, edges[-1]))
+        out = sum(
+            integrate.quad(
+                lambda x: p.dens(R, x, use_physical=False),
+                lo,
+                hi,
+                epsabs=0.0,
+                epsrel=1e-13,
+            )[0]
+            for lo, hi in zip(edges[:-1], edges[1:])
+        )
+        if numpy.isinf(z):
+            out += integrate.quad(
+                lambda x: p.dens(R, x, use_physical=False),
+                edges[-1],
+                numpy.inf,
+                epsabs=0.0,
+                epsrel=1e-8,
+            )[0]
+        return 2.0 * out
+
+    for p in pots:
+        name = type(p).__name__
+        # Close to and at R = a, on both sides
+        for delta in [0.0, 1e-13, -1e-13, 1e-9, -1e-9, 1e-6, -1e-6, 1e-3, -1e-3]:
+            for z in [0.1, 1.0, 30.0, numpy.inf]:
+                R = a * (1.0 + delta)
+                assert (
+                    numpy.fabs(
+                        p.surfdens(R, z, use_physical=False) / direct(p, R, z) - 1.0
+                    )
+                    < 1e-11
+                ), (
+                    f"surfdens of {name} close to R = a (R/a-1 = {delta}, z = {z}) differs from the integral of the density"
+                )
+        # Close to the sphere r = a
+        for Rfrac in [0.1, 0.5, 0.9]:
+            for delta in [0.0, 1e-12, -1e-12, 1e-8, -1e-8, 1e-4, -1e-4]:
+                R = Rfrac * a
+                z = numpy.sqrt(a**2.0 - R**2.0) * (1.0 + delta)
+                assert (
+                    numpy.fabs(
+                        p.surfdens(R, z, use_physical=False) / direct(p, R, z) - 1.0
+                    )
+                    < 1e-11
+                ), (
+                    f"surfdens of {name} close to r = a (R = {R}, z = {z}) differs from the integral of the density"
+                )
+        # Small and large R, across the switch between the closed form and
+        # the quadrature (R < a and z large enough)
+        for R in [1e-10, 1e-6, 1e-3, 0.05, 0.3, 0.74, 0.76, 5.0, 300.0, 1e6]:
+            for z in [1e-4 * R, R, 0.1, 1.0, 30.0, numpy.inf]:
+                assert (
+                    numpy.fabs(
+                        p.surfdens(R, z, use_physical=False) / direct(p, R, z) - 1.0
+                    )
+                    < 1e-11
+                ), (
+                    f"surfdens of {name} at R = {R}, z = {z} differs from the integral of the density"
+                )
+        # Heights far below R: 2 z rho(R,0), over many decades of R
+        for R in [1e-20, 1e-8, 0.1, a, 7.0, 1e10]:
+            z = 1e-12 * R
+            assert (
+                numpy.fabs(
+                    p.surfdens(R, z, use_physical=False)
+                    / (2.0 * z * p.dens(R, 0.0, use_physical=False))
+                    - 1.0
+                )
+                < 1e-13
+            ), f"surfdens of {name} at |z| << R = {R} is not 2 z rho(R,0)"
+        # Far out: the projection of the outer power law, int dz r^-4 =
+        # pi / (2 R^3) (Hernquist, Jaffe) and int dz r^-3 = 2 / R^2 (NFW)
+        for R in [1e8, 1e30, 1e80]:
+            if isinstance(p, potential.NFWPotential):
+                far = 2.0 / 4.0 / numpy.pi * 2.0 / R**2.0
+            else:
+                far = 2.0 * a / 4.0 / numpy.pi * numpy.pi / 2.0 / R**3.0
+            assert (
+                numpy.fabs(p.surfdens(R, numpy.inf, use_physical=False) / far - 1.0)
+                < 10.0 * a / R + 1e-14
+            ), f"surfdens of {name} at R = {R} is not that of its outer power law"
+        # Odd in z, zero at z = 0 (also at R = a, which raised an error),
+        # infinite on the axis
+        assert p.surfdens(a, 0.0, use_physical=False) == 0.0
+        assert p.surfdens(0.4, 0.0, use_physical=False) == 0.0
+        assert p.surfdens(0.4, -2.0, use_physical=False) == -p.surfdens(
+            0.4, 2.0, use_physical=False
+        )
+        assert p.surfdens(0.0, 2.0, use_physical=False) == numpy.inf
+        assert p.surfdens(0.0, -numpy.inf, use_physical=False) == -numpy.inf
+        assert p.surfdens(0.0, 0.0, use_physical=False) == 0.0
+        # Arrays of R and z (R = a among them), and a scalar for scalars
+        assert numpy.ndim(p.surfdens(0.4, 2.0, use_physical=False)) == 0
+        Rs = numpy.array([1e-6, 0.4, a, a * (1.0 + 1e-10), 3.0, 0.2])
+        zs = numpy.array([2.0, numpy.inf, 0.3, -1.0, -numpy.inf, 1e-7])
+        each = numpy.array(
+            [p.surfdens(R, z, use_physical=False) for R, z in zip(Rs, zs)]
+        )
+        got = p.surfdens(Rs, zs, use_physical=False)
+        assert numpy.all(numpy.fabs(got - each) <= 1e-14 * numpy.fabs(each)), (
+            f"surfdens of {name} for arrays of radii and heights is not that of each pair"
+        )
+        got = p.surfdens(Rs[:, None], zs[:3], use_physical=False)
+        assert got.shape == (6, 3)
+        assert (
+            numpy.fabs(got[2, 1] / p.surfdens(a, numpy.inf, use_physical=False) - 1.0)
+            < 1e-14
+        )
+    return None
+
+
 # Test that the generic vertical surfdens quadrature stays accurate when the
 # integral itself is tiny. scipy.integrate.quad's default epsabs=1.49e-8 is an
 # ABSOLUTE criterion, so an integral of order 1e-8 or below is satisfied by the
