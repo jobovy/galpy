@@ -20966,6 +20966,29 @@ def _lensing_same_as_float_output(out, ref, unit):
     return None
 
 
+def test_physical_conversion_lensing_quantities_units():
+    # Units of the quantities added to physical_conversion for galpy.lensing
+    # (their factors are tested in test_conversion.py:
+    # test_physical_conversion_lensing_quantities)
+    from galpy.potential import NFWPotential
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    pot = NFWPotential(amp=1.0, a=2.0, ro=ro, vo=vo)
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    for quantity, fac, unit in [
+        ("angle-arcsec", arcsec, units.arcsec),
+        ("angle2-arcsec2", arcsec**2.0, units.arcsec**2),
+        ("velocity2distance", vo**2.0 * ro, (units.km / units.s) ** 2 * units.kpc),
+    ]:
+        func = conversion.physical_conversion(quantity)(lambda obj, **kwargs: 2.0)
+        out = func(pot, quantity=True)
+        assert numpy.fabs(out.to(unit).value / (2.0 * fac) - 1.0) < 1e-14, (
+            f"physical_conversion of {quantity} has the wrong unit"
+        )
+    return None
+
+
 def test_lensing_quantity_output_by_default():
     # With galpy's astropy-units configuration on (as in this file), the
     # physical output of every lensing function is a Quantity in the

@@ -783,28 +783,23 @@ def test_physical_compatible_combos():
 
 
 def test_physical_conversion_lensing_quantities():
-    # The quantities added for galpy.lensing: conversion factors, units, and
-    # no conversion when ro and vo are not set
-    from astropy import units
-
+    # The quantities added for galpy.lensing: conversion factors, and no
+    # conversion when ro and vo are not set (their units are tested in
+    # test_quantity.py: test_physical_conversion_lensing_quantities_units)
     from galpy.potential import NFWPotential
 
     ro, vo = 8.0, 220.0
     pot = NFWPotential(amp=1.0, a=2.0, ro=ro, vo=vo)
     nounits = NFWPotential(amp=1.0, a=2.0)
     arcsec = 180.0 * 3600.0 / numpy.pi
-    for quantity, fac, unit in [
-        ("angle-arcsec", arcsec, units.arcsec),
-        ("angle2-arcsec2", arcsec**2.0, units.arcsec**2),
-        ("velocity2distance", vo**2.0 * ro, (units.km / units.s) ** 2 * units.kpc),
+    for quantity, fac in [
+        ("angle-arcsec", arcsec),
+        ("angle2-arcsec2", arcsec**2.0),
+        ("velocity2distance", vo**2.0 * ro),
     ]:
         func = conversion.physical_conversion(quantity)(lambda obj, **kwargs: 2.0)
         assert numpy.fabs(func(pot) / (2.0 * fac) - 1.0) < 1e-14, (
             f"physical_conversion of {quantity} has the wrong factor"
-        )
-        out = func(pot, quantity=True)
-        assert numpy.fabs(out.to(unit).value / (2.0 * fac) - 1.0) < 1e-14, (
-            f"physical_conversion of {quantity} has the wrong unit"
         )
         assert func(pot, use_physical=False) == 2.0
         assert func(nounits) == 2.0, (
