@@ -21088,6 +21088,23 @@ def test_lensing_Lens_potentials_quantity_output_by_default():
     return None
 
 
+def test_lensing_Lens_image_positions_quantity_output_by_default():
+    # As test_lensing_quantity_output_by_default, for image positions
+    from galpy import lensing, potential
+
+    # singular isothermal sphere with shear: two or more images
+    pot = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=8.0, vo=220.0)
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.03, -0.02))
+    args = (0.05 * units.arcsec, 0.02 * units.arcsec, 5.0 * units.arcsec)
+    out = lens.image_positions(*args)
+    assert len(out[0]) > 1, "Source is not multiply imaged"
+    _lensing_same_as_float_output(
+        out, lens.image_positions(*args, quantity=False), units.arcsec
+    )
+    return None
+
+
 def test_lensing_critical_surface_density_units(monkeypatch):
     _lensing_float_output(monkeypatch)
     # Distances and scales as Quantities, against astropy's constants
@@ -21581,4 +21598,94 @@ def test_lensing_Lens_potential_and_time_delays(monkeypatch):
     out = lens.time_delays(xx * units.arcsec, 0.0 * xx * units.arcsec)
     assert out.shape == (2, 2)
     assert numpy.fabs(out[1, 1] / out[0, 1] - 2.0) < 1e-9
+    return None
+
+
+def test_lensing_Lens_image_positions(monkeypatch):
+    _lensing_float_output(monkeypatch)
+    from galpy import lensing, potential
+
+    ro, vo = 8.0, 220.0
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    # Singular isothermal sphere: images at beta + theta_E and, for
+    # beta < theta_E, at beta - theta_E; no central image
+    sis = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
+    lens = lensing.Lens(sis, Dd, Ds, Dds, zd=0.3)
+    thetaE = numpy.hypot(*lens.deflection(1.0 * units.arcsec, 0.0 * units.arcsec))
+    extent = 3.0 * thetaE * units.arcsec
+    for beta in [0.3, 0.9, 0.99]:
+        x, y = lens.image_positions(
+            beta * thetaE * units.arcsec, 0.0 * units.arcsec, extent
+        )
+        assert len(x) == 2, "Singular isothermal sphere does not have two images"
+        assert numpy.all(
+            numpy.fabs(x / thetaE - numpy.array([beta - 1.0, beta + 1.0])) < 1e-9
+        )
+        assert numpy.all(numpy.fabs(y / thetaE) < 1e-9)
+    x, y = lens.image_positions(1.2 * thetaE * units.arcsec, 0.0 * units.arcsec, extent)
+    assert len(x) == 1 and numpy.fabs(x[0] / thetaE - 2.2) < 1e-9
+    # off axis, and in radians for a source in radians
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    x, y = lens.image_positions(
+        0.3 * thetaE / arcsec,
+        0.4 * thetaE / arcsec,
+        3.0 * thetaE / arcsec,
+        use_physical=False,
+    )
+    assert numpy.all(
+        numpy.fabs(
+            numpy.sort(numpy.hypot(x, y)) * arcsec / thetaE - numpy.array([0.5, 1.5])
+        )
+        < 1e-9
+    )
+    # nothing within a search disk that is too small
+    x, y = lens.image_positions(
+        1.2 * thetaE * units.arcsec, 0.0 * units.arcsec, 0.5 * thetaE * units.arcsec
+    )
+    assert len(x) == 0 and len(y) == 0
+    # the images found give the closed-form time delay
+    x, y = lens.image_positions(0.3 * thetaE * units.arcsec, 0.0 * units.arcsec, extent)
+    delays = lens.time_delays(x[::-1] * units.arcsec, y[::-1] * units.arcsec)
+    assert (
+        numpy.fabs(delays[1] * units.Gyr.to(units.day) / 5.471202781960581 - 1.0) < 1e-9
+    )
+
+    # Singular isothermal ellipsoid with external shear: four images inside
+    # the tangential caustic, two between it and the cut, one outside; every
+    # image satisfies the lens equation and parities are as they must be
+    ellipsoid = potential.PowerTriaxialPotential(
+        alpha=2.0, amp=1.2 / 4.0 / numpy.pi, b=0.7, c=0.7, ro=ro, vo=vo
+    )
+    lens = lensing.Lens(ellipsoid, Dd, Ds, Dds, shear=(0.03, 0.01))
+    expected = {0.02: 4, 0.05: 4, 0.06: 4, 0.07: 2, 0.08: 2, 0.3: 2, 0.5: 2, 0.8: 1}
+    for beta, number in expected.items():
+        bx, by = beta * thetaE * units.arcsec, 0.3 * beta * thetaE * units.arcsec
+        x, y = lens.image_positions(bx, by, extent)
+        assert len(x) == number, (
+            f"Number of images of a source at {beta} Einstein radii is {len(x)}, not {number}"
+        )
+        sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
+        assert numpy.all(
+            numpy.hypot(sx - bx.value, sy - by.value) < 1e-10 * extent.value
+        ), "Image does not satisfy the lens equation"
+        mu = lens.magnification(x * units.arcsec, y * units.arcsec)
+        # one more image of positive parity than of negative parity, less
+        # the central image that this singular lens does not have
+        assert numpy.sum(mu > 0.0) == number // 2 + number % 2
+        assert numpy.sum(mu < 0.0) == number // 2
+        assert numpy.all(numpy.diff(x) >= 0.0), "Images are not ordered"
+
+    # A cored lens has a central image: three images, the central one
+    # strongly demagnified
+    plummer = potential.PlummerPotential(amp=1.0, b=0.05, ro=ro, vo=vo)
+    lens = lensing.Lens(plummer, Dd, Ds, Dds)
+    x, y = lens.image_positions(
+        0.2 * units.arcsec, 0.0 * units.arcsec, 6.0 * units.arcsec
+    )
+    assert len(x) == 3, "Cored lens does not have three images"
+    mu = lens.magnification(x * units.arcsec, y * units.arcsec)
+    assert numpy.fabs(x[1]) < 0.01 and 0.0 < mu[1] < 1e-3
+    assert mu[0] < 0.0 < mu[2]
+    sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
+    assert numpy.all(numpy.hypot(sx - 0.2, sy) < 6e-10)
     return None

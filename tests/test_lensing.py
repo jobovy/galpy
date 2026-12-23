@@ -1407,3 +1407,34 @@ def test_Lens_agrees_with_functions():
     assert numpy.all(numpy.fabs((ayp - aym) / 2.0 / h - pxy) < 1e-6 * numpy.fabs(pxx))
     assert numpy.all(numpy.fabs((bxp - bxm) / 2.0 / h - pxy) < 1e-6 * numpy.fabs(pxx))
     return None
+
+
+def test_Lens_refine_images_fixed_form():
+    # The refinement is a fixed number of Newton steps on given points: it
+    # converges quadratically and returns the residual
+    from galpy.lensing.Lens import _refine_images
+
+    pot = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0)
+    lens = lensing.Lens(pot, 1e5, 1.75e5, 1.1e5)
+    thetaE = numpy.hypot(*lens.deflection(1e-5, 0.0))
+    fields = (lens._Dd, lens._strength, lens._shear, lens._kappa_ext)
+    start_x = numpy.array([1.25, -0.6]) * thetaE
+    start_y = numpy.array([0.05, 0.04]) * thetaE
+    residuals = []
+    for niter in [0, 1, 2, 3, 6]:
+        x, y, res = _refine_images(
+            pot, start_x, start_y, 0.3 * thetaE, 0.0, *fields, niter, thetaE
+        )
+        assert x.shape == start_x.shape
+        residuals.append(numpy.amax(res) / thetaE)
+    assert residuals[0] > 1e-2 and residuals[-1] < 1e-14
+    assert residuals[2] < residuals[1] ** 1.5 and residuals[3] < residuals[2] ** 1.5
+    assert numpy.all(numpy.fabs(x / thetaE - numpy.array([1.3, -0.7])) < 1e-13)
+    # steps are shortened to maxstep
+    x, y, res = _refine_images(
+        pot, start_x, start_y, 0.3 * thetaE, 0.0, *fields, 1, 1e-3 * thetaE
+    )
+    assert numpy.all(
+        numpy.hypot(x - start_x, y - start_y) <= 1e-3 * thetaE * (1.0 + 1e-12)
+    )
+    return None
