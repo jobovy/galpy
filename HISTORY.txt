@@ -909,7 +909,18 @@ at release.]
   of two or more dimensions, which gave wrong values without an error for
   some shapes (e.g., (3,N)) and raised an error for the others.
 
-- [slot 71]
+- Ellipsoidal potentials (``PowerTriaxialPotential``,
+  ``TwoPowerTriaxialPotential``, ``TriaxialNFWPotential``, etc.) use better
+  quadrature nodes, in Python and C and at the same cost. Before, the default
+  ``glorder=50`` left relative errors in the potential, forces, and second
+  derivatives of 3e-4, 0.9 per cent, and 16 per cent for central density slopes
+  of 2.2, 2.5, and 2.8, of 0.3 per cent at 1000 scale radii of a triaxial NFW,
+  and of up to 24 per cent for axis ratios of 0.02. Other values change at the
+  level of the previous quadrature error. The potential of a
+  ``TwoPowerTriaxialPotential`` with ``alpha=2`` is no longer infinite at very
+  small radii. Subclasses of
+  ``EllipsoidalPotential`` with a non-integer central slope can pass it as
+  ``inner_slope=``.
 
 - [slot 72]
 

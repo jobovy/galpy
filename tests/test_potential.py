@@ -7855,6 +7855,87 @@ def test_TwoPowerTriaxialPotential_vs_TwoPowerSphericalPotential():
     return None
 
 
+def test_EllipsoidalPotential_steep_cusp():
+    # The default quadrature is accurate for non-integer central slopes, for
+    # the potential, forces, and second derivatives, and for the C forces
+    from galpy.orbit import Orbit
+
+    points = [(1.0, 0.3), (0.1, 0.05), (300.0, 100.0)]
+    for alpha in [-2.0, 0.7, 1.5, 2.2, 2.5, 2.8]:
+        tp = potential.PowerTriaxialPotential(amp=1.0, alpha=alpha)
+        sp = potential.PowerSphericalPotential(amp=1.0, alpha=alpha)
+        for R, z in points:
+            for name in ["Rforce", "zforce", "R2deriv", "z2deriv", "Rzderiv"]:
+                assert (
+                    numpy.fabs(getattr(tp, name)(R, z) / getattr(sp, name)(R, z) - 1.0)
+                    < 1e-12
+                ), f"{name} of PowerTriaxialPotential inaccurate for alpha={alpha}"
+            assert (
+                numpy.fabs((tp(R, z) - tp(2.0, 0.0)) / (sp(R, z) - sp(2.0, 0.0)) - 1.0)
+                < 1e-12
+            ), f"PowerTriaxialPotential inaccurate for alpha={alpha}"
+    for alpha, beta in [(1.0, 3.0), (1.5, 3.5), (2.5, 4.0)]:
+        tp = potential.TwoPowerTriaxialPotential(amp=1.0, a=1.0, alpha=alpha, beta=beta)
+        sp = potential.TwoPowerSphericalPotential(
+            amp=1.0, a=1.0, alpha=alpha, beta=beta
+        )
+        for r in [0.01, 1.0, 100.0, 1000.0]:
+            assert numpy.fabs(tp.Rforce(r, 0.1) / sp.Rforce(r, 0.1) - 1.0) < 1e-11, (
+                f"TwoPowerTriaxialPotential force inaccurate for alpha={alpha}"
+            )
+    # C
+    ts = numpy.linspace(0.0, 3.0, 11)
+    xvs = []
+    for pot in [
+        potential.PowerTriaxialPotential(amp=0.1, alpha=2.5),
+        potential.PowerSphericalPotential(amp=0.1, alpha=2.5),
+    ]:
+        o = Orbit([1.0, 0.1, 0.9, 0.1, 0.05, 0.0])
+        o.integrate(ts, pot, method="dop853_c", rtol=1e-13, atol=1e-13)
+        xvs.append(numpy.array([o.x(ts), o.y(ts), o.z(ts)]))
+    assert numpy.all(numpy.fabs(xvs[0] - xvs[1]) < 1e-10), (
+        "Orbit in a PowerTriaxialPotential inaccurate in C"
+    )
+    return None
+
+
+def test_TwoPowerTriaxialPotential_alpha2_potential():
+    # The potential for alpha=2 is finite and accurate at small radii, in
+    # Python and C
+    from galpy.potential.interpRZPotential import calc_potential_c
+
+    Rs, zs = numpy.array([1e-9, 1e-6, 1e-3, 1.0, 30.0]), numpy.array([0.0, 0.1])
+    tp = potential.TwoPowerTriaxialPotential(amp=1.0, a=1.5, alpha=2.0, beta=4.0)
+    jp = potential.TriaxialJaffePotential(amp=1.0, a=1.5)
+    ref = numpy.array([[jp(R, z) for z in zs] for R in Rs])
+    py = numpy.array([[tp(R, z) for z in zs] for R in Rs])
+    assert numpy.all(numpy.fabs(py / ref - 1.0) < 1e-11), (
+        "TwoPowerTriaxialPotential with alpha=2, beta=4 is not TriaxialJaffePotential"
+    )
+    c = calc_potential_c(tp, Rs, zs)[0]
+    assert numpy.all(numpy.fabs(c / ref - 1.0) < 1e-11), (
+        "TwoPowerTriaxialPotential with alpha=2, beta=4 is not TriaxialJaffePotential in C"
+    )
+    return None
+
+
+def test_EllipsoidalPotential_flattened():
+    # The default quadrature is accurate for strongly flattened potentials
+    for b, c in [(0.9, 0.1), (0.5, 0.02), (0.05, 0.3)]:
+        tp = potential.TriaxialNFWPotential(amp=1.0, a=1.0, b=b, c=c)
+        ref = potential.TriaxialNFWPotential(amp=1.0, a=1.0, b=b, c=c, glorder=1000)
+        for name in ["__call__", "Rforce", "zforce", "phitorque", "z2deriv"]:
+            assert (
+                numpy.fabs(
+                    getattr(tp, name)(1.0, 0.05, phi=0.3)
+                    / getattr(ref, name)(1.0, 0.05, phi=0.3)
+                    - 1.0
+                )
+                < 1e-10
+            ), f"{name} of a flattened TriaxialNFWPotential inaccurate for b={b}, c={c}"
+    return None
+
+
 # Test that TwoPowerTriaxial setup raises an error for bad values of alpha
 # and beta
 def test_TwoPowerTriaxialPotential_alphahigherror():
