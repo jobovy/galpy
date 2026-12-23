@@ -19524,8 +19524,8 @@ def test_actionAngleStaeckelTriaxialInverse_interp_boundary(
 
 
 # Test tori very close to all boundaries of their class (within 1e-4 in the labels of the
-# shape; 1e-2 for the inner long-axis tubes that are close to boxes, because the forward
-# transformation cannot tell these apart much closer) of families that cover all shapes
+# shape; 1e-2 for the inner long-axis tubes that are close to boxes, because the error of
+# the interpolation puts some points on boxes much closer) of families of all shapes
 @pytest.mark.parametrize(
     "orbit_class,js",
     [

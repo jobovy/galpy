@@ -948,7 +948,6 @@ class actionAngleStaeckelTriaxial(actionAngle):
         Notes
         -----
         - The class is that of the point: along an orbit close to the boundary between two classes, it can change in a potential that is not a Staeckel potential.
-        - Inner long-axis tubes very close to the boundary with boxes (within about 0.001 rad of the plane y=0 at their closest) can be classified as boxes, for which jphi is twice as large, because of the numerical accuracy of the integrals of motion.
         - In a potential that is not a Staeckel potential, the approximation treats the motion in each coordinate separately, and the ranges of the three coordinates can then be a combination that does not exist in a Staeckel potential, for example those of a box in two coordinates and those of a short-axis tube in the third. This is typically so for 2% to 13% of all points, mostly close to the boundaries between classes, and the same orbit can go in and out of this state. The class of these points is 'inconsistent'. Their actions, frequencies, and angles are still computed, but they are less accurate: in tests, the largest error of an action was typically 6% to 19% of the sum of the actions, compared to 3% to 5% for other points on the same orbits. Focal lengths that are fit to the positions along the orbit (estimateDeltaStaeckelTriaxial) often help.
         - 2026-12-21 - Written - Bovy (UofT)
         """
