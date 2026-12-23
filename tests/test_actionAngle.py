@@ -18396,12 +18396,14 @@ def test_actionAngleLiftInverse_resonance_band_resonance():
 
 def test_actionAngleLiftInverse_resonance_band_family():
     # A family with resonance_band= on a box that the 1:1 resonance of the
-    # radial and vertical frequencies crosses: the modes of the resonance are
-    # tied at all nodes, all nodes converge, and the family holds a torus at
-    # the resonance, around which the trapped orbit librates
+    # radial and vertical frequencies and weaker resonances cross: their
+    # modes are tied at all nodes, all nodes converge, and the tied modes
+    # are restored where the family is evaluated, so that away from the
+    # resonances the family's tori are those of the potential; at the 1:1
+    # the family holds a torus around which the trapped orbit librates
     import warnings
 
-    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.actionAngle import actionAngleLift, actionAngleLiftInverse
     from galpy.orbit import Orbit
     from galpy.potential import MWPotential2014
     from galpy.util import galpyWarning
@@ -18411,20 +18413,38 @@ def test_actionAngleLiftInverse_resonance_band_family():
         aAL = actionAngleLiftInverse(
             pot=MWPotential2014,
             jrs=[0.03, 0.046],
-            Lzs=[0.78, 0.82],
-            jzs=[0.045, 0.07],
+            Lzs=[0.799, 0.801],
+            jzs=[0.036, 0.07],
             setup_interp=True,
-            nnodes=(3, 2, 3),
+            nnodes=(3, 2, 4),
             nmodes=(16, 32),
             resonance_band=0.02,
         )
-    # the 1:1 and its harmonics, whatever the nodes
-    assert aAL.resonances(0.04, 0.8, 0.0575) == [(k, -k) for k in range(2, 17, 2)]
+    # the 1:1 with its harmonics and weaker resonances, whatever the nodes
+    tied = aAL.resonances(0.04, 0.8, 0.0575)
+    assert all((k, -k) in tied for k in range(2, 17, 2))
+    assert (11, -10) in tied
     ratio = [
         aAL.Freqs(0.04, 0.8, jz)[0] / aAL.Freqs(0.04, 0.8, jz)[2]
-        for jz in (0.046, 0.0575, 0.069)
+        for jz in (0.037, 0.0575, 0.069)
     ]
-    assert ratio[0] < 0.99 and numpy.fabs(ratio[1] - 1.0) < 0.01 and ratio[2] > 1.01
+    assert ratio[0] < 0.95 and numpy.fabs(ratio[1] - 1.0) < 0.01 and ratio[2] > 1.02
+    # away from the 1:1: the torus of the potential, also through the
+    # forward transformation
+    th = numpy.random.default_rng(1).uniform(0.0, 2.0 * numpy.pi, (3, 20))
+    aAF = actionAngleLift(aAL)
+    for jr, lz, jz in ((0.038, 0.8, 0.04), (0.036, 0.8, 0.068)):
+        one = actionAngleLiftInverse(
+            pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, nmodes=(16, 32)
+        )
+        xv = numpy.array(aAL(jr, lz, jz, *th))
+        assert numpy.fabs(xv - numpy.array(one(jr, lz, jz, *th))).max() < 2e-4
+        Om, Om1 = numpy.array(aAL.Freqs(jr, lz, jz)), numpy.array(one.Freqs(jr, lz, jz))
+        assert numpy.fabs(Om / Om1 - 1.0).max() < 1e-4
+        back = numpy.array(aAF.actionsFreqsAngles(*xv))
+        assert numpy.fabs(back[:3] - numpy.array([[jr], [lz], [jz]])).max() < 1e-10
+        dth = (back[6:] - th + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.fabs(dth).max() < 1e-9
     jr, lz, jz = 0.04, 0.8, 0.0575
     Or, _, Oz = aAL.Freqs(jr, lz, jz)
     ts = numpy.linspace(0.0, 40.0 * numpy.pi / Or, 2001)

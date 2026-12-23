@@ -16,6 +16,7 @@
 #   which the series of an eccentric torus is short.
 ###############################################################################
 import warnings
+from math import gcd
 
 import numpy
 from numpy.polynomial import chebyshev
@@ -45,13 +46,18 @@ def _shear(g, tau, deriv=False):
     return g[0] * numpy.sin(tau) + g[1] * numpy.sin(2.0 * tau)
 
 
-def _window(x):
+def _window(x, deriv=False):
     """A smooth step in |x|: zero at 0, exactly one from 1 on, and
-    infinitely differentiable"""
+    infinitely differentiable; with deriv also its derivative with respect
+    to |x|"""
     x = numpy.clip(numpy.abs(x), 0.0, 1.0)
-    with numpy.errstate(divide="ignore"):
+    with numpy.errstate(divide="ignore", invalid="ignore"):
         up, down = numpy.exp(-1.0 / x), numpy.exp(-1.0 / (1.0 - x))
-    return up / (up + down)
+        w = up / (up + down)
+        if not deriv:
+            return w
+        dw = w * (1.0 - w) * (1.0 / x**2 + 1.0 / (1.0 - x) ** 2)
+    return w, numpy.where((x > 0.0) & (x < 1.0), dw, 0.0)
 
 
 class _TorusGrid:
@@ -164,7 +170,7 @@ class _TorusGrid:
             f = f - 2.0 * (self.mean(f * numpy.conj(ph))[..., None, None] * ph).real
         return f
 
-    def solve(self, v, Om, cut, drop=(), band=None, tied=None, pinned=()):
+    def solve(self, v, Om, cut, drop=(), band=None, tied=None, pinned=(), restore=None):
         """u with Omega . du/dtheta = v - <v> and <u> = 0; modes of the
         angles whose divisor is below cut |Omega| and the modes in drop are
         left out. With band, no mode is left out for its divisor d: a mode
@@ -174,7 +180,11 @@ class _TorusGrid:
         w (i d u - v) + (1 - w) |Omega| (u + tied) = 0; the modes outside
         the band obey the equation itself; the modes (n_R, n_z) in pinned
         (n_R the nearest integer to the mode number of the radial angle)
-        are tied fully, whatever their divisor"""
+        are tied fully, whatever their divisor. With restore, a list of
+        (n_R, n_z, k, s), the mode (n_R, n_z), which is k times the
+        primitive mode of its resonance, is instead divided by i k |Omega|
+        and multiplied by s: by its divisor without the distance of the
+        resonance n . Omega / |Omega| / k, which then enters as 1 / s"""
         W = numpy.fft.fft2(self.c * self.without(v - self.mean(v), drop))[
             self._ir[:, None], self._iz[None, :]
         ]
@@ -184,6 +194,14 @@ class _TorusGrid:
         if band is None:
             ok = numpy.abs(div) > cut * size
             a = numpy.where(ok, (Xinv @ W) / numpy.where(ok, 1j * div, 1.0), 0.0)
+            n, m = numpy.rint(lam)[:, None], self.nz[:, self._iz]
+            for nn, mm, k, fac in restore or ():
+                for sign in (1.0, -1.0):
+                    a = numpy.where(
+                        (n == sign * nn) & (m == sign * mm),
+                        sign * fac * (Xinv @ W) / (1j * k * size),
+                        a,
+                    )
         else:
             w = _window(div / band / size)
             n, m = numpy.rint(lam)[:, None], self.nz[:, self._iz]
@@ -544,6 +562,75 @@ class _LiftedTorus:
                 break
         return K, Om, numpy.array(errs), numpy.array(steps)
 
+    def restoration(self, K, Om, J, cut, pinned):
+        """The torus one Newton step from the torus K with the tied modes
+        pinned, as a function of the distances d_b = n_b . Omega / |Omega|
+        of the resonances b (the primitive modes n_b of those in pinned)
+        from the torus: the step is a polynomial of second degree in the
+        1 / d_b, whose coefficients are smooth functions of the actions
+        across the resonances, unlike the step itself -> the resonances,
+        their pairs, and the terms as (torus with phi - theta_phi [5, Nr,
+        Nz], frequencies (R, phi, z)): the term without a resonance, those
+        of each 1 / d_b, those of each 1 / d_b^2, and those of each pair
+        1 / d_b / d_c"""
+        G = self.G
+        prim = [(n // gcd(n, abs(m)), m // gcd(n, abs(m))) for n, m in pinned]
+        bases = sorted(set(prim))
+        pairs = [(b, c) for b in range(len(bases)) for c in range(b + 1, len(bases))]
+        D, N, T = self.torsion(K, Om)
+        E = self.flow(K) - Om[0] * D[:, 0] - Om[1] * D[:, 1]
+        ED = -numpy.array([_symp(N[:, i], E) for i in range(2)])
+        EN = numpy.array([_symp(D[:, i], E) for i in range(2)])
+        dJ = (J - self.actions(K))[:, None, None]
+
+        def moved(s):
+            # the step with the modes of resonance b multiplied by s[b]
+            restore = [
+                (n, m, gcd(n, abs(m)), s[bases.index(b)])
+                for (n, m), b in zip(pinned, prim)
+            ]
+            eta = (
+                numpy.array(
+                    [G.solve(EN[i], Om, cut, restore=restore) for i in range(2)]
+                )
+                + dJ
+            )
+            rhs = numpy.einsum("ij...,j...->i...", T, eta) + ED
+            xi = numpy.array(
+                [G.solve(rhs[i], Om, cut, restore=restore) for i in range(2)]
+            )
+            Kn = K + G.trunc(
+                numpy.einsum("ci...,i...->c...", D, xi)
+                + numpy.einsum("ci...,i...->c...", N, eta)
+            )
+            Omn = Om + G.mean(rhs)
+            rate = self.Lz / Kn[0] ** 2
+            dphi = G.solve(rate, Omn, cut, restore=restore)
+            return (
+                numpy.concatenate([Kn, dphi[None]]),
+                numpy.array([Omn[0], G.mean(rate), Omn[1]]),
+            )
+
+        def combine(terms):
+            return tuple(sum(c * t[i] for c, t in terms) for i in range(2))
+
+        unit = numpy.eye(len(bases))
+        zero = moved(0.0 * unit[0])
+        plus = [moved(e) for e in unit]
+        minus = [moved(-e) for e in unit]
+        first = [combine([(0.5, p), (-0.5, q)]) for p, q in zip(plus, minus)]
+        second = [
+            combine([(0.5, p), (0.5, q), (-1.0, zero)]) for p, q in zip(plus, minus)
+        ]
+        cross = [
+            combine(
+                [(1.0, moved(unit[b] + unit[c])), (-1.0, zero)]
+                + [(-1.0, t[i]) for t in (first, second) for i in (b, c)]
+            )
+            for b, c in pairs
+        ]
+        return bases, pairs, [zero] + first + second + cross
+
     def derivatives(self, K, Om, cut, drop=(), band=None, pinned=()):
         """The derivatives of the torus K and of its frequencies with
         respect to (J_R, L_z, J_z): dK as [3, 4, Nr, Nz] and the Hessian
@@ -866,6 +953,18 @@ class actionAngleLiftInverse(actionAngleInverse):
             ).reshape((len(self._tori), len(self._terms)))[idx],
         )
 
+        if self._pinned:
+            r = [t["restore"] for t in self._tori]
+            fam["restore"] = dict(
+                bases=numpy.array(r[0]["bases"], dtype="float"),
+                pairs=r[0]["pairs"],
+                Om_tied=numpy.array([t["Om_tied"] for t in r])[idx],
+                # [terms, nodes, ...]
+                coeffs=numpy.array([t["coeffs"] for t in r])[idx][
+                    :, :, :, nr >= 0
+                ].swapaxes(0, 1),
+                Om=numpy.array([t["Om"] for t in r])[idx].swapaxes(0, 1),
+            )
         # A node counts if its torus converged like the family's tori do and
         # is a torus of the family's Hamiltonian: not one that did not
         # converge, and not one within a resonance whose terms the family
@@ -982,6 +1081,68 @@ class actionAngleLiftInverse(actionAngleInverse):
             tensor(ws[0], ws[1], dws[2] * dxz[:, None]),
         )
 
+    def _family_tori(self, W, dWs=()):
+        """The family's tori at the weights W [N, nodes] of its nodes:
+        their Fourier coefficients [N, 5, n, m] and frequencies [N, 3],
+        and the derivatives of the coefficients for the derivatives dWs of
+        the weights. For a family with tied modes, these are restored
+        here: each term of the nodes' Newton step enters with its power of
+        g_b = w(d_b / resonance_band) / d_b, with d_b the distance of the
+        torus from resonance b and w the smooth step that is exactly one
+        for |d_b| > resonance_band, where the step is then Newton's own,
+        and zero at the resonance, where the tied modes stay those of the
+        Staeckel approximation"""
+        fam = self._family
+        shape = (-1,) + fam["coeffs"].shape[1:]
+        flat = fam["coeffs"].reshape((W.shape[1], -1))
+        C, Om = W @ flat, W @ fam["Om"]
+        dC = [dW @ flat for dW in dWs]
+        if "restore" in fam:
+            r = fam["restore"]
+            nb = len(r["bases"])
+
+            def powers(g):
+                # of each term: g_b, g_b^2, g_b g_c
+                return numpy.concatenate(
+                    [g, g**2] + [(g[:, b] * g[:, c])[:, None] for b, c in r["pairs"]],
+                    axis=1,
+                )
+
+            def distance(W):
+                Otied = (W @ r["Om_tied"])[:, ::2]
+                size = numpy.sqrt((Otied**2).sum(axis=1))[:, None]
+                return Otied, size, Otied @ r["bases"].T / size
+
+            Otied, size, d = distance(W)
+            w, dw = _window(d / self._band, deriv=True)
+            safe = numpy.where(d == 0.0, 1.0, d)
+            g = w / safe
+            # (dw is with respect to |d| / resonance_band)
+            dg = (dw * numpy.sign(d) / self._band - g) / safe
+            gam = powers(g)
+            dgam = numpy.concatenate([dg, 2.0 * g * dg], axis=1)
+            for p in range(gam.shape[1]):
+                fp = r["coeffs"][p].reshape((W.shape[1], -1))
+                Cp = W @ fp
+                C += gam[:, p, None] * Cp
+                Om += gam[:, p, None] * (W @ r["Om"][p])
+                for k, dW in enumerate(dWs):
+                    dOt = (dW @ r["Om_tied"])[:, ::2]
+                    dd = (
+                        dOt @ r["bases"].T
+                        - d * (Otied * dOt).sum(axis=1)[:, None] / size
+                    ) / size
+                    if p < 2 * nb:
+                        dgp = dgam[:, p] * dd[:, p % nb]
+                    else:
+                        b, c = r["pairs"][p - 2 * nb]
+                        dgp = (
+                            dg[:, b] * dd[:, b] * g[:, c]
+                            + g[:, b] * dg[:, c] * dd[:, c]
+                        )
+                    dC[k] += gam[:, p, None] * (dW @ fp) + dgp[:, None] * Cp
+        return C.reshape(shape), Om, [c.reshape(shape) for c in dC]
+
     def _family_state(self, jr, Lz, jz, oversample):
         """The family's torus with these actions as the state that a torus
         starts from: on a grid with the family's modes and anomaly"""
@@ -992,8 +1153,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             fam["e"],
             fam["shear"],
         )
-        W = self._family_weights(*(numpy.atleast_1d(t) for t in (jr, Lz, jz)))[0]
-        half = numpy.einsum("k,kcij->cij", W, fam["coeffs"][:, :4])
+        W = self._family_weights(*(numpy.atleast_1d(t) for t in (jr, Lz, jz)))
+        half = self._family_tori(W)[0][0, :4]
         F = numpy.zeros((4, G.Nr, G.Nz), dtype="complex")
         n, m = fam["n"].astype("int"), fam["m"].astype("int")
         F[:, n[:, None], m[None, :]] = half
@@ -1014,8 +1175,8 @@ class actionAngleLiftInverse(actionAngleInverse):
         the frequencies [3, N]"""
         fam = self._family
         W, dWr, dWz = self._family_weights(jr, Lz, jz, deriv=True)
-        flat = fam["coeffs"].reshape((W.shape[1], -1))
         x, dx = numpy.empty((5, len(jr))), numpy.empty((4, 4, len(jr)))
+        Om = numpy.empty((3, len(jr)))
         for ii in range(0, len(jr), 256):
             sel = slice(ii, ii + 256)
             tau = _anomaly(fam["e"], thr[sel])
@@ -1023,22 +1184,23 @@ class actionAngleLiftInverse(actionAngleInverse):
             er = fam["weight"] * numpy.exp(1j * fam["n"] * tau[:, None])
             ez = numpy.exp(1j * fam["m"] * zeta[:, None])
 
-            def torus(w, er, ez):
+            def torus(coeffs, er, ez):
                 # each point's torus, summed over its modes
-                coeffs = (w @ flat).reshape((-1,) + fam["coeffs"].shape[1:])
                 return numpy.einsum(
                     "tcj,tj->ct", numpy.einsum("tcij,ti->tcj", coeffs, er), ez
                 ).real
 
-            x[:, sel] = torus(W[sel], er, ez)
-            dx[:, 0, sel] = torus(dWr[sel], er, ez)[:4]
-            dx[:, 1, sel] = torus(dWz[sel], er, ez)[:4]
-            dx[:, 3, sel] = torus(W[sel], er, ez * 1j * fam["m"])[:4]
+            C, Omsel, (dCr, dCz) = self._family_tori(W[sel], (dWr[sel], dWz[sel]))
+            Om[:, sel] = Omsel.T
+            x[:, sel] = torus(C, er, ez)
+            dx[:, 0, sel] = torus(dCr, er, ez)[:4]
+            dx[:, 1, sel] = torus(dCz, er, ez)[:4]
+            dx[:, 3, sel] = torus(C, er, ez * 1j * fam["m"])[:4]
             dx[:, 2, sel] = (
-                torus(W[sel], er * 1j * fam["n"], ez)[:4]
+                torus(C, er * 1j * fam["n"], ez)[:4]
                 - _shear(fam["shear"], tau, deriv=True) * dx[:, 3, sel]
             ) / (1.0 - fam["e"] * numpy.cos(tau))
-        return x, dx, (W @ fam["Om"]).T
+        return x, dx, Om
 
     def _start_parameters(self, jr, Lz, jz, delta):
         """The focal length of the Staeckel approximation that a torus
@@ -1275,13 +1437,30 @@ class actionAngleLiftInverse(actionAngleInverse):
             K, Om, 10.0 * self._cut, resonances, band, self._pinned
         )
         coeffs, nr, nz = G.coefficients(numpy.concatenate([K, dphi[None]]))
+        Om, restore = (Om[0], Omphi, Om[1]), None
+        if self._pinned:
+            # the terms of one Newton step from the tied torus, which
+            # restores the tied modes away from their resonances when the
+            # family is evaluated
+            bases, pairs, terms = torus.restoration(
+                K, Om[::2], J, self._cut, self._pinned
+            )
+            restore = dict(
+                bases=bases,
+                pairs=pairs,
+                Om_tied=Om,
+                coeffs=numpy.array([G.coefficients(t[0])[0] for t in terms[1:]]),
+                Om=numpy.array([t[1] for t in terms[1:]]),
+            )
+            coeffs, Om = G.coefficients(terms[0][0])[0], tuple(terms[0][1])
         return dict(
             coeffs=coeffs,
             nr=nr,
             nz=nz,
             e=G.e,
             shear=G.shear,
-            Om=(Om[0], Omphi, Om[1]),
+            Om=Om,
+            restore=restore,
             errors=errs,
             hessian=hess,
             resonances=[tuple(int(k) for k in n) for n in resonances],
@@ -1356,7 +1535,6 @@ class actionAngleLiftInverse(actionAngleInverse):
             inv = inv.ravel()
             order = numpy.argsort(inv, kind="stable")
             first = numpy.searchsorted(inv[order], numpy.arange(len(acts) + 1))
-            flat = fam["coeffs"].reshape((len(fam["Om"]), -1))
 
             def series(sel, coeffs, Om):
                 # the tori coeffs (one, or one for each point) at the points sel
@@ -1376,8 +1554,7 @@ class actionAngleLiftInverse(actionAngleInverse):
 
             for u0 in range(0, len(acts), 256):
                 W = self._family_weights(*acts[u0 : u0 + 256].T)
-                Om = W @ fam["Om"]
-                coeffs = (W @ flat).reshape((-1,) + fam["coeffs"].shape[1:])
+                coeffs, Om, _ = self._family_tori(W)
                 pts = order[first[u0] : first[u0 + len(W)]]
                 u = inv[pts] - u0
                 many = numpy.diff(first[u0 : u0 + len(W) + 1])[u] >= 16
@@ -1419,9 +1596,9 @@ class actionAngleLiftInverse(actionAngleInverse):
                     for t in (jr, jphi, jz)
                 )
             )
-            Om = (
-                self._family_weights(*(t.ravel() for t in acts)) @ self._family["Om"]
-            ).T
+            Om = self._family_tori(self._family_weights(*(t.ravel() for t in acts)))[
+                1
+            ].T
         else:
             tori, inv, _ = self._unique_tori(jr, jphi, jz)
             Om = numpy.array([self._tori[ii]["Om"] for ii in tori]).T[:, inv]
@@ -1468,7 +1645,7 @@ class actionAngleLiftInverse(actionAngleInverse):
                 )
             )[0]
             hess = numpy.einsum("k,kij->ij", W, self._family["hessian"])
-            Om = tuple(W @ self._family["Om"])
+            Om = tuple(self._family_tori(W[None])[1][0])
         else:
             t = self._torus(jr, jphi, jz)
             hess, Om = t["hessian"], t["Om"]
