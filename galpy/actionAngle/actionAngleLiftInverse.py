@@ -984,14 +984,15 @@ class actionAngleLiftInverse(actionAngleInverse):
     def _left_out(self, G):
         """The terms left out of the tori of a family with resonant_terms
         and resonance_band: all multiples of the tied resonances among the
-        modes of the grid G"""
+        modes of the corrections on the grid G, which have twice the modes
+        of the torus"""
         prim = {(n // gcd(n, abs(m)), m // gcd(n, abs(m))) for n, m in self._pinned}
         return tuple(
             sorted(
                 (k * n, k * m)
                 for n, m in prim
-                for k in range(1, max(G.Mr, G.Mz) + 1)
-                if k * n <= G.Mr and abs(k * m) <= G.Mz
+                for k in range(1, 2 * max(G.Mr, G.Mz) + 1)
+                if k * n <= 2 * G.Mr and abs(k * m) <= 2 * G.Mz
             )
         )
 
@@ -1427,8 +1428,12 @@ class actionAngleLiftInverse(actionAngleInverse):
         J = numpy.array([jr, jz])
 
         # (a family's tori are tied in the same modes everywhere; outside
-        # these only the smallest divisors are)
-        band = self._cut if self._interp and self._band is not None else self._band
+        # these only the smallest divisors are, or, for a family with
+        # resonant_terms, those within half the band: next to the resonance
+        # of such a family the other modes near it would otherwise grow)
+        band = self._band
+        if self._interp and self._band is not None:
+            band = 0.5 * self._band if self._terms else self._cut
         converged = True
 
         def lift(detect):
