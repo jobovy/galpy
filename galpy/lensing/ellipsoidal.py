@@ -54,14 +54,18 @@
 #   of the potential, so that a subclass that changes the density does not
 #   inherit it): PowerTriaxialPotential (above), TriaxialNFWPotential
 #   (Bartelmann 1996, A&A 313, 697), TriaxialHernquistPotential (Hernquist
-#   1990, ApJ 356, 359), PerfectEllipsoidPotential, and
-#   TriaxialGaussianPotential. The NFW and Hernquist forms are 0/0 at
-#   xi = a; within |xi^2/a^2 - 1| < 0.25 a 30-term series in that variable
-#   is used. Agreement with the quadrature (n=200) at xi = 1e-8 to 1e4 and
-#   around xi = a, including the edges of the series: S < 3e-14, dS/dxi
-#   < 3e-13. These need no line-of-sight nodes, and n and its convergence
-#   check do not apply to them. The quadrature remains for all other
-#   classes (e.g., TriaxialJaffePotential, TwoPowerTriaxialPotential).
+#   1990, ApJ 356, 359), TriaxialJaffePotential, PerfectEllipsoidPotential,
+#   and TriaxialGaussianPotential. The NFW, Hernquist, and Jaffe forms are
+#   0/0 at xi = a; within |xi^2/a^2 - 1| < 0.25 a 30-term series in that
+#   variable is used. The Jaffe form (from the partial fractions of its
+#   density) in addition cancels at large radii, where a second form and,
+#   for xi >= 30 a, the term-by-term projection of the expansion of the
+#   density in a/m are used. Agreement with the quadrature (n=200 to 400)
+#   at xi = 1e-8 to 1e4 (Jaffe: to 1e6) and around the switches between
+#   the forms: S < 2e-13, dS/dxi < 3e-13, which is the accuracy of the
+#   quadrature itself. These need no line-of-sight nodes, and n and its
+#   convergence check do not apply to them. The quadrature remains for all
+#   other classes (e.g., TwoPowerTriaxialPotential).
 #
 #   Accuracy of S and dS/dxi with the default n=64 nodes per piece,
 #   measured against n=2000 (itself checked against adaptive quadrature)
@@ -151,6 +155,7 @@ from ..potential.PowerTriaxialPotential import PowerTriaxialPotential
 from ..potential.TriaxialGaussianPotential import TriaxialGaussianPotential
 from ..potential.TwoPowerTriaxialPotential import (
     TriaxialHernquistPotential,
+    TriaxialJaffePotential,
     TriaxialNFWPotential,
 )
 from ..util import galpyWarning
@@ -322,6 +327,101 @@ def _abel_nfw_hernquist(pot, xi, deriv, hernquist):
     return out * 2.0 * xi / pot.a**2.0 if deriv else out
 
 
+# F = sum_k (-1)^k e^k / (2k+1)
+_ARCFUNC_COEFFS = (-1.0) ** _KS / (2.0 * _KS + 1.0)
+
+
+# rho = 1 / (x^2 [1+x]^2) = sum_k (-1)^k (k+1) x^-(4+k) for x > 1, and the
+# line-of-sight integral of m^-p is sqrt(pi) Gamma([p-1]/2) / Gamma(p/2)
+# xi^(1-p): S / a = x^-3 sum_k _JAFFE_FAR_COEFFS[k] x^-k
+_JAFFE_FAR_TERMS = 16
+_JAFFE_FAR_XMIN = 30.0
+_KF = numpy.arange(_JAFFE_FAR_TERMS)
+_JAFFE_FAR_COEFFS = (
+    (-1.0) ** _KF
+    * (_KF + 1.0)
+    * numpy.sqrt(numpy.pi)
+    * special.gamma(0.5 * (_KF + 3.0))
+    / special.gamma(0.5 * (_KF + 4.0))
+)
+
+
+def _abel_jaffe(pot, xi, deriv):
+    # Jaffe, rho = 1 / (x^2 [1+x]^2) = 1/x^2 - 2 / (x [1+x]) + 1 / (1+x)^2,
+    # whose line-of-sight integrals are elementary: with x = xi/a,
+    # e = x^2-1, F(x) (see _arcfunc), and G = (1-F)/e,
+    #
+    #   S = a (pi/x - 2 F - 2 G)
+    #
+    # (decomposition and the form below due to the galpy-backends session).
+    # Used for e < 0.25, with the series in e for F and G for |e| < 0.25. The
+    # terms cancel as 1/x^2 at large x, so for e >= 0.25, with s = sqrt(e),
+    #
+    #   S = a (-pi / (x s [s+x]) + 2 [s arctan(1/s) - 1] / s^2 + 2 F / s^2)
+    #
+    # is used instead, and its derivative term by term. This still loses
+    # accuracy slowly with x (7e-11 at x = 5e5), so for x >= 30 the expansion
+    # of the density in 1/x is integrated term by term
+    x = xi / pot.a
+    e = (x - 1.0) * (x + 1.0)
+    near = numpy.fabs(e) < _SERIES_EMAX
+    far = x >= _JAFFE_FAR_XMIN
+    outer = (e >= _SERIES_EMAX) & ~far
+    # Inner form, with safe inputs where it is not used
+    xi_ = numpy.where(near | outer | far, 0.5, x)
+    ei_ = (xi_ - 1.0) * (xi_ + 1.0)
+    F = _arcfunc(xi_)
+    G = (1.0 - F) / ei_
+    if deriv:
+        dF = (1.0 / xi_**2.0 - F) / (2.0 * ei_)
+        dG = -dF / ei_ - G / ei_
+        inner = -numpy.pi / x**2.0 - 4.0 * xi_ * (dF + dG)
+    else:
+        inner = numpy.pi / x - 2.0 * F - 2.0 * G
+    # Series
+    es = numpy.where(near, e, 0.0)
+    if deriv:
+        series = -numpy.pi / x**2.0 - 4.0 * x * (
+            _series(_ARCFUNC_COEFFS, es, True) + _series(_NFW_COEFFS, es, True)
+        )
+    else:
+        series = (
+            numpy.pi / x
+            - 2.0 * _series(_ARCFUNC_COEFFS, es, False)
+            - 2.0 * _series(_NFW_COEFFS, es, False)
+        )
+    # Outer form
+    xo = numpy.where(outer, x, 2.0)
+    s = numpy.sqrt((xo - 1.0) * (xo + 1.0))
+    Fouter = numpy.arctan(s) / s
+    A = s * numpy.arctan(1.0 / s) - 1.0
+    D = xo * s * (s + xo)
+    if deriv:
+        dD = s**2.0 + 2.0 * xo**2.0 + 2.0 * xo * s + xo**3.0 / s
+        dA = numpy.arctan(1.0 / s) - s / xo**2.0
+        dFouter = (1.0 / xo**2.0 - Fouter) / s
+        mid = numpy.pi * dD / D**2.0 + xo / s * (
+            2.0 * dA / s**2.0
+            - 4.0 * A / s**3.0
+            + 2.0 * dFouter / s**2.0
+            - 4.0 * Fouter / s**3.0
+        )
+    else:
+        mid = -numpy.pi / D + 2.0 * A / s**2.0 + 2.0 * Fouter / s**2.0
+    # Expansion in 1/x
+    invx = 1.0 / numpy.where(far, x, _JAFFE_FAR_XMIN)
+    if deriv:
+        # d/dx x^-(3+k) = -(3+k) x^-(4+k)
+        asym = -(invx**4.0) * _series(_JAFFE_FAR_COEFFS * (_KF + 3.0), invx, False)
+    else:
+        asym = invx**3.0 * _series(_JAFFE_FAR_COEFFS, invx, False)
+    out = numpy.where(
+        near, series, numpy.where(far, asym, numpy.where(outer, mid, inner))
+    )
+    # dS/dxi = dS/dx / a
+    return out if deriv else pot.a * out
+
+
 def _abel_closed_form(pot, xi, deriv):
     """
     Closed form of the line-of-sight integral of the density of an EllipsoidalPotential, if its class has one.
@@ -361,6 +461,8 @@ def _abel_closed_form(pot, xi, deriv):
         return _abel_nfw_hernquist(pot, xi, deriv, False)
     if type(pot) is TriaxialHernquistPotential:
         return _abel_nfw_hernquist(pot, xi, deriv, True)
+    if type(pot) is TriaxialJaffePotential:
+        return _abel_jaffe(pot, xi, deriv)
     if type(pot) is PerfectEllipsoidPotential:
         # rho = (a^2 + m^2)^-2
         if deriv:
@@ -380,6 +482,7 @@ _CLOSED_FORM_PROFILES = (
     PowerTriaxialPotential,
     TriaxialNFWPotential,
     TriaxialHernquistPotential,
+    TriaxialJaffePotential,
     PerfectEllipsoidPotential,
     TriaxialGaussianPotential,
 )
