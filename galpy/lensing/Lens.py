@@ -552,7 +552,11 @@ class Lens:
         # Source position in radians; that of each ray when none is given.
         # kwargs are those of the lensing potential: its path quadrature
         # and reference do not apply to the deflection
-        if xs is None or ys is None:
+        if (xs is None) != (ys is None):
+            raise ValueError(
+                "galpy.lensing.Lens: give both xs and ys of the source, or neither for the source position of each ray"
+            )
+        if xs is None:
             kwargs = {
                 key: value
                 for key, value in kwargs.items()

@@ -853,7 +853,7 @@ def _gaussian_rows(pots, nu):
     return tuple(numpy.concatenate([row[ii] for row in rows]) for ii in range(7))
 
 
-def _gaussian_kernel(pots, x, y, nu, hess):
+def _gaussian_kernel(pots, x, y, nu, hess, near=None):
     """
     The deflection or the Hessian of a sum of Gaussian components, for all components and nodes at once.
 
@@ -867,6 +867,8 @@ def _gaussian_kernel(pots, x, y, nu, hess):
         Number of nodes of the integral over u.
     hess : bool
         If True, return the Hessian instead of the deflection.
+    near : numpy.ndarray, optional
+        Array of shape (components, positions) that is one for the pairs to include and zero for those to leave out (default: all pairs).
 
     Returns
     -------
@@ -919,6 +921,8 @@ def _gaussian_kernel(pots, x, y, nu, hess):
     for start in range(0, x.shape[0], block):
         xb, yb = x[start : start + block], y[start : start + block]
         E = numpy.exp(-numpy.dot(expo, numpy.stack((xb**2.0, xb * yb, yb**2.0))))
+        if near is not None:
+            E = E * numpy.repeat(near[:, start : start + block], nu, axis=0)
         parts.append(numpy.dot(weights, E))
     A = (
         numpy.concatenate(parts, axis=-1)
@@ -939,15 +943,143 @@ def _gaussian_kernel(pots, x, y, nu, hess):
     return [o.reshape(shape) for o in out], norm.reshape(shape)
 
 
+# Far field of Gaussian components: used beyond this many projected
+# major-axis widths, with this many terms of the series (see
+# _gaussian_far_field for the measurements behind the choice)
+_GAUSSIAN_FAR = 10.0
+_GAUSSIAN_FAR_TERMS = 20
+
+
+def _gaussian_far_field(pots, x, y, hess):
+    """
+    The deflection or the Hessian of Gaussian components at the positions far outside them, from the multipole series.
+
+    Parameters
+    ----------
+    pots : list of TriaxialGaussianPotential
+        Gaussian components.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    tuple
+        (list of the components of the deflection or of the Hessian summed over the components that each position is far from, norm of that sum for the convergence check, array of shape (components, positions) that is one for the pairs that a_re not far and zero for those that a_re).
+
+    Notes
+    -----
+    With z = x + i y, the deflection of a surface density Sigma is alpha_x - i alpha_y = 4 int d^2w Sigma(w) / (z - w) (the field 4 M / z of a point mass, summed), which outside the mass is the multipole series 4 sum_n mu_n / z^(n+1) with mu_n = int d^2w Sigma(w) w^n. For an elliptical Gaussian with covariance sigma^2 P, w = x + i y is a linear combination of Gaussian variables, so by Wick's theorem mu_n = M (n-1)!! D^(n/2) for even n and zero for odd n, with D = <w^2> = sigma^2 (P_xx - P_yy + 2 i P_xy):
+
+        alpha_x - i alpha_y = (4 M / z) sum_k (2k-1)!! (D / z^2)^k ,
+
+    and the derivative with respect to z gives the Hessian, (psi_xx - psi_yy)/2 - i psi_xy = -(4 M / z^2) sum_k (2k+1)!! (D / z^2)^k, with psi_xx + psi_yy = 0 because the surface density at the position is neglected. These moments a_re those of a line of rms sqrt(D) along the major axis: the series is the large-argument expansion of the closed form in terms of the complex error function (e.g., Shajib 2019, MNRAS, 488, 1387), and it is asymptotic: because a Gaussian has no edge, the terms decrease until k ~ |z|^2 / (2 |D|) and grow afterwards, and what is left out is of order exp(-R^2 / [2 sigma_major^2]). Derived for this module; no code was consulted.
+
+    The series is used where R is at least _GAUSSIAN_FAR = 10 times the projected major-axis width, with terms up to k = _GAUSSIAN_FAR_TERMS = 20 (there the terms still decrease, the last being below 2e-17, and exp(-50) is left out). Measured against the integral over u with 1024 nodes for projected axis ratios 0.81 to 0.066: 1e-14 for the deflection and the Hessian at 10, 12, 16 and 24 widths; at 8 widths 2e-13 and 5e-12, at 6 widths 3e-8 and 1e-6, and more terms make it worse there, so the radius and the number of terms have to be changed together.
+
+    The series is evaluated in real arithmetic by Horner's rule, for all (component, position) pairs; for the pairs that a_re not far, a position on the unit circle and D = 0 a_re substituted before the evaluation, so that every intermediate value is finite.
+
+    - 2026-12-22 - Written - Bovy (UofT)
+
+    """
+    shape = x.shape
+    x, y = x.ravel(), y.ravel()
+    mass, Dre, Dim, far2 = [], [], [], []
+    for pot in pots:
+        P, _ = _projected_shape(pot)
+        mass.append(
+            pot._amp
+            * (numpy.pi * pot._twosigma2) ** 1.5
+            * numpy.sqrt(pot._b2 * pot._c2)
+        )
+        Dre.append(0.5 * pot._twosigma2 * (P[0, 0] - P[1, 1]))
+        Dim.append(pot._twosigma2 * P[0, 1])
+        # largest eigenvalue of sigma^2 P: the square of the major-axis width
+        far2.append(
+            _GAUSSIAN_FAR**2.0
+            * 0.5
+            * pot._twosigma2
+            * (
+                0.5 * (P[0, 0] + P[1, 1])
+                + numpy.sqrt(0.25 * (P[0, 0] - P[1, 1]) ** 2.0 + P[0, 1] ** 2.0)
+            )
+        )
+    mass, Dre, Dim, far2 = (numpy.stack(a)[:, None] for a in (mass, Dre, Dim, far2))
+    # (2k-1)!!, times 2k+1 for the Hessian
+    coeffs = [1.0]
+    for k in range(1, _GAUSSIAN_FAR_TERMS + 1):
+        coeffs.append(coeffs[-1] * (2.0 * k - 1.0))
+    if hess:
+        coeffs = [c * (2.0 * k + 1.0) for k, c in enumerate(coeffs)]
+    outs = [[] for _ in range(4 if hess else 3)]
+    nears = []
+    block = max(_GAUSSIAN_BLOCK // (8 * len(pots)), 1)
+    for start in range(0, x.shape[0], block):
+        xb, yb = x[start : start + block], y[start : start + block]
+        far = (xb**2.0 + yb**2.0) >= far2
+        xf, yf = numpy.where(far, xb, 1.0), numpy.where(far, yb, 0.0)
+        r2 = xf**2.0 + yf**2.0
+        # 1/z and t = D / z^2, zero for the pairs that a_re not far
+        zinv_re, zinv_im = xf / r2, -yf / r2
+        zinv2_re, zinv2_im = zinv_re**2.0 - zinv_im**2.0, 2.0 * zinv_re * zinv_im
+        D_re, D_im = numpy.where(far, Dre, 0.0), numpy.where(far, Dim, 0.0)
+        t_re, t_im = (
+            D_re * zinv2_re - D_im * zinv2_im,
+            D_re * zinv2_im + D_im * zinv2_re,
+        )
+        S_re, S_im = coeffs[-1] + 0.0 * t_re, 0.0 * t_re
+        for c in coeffs[-2::-1]:
+            S_re, S_im = S_re * t_re - S_im * t_im + c, S_re * t_im + S_im * t_re
+        fmass = numpy.where(far, mass, 0.0)
+        if not hess:
+            # alpha_x - i alpha_y = 4 M S / z
+            a_re, a_im = (
+                4.0 * (S_re * zinv_re - S_im * zinv_im),
+                4.0 * (S_re * zinv_im + S_im * zinv_re),
+            )
+            outs[0].append(numpy.sum(fmass * a_re, axis=0))
+            outs[1].append(-numpy.sum(fmass * a_im, axis=0))
+            outs[2].append(
+                numpy.sqrt(
+                    0.5
+                    * (
+                        numpy.sum(numpy.fabs(fmass) * a_re, axis=0) ** 2.0
+                        + numpy.sum(numpy.fabs(fmass) * a_im, axis=0) ** 2.0
+                    )
+                )
+            )
+        else:
+            # (psi_xx - psi_yy)/2 - i psi_xy = -4 M S / z^2
+            d_re, d_im = (
+                -4.0 * (S_re * zinv2_re - S_im * zinv2_im),
+                -4.0 * (S_re * zinv2_im + S_im * zinv2_re),
+            )
+            outs[0].append(numpy.sum(fmass * d_re, axis=0))
+            outs[1].append(-numpy.sum(fmass * d_im, axis=0))
+            outs[2].append(-numpy.sum(fmass * d_re, axis=0))
+            outs[3].append(numpy.sum(numpy.fabs(fmass) * 4.0 / r2, axis=0))
+        nears.append(numpy.where(far, 0.0, 1.0))
+    if len(nears) == 0:
+        zero = numpy.zeros(shape)
+        return [zero for _ in outs[:-1]], zero, numpy.ones((len(pots), 0))
+    outs = [numpy.concatenate(o).reshape(shape) for o in outs]
+    return outs[:-1], outs[-1], numpy.concatenate(nears, axis=-1)
+
+
 def _checked_gaussians(pots, x, y, nu, hess):
-    out, norm = _gaussian_kernel(pots, x, y, nu, hess)
+    # The series far outside each component, the integral over u for the
+    # other (component, position) pairs
+    far, farnorm, near = _gaussian_far_field(pots, x, y, hess)
+    out, norm = _gaussian_kernel(pots, x, y, nu, hess, near=near)
     # Three quarters of the nodes rather than half: half of the default is
-    # too few far outside a Gaussian where the default itself is accurate
-    fewer, _ = _gaussian_kernel(pots, x, y, (3 * nu) // 4, hess)
+    # too few for flat, nearly edge-on Gaussians where the default itself
+    # is accurate
+    fewer, _ = _gaussian_kernel(pots, x, y, (3 * nu) // 4, hess, near=near)
     _warn_if_not_converged(
-        out, [norm], {"nu": fewer}, fewer="using three quarters of the nodes"
+        out, [norm + farnorm], {"nu": fewer}, fewer="using three quarters of the nodes"
     )
-    return out
+    return [o + f for o, f in zip(out, far)]
 
 
 def _checked_sum(pots, x, y, nu, n, hess):

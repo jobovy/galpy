@@ -984,13 +984,16 @@ def test_ellipsoidal_convergence_warning():
         match=r"one-dimensional integral over the surface density \(nu\) is not converged at 1 of 1",
     ):
         lensing.ellipsoidal.deflection(pot, 10.0, 3.0, nu=8)
-    # Far outside a Gaussian (which uses 128 nodes by default and is compared
-    # with three quarters of them), at some of the positions only
+    # A Gaussian (which is compared with three quarters of the nodes) with
+    # too few nodes; positions far outside it use a series and do not count
     pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=0.8, c=0.6)
     with pytest.warns(
-        galpyWarning, match="not converged at 2 of 4 positions: using three quarters"
+        galpyWarning,
+        match=r"not converged at 4 of 5 positions: using three quarters",
     ):
-        lensing.ellipsoidal.deflection(pot, numpy.array([0.1, 1.0, 3e4, 4e4]), 0.2)
+        lensing.ellipsoidal.deflection(
+            pot, numpy.array([0.1, 1.0, 5.0, 8.0, 3e4]), 0.2, nu=8
+        )
     # and none when converged, also for a component that is zero by symmetry
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
@@ -1452,6 +1455,23 @@ def test_Lens_critical_curve_not_around_the_center_of_the_grid():
     return None
 
 
+def test_Lens_source_position_needs_both_coordinates():
+    # One coordinate of the source alone is an error (it was ignored, and
+    # the source position of each ray used instead)
+    lens = lensing.Lens(potential.HernquistPotential(amp=4e6, a=2.0), 1e5, 2e5, 1.3e5)
+    x, y = numpy.array([0.5, -0.3]) / 1e5, numpy.array([0.2, 0.6]) / 1e5
+    for kwargs in [{"xs": 1e-6}, {"ys": 1e-6}]:
+        with pytest.raises(ValueError, match="give both xs and ys"):
+            lens.fermat_potential(x, y, **kwargs)
+    # both, and neither
+    own = lens.fermat_potential(x, y)
+    bx, by = lens.source_position(x, y)
+    for k in range(2):
+        given = lens.fermat_potential(x[k], y[k], xs=bx[k], ys=by[k])
+        assert numpy.fabs(given / own[k] - 1.0) < 1e-12
+    return None
+
+
 def test_Lens_refine_images_fixed_form():
     # The refinement is a fixed number of Newton steps on given points: it
     # converges quadratically and returns the residual
@@ -1617,39 +1637,162 @@ def test_gaussian_kernel_weights_positive():
         assert numpy.all(i00 > 0.0) and numpy.all(i00 * i11 - i01**2.0 > 0.0)
 
 
-def test_gaussian_far_outside():
-    # Gaussian components use 128 nodes by default, which is accurate out to
-    # 1000 sigma; much farther out the check has to warn, and more nodes
-    # have to fix it
-    pot = potential.TriaxialGaussianPotential(
-        amp=1.0, sigma=1.0, b=1.0, c=0.5, zvec=[0.0, numpy.sin(1.0), numpy.cos(1.0)]
-    )
-    x, y = numpy.array([600.0, 0.0, 30.0]), numpy.array([300.0, 1000.0, 5.0])
-    for func, tol in [(lensing.deflection, 1e-11), (lensing.hessian, 1e-10)]:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", galpyWarning)
-            default = numpy.array(func(pot, x, y))
-            fine = numpy.array(func(pot, x, y, nu=512))
-        size = numpy.sqrt(numpy.sum(fine**2.0, axis=0))
+def test_gaussian_far_field():
+    # Beyond ten projected major-axis widths the deflection and Hessian of
+    # a Gaussian come from its multipole series; against the integral over
+    # u with many nodes, on both sides of the switch, for round to very
+    # flat Gaussians
+    from galpy.lensing import ellipsoidal
+
+    phi = numpy.linspace(0.05, 2.0 * numpy.pi, 12)
+    for b, c, inc in [
+        (1.0, 1.0, 0.0),
+        (0.8, 0.9, 0.3),
+        (0.8, 0.5, 1.0),
+        (0.8, 0.02, 1.5),
+    ]:
+        pot = potential.TriaxialGaussianPotential(
+            amp=1.3,
+            sigma=0.7,
+            b=b,
+            c=c,
+            zvec=[0.2, numpy.sin(inc), numpy.cos(inc)],
+            pa=0.4,
+        )
+        P, _ = ellipsoidal._projected_shape(pot)
+        major = 0.7 * numpy.sqrt(numpy.linalg.eigvalsh(P).max())
+        for hess, func in [(False, lensing.deflection), (True, lensing.hessian)]:
+            for R in [9.0, 9.999, 10.001, 11.0, 30.0]:
+                x, y = R * major * numpy.cos(phi), R * major * numpy.sin(phi)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", galpyWarning)
+                    out = numpy.array(func(pot, x, y))
+                ref = numpy.array(
+                    ellipsoidal._gaussian_kernel([pot], x, y, 1024, hess)[0]
+                )
+                size = numpy.sqrt(numpy.sum(ref**2.0, axis=0))
+                assert numpy.all(
+                    numpy.sqrt(numpy.sum((out - ref) ** 2.0, axis=0)) < 1e-12 * size
+                ), (
+                    f"Gaussian {'Hessian' if hess else 'deflection'} at {R} widths "
+                    "differs from the integral with many nodes"
+                )
+                if hess and R > 10.0:
+                    assert numpy.all(out[0] + out[2] == 0.0), (
+                        "Far-field Hessian of a Gaussian is not traceless"
+                    )
+    return None
+
+
+def test_gaussian_far_field_against_closed_forms():
+    # Independent of the integral over u: very far out the field is that of
+    # a point mass, and on the far side of the switch that of the closed
+    # form with the complex error function, 4 M <1 / (z - d g)> for a unit
+    # Gaussian variable g and d^2 = sigma^2 (1 - q^2), which is
+    # -4 M i sqrt(pi/2) w(z / [sqrt(2) d]) / d above the major axis
+    from scipy import special
+
+    M, sigma, q = 1.3, 0.7, 0.4
+    pot = potential.TriaxialGaussianPotential(amp=M, sigma=sigma, b=q, c=1.0)
+    d = sigma * numpy.sqrt(1.0 - q**2.0)
+    phi = numpy.linspace(0.05, numpy.pi - 0.05, 9)
+    for R in [10.5, 20.0, 300.0]:
+        x, y = R * sigma * numpy.cos(phi), R * sigma * numpy.sin(phi)
+        z = x + 1j * y
+        closed = (
+            -4.0
+            * M
+            * 1j
+            * numpy.sqrt(numpy.pi / 2.0)
+            / d
+            * special.wofz(z / numpy.sqrt(2.0) / d)
+        )
+        ax, ay = lensing.deflection(pot, x, y)
         assert numpy.all(
-            numpy.sqrt(numpy.sum((default - fine) ** 2.0, axis=0)) < tol * size
-        ), "Default number of nodes is not accurate out to 1000 sigma of a Gaussian"
-    with pytest.warns(galpyWarning, match="three quarters of the nodes"):
-        coarse = numpy.array(lensing.deflection(pot, 100.0 * x, 100.0 * y))
+            numpy.abs(ax - 1j * ay - closed) < 1e-13 * numpy.abs(closed)
+        ), "Far-field deflection of a Gaussian differs from the closed form"
+    # 1e8 sigma: a point mass, deflection 4 M / R and Hessian of 4 M ln R
+    rng = numpy.random.default_rng(5)
+    x, y = 1e8 * sigma * rng.normal(size=(2, 6))
+    R2 = x**2.0 + y**2.0
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
-        fine = numpy.array(lensing.deflection(pot, 100.0 * x, 100.0 * y, nu=512))
-    finer = numpy.array(lensing.deflection(pot, 100.0 * x, 100.0 * y, nu=1024))
-    size = numpy.hypot(*finer)
-    assert numpy.all(numpy.hypot(*(fine - finer)) < 1e-11 * size)
-    assert numpy.any(numpy.hypot(*(coarse - finer)) > 1e-9 * size)
-    # A sum of a Gaussian and another profile uses each one's default
+        ax, ay = lensing.deflection(pot, x, y)
+        hxx, hxy, hyy = lensing.hessian(pot, x, y)
+    assert numpy.all(numpy.fabs(ax / (4.0 * M * x / R2) - 1.0) < 1e-13)
+    assert numpy.all(numpy.fabs(ay / (4.0 * M * y / R2) - 1.0) < 1e-13)
+    assert numpy.all(
+        numpy.fabs(hxx - 4.0 * M * (y**2.0 - x**2.0) / R2**2.0) < 1e-13 * 4.0 * M / R2
+    )
+    assert numpy.all(numpy.fabs(hxy + 8.0 * M * x * y / R2**2.0) < 1e-13 * 4.0 * M / R2)
+    assert numpy.all(hyy == -hxx)
+    return None
+
+
+def test_gaussian_far_field_sums():
+    # Each position uses the series for the components it is far from and
+    # the integral for the others; a lens with very narrow components is
+    # accurate at the default settings without a warning, also with a
+    # negative amplitude
+    from galpy.lensing import ellipsoidal
+
+    pots = [
+        potential.TriaxialGaussianPotential(
+            amp=amp,
+            sigma=sigma,
+            b=0.9,
+            c=c,
+            zvec=[0.0, numpy.sin(1.2), numpy.cos(1.2)],
+            pa=pa,
+        )
+        for amp, sigma, c, pa in [
+            (1.0, 1e-7, 0.5, 0.0),
+            (-0.4, 1e-4, 0.8, 0.5),
+            (2.0, 0.02, 0.3, 1.0),
+            (1.5, 0.5, 0.7, 1.5),
+            (3.0, 8.0, 0.6, 2.0),
+        ]
+    ]
+    rng = numpy.random.default_rng(6)
+    x, y = rng.uniform(-3.0, 3.0, (2, 4, 9))
+    x[0, :3], y[0, :3] = [1e-6, 3e-4, 0.1], [2e-6, -1e-4, 0.15]
+    total = pots[0] + pots[1] + pots[2] + pots[3] + pots[4]
+    for hess, func in [(False, lensing.deflection), (True, lensing.hessian)]:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", galpyWarning)
+            out = numpy.array(func(total, x, y))
+        ref = numpy.array(ellipsoidal._gaussian_kernel(pots, x, y, 4096, hess)[0])
+        size = numpy.sqrt(numpy.sum(ref**2.0, axis=0))
+        assert numpy.all(
+            numpy.sqrt(numpy.sum((out - ref) ** 2.0, axis=0)) < 3e-12 * size
+        ), "Sum of Gaussians of very different widths differs from the integral"
+        separate = sum(numpy.array(func(pot, x, y)) for pot in pots)
+        assert numpy.all(
+            numpy.sqrt(numpy.sum((out - separate) ** 2.0, axis=0)) < 1e-13 * size
+        ), "Sum of Gaussians is not the sum of the single Gaussians"
+    # blocks of positions
+    block = ellipsoidal._GAUSSIAN_BLOCK
+    whole = numpy.array(lensing.deflection(total, x, y))
+    try:
+        ellipsoidal._GAUSSIAN_BLOCK = 7 * 8 * 5
+        blocked = numpy.array(lensing.deflection(total, x, y))
+    finally:
+        ellipsoidal._GAUSSIAN_BLOCK = block
+    assert numpy.all(numpy.fabs(blocked - whole) <= 1e-13 * numpy.fabs(whole).max())
+    return None
+
+
+def test_gaussian_and_other_profile_use_their_own_defaults():
+    # A sum of a Gaussian and another profile uses each one's default nodes
+    pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=1.0, c=0.5)
     nfw = potential.TriaxialNFWPotential(amp=1.0, a=2.0, b=0.9, c=0.7)
+    x, y = numpy.array([0.3, 2.0, 5.0]), numpy.array([0.1, -1.0, 4.0])
     both = numpy.array(lensing.deflection(pot + nfw, x, y))
     separate = numpy.array(lensing.deflection(pot, x, y, nu=128)) + numpy.array(
         lensing.deflection(nfw, x, y, nu=64)
     )
     assert numpy.all(numpy.fabs(both - separate) < 1e-13 * numpy.fabs(separate).max())
+    return None
 
 
 def test_only_the_center_is_replaced():
