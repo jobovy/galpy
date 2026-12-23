@@ -568,7 +568,7 @@ def test_ellipsoidal_surface_density_and_deflection_vs_projection():
         assert numpy.all(
             numpy.fabs(
                 lensing.ellipsoidal.surface_density(pot, x, y)
-                / lensing.surface_density(pot, x, y)
+                / lensing.surface_density(pot, x, y, method="los")
                 - 1.0
             )
             < 1e-10
@@ -576,7 +576,7 @@ def test_ellipsoidal_surface_density_and_deflection_vs_projection():
             f"Fast surface density of {type(pot).__name__} does not agree with the projection"
         )
         ax, ay = lensing.ellipsoidal.deflection(pot, x, y)
-        rx, ry = lensing.deflection(pot, x, y)
+        rx, ry = lensing.deflection(pot, x, y, method="los")
         assert numpy.all(
             numpy.sqrt((ax - rx) ** 2.0 + (ay - ry) ** 2.0)
             / numpy.sqrt(rx**2.0 + ry**2.0)
@@ -590,7 +590,7 @@ def test_ellipsoidal_hessian_vs_projection():
     x, y = _ellipsoidal_test_positions()
     pot = _ellipsoidal_test_potentials(glorder=400)[0]
     fast = numpy.array(lensing.ellipsoidal.hessian(pot, x, y))
-    ref = numpy.array(lensing.hessian(pot, x, y))
+    ref = numpy.array(lensing.hessian(pot, x, y, method="los"))
     assert numpy.all(
         numpy.sqrt(numpy.sum((fast - ref) ** 2.0, axis=0))
         / numpy.sqrt(numpy.sum(ref**2.0, axis=0))
