@@ -164,10 +164,52 @@ _HALF_RULE_TOL = 1e-6
 _ABEL_BLOCK = 2**14
 
 
+# Methods that define the density and the forces of an EllipsoidalPotential
+# from the density as a function of m
+_ELLIPSOIDAL_METHODS = (
+    "_dens",
+    "_evaluate",
+    "_Rforce",
+    "_zforce",
+    "_phitorque",
+    "_R2deriv",
+    "_Rzderiv",
+    "_z2deriv",
+    "_phi2deriv",
+    "_Rphideriv",
+    "_phizderiv",
+)
+
+
+def _is_bare_ellipsoidal(pot):
+    """
+    Whether a potential is an EllipsoidalPotential whose density and forces are those of the density as a function of m.
+
+    Parameters
+    ----------
+    pot : Potential
+        Potential instance.
+
+    Returns
+    -------
+    bool
+        True if pot is an instance of EllipsoidalPotential whose class does not override the density, potential, forces, or second derivatives of EllipsoidalPotential (a subclass that does may not be the ellipsoid that its _mdens describes).
+
+    Notes
+    -----
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    return isinstance(pot, EllipsoidalPotential) and all(
+        getattr(type(pot), method) is getattr(EllipsoidalPotential, method)
+        for method in _ELLIPSOIDAL_METHODS
+    )
+
+
 def _check_ellipsoidal(pot):
-    if not isinstance(pot, EllipsoidalPotential):
+    if not _is_bare_ellipsoidal(pot):
         raise TypeError(
-            "galpy.lensing.ellipsoidal functions require a single EllipsoidalPotential instance (e.g., TriaxialNFWPotential)"
+            "galpy.lensing.ellipsoidal functions require a single EllipsoidalPotential instance (e.g., TriaxialNFWPotential) that does not override the density or the forces of EllipsoidalPotential"
         )
     if isinstance(pot, PowerTriaxialPotential) and (
         pot.alpha <= 1.0 or pot.alpha >= 3.0
