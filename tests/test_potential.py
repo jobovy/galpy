@@ -2338,6 +2338,23 @@ def test_surfdens_hernquist_jaffe_nfw_no_cancellation():
         assert p.surfdens(0.0, 2.0, use_physical=False) == numpy.inf
         assert p.surfdens(0.0, -numpy.inf, use_physical=False) == -numpy.inf
         assert p.surfdens(0.0, 0.0, use_physical=False) == 0.0
+        # No warnings, also at z = 0, on the axis, and for arrays in which
+        # both ways of evaluating are used
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for R in [0.4, a, 3.0, 0.0]:
+                assert p.surfdens(R, 0.0, use_physical=False) == 0.0
+                assert numpy.all(
+                    numpy.isfinite(
+                        p.surfdens(
+                            R + 0.1,
+                            numpy.array([0.0, -2.0, 1e-9, numpy.inf]),
+                            use_physical=False,
+                        )
+                    )
+                )
+            p.surfdens(numpy.array([0.0, 0.4, 2.0]), 0.0, use_physical=False)
+            p.surfdens(0.0, numpy.array([0.0, 1.0, -numpy.inf]), use_physical=False)
         # Arrays of R and z (R = a among them), and a scalar for scalars
         assert numpy.ndim(p.surfdens(0.4, 2.0, use_physical=False)) == 0
         Rs = numpy.array([1e-6, 0.4, a, a * (1.0 + 1e-10), 3.0, 0.2])
