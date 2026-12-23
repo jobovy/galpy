@@ -63,10 +63,36 @@
 #       and 2e-9, 8e-6, and 2e-5 for the radial force at R = 2.5, 10, and
 #       30 a with n=400. Far out the convergence is slow and not monotonic.
 #
-#   So the default n is NOT sufficient for thin disks at an inclination
-#   beyond a few scale lengths, for thin disks at R > 1000 times their
-#   thickness, or within 1e-6 of a core radius; increase n and check the
-#   convergence. All of these cases issue the warning described next.
+#   So the rule above with the default n is NOT sufficient for thin disks
+#   at an inclination beyond a few scale lengths, for thin disks at
+#   R > 1000 times their thickness, or within 1e-6 of a core radius. All
+#   of these cases fail the check described next.
+#
+#   Second rule. Positions that fail the check are integrated again with
+#   nodes that are spread in ln |z|, s = +/- sinh(75 u^2), with 2n nodes on
+#   each side (_log_line_rule), and that result is used where its own
+#   estimate is the smaller one. This is for R far below the scales of the
+#   model, where the first rule has almost no nodes at |z| of order those
+#   scales. Measured with the default n for Plummer, NFW, Hernquist,
+#   Burkert, Miyamoto-Nagai, and a cored logarithmic halo: < 2e-10 from
+#   R = 1e-6 to 1e-20 scale radii, without a warning. The nodes end at
+#   |z| = R sinh(75) = 2e32 R; the share of the integrand in the last tenth
+#   of the rule is added to the estimate, so a model that has not decayed
+#   by then gives the warning (a Plummer model from R = 1e-25 core radii;
+#   the result is wrong from 1e-30). Thin disks at an inclination remain
+#   unresolved far out and warn: increase n and check the convergence.
+#
+#   Components. Each component of a combined potential is integrated on
+#   its own, with its own choice of rule and its own estimate, relative to
+#   its own integral; the results are added and the estimate of a position
+#   is the largest among the components. In the sum, a component that both
+#   rules miss leaves an estimate that looks converged, because the rules
+#   agree on the rest: a thin disk (thickness 1e-6 to 0.3 scale lengths)
+#   in a halo was missed without a warning in about 5% of random cases,
+#   with errors up to 100%, and in none when integrated per component
+#   (measured by the galpy-backends session, 12000 cases, R = 1e-8 to 100).
+#   The number of evaluations of the first rule is unchanged. A sum inside
+#   a wrapper is one component and does not have this protection.
 #
 #   Error estimate. Gauss-Legendre rules of different order share no nodes,
 #   so the integrals are also computed with n/2 nodes (half as many
@@ -101,6 +127,12 @@ _DEFAULT_RMIN = 1e-8
 # Warn when the rule with half the nodes differs by more than this
 _HALF_RULE_TOL = 1e-6
 _DEFAULT_NPATH = 32
+# Second rule of the line-of-sight integral, for positions at which the
+# first is not converged: nodes out to |z| = R sinh(_LOG_RULE_RANGE), and the
+# part of the rule (in u) whose share of the integral of the absolute value
+# of the integrand has to be below the tolerance for the cut to be harmless
+_LOG_RULE_RANGE = 75.0
+_LOG_RULE_TAIL = 0.9
 
 
 @functools.lru_cache(maxsize=32)  # fixed per n: once, not per call
@@ -133,6 +165,44 @@ def _whole_line_rule(n):
     nodes.setflags(write=False)
     weights.setflags(write=False)
     return (nodes, weights)
+
+
+@functools.lru_cache(maxsize=32)
+def _log_line_rule(n):
+    """
+    Nodes and weights of a Gauss-Legendre rule for the line of sight with nodes spaced evenly in ln |s| far from zero, s = +/- sinh(T u^2) on each side.
+
+    Parameters
+    ----------
+    n : int
+        Number of Gauss-Legendre nodes on each side.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        (nodes, weights, tail): nodes and weights of length 2n such that int ds f(s) ~ sum(weights * f(nodes)) over |s| < sinh(T), T = _LOG_RULE_RANGE, and a boolean array that marks the nodes with u > _LOG_RULE_TAIL.
+
+    Notes
+    -----
+    For a position at a projected radius R far below the scale a of a model the integrand varies at |z| of order R and again at |z| of order a, and decays beyond that. In tau = asinh(z / R) these are tau of order 1 and ln(2 a / R). The rule of _whole_line_rule, s = 1/u^2 - 1, has almost no nodes at s of order a / R when that is large. With tau = T u^2 the nodes are dense near z = 0 (as u^2) and evenly spread in ln z beyond; T = 75 leaves 29 e-folds beyond a for R = 1e-20 a. The integral is cut at sinh(T): the nodes marked as tail tell whether the integrand has decayed by then.
+
+    - 2026-12-22 - Written - Bovy (UofT)
+
+    """
+    us, ws = numpy.polynomial.legendre.leggauss(n)
+    us, ws = 0.5 * (us + 1.0), 0.5 * ws
+    tau = _LOG_RULE_RANGE * us**2.0
+    ss = numpy.sinh(tau)
+    ws = 2.0 * _LOG_RULE_RANGE * us * ws * numpy.cosh(tau)
+    out = (
+        numpy.concatenate((-ss, ss)),
+        numpy.concatenate((ws, ws)),
+        numpy.concatenate((us, us)) > _LOG_RULE_TAIL,
+    )
+    # Cached and shared between calls: read-only
+    for array in out:
+        array.setflags(write=False)
+    return out
 
 
 def _evaluate_on_nodes(func, Pot, R, z, phi, t):
@@ -201,40 +271,108 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
             "galpy.lensing: n must be at least 2 (the convergence check uses n//2 nodes)"
         )
     x, y = _replace_center(x, y, rmin)
-    R = numpy.sqrt(x**2.0 + y**2.0)
-    phi = numpy.arctan2(y, x)
+    # (arrays also for a single position, to index below)
+    R = numpy.asarray(numpy.sqrt(x**2.0 + y**2.0))
+    phi = numpy.asarray(numpy.arctan2(y, x))
 
-    def integrate(nodes, weights):
+    def integrate(pot, nodes, weights, index=Ellipsis):
         # Positions along the leading axes, nodes along the last axis
-        Rn = R[..., None] + 0.0 * nodes
-        phin = phi[..., None] + 0.0 * nodes
-        zn = R[..., None] * nodes
-        wn = R[..., None] * weights
-        integrands = [
+        Rn = R[index][..., None] + 0.0 * nodes
+        phin = phi[index][..., None] + 0.0 * nodes
+        zn = R[index][..., None] * nodes
+        wn = R[index][..., None] * weights
+        return [
             wn
             * numpy.reshape(
-                _evaluate_on_nodes(func, Pot, Rn.ravel(), zn.ravel(), phin.ravel(), t),
+                _evaluate_on_nodes(func, pot, Rn.ravel(), zn.ravel(), phin.ravel(), t),
                 zn.shape,
             )
             for func in funcs
         ]
+
+    def estimate(integrands, coarse):
+        # Largest difference with the rule of half the nodes among the
+        # functions, relative to the integral of |f|; zero when the
+        # integrand is zero
+        diff = 0.0
+        for full, half in zip(integrands, coarse):
+            norm = numpy.sum(numpy.fabs(full), axis=-1)
+            diff = numpy.maximum(
+                diff,
+                numpy.fabs(numpy.sum(full, axis=-1) - numpy.sum(half, axis=-1))
+                / numpy.where(norm > 0.0, norm, 1.0),
+            )
+        return diff
+
+    def first_rule(pot, index=Ellipsis):
+        # Nodes on the scale of R (see _whole_line_rule); the estimate is
+        # the difference with half the nodes
+        integrands = integrate(pot, *_whole_line_rule(n), index)
         return (
             [numpy.sum(integrand, axis=-1) for integrand in integrands],
-            [numpy.sum(numpy.fabs(integrand), axis=-1) for integrand in integrands],
+            estimate(integrands, integrate(pot, *_whole_line_rule(n // 2), index)),
         )
 
-    out, absint = integrate(*_whole_line_rule(n))
-    # Error estimate: the same with half the nodes
-    half, _ = integrate(*_whole_line_rule(n // 2))
-    nbad, maxdiff = 0, 0.0
-    for full, coarse, norm in zip(out, half, absint):
-        # Relative to the integral of |f|; zero when the integrand is zero
-        diff = numpy.fabs(full - coarse) / numpy.where(norm > 0.0, norm, 1.0)
-        nbad = max(nbad, numpy.sum(diff > _HALF_RULE_TOL))
-        maxdiff = max(maxdiff, numpy.amax(diff, initial=0.0))
+    def second_rule(pot, index=Ellipsis):
+        # Nodes spread in ln |z|, for a model with a scale far beyond R
+        # (see _log_line_rule): 2n nodes, whose estimate from n nodes is
+        # then that of the result, to which the share of the part of the
+        # integrand next to the cut is added
+        nodes, weights, tail = _log_line_rule(2 * n)
+        integrands = integrate(pot, nodes, weights, index)
+        diff = estimate(integrands, integrate(pot, *_log_line_rule(n)[:2], index))
+        for full in integrands:
+            norm = numpy.sum(numpy.fabs(full), axis=-1)
+            diff = numpy.maximum(
+                diff,
+                numpy.sum(numpy.fabs(full[..., tail]), axis=-1)
+                / numpy.where(norm > 0.0, norm, 1.0),
+            )
+        return [numpy.sum(integrand, axis=-1) for integrand in integrands], diff
+
+    def component(pot):
+        # (arrays also for a single position, to assign to below)
+        out, diff = first_rule(pot)
+        out, diff = [numpy.array(result) for result in out], numpy.array(diff)
+        # A position has failed unless its estimate is within the tolerance
+        # (so also when the estimate is not finite)
+        bad = ~(diff <= _HALF_RULE_TOL)
+        if numpy.any(bad):
+            # The second rule for those positions. One choice for each
+            # position, the same for all functions integrated together: the
+            # second rule where its estimate is finite and the smaller one
+            # (or the first is not finite)
+            other, otherdiff = second_rule(pot, bad)
+            better = numpy.isfinite(otherdiff) & ~(otherdiff >= diff[bad])
+            for result, second in zip(out, other):
+                result[bad] = numpy.where(better, second, result[bad])
+            diff[bad] = numpy.where(better, otherdiff, diff[bad])
+        return out, diff
+
+    # Each component of a combined potential on its own, with its own choice
+    # of rule and its own estimate, relative to its own integral: in the sum,
+    # a component that both rules miss (a thin disk in a halo) leaves an
+    # estimate that looks converged, because the rules agree on the rest.
+    # The estimate of a position is the largest among the components
+    out, diff = None, None
+    for pot in flatten(Pot):
+        result, estimated = component(pot)
+        if out is None:
+            out, diff = (
+                result,
+                numpy.where(numpy.isfinite(estimated), estimated, numpy.inf),
+            )
+        else:
+            out = [total + part for total, part in zip(out, result)]
+            diff = numpy.maximum(
+                diff, numpy.where(numpy.isfinite(estimated), estimated, numpy.inf)
+            )
+    bad = ~(diff <= _HALF_RULE_TOL)
+    nbad = numpy.sum(bad)
+    maxdiff = numpy.amax(diff, initial=0.0)
     if nbad > 0:
         warnings.warn(
-            f"galpy.lensing: the line-of-sight quadrature is not converged at {nbad} of {R.size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase n",
+            f"galpy.lensing: the line-of-sight quadrature is not converged at {nbad} of {R.size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (for each component of the potential, relative to the integral of the absolute value of its integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase n",
             galpyWarning,
         )
     return out, R, phi
@@ -426,7 +564,7 @@ def _surface_density(
     rmin : float or Quantity, optional
         The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     method : str, optional
-        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each component separately, whichever of the two it uses, relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts. The components are those of the sum that is given: a sum inside a wrapper is one component.
     n_ellipsoidal : int, optional
         Number of nodes of the line-of-sight integral of the density for ellipsoidal components without a closed-form projection (default: that of ``galpy.lensing.ellipsoidal``); ``n`` only affects the components that use the line-of-sight projection.
     ro : float or Quantity, optional
@@ -502,7 +640,7 @@ def _deflection(
     rmin : float or Quantity, optional
         The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     method : str, optional
-        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each component separately, whichever of the two it uses, relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts. The components are those of the sum that is given: a sum inside a wrapper is one component.
     nu : int, optional
         Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
     n_ellipsoidal : int, optional
@@ -585,7 +723,7 @@ def _hessian(
     rmin : float or Quantity, optional
         The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     method : str, optional
-        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each component separately, whichever of the two it uses, relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts. The components are those of the sum that is given: a sum inside a wrapper is one component.
     nu : int, optional
         Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
     n_ellipsoidal : int, optional
@@ -710,7 +848,7 @@ def _lensing_potential(
     npath : int, optional
         Order of the two Gauss-Legendre quadratures along the lens-plane path from the reference position (default: 32); there is no convergence check on this quadrature, see the Notes for its measured accuracy.
     method : str, optional
-        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each component separately, whichever of the two it uses, relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts. The components are those of the sum that is given: a sum inside a wrapper is one component.
     nu : int, optional
         Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
     n_ellipsoidal : int, optional

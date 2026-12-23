@@ -342,19 +342,20 @@ def test_center():
     assert numpy.fabs(hxx / (4.0 * M / a**2.0) - 1.0) < 1e-7
     assert numpy.fabs(hyy / (4.0 * M / a**2.0) - 1.0) < 1e-7
     assert numpy.fabs(hxy) < 1e-10
-    # Default rmin: finite results at the center, with a warning because a
-    # core 6e7 times larger than rmin is not resolved by default (in
-    # addition to the warning that the center was replaced)
+    # Default rmin: a core 6e7 times larger than rmin is resolved (by the
+    # nodes spread in ln |z|), so the only warning is that the center was
+    # replaced, and the values are those of the core
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always", galpyWarning)
-        assert all(
-            numpy.isfinite(q)
-            for q in (lensing.surface_density(pp, 0.0, 0.0),)
-            + lensing.deflection(pp, 0.0, 0.0)
-            + lensing.hessian(pp, 0.0, 0.0)
-        )
-    assert any("not converged" in str(ww.message) for ww in w)
-    assert sum("exactly at the center" in str(ww.message) for ww in w) == 3
+        sigma = lensing.surface_density(pp, 0.0, 0.0)
+        ax, ay = lensing.deflection(pp, 0.0, 0.0)
+        hxx, hxy, hyy = lensing.hessian(pp, 0.0, 0.0)
+    assert len(w) == 3
+    assert all("exactly at the center" in str(ww.message) for ww in w)
+    assert numpy.fabs(sigma / (M / numpy.pi / a**2.0) - 1.0) < 1e-12
+    assert numpy.fabs(ax / (4.0 * M * 1e-8 / a**2.0) - 1.0) < 1e-12 and ay == 0.0
+    assert numpy.fabs(hxx / (4.0 * M / a**2.0) - 1.0) < 1e-12
+    assert numpy.fabs(hyy / (4.0 * M / a**2.0) - 1.0) < 1e-12
     return None
 
 
@@ -448,6 +449,95 @@ def test_only_scalar_only_potentials_fall_back_to_loop():
         projection._evaluate_on_nodes(
             broken, None, numpy.ones(2), numpy.ones(2), numpy.ones(2), 0.0
         )
+    return None
+
+
+def test_line_of_sight_components_are_checked_separately():
+    # A thin disk that the line-of-sight quadrature misses must give the
+    # warning also when it is one component of a sum: in the sum of the
+    # integrands, the rules agree on the halo, such that the estimate of
+    # the sum looks converged while the disk is missing
+    disk = potential.MiyamotoNagaiPotential(amp=1.0, a=0.4, b=1e-6)
+    halo = potential.HernquistPotential(amp=2.0, a=4.0)
+    x, y = 96.0, 0.0
+    # The disk alone warns, the halo alone does not
+    with pytest.warns(galpyWarning, match="line-of-sight quadrature is not converged"):
+        disk_alone = lensing.surface_density(disk, x, y, method="los")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        halo_alone = lensing.surface_density(halo, x, y, method="los")
+    # ... and that is a real failure: the disk is a Kuzmin disk here
+    kuzmin = 0.4 / (2.0 * numpy.pi * (x**2.0 + 0.4**2.0) ** 1.5)
+    assert numpy.fabs(disk_alone / kuzmin - 1.0) > 1e-3, (
+        "The thin disk of this test is integrated correctly; the test needs a case that is not"
+    )
+    # for which the disk is a share of the total far above the tolerance
+    assert kuzmin / halo_alone > 1e-3
+    for pot in (disk + halo, halo + disk):
+        with pytest.warns(
+            galpyWarning, match="line-of-sight quadrature is not converged at 1 of 1"
+        ):
+            both = lensing.surface_density(pot, x, y, method="los")
+        assert numpy.fabs(both / (disk_alone + halo_alone) - 1.0) < 1e-14, (
+            "Line-of-sight projection of a sum is not the sum of those of its components"
+        )
+    # Arrays: the count is that of positions, not of positions and components
+    xs = numpy.array([96.0, 0.5, 80.0])
+    with pytest.warns(
+        galpyWarning, match="line-of-sight quadrature is not converged at 3 of 3"
+    ):
+        lensing.surface_density(disk + halo, xs, 0.0 * xs, method="los")
+    return None
+
+
+def test_line_of_sight_rules_with_estimates_that_are_not_finite(monkeypatch):
+    # The choice between the two rules of the line-of-sight integral when
+    # an estimate is not finite: a first rule without a finite estimate has
+    # failed, and a second rule without a finite estimate is never used.
+    # The rules are told apart by how far their nodes reach (|z| / R up to
+    # about 1e10 and 2e32 for n = 400)
+    from galpy.lensing import projection
+
+    evaluate = projection._evaluate_on_nodes
+    poison = {"first": False, "second": False}
+
+    def poisoned(func, Pot, R, z, phi, t):
+        out = numpy.array(evaluate(func, Pot, R, z, phi, t))
+        first = numpy.amax(numpy.fabs(z / R)) < 1e20
+        if poison["first" if first else "second"]:
+            out[::7] = numpy.nan
+        return out
+
+    monkeypatch.setattr(projection, "_evaluate_on_nodes", poisoned)
+    M, a = 1.3, 2.0
+    plummer = potential.PlummerPotential(amp=M, b=a)
+    xs = numpy.array([0.5, 1e-12, 3.0])
+    exact = 4.0 * M * xs / (xs**2.0 + a**2.0)
+    # First rule not finite everywhere: the second is used, without a
+    # warning, for both components and all entries of the Hessian
+    poison["first"] = True
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        ax, ay = lensing.deflection(plummer, xs, 0.0 * xs)
+        hxx, hxy, hyy = lensing.hessian(plummer, xs, 0.0 * xs)
+        sigma = lensing.surface_density(plummer, xs, 0.0 * xs)
+    assert numpy.all(numpy.fabs(ax / exact - 1.0) < 1e-10) and numpy.all(ay == 0.0)
+    assert numpy.all(
+        numpy.fabs((hxx + hyy) / (8.0 * numpy.pi * sigma) - 1.0) < 1e-10
+    ), "Entries of the Hessian are not all from the same rule"
+    # Second rule not finite: it is not used. The converged positions are
+    # those of the first rule, the other keeps the first rule's (wrong but
+    # finite) value, with the warning
+    poison["first"], poison["second"] = False, True
+    with pytest.warns(galpyWarning, match="not converged at 1 of 3"):
+        ax, _ = lensing.deflection(plummer, xs, 0.0 * xs)
+    assert numpy.all(numpy.isfinite(ax))
+    assert numpy.all(numpy.fabs(ax[::2] / exact[::2] - 1.0) < 1e-10)
+    assert numpy.fabs(ax[1] / exact[1] - 1.0) > 0.5
+    # Neither finite: the warning, for all positions
+    poison["first"] = True
+    with pytest.warns(galpyWarning, match="not converged at 3 of 3.*up to inf"):
+        lensing.deflection(plummer, xs, 0.0 * xs)
     return None
 
 
@@ -1949,17 +2039,35 @@ def test_only_the_center_is_replaced():
     bx, by = lensing.deflection(nfw, x, y, nu=256)
     assert numpy.hypot(ax - bx, ay - by) < 1e-12 * numpy.hypot(bx, by)
     assert numpy.hypot(ax, ay) < 1e-10, "Position at 1e-14 was moved outward"
-    # A cored model at 1e-10 of the generic path is not resolved by the
-    # default nodes: it warns rather than return the value at rmin
+    # A cored model on the generic path, far inside its core: the nodes
+    # that scale with R alone do not reach the core, and the position is
+    # then integrated with nodes spread in ln |z| (see _log_line_rule).
+    # Right where it is, without a warning, down to 1e-20 of the core
     plummer = potential.PlummerPotential(amp=1.3, b=2.0)
+    for small in [1e-6, 1e-8, 1e-10, 1e-14, 1e-20]:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", galpyWarning)
+            ax, ay = lensing.deflection(plummer, small * 0.6, small * 0.8)
+            sigma = lensing.surface_density(plummer, small * 0.6, small * 0.8)
+            hxx, hxy, hyy = lensing.hessian(plummer, small * 0.6, small * 0.8)
+        assert numpy.fabs(ax / (4.0 * 1.3 * small * 0.6 / 4.0) - 1.0) < 1e-10
+        assert numpy.fabs(ay / (4.0 * 1.3 * small * 0.8 / 4.0) - 1.0) < 1e-10
+        assert numpy.fabs(sigma / (1.3 / numpy.pi / 4.0) - 1.0) < 1e-10
+        assert (
+            numpy.fabs(hxx / 1.3 - 1.0) < 1e-10 and numpy.fabs(hyy / 1.3 - 1.0) < 1e-10
+        )
+        assert numpy.fabs(hxy) < 1e-10 * 1.3
+    # and in an array with ordinary positions, which are unchanged
+    xs = numpy.array([0.5, 1e-12, 3.0])
+    ax, _ = lensing.deflection(plummer, xs, 0.0 * xs)
+    assert numpy.all(numpy.fabs(ax / (4.0 * 1.3 * xs / (xs**2.0 + 4.0)) - 1.0) < 1e-10)
+    assert ax[0] == lensing.deflection(plummer, 0.5, 0.0)[0]
+    # Those nodes end at |z| = R sinh(75): closer than about 1e-28 of the
+    # core they do not reach it either, and the result is wrong, with the
+    # warning (the part of the integral that is cut off is not negligible)
     with pytest.warns(galpyWarning, match="not converged"):
-        lensing.deflection(plummer, 1e-10, 0.0)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", galpyWarning)
-        # with more nodes a small radius is right where it is (the rule
-        # for many more nodes is slow to build, so not 1e-8 here)
-        ax, _ = lensing.deflection(plummer, 1e-6, 0.0, n=1600)
-    assert numpy.fabs(ax / (4.0 * 1.3 * 1e-6 / (1e-12 + 4.0)) - 1.0) < 1e-8
+        ax, _ = lensing.deflection(plummer, 1e-35, 0.0)
+    assert numpy.fabs(ax / (4.0 * 1.3 * 1e-35 / 4.0) - 1.0) > 0.5
     # The center itself: finite for every quantity, equal to (rmin, 0), also
     # in an array with other positions, which are unchanged
     xs, ys = numpy.array([0.0, 0.0, 1e-12, 0.3]), numpy.array([0.0, 1e-12, 0.0, 0.0])
