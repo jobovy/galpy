@@ -278,12 +278,12 @@ def _split_components(Pot, method):
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…).
     method : None or str
-        None: components that are ellipsoidal potentials use galpy.lensing.ellipsoidal; "los": all components use the line-of-sight projection; "ellipsoidal": all components must be ellipsoidal potentials.
+        None: components that are ellipsoidal potentials, or spherical potentials with the density of one that has a closed-form projection, use galpy.lensing.ellipsoidal; "los": all components use the line-of-sight projection; "ellipsoidal": all components must be of the former kind.
 
     Returns
     -------
     tuple
-        (list of ellipsoidal components, the remaining potential or None when nothing remains).
+        (list of the components for galpy.lensing.ellipsoidal, as returned by its _as_ellipsoidal; the remaining potential or None when nothing remains).
 
     Notes
     -----
@@ -299,16 +299,17 @@ def _split_components(Pot, method):
             f"galpy.lensing: method must be None, 'los', or 'ellipsoidal', not {method!r}"
         )
     # Here rather than at the top: ellipsoidal imports from this module
-    from .ellipsoidal import _is_bare_ellipsoidal
+    from .ellipsoidal import _as_ellipsoidal
 
     # flatten returns a single potential or a combination; both iterate
     # over their components
     components = list(flatten(Pot))
-    fast = [pot for pot in components if _is_bare_ellipsoidal(pot)]
-    rest = [pot for pot in components if not _is_bare_ellipsoidal(pot)]
+    forms = [_as_ellipsoidal(pot) for pot in components]
+    fast = [form for form in forms if form is not None]
+    rest = [pot for pot, form in zip(components, forms) if form is None]
     if method == "ellipsoidal" and len(rest) > 0:
         raise TypeError(
-            "galpy.lensing: method='ellipsoidal' requires every component to be an EllipsoidalPotential (e.g., TriaxialNFWPotential) that is not wrapped; other components: "
+            "galpy.lensing: method='ellipsoidal' requires every component to be an EllipsoidalPotential (e.g., TriaxialNFWPotential) that is not wrapped, or an NFWPotential, HernquistPotential, JaffePotential, or PowerSphericalPotential with 1 < alpha < 3; other components: "
             + ", ".join(type(pot).__name__ for pot in rest)
         )
     if len(rest) == 0:
@@ -459,7 +460,7 @@ def _surface_density(
     rmin : float or Quantity, optional
         The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     method : str, optional
-        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
     n_ellipsoidal : int, optional
         Number of nodes of the line-of-sight integral of the density for ellipsoidal components without a closed-form projection (default: that of ``galpy.lensing.ellipsoidal``); ``n`` only affects the components that use the line-of-sight projection.
     ro : float or Quantity, optional
@@ -535,7 +536,7 @@ def _deflection(
     rmin : float or Quantity, optional
         The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     method : str, optional
-        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
     nu : int, optional
         Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
     n_ellipsoidal : int, optional
@@ -618,7 +619,7 @@ def _hessian(
     rmin : float or Quantity, optional
         The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     method : str, optional
-        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
     nu : int, optional
         Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
     n_ellipsoidal : int, optional
@@ -744,7 +745,7 @@ def _lensing_potential(
     npath : int, optional
         Order of the two Gauss-Legendre quadratures along the lens-plane path from the reference position (default: 32); there is no convergence check on this quadrature, see the Notes for its measured accuracy.
     method : str, optional
-        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
     nu : int, optional
         Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
     n_ellipsoidal : int, optional

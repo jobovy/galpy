@@ -12,10 +12,13 @@ from galpy import lensing
 from galpy.backend import as_numpy
 from galpy.potential import (
     DoubleExponentialDiskPotential,
+    HernquistPotential,
+    JaffePotential,
     MiyamotoNagaiPotential,
     NFWPotential,
     PerfectEllipsoidPotential,
     PlummerPotential,
+    PowerSphericalPotential,
     PowerTriaxialPotential,
     RotateAndTiltWrapperPotential,
     TriaxialGaussianPotential,
@@ -353,6 +356,65 @@ def test_ellipsoidal_convergence_warning(name):
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
         lensing.ellipsoidal.hessian(pot, x, y)
+
+
+@pytest.mark.parametrize(
+    "cls", (NFWPotential, HernquistPotential, JaffePotential, PowerSphericalPotential)
+)
+@pytest.mark.parametrize("name", BACKENDS)
+def test_spherical_closed_forms(name, cls):
+    # These use the closed forms of the ellipsoidal classes: values, derivatives
+    # with respect to the position and the parameters, and compilation
+    par = "alpha" if cls is PowerSphericalPotential else "a"
+
+    def f(q, xp=numpy, **kwargs):
+        pot = cls(amp=q[0], **{par: q[1]})
+        funcs = (lensing.surface_density, lensing.deflection, lensing.hessian)
+        out = []
+        for func in funcs:
+            val = func(pot, q[2], q[3], **kwargs)
+            out.extend(val if isinstance(val, tuple) else (val,))
+        return xp.stack(out)
+
+    q0 = numpy.array([1.3, 1.7, 0.4, -0.7])
+    ref = f(q0)
+    # (the line-of-sight rule converges slowly for a power law)
+    numpy.testing.assert_allclose(f(q0, method="los"), ref, rtol=1e-7)
+    xp = jnp if name == "jax" else torch
+    numpy.testing.assert_allclose(_np(f(_arr(name, q0), xp)), ref, rtol=1e-13)
+    if name == "jax":
+        assert_jit_matches_eager(lambda q: f(q, xp), _arr(name, q0), rtol=1e-12)
+    h = 1e-3
+    fd = numpy.stack(
+        [
+            (8.0 * (f(q0 + d) - f(q0 - d)) - f(q0 + 2.0 * d) + f(q0 - 2.0 * d))
+            / (12.0 * h)
+            for d in h * numpy.eye(4)
+        ],
+        axis=-1,
+    )
+    for jac in _jacobians(name, lambda q: f(q, xp), _arr(name, q0)):
+        numpy.testing.assert_allclose(
+            _np(jac), fd, rtol=1e-7, atol=1e-8 * numpy.amax(numpy.fabs(fd))
+        )
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_spherical_power_law_slope_range(name):
+    # The closed form holds for 1 < alpha < 3; for other values the line of
+    # sight is used, except when alpha is traced: then the result is NaN
+    def f(alpha):
+        return lensing.deflection(
+            PowerSphericalPotential(amp=1.0, alpha=alpha), 0.4, 0.7
+        )[0]
+
+    numpy.testing.assert_allclose(_np(f(_arr(name, 3.2))), f(3.2), rtol=1e-10)
+    if name == "jax":
+        compiled = jax.jit(f)
+        assert numpy.isnan(_np(compiled(_arr(name, 3.2))))
+        numpy.testing.assert_allclose(
+            _np(compiled(_arr(name, 1.8))), f(1.8), rtol=1e-12
+        )
 
 
 def _halo_and_disk(p):
