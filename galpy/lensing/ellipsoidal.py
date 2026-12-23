@@ -1,0 +1,933 @@
+###############################################################################
+#   galpy.lensing.ellipsoidal: fast surface density, deflection, and Hessian
+#   of potentials whose density is constant on similar, co-aligned
+#   ellipsoids (galpy's EllipsoidalPotential), at any orientation, without
+#   an integral of the forces along the line of sight
+#
+#   Method. For a density rho(m) with m^2 = X^T A X (X in the frame of the
+#   sky, third axis along the line of sight), let C = A^-1 and let P be the
+#   upper-left 2x2 block of C. Then the surface density is constant on the
+#   similar ellipses xi^2 = r^T P^-1 r in the lens plane (Contopoulos 1956;
+#   Stark 1977; Binney 1985), and
+#
+#       Sigma(r) = sqrt(det C / det P) S(xi) ,
+#       S(xi) = int_{-inf}^{inf} ds rho( sqrt[xi^2+s^2] ) ;
+#
+#   P is the Schur-complement way of writing the projected shape, which
+#   needs no position angle and is regular when the projection is round.
+#   The deflection of a surface density on similar ellipses is a
+#   one-dimensional integral (Schramm 1990; Keeton 2001, arXiv:astro-ph/
+#   0102341, eqs. 6-8 for P = diag[1,q^2]); for general P and with a free
+#   scale s it reads, with B(u) = u P + s (1-u) I and xi(u)^2 = u r^T B^-1 r,
+#
+#       alpha(r) = 2 s sqrt(det P)
+#                  int_0^1 du 4 pi Sigma(xi[u]) B^-1 r / [2 sqrt(det B)] ,
+#
+#   in the convention of galpy.lensing.deflection (twice the line-of-sight
+#   integral of the transverse gradient of the potential, so that its
+#   divergence is 8 pi Sigma). The Hessian is the derivative of this
+#   expression with respect to r under the integral sign, which requires
+#   dS/dxi and therefore the derivative of the density, _mdens_deriv.
+#
+#   Quadrature. The integral over u is done with Gauss-Legendre quadrature
+#   in v, u = v^8, with s = sqrt(det P): the integrand behaves as a
+#   (fractional) power of u at u=0 for cuspy profiles, and far from the
+#   center all of its structure is at small u; the substitution removes the
+#   resulting slow convergence.
+#
+#   S(xi) and dS/dxi are integrals over the half line s > 0 of an integrand
+#   with two scales, xi and the scale a of the density profile (the
+#   potential's _scale), which can differ by many orders of magnitude. The
+#   half line is split at L = max(xi, a) and each piece is done with
+#   Gauss-Legendre quadrature: for s < L in w with s = xi sinh w (so that
+#   m = xi cosh w; the integrand is then smooth for a power-law cusp and for
+#   a core alike), and for s > L in v with s = L / v^2, the substitution of
+#   galpy.lensing.projection. For PowerTriaxialPotential, rho = m^-alpha,
+#   which has no scale and a slowly converging tail for alpha close to one,
+#   the closed form S = sqrt(pi) Gamma([alpha-1]/2) / Gamma(alpha/2)
+#   xi^(1-alpha) is used (for alpha <= 1 the projection diverges and the
+#   functions raise a ValueError). All nodes are fixed, so everything is evaluated in
+#   vectorized expressions (in blocks, to bound the memory use).
+#
+#   Closed forms. For the classes whose projection is elementary, S and
+#   dS/dxi are evaluated in closed form instead (chosen by the exact class
+#   of the potential, so that a subclass that changes the density does not
+#   inherit it): PowerTriaxialPotential (above), TriaxialNFWPotential
+#   (Bartelmann 1996, A&A 313, 697), TriaxialHernquistPotential (Hernquist
+#   1990, ApJ 356, 359), TriaxialJaffePotential, PerfectEllipsoidPotential,
+#   and TriaxialGaussianPotential. The NFW, Hernquist, and Jaffe forms are
+#   0/0 at xi = a; within |xi^2/a^2 - 1| < 0.25 a 30-term series in that
+#   variable is used. The Jaffe form (from the partial fractions of its
+#   density) in addition cancels at large radii, where a second form and,
+#   for xi >= 30 a, the term-by-term projection of the expansion of the
+#   density in a/m are used. Agreement with the quadrature (n=200 to 400)
+#   at xi = 1e-8 to 1e4 (Jaffe: to 1e6) and around the switches between
+#   the forms: S < 2e-13, dS/dxi < 3e-13, which is the accuracy of the
+#   quadrature itself. These need no line-of-sight nodes, and n and its
+#   convergence check do not apply to them. The quadrature remains for all
+#   other classes (e.g., TwoPowerTriaxialPotential).
+#
+#   Accuracy of S and dS/dxi with the default n=64 nodes per piece,
+#   measured against n=2000 (itself checked against adaptive quadrature)
+#   at xi = 1e-8 to 1e4 (Gaussian: to 30) for NFW, Hernquist, Jaffe,
+#   two-power models with slopes (1.8, 3.5), (0.3, 3.1), and (2.6, 5), the
+#   perfect ellipsoid, and the Gaussian, all with scales of order unity:
+#   < 2e-12 everywhere, as with n=48. With n=32: < 1e-10 for S, < 7e-9
+#   for dS/dxi (the worst are steep cusps at xi = 1e-8); with n=24: < 7e-8
+#   and < 2e-6, which is why the default is not 48: the comparison with
+#   n/2 nodes would then warn at xi = 1e-8 for results good to 1e-12.
+#
+#   Accuracy of the deflection with the defaults (nu=64, n=64). Measured
+#   against nu=400 at projected radii R = 1e-3 to 100 for rotated triaxial
+#   models with projected axis ratios of about 0.4 to 0.6 (the Hessian is
+#   within a factor of ten of these):
+#
+#     * NFW (inner slope 1, outer 3; scale 1.5), Hernquist (1, 4; scale
+#       1.2), Jaffe (2, 4), and a two-power model with slopes 1.8 and 3.5:
+#       < 1e-12 already with nu=32 for R <= 12, 2e-11 at R = 100 (nu=32),
+#       < 1e-13 everywhere with nu=40;
+#     * perfect ellipsoid (cored; scale 0.7, also with axis ratios 0.4 and
+#       0.1), which converges more slowly in nu:
+#
+#           nu=32: < 9e-9 for R <= 12, 7e-6 at R = 100
+#           nu=48: < 2e-11,            3e-9  (Hessian: 5e-8)
+#           nu=64: < 1e-12,            5e-12
+#
+#     * far inside the scale radius (NFW with a=1.5 at R = 1e-8, perfect
+#       ellipsoid with a=1 at R = 1e-6, Gaussian with sigma=1 at R = 1e-6)
+#       and PowerTriaxialPotential with alpha = 1.1 to 1.8: < 4e-13
+#       (before the split at L, these were wrong by 1e-3 to 2e-1).
+#
+#   With u = v^4 instead of v^8 the errors at nu=32 are up to 1e-7
+#   (Hernquist), 2e-5 (perfect ellipsoid), and 3e-6 (two-power) over the
+#   same radii.
+#
+#   Power laws. For PowerTriaxialPotential the surface density is a power
+#   law of the elliptical radius, and the deflection and the Hessian are
+#   those of the elliptical power law in closed form (Tessore & Metcalf
+#   2015, A&A 580, A79, eqs. 13 and 17: a hypergeometric function of the
+#   elliptical angle), written in terms of the projected shape matrix only
+#   (no principal frame; see _power_law). No quadrature and no warning; agreement with the
+#   one-dimensional integrals (nu=256) for alpha = 1.2 to 2.3, axis ratios
+#   down to 0.1, and rotated models: < 2e-14. Before, the integral over u
+#   converged slowly for steep power laws (alpha=2.6: 2e-7; 2.9: 2e-2).
+#   Only 1 < alpha < 3 has a finite projected and central mass; other
+#   values raise a ValueError.
+#
+#   The defaults are NOT sufficient in the following case, which issues
+#   the warning described below:
+#
+#     * positions far outside a truncated profile:
+#       TriaxialGaussianPotential with sigma=1 at R = 300: 1e-7.
+#
+#   Error estimate. Every result is also computed with n/2 line-of-sight
+#   nodes and, for the deflection and the Hessian, with nu/2 nodes (twice
+#   the work in total). A galpyWarning that names the integral, gives the
+#   largest relative difference (relative to the integral of the absolute
+#   value of the integrand, the largest among the components), and the
+#   number of positions affected is issued when a difference exceeds 1e-6.
+#   Because the tolerance is relative to the largest component, a much
+#   smaller component can have a larger relative error without a warning.
+#   The difference is the error of the coarser rule; the error of the
+#   result is smaller when the rule is converging (e.g., perfect ellipsoid
+#   at R = 100: difference 3e-6, error 2e-13) but of the same order when
+#   it is not. Under a jax or torch trace (jit, vmap) there are no values to
+#   compare: no warning is issued there.
+#
+#   Cost: nu x 2n evaluations of the density per position for the
+#   deflection (twice that for the Hessian), against 2 x 600 evaluations
+#   of the forces, each itself a quadrature, for the line-of-sight
+#   projection.
+#
+#   The general-matrix form of the deflection integral and the choice of
+#   variable and scale follow the survey in the lensdyn project notes
+#   (2026-12-21), where they were derived from the references above; no
+#   code from another package is used.
+###############################################################################
+import math
+import warnings
+
+import numpy
+from scipy import special
+
+from ..backend import (
+    as_backend_constant,
+    as_numpy,
+    get_namespace,
+    has_concrete_truth_value,
+    is_backend_array,
+)
+from ..backend import special as _bspecial
+from ..backend._namespaces import concretely_true, stop_gradient
+from ..backend.quadrature import gauss_legendre_01
+from ..potential.EllipsoidalPotential import EllipsoidalPotential
+from ..potential.PerfectEllipsoidPotential import PerfectEllipsoidPotential
+from ..potential.PowerTriaxialPotential import PowerTriaxialPotential
+from ..potential.TriaxialGaussianPotential import TriaxialGaussianPotential
+from ..potential.TwoPowerTriaxialPotential import (
+    TriaxialHernquistPotential,
+    TriaxialJaffePotential,
+    TriaxialNFWPotential,
+)
+from ..util import galpyWarning
+from .projection import _DEFAULT_RMIN, _parse_xy, _shift_to_rmin
+
+_DEFAULT_NU = 64
+_DEFAULT_NLOS = 64
+# Warn when the rules with half the nodes differ by more than this
+_HALF_RULE_TOL = 1e-6
+# Number of elliptical radii for which the density is evaluated at once
+_ABEL_BLOCK = 2**14
+
+
+# Methods that define the density and the forces of an EllipsoidalPotential
+# from the density as a function of m
+_ELLIPSOIDAL_METHODS = (
+    "_dens",
+    "_evaluate",
+    "_Rforce",
+    "_zforce",
+    "_phitorque",
+    "_R2deriv",
+    "_Rzderiv",
+    "_z2deriv",
+    "_phi2deriv",
+    "_Rphideriv",
+    "_phizderiv",
+)
+
+
+def _is_bare_ellipsoidal(pot):
+    """
+    Whether a potential is an EllipsoidalPotential whose density and forces are those of the density as a function of m.
+
+    Parameters
+    ----------
+    pot : Potential
+        Potential instance.
+
+    Returns
+    -------
+    bool
+        True if pot is an instance of EllipsoidalPotential whose class does not override the density, potential, forces, or second derivatives of EllipsoidalPotential (a subclass that does may not be the ellipsoid that its _mdens describes).
+
+    Notes
+    -----
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    return isinstance(pot, EllipsoidalPotential) and all(
+        getattr(type(pot), method) is getattr(EllipsoidalPotential, method)
+        for method in _ELLIPSOIDAL_METHODS
+    )
+
+
+def _check_ellipsoidal(pot):
+    if not _is_bare_ellipsoidal(pot):
+        raise TypeError(
+            "galpy.lensing.ellipsoidal functions require a single EllipsoidalPotential instance (e.g., TriaxialNFWPotential) that does not override the density or the forces of EllipsoidalPotential"
+        )
+    if isinstance(pot, PowerTriaxialPotential) and (
+        concretely_true(pot.alpha <= 1.0) or concretely_true(pot.alpha >= 3.0)
+    ):
+        # The closed forms continue analytically to alpha <= 1, where the
+        # line-of-sight integral does not exist, and to alpha >= 3, where
+        # the mass within any radius does not
+        raise ValueError(
+            f"galpy.lensing.ellipsoidal: the projected mass of PowerTriaxialPotential diverges for alpha <= 1 and its central mass for alpha >= 3 (alpha = {pot.alpha}): the surface density, deflection, and Hessian do not exist"
+        )
+
+
+def _param_namespace(*params):
+    # That of the parameters: numpy for floats, whatever the active backend
+    return get_namespace(*params) if any(map(is_backend_array, params)) else numpy
+
+
+def _projected_shape(pot):
+    """
+    Projected shape matrix of an EllipsoidalPotential and the factor that multiplies the line-of-sight integral of the density.
+
+    Parameters
+    ----------
+    pot : EllipsoidalPotential
+        Potential with a density that is a function of m^2 = x'^2 + y'^2/b^2 + z'^2/c^2 in its own frame.
+
+    Returns
+    -------
+    tuple
+        (P, detP, Pinv, prefactor): the (00, 01, 11) components of the 2x2 matrix P such that the surface density is a function of xi^2 = r^T P^-1 r, its determinant, the components of its inverse, and the factor sqrt(det C / det P). Floats unless the shape or the orientation of the potential are backend arrays.
+
+    Notes
+    -----
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    rot = None if pot._aligned else pot._rot
+    params = (pot._b2, pot._c2) + (() if rot is None else (rot,))
+    if not any(map(is_backend_array, params)):
+        C = numpy.diag([1.0, pot._b2, pot._c2])
+        if rot is not None:
+            # x' = rot x, so A = rot^T diag(1,1/b^2,1/c^2) rot and C = A^-1
+            C = numpy.dot(rot.T, numpy.dot(C, rot))
+        P = C[:2, :2]
+        detP, Pinv = numpy.linalg.det(P), numpy.linalg.inv(P)
+        prefac = numpy.sqrt(numpy.linalg.det(C) / detP)
+        P, Pinv = ([float(M[ij]) for ij in ((0, 0), (0, 1), (1, 1))] for M in (P, Pinv))
+        return P, float(detP), Pinv, float(prefac)
+    # The same, written out; det C = b^2 c^2
+    if rot is None:
+        P = [1.0, 0.0, pot._b2]
+    else:
+        P = [
+            rot[0, i] * rot[0, j]
+            + pot._b2 * rot[1, i] * rot[1, j]
+            + pot._c2 * rot[2, i] * rot[2, j]
+            for i, j in ((0, 0), (0, 1), (1, 1))
+        ]
+    detP = P[0] * P[2] - P[1] ** 2.0
+    prefac = (pot._b2 * pot._c2 / detP) ** 0.5
+    return P, detP, [P[2] / detP, -P[1] / detP, P[0] / detP], prefac
+
+
+# Number of terms of the series in e = x^2-1 and where it is used
+_SERIES_TERMS = 30
+_SERIES_EMAX = 0.25
+
+
+def _arcfunc(x):
+    # F(x) = arccos(1/x) / sqrt(x^2-1) for x > 1 and its continuation
+    # arccosh(1/x) / sqrt(1-x^2) for x < 1, written as arctan(s)/s and as
+    # log([1+s]/x)/s with s = sqrt(|x-1| [x+1]) so that they are accurate for
+    # x -> 0 and x -> infinity, with inputs that are safe in both branches;
+    # not to be used near x = 1
+    xp = get_namespace(x)
+    s = xp.sqrt(xp.abs(x - 1.0) * (x + 1.0))
+    s = xp.where(s > 0.0, s, 1.0)
+    return xp.where(
+        x > 1.0,
+        xp.arctan(s) / s,
+        xp.log((1.0 + s) / x) / s,
+    )
+
+
+def _series(coeffs, e, deriv):
+    # sum_k coeffs[k] e^k or its derivative with respect to e (Horner)
+    if deriv:
+        coeffs = coeffs[1:] * numpy.arange(1, len(coeffs))
+    coeffs = coeffs.tolist()
+    out = 0.0 * e + coeffs[-1]
+    for coeff in coeffs[-2::-1]:
+        out = out * e + coeff
+    return out
+
+
+_KS = numpy.arange(_SERIES_TERMS)
+# (1-F)/e = sum_k (-1)^k e^k / (2k+3)
+_NFW_COEFFS = (-1.0) ** _KS / (2.0 * _KS + 3.0)
+# ([3+e] F - 3)/e^2 = sum_k (-1)^k (4k+4) / ([2k+5] [2k+3]) e^k
+_HERNQUIST_COEFFS = (
+    (-1.0) ** _KS * (4.0 * _KS + 4.0) / (2.0 * _KS + 5.0) / (2.0 * _KS + 3.0)
+)
+
+
+def _abel_nfw_hernquist(pot, xi, deriv, hernquist):
+    # In terms of x = xi/a, e = x^2-1, and F(x) (see _arcfunc):
+    #   NFW,       rho = 1 / (x [1+x]^2):  S = 2 a (1-F) / e
+    #   Hernquist, rho = 1 / (x [1+x]^3):  S = a ([3+e] F - 3) / e^2
+    # (Bartelmann 1996, A&A 313, 697; Hernquist 1990, ApJ 356, 359, eq. 32).
+    # Both are 0/0 at e = 0, where the series in e is used instead;
+    # dS/dxi = dS/de 2 xi / a^2 with dF/de = (1/x^2 - F) / (2e)
+    xp = get_namespace(xi)
+    x = xi / pot.a
+    e = (x - 1.0) * (x + 1.0)
+    near = xp.abs(e) < _SERIES_EMAX
+    # Safe inputs for the closed form where the series is used
+    xs = xp.where(near, 2.0, x)
+    es = xp.where(near, 3.0, e)
+    F = _arcfunc(xs)
+    if not deriv:
+        if hernquist:
+            closed = ((3.0 + es) * F - 3.0) / es**2.0
+        else:
+            closed = 2.0 * (1.0 - F) / es
+    else:
+        dF = (1.0 / xs**2.0 - F) / (2.0 * es)
+        if hernquist:
+            closed = (F + (3.0 + es) * dF) / es**2.0 - 2.0 * (
+                (3.0 + es) * F - 3.0
+            ) / es**3.0
+        else:
+            closed = 2.0 * (-dF / es - (1.0 - F) / es**2.0)
+    coeffs = _HERNQUIST_COEFFS if hernquist else 2.0 * _NFW_COEFFS
+    out = pot.a * xp.where(near, _series(coeffs, xp.where(near, e, 0.0), deriv), closed)
+    return out * 2.0 * xi / pot.a**2.0 if deriv else out
+
+
+# F = sum_k (-1)^k e^k / (2k+1)
+_ARCFUNC_COEFFS = (-1.0) ** _KS / (2.0 * _KS + 1.0)
+
+
+# rho = 1 / (x^2 [1+x]^2) = sum_k (-1)^k (k+1) x^-(4+k) for x > 1, and the
+# line-of-sight integral of m^-p is sqrt(pi) Gamma([p-1]/2) / Gamma(p/2)
+# xi^(1-p): S / a = x^-3 sum_k _JAFFE_FAR_COEFFS[k] x^-k
+_JAFFE_FAR_TERMS = 16
+_JAFFE_FAR_XMIN = 30.0
+_KF = numpy.arange(_JAFFE_FAR_TERMS)
+_JAFFE_FAR_COEFFS = (
+    (-1.0) ** _KF
+    * (_KF + 1.0)
+    * numpy.sqrt(numpy.pi)
+    * special.gamma(0.5 * (_KF + 3.0))
+    / special.gamma(0.5 * (_KF + 4.0))
+)
+
+
+def _abel_jaffe(pot, xi, deriv):
+    # Jaffe, rho = 1 / (x^2 [1+x]^2) = 1/x^2 - 2 / (x [1+x]) + 1 / (1+x)^2,
+    # whose line-of-sight integrals are elementary: with x = xi/a,
+    # e = x^2-1, F(x) (see _arcfunc), and G = (1-F)/e,
+    #
+    #   S = a (pi/x - 2 F - 2 G)
+    #
+    # (decomposition and the form below due to the galpy-backends session).
+    # Used for e < 0.25, with the series in e for F and G for |e| < 0.25. The
+    # terms cancel as 1/x^2 at large x, so for e >= 0.25, with s = sqrt(e),
+    #
+    #   S = a (-pi / (x s [s+x]) + 2 [s arctan(1/s) - 1] / s^2 + 2 F / s^2)
+    #
+    # is used instead, and its derivative term by term. This still loses
+    # accuracy slowly with x (7e-11 at x = 5e5), so for x >= 30 the expansion
+    # of the density in 1/x is integrated term by term
+    xp = get_namespace(xi)
+    x = xi / pot.a
+    e = (x - 1.0) * (x + 1.0)
+    near = xp.abs(e) < _SERIES_EMAX
+    far = x >= _JAFFE_FAR_XMIN
+    outer = (e >= _SERIES_EMAX) & ~far
+    # Inner form, with safe inputs where it is not used
+    xi_ = xp.where(near | outer | far, 0.5, x)
+    ei_ = (xi_ - 1.0) * (xi_ + 1.0)
+    F = _arcfunc(xi_)
+    G = (1.0 - F) / ei_
+    if deriv:
+        dF = (1.0 / xi_**2.0 - F) / (2.0 * ei_)
+        dG = -dF / ei_ - G / ei_
+        inner = -math.pi / x**2.0 - 4.0 * xi_ * (dF + dG)
+    else:
+        inner = math.pi / x - 2.0 * F - 2.0 * G
+    # Series
+    es = xp.where(near, e, 0.0)
+    if deriv:
+        series = -math.pi / x**2.0 - 4.0 * x * (
+            _series(_ARCFUNC_COEFFS, es, True) + _series(_NFW_COEFFS, es, True)
+        )
+    else:
+        series = (
+            math.pi / x
+            - 2.0 * _series(_ARCFUNC_COEFFS, es, False)
+            - 2.0 * _series(_NFW_COEFFS, es, False)
+        )
+    # Outer form
+    xo = xp.where(outer, x, 2.0)
+    s = xp.sqrt((xo - 1.0) * (xo + 1.0))
+    Fouter = xp.arctan(s) / s
+    A = s * xp.arctan(1.0 / s) - 1.0
+    D = xo * s * (s + xo)
+    if deriv:
+        dD = s**2.0 + 2.0 * xo**2.0 + 2.0 * xo * s + xo**3.0 / s
+        dA = xp.arctan(1.0 / s) - s / xo**2.0
+        dFouter = (1.0 / xo**2.0 - Fouter) / s
+        mid = math.pi * dD / D**2.0 + xo / s * (
+            2.0 * dA / s**2.0
+            - 4.0 * A / s**3.0
+            + 2.0 * dFouter / s**2.0
+            - 4.0 * Fouter / s**3.0
+        )
+    else:
+        mid = -math.pi / D + 2.0 * A / s**2.0 + 2.0 * Fouter / s**2.0
+    # Expansion in 1/x
+    invx = 1.0 / xp.where(far, x, _JAFFE_FAR_XMIN)
+    if deriv:
+        # d/dx x^-(3+k) = -(3+k) x^-(4+k)
+        asym = -(invx**4.0) * _series(_JAFFE_FAR_COEFFS * (_KF + 3.0), invx, False)
+    else:
+        asym = invx**3.0 * _series(_JAFFE_FAR_COEFFS, invx, False)
+    out = xp.where(near, series, xp.where(far, asym, xp.where(outer, mid, inner)))
+    # dS/dxi = dS/dx / a
+    return out if deriv else pot.a * out
+
+
+def _power_law_norm(alpha, amp=1.0):
+    # amp int ds (1+s^2)^(-alpha/2), 1 < alpha
+    args = (0.5 * (alpha - 1.0), 0.5 * alpha)
+    if is_backend_array(alpha):
+        num, den = map(_bspecial.gamma, args)
+    else:  # floats: torch.compile takes a numpy.float64 for an array
+        num, den = (float(special.gamma(arg)) for arg in args)
+    return amp * math.sqrt(math.pi) * num / den
+
+
+def _abel_closed_form(pot, xi, deriv):
+    """
+    Closed form of the line-of-sight integral of the density of an EllipsoidalPotential, if its class has one.
+
+    Parameters
+    ----------
+    pot : EllipsoidalPotential
+        Potential.
+    xi : numpy.ndarray
+        Elliptical radius, > 0.
+    deriv : bool
+        If True, return dS/dxi instead of S.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        S(xi) or its derivative, or None when there is no closed form for the class of the potential.
+
+    Notes
+    -----
+    The class is compared exactly: a subclass may change the density and does not inherit the closed form of its parent.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    if type(pot) is PowerTriaxialPotential:
+        # rho = m^-alpha
+        norm = _power_law_norm(pot.alpha)
+        if deriv:
+            return norm * (1.0 - pot.alpha) * xi ** (-pot.alpha)
+        return norm * xi ** (1.0 - pot.alpha)
+    if type(pot) is TriaxialNFWPotential:
+        return _abel_nfw_hernquist(pot, xi, deriv, False)
+    if type(pot) is TriaxialHernquistPotential:
+        return _abel_nfw_hernquist(pot, xi, deriv, True)
+    if type(pot) is TriaxialJaffePotential:
+        return _abel_jaffe(pot, xi, deriv)
+    if type(pot) is PerfectEllipsoidPotential:
+        # rho = (a^2 + m^2)^-2
+        if deriv:
+            return -1.5 * numpy.pi * xi * (pot.a2 + xi**2.0) ** -2.5
+        return 0.5 * numpy.pi * (pot.a2 + xi**2.0) ** -1.5
+    if type(pot) is TriaxialGaussianPotential:
+        # rho = exp(-m^2 / [2 sigma^2])
+        out = _param_namespace(pot._twosigma2).sqrt(math.pi * pot._twosigma2) * (
+            get_namespace(xi).exp(-(xi**2.0) / pot._twosigma2)
+        )
+        return -2.0 * xi / pot._twosigma2 * out if deriv else out
+    return None
+
+
+# log2 of the number of terms of the series of _hyp2f1 for a traced shape
+_HYP2F1_TRACED_LOG2_TERMS = 9
+
+# Classes for which _abel_closed_form does not return None
+_CLOSED_FORM_PROFILES = (
+    PowerTriaxialPotential,
+    TriaxialNFWPotential,
+    TriaxialHernquistPotential,
+    TriaxialJaffePotential,
+    PerfectEllipsoidPotential,
+    TriaxialGaussianPotential,
+)
+
+
+def _abel(pot, xi, n, deriv=False, quadrature=False):
+    """
+    Line-of-sight integral of the density of an EllipsoidalPotential, or its derivative with respect to xi, as a function of the elliptical radius xi.
+
+    Parameters
+    ----------
+    pot : EllipsoidalPotential
+        Potential; its _mdens (and _mdens_deriv when deriv is True) is used.
+    xi : numpy.ndarray
+        Elliptical radius, > 0.
+    n : int
+        Number of quadrature nodes for each of the two pieces of the integral.
+    deriv : bool, optional
+        If True, return dS/dxi instead of S.
+    quadrature : bool, optional
+        If True, use the quadrature also when the class of the potential has a closed form.
+
+    Returns
+    -------
+    numpy.ndarray
+        S(xi) = int ds rho(sqrt[xi^2+s^2]) (without the amplitude of the potential), or its derivative, with the shape of xi.
+
+    Notes
+    -----
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    if not quadrature:
+        closed = _abel_closed_form(pot, xi, deriv)
+        if closed is not None:
+            return closed
+    if is_backend_array(xi):
+        return _abel_quadrature(pot, xi[..., None], n, deriv)
+    # In blocks of elliptical radii to bound the memory use (radii x nodes)
+    flat = numpy.ravel(xi)
+    out = numpy.empty_like(flat)
+    for start in range(0, flat.size, _ABEL_BLOCK):
+        block = flat[start : start + _ABEL_BLOCK][:, None]
+        out[start : start + _ABEL_BLOCK] = _abel_quadrature(pot, block, n, deriv)
+    return numpy.reshape(out, numpy.shape(xi))
+
+
+def _abel_quadrature(pot, xi, n, deriv):
+    # The quadrature of _abel, for xi with a trailing axis for the nodes
+    xp = get_namespace(xi)
+    func = pot._mdens_deriv if deriv else pot._mdens
+    vs, ws = (as_backend_constant(xp, v, xi) for v in gauss_legendre_01(n))
+    # Scale of the density profile, if it has one
+    scale = getattr(pot, "_scale", None)
+    split = xi if scale is None else xp.where(xi > scale, xi, scale)
+    # 0 < s < split: s = xi sinh w, m = xi cosh w, ds = m dw
+    wmax = xp.arcsinh(split / xi)
+    m = xi * xp.cosh(wmax * vs)
+    inner = wmax * ws * func(m) * (xi if deriv else m)
+    # s > split: s = split / v^2, ds = 2 split / v^3 dv
+    s = split / vs**2.0
+    m = xp.sqrt(xi**2.0 + s**2.0)
+    outer = 2.0 * split / vs**3.0 * ws * func(m) * (xi / m if deriv else 1.0)
+    return 2.0 * xp.sum(inner + outer, axis=-1)
+
+
+def _u_rule(nu):
+    # Gauss-Legendre in v on [0,1] with u = v^8
+    vs, ws = gauss_legendre_01(nu)
+    return vs**8.0, 8.0 * vs**7.0 * ws
+
+
+def _clamp(xp, x, y, rmin):
+    if xp is not numpy:
+        return _shift_to_rmin(xp, x, y, rmin)
+    R = numpy.sqrt(x**2.0 + y**2.0)
+    scale = numpy.where(R < rmin, rmin / numpy.where(R > 0.0, R, 1.0), 1.0)
+    x = numpy.where(R > 0.0, x * scale, rmin)
+    y = numpy.where(R > 0.0, y * scale, 0.0)
+    return x, y
+
+
+def surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
+    r"""
+    Surface density of an ellipsoidal potential projected along the line of sight (the z axis), from the projection of its ellipsoids.
+
+    Parameters
+    ----------
+    pot : EllipsoidalPotential
+        A single potential with a density that is constant on similar ellipsoids (e.g., TriaxialNFWPotential), at any orientation (``zvec`` and ``pa``).
+    x, y : float or array
+        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    n : int, optional
+        Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
+    rmin : float, optional
+        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+
+    Returns
+    -------
+    float or numpy.ndarray
+        Surface density in internal units; agrees with ``galpy.lensing.surface_density``.
+
+    Notes
+    -----
+    Computes :math:`\Sigma(x,y) = \sqrt{\det C/\det P}\,\int \mathrm{d}s\,\rho\left(\sqrt{\xi^2+s^2}\right)` with :math:`\xi^2 = \mathbf{r}^T P^{-1} \mathbf{r}`; see the header of ``galpy/lensing/ellipsoidal.py`` for the definition of the matrices and the references (Contopoulos 1956; Stark 1977; Binney 1985).
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    _check_ellipsoidal(pot)
+    xp, x, y, scalar = _parse_xy(pot, x, y)
+    x, y = _clamp(xp, x, y, rmin)
+    _, _, Pinv, prefac = _projected_shape(pot)
+    xi = xp.sqrt(Pinv[0] * x**2.0 + 2.0 * Pinv[1] * x * y + Pinv[2] * y**2.0)
+    out = pot._amp * prefac * _abel(pot, xi, n)
+    if type(pot) not in _CLOSED_FORM_PROFILES and _has_values(out):
+        half = pot._amp * prefac * _abel(pot, xi, n // 2)
+        _warn_if_not_converged([out], [xp.abs(out)], {"n": [half]})
+    return out[()] if scalar else out
+
+
+def _u_integrand_geometry(P, detP, x, y, nu):
+    # Quantities along the u integral, with the u nodes on the last axis:
+    # B^-1 r (two components), xi(u), and weights / sqrt(det B) including
+    # the prefactor s sqrt(det P)
+    xp = get_namespace(x)
+    us, ws = (as_backend_constant(xp, v, x) for v in _u_rule(nu))
+    s = _param_namespace(detP).sqrt(detP)
+    # B = u P + s (1-u) I, 2x2 and symmetric: explicit inverse
+    B00 = us * P[0] + s * (1.0 - us)
+    B11 = us * P[2] + s * (1.0 - us)
+    B01 = us * P[1]
+    detB = B00 * B11 - B01**2.0
+    Brx = (B11 * x[..., None] - B01 * y[..., None]) / detB
+    Bry = (B00 * y[..., None] - B01 * x[..., None]) / detB
+    xiu = xp.sqrt(us * (x[..., None] * Brx + y[..., None] * Bry))
+    wu = ws * s * s / xp.sqrt(detB)
+    Binv = (B11 / detB, -B01 / detB, B00 / detB)
+    return us, wu, Brx, Bry, xiu, Binv
+
+
+def _power_law(pot, x, y, hess):
+    """
+    Deflection or Hessian of a PowerTriaxialPotential in closed form.
+
+    Parameters
+    ----------
+    pot : PowerTriaxialPotential
+        Potential with density amp m^-alpha, 1 < alpha < 3.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    list of numpy.ndarray
+        [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy].
+
+    Notes
+    -----
+    The surface density is a power law of the elliptical radius, for which Tessore & Metcalf (2015; A&A 580, A79) give the deflection as a hypergeometric function (their eq. 13) and the shear in terms of the deflection (their eq. 17). In their notation, in the principal frame of the projected ellipse with the major axis along x': kappa = (2-t)/2 (b/R)^t with R^2 = q^2 x'^2 + y'^2, R e^{i phi} = q x' + i y', and
+
+    alpha_x' + i alpha_y' = 2b/(1+q) (b/R)^(t-1) e^{i phi} 2F1(1, t/2; 2-t/2; -[1-q]/[1+q] e^{2 i phi}) ,
+
+    gamma_1 + i gamma_2 = -kappa e^{2 i theta} + (1-t) e^{i theta} (alpha_x + i alpha_y) / r ,
+
+    with (r, theta) the polar coordinates of the position. Here t = alpha - 1 and kappa = K xi^-t is 4 pi times the surface density. These are evaluated directly in the frame of the sky and without the scale b (which overflows for alpha close to one), in terms of the projected shape matrix P only: with Delta = sqrt(det P), z = x + i y,
+
+    eps = (P_00 - P_11 + 2 i P_01) / (P_00 + P_11 + 2 Delta) ,  w = z - eps conj(z) ,
+
+    the elliptical angle is e^{i phi} = e^{-i phi_0} w / |w| with phi_0 the position angle of the major axis, eps = (1-q)/(1+q) e^{2 i phi_0}, and
+
+    alpha_x + i alpha_y = 2K/(2-t) g^t |w|^(1-t) (w/|w|) 2F1(1, t/2; 2-t/2; -conj(eps) w / conj(w)) ,  g = 2 Delta / sqrt(P_00 + P_11 + 2 Delta) .
+
+    This form, suggested in review by the galpy-backends session, needs no eigenvectors and is smooth through a round projection (eps = 0).
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(x)
+    P, detP, Pinv, prefac = _projected_shape(pot)
+    t = pot.alpha - 1.0
+    Delta = _param_namespace(detP).sqrt(detP)
+    trace = P[0] + P[2] + 2.0 * Delta
+    eps = (P[0] - P[2] + 2.0j * P[1]) / trace
+    g = 2.0 * Delta / _param_namespace(trace).sqrt(trace)
+    # kappa = knorm xi^-t
+    knorm = _power_law_norm(pot.alpha, 4.0 * numpy.pi * pot._amp * prefac)
+    z = x + 1j * y
+    w = z - eps * xp.conj(z)
+    absw = xp.abs(w)
+    alpha = (
+        2.0
+        * knorm
+        / (2.0 - t)
+        * g**t
+        * absw ** (1.0 - t)
+        * (w / absw)
+        * _hyp2f1(t, eps, w)
+    )
+    if not hess:
+        return [alpha.real, alpha.imag]
+    xi2 = Pinv[0] * x**2.0 + 2.0 * Pinv[1] * x * y + Pinv[2] * y**2.0
+    kappa = knorm * xi2 ** (-0.5 * t)
+    r = xp.abs(z)
+    eitheta = z / r
+    gamma = -kappa * eitheta**2.0 + (1.0 - t) * eitheta * alpha / r
+    return [kappa + gamma.real, gamma.imag, kappa - gamma.real]
+
+
+def _hyp2f1(t, eps, w):
+    # 2F1(1, t/2; 2-t/2; -conj(eps) w / conj(w)) of _power_law
+    xp = get_namespace(w)
+    # (the conjugate of a Python complex is not in all namespaces)
+    arg = (
+        -eps.conjugate() * w / xp.conj(w)
+        if not is_backend_array(eps)
+        else (-xp.conj(eps) * w / xp.conj(w))
+    )
+    if xp is numpy:
+        return special.hyp2f1(1.0, 0.5 * t, 2.0 - 0.5 * t, arg)
+    # Its power series, whose terms fall as |eps|^k: the number of terms (a
+    # power of two) follows from |eps| for a precision of 1e-17, or is
+    # 2^_HYP2F1_TRACED_LOG2_TERMS when it has no value (good to 1e-16 for
+    # |eps| < 0.93, a projected axis ratio > 0.036)
+    abseps = abs(stop_gradient(eps))
+    if has_concrete_truth_value(abseps > 0.0):
+        nterms = math.log(1e-17) / math.log(min(max(float(abseps), 1e-17), 0.998))
+        nlog2 = math.ceil(math.log2(max(nterms, 2.0)))
+    else:
+        nlog2 = _HYP2F1_TRACED_LOG2_TERMS
+    ks = numpy.arange(2**nlog2, dtype="float64")
+    if is_backend_array(t):
+        ks = as_backend_constant(xp, ks, t)
+        coeffs = xp.cumprod((0.5 * t + ks) / (2.0 - 0.5 * t + ks), 0)
+    else:
+        coeffs = numpy.cumprod((0.5 * t + ks) / (2.0 - 0.5 * t + ks))
+        coeffs = as_backend_constant(xp, coeffs, w.real)
+    # arg^1, arg^2, ..., by doubling
+    powers = arg[..., None]
+    for _ in range(nlog2):
+        powers = xp.concatenate((powers, powers * powers[..., -1:]), -1)
+    return 1.0 + xp.sum(coeffs * powers, axis=-1)
+
+
+def _has_values(out):
+    # False under a jax or torch trace, where there is nothing to check
+    return has_concrete_truth_value(get_namespace(out).sum(out))
+
+
+def _warn_if_not_converged(full, norm, halves):
+    """
+    Warn when results computed with half the nodes of one of the quadratures differ from the full results.
+
+    Parameters
+    ----------
+    full : list of numpy.ndarray
+        Results with all nodes.
+    norm : list of numpy.ndarray
+        Integrals of the absolute value of the integrands, to which the differences are compared.
+    halves : dict
+        For the name of each node-count argument ("n", "nu"), the results with half as many of those nodes.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    # Relative to the largest component: one that is zero by symmetry would
+    # otherwise be compared to round-off
+    norm = numpy.amax(numpy.array([as_numpy(stop_gradient(v)) for v in norm]), axis=0)
+    for name, half in halves.items():
+        nbad, maxdiff = 0, 0.0
+        for f, h in zip(full, half):
+            f, h = as_numpy(stop_gradient(f)), as_numpy(stop_gradient(h))
+            diff = numpy.fabs(f - h) / numpy.where(norm > 0.0, norm, 1.0)
+            nbad = max(nbad, numpy.sum(diff > _HALF_RULE_TOL))
+            maxdiff = max(maxdiff, numpy.amax(diff, initial=0.0))
+        if nbad > 0:
+            which = (
+                "line-of-sight integral of the density (n)"
+                if name == "n"
+                else "one-dimensional integral over the surface density (nu)"
+            )
+            warnings.warn(
+                f"galpy.lensing.ellipsoidal: the {which} is not converged at {nbad} of {norm.size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase {name}",
+                galpyWarning,
+            )
+
+
+def _deflection_and_hessian(pot, x, y, nu, n, hess):
+    # The deflection, or the Hessian when hess is True, and the integrals of
+    # the absolute value of the integrands over u
+    xp = get_namespace(x)
+    P, detP, _, prefac = _projected_shape(pot)
+    us, wu, Brx, Bry, xiu, Binv = _u_integrand_geometry(P, detP, x, y, nu)
+    norm = 4.0 * numpy.pi * pot._amp * prefac
+    kappa = norm * _abel(pot, xiu, n)
+    if not hess:
+        integrands = [wu * kappa * Brx, wu * kappa * Bry]
+    else:
+        # d kappa(xi[u]) / d r_j = kappa'(xi) u (B^-1 r)_j / xi
+        dkappa = norm * _abel(pot, xiu, n, deriv=True) * us / xiu
+        integrands = [
+            wu * (dkappa * Brx * Brx + kappa * Binv[0]),
+            wu * (dkappa * Brx * Bry + kappa * Binv[1]),
+            wu * (dkappa * Bry * Bry + kappa * Binv[2]),
+        ]
+    return (
+        [xp.sum(integrand, axis=-1) for integrand in integrands],
+        [xp.sum(xp.abs(integrand), axis=-1) for integrand in integrands],
+    )
+
+
+def _checked(pot, x, y, nu, n, hess):
+    if isinstance(pot, PowerTriaxialPotential):
+        # Closed form: nothing to check
+        return _power_law(pot, x, y, hess)
+    out, norm = _deflection_and_hessian(pot, x, y, nu, n, hess)
+    if not _has_values(out[0]):
+        return out
+    halves = {"nu": _deflection_and_hessian(pot, x, y, nu // 2, n, hess)[0]}
+    if type(pot) not in _CLOSED_FORM_PROFILES:
+        # Otherwise there is no line-of-sight quadrature to check
+        halves["n"] = _deflection_and_hessian(pot, x, y, nu, n // 2, hess)[0]
+    _warn_if_not_converged(out, norm, halves)
+    return out
+
+
+def deflection(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
+    r"""
+    Deflection by an ellipsoidal potential in internal units, from a one-dimensional integral over its projected surface density.
+
+    Parameters
+    ----------
+    pot : EllipsoidalPotential
+        A single potential with a density that is constant on similar ellipsoids (e.g., TriaxialNFWPotential), at any orientation (``zvec`` and ``pa``).
+    x, y : float or array
+        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    nu : int, optional
+        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
+    n : int, optional
+        Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
+    rmin : float, optional
+        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+
+    Returns
+    -------
+    tuple of float or numpy.ndarray
+        (alpha_x, alpha_y) in internal units, in the convention of ``galpy.lensing.deflection`` (twice the line-of-sight integral of the transverse gradient of the potential), with which it agrees.
+
+    Notes
+    -----
+    Implements the one-dimensional integral for the deflection of a surface density on similar ellipses of Schramm (1990) and Keeton (2001; arXiv:astro-ph/0102341, eqs. 6-8), written for a general projected shape matrix; see the header of ``galpy/lensing/ellipsoidal.py``.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    _check_ellipsoidal(pot)
+    xp, x, y, scalar = _parse_xy(pot, x, y)
+    x, y = _clamp(xp, x, y, rmin)
+    ax, ay = _checked(pot, x, y, nu, n, False)
+    return (ax[()], ay[()]) if scalar else (ax, ay)
+
+
+def hessian(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
+    r"""
+    Hessian of the lensing potential of an ellipsoidal potential in internal units, from one-dimensional integrals over its projected surface density.
+
+    Parameters
+    ----------
+    pot : EllipsoidalPotential
+        A single potential with a density that is constant on similar ellipsoids (e.g., TriaxialNFWPotential), at any orientation (``zvec`` and ``pa``).
+    x, y : float or array
+        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    nu : int, optional
+        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
+    n : int, optional
+        Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
+    rmin : float, optional
+        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+
+    Returns
+    -------
+    tuple of float or numpy.ndarray
+        (psi_xx, psi_xy, psi_yy) in internal units, in the convention of ``galpy.lensing.hessian``, with which it agrees.
+
+    Notes
+    -----
+    The derivative with respect to position of the deflection integral of ``galpy.lensing.ellipsoidal.deflection``, taken under the integral sign (equivalent to the K integrals of Keeton 2001; arXiv:astro-ph/0102341, eqs. 9-11, for an axis-aligned ellipse); it uses the derivative of the density with respect to m.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    _check_ellipsoidal(pot)
+    xp, x, y, scalar = _parse_xy(pot, x, y)
+    x, y = _clamp(xp, x, y, rmin)
+    pxx, pxy, pyy = _checked(pot, x, y, nu, n, True)
+    return (pxx[()], pxy[()], pyy[()]) if scalar else (pxx, pxy, pyy)
