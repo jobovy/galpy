@@ -2151,11 +2151,24 @@ def test_surfdens_infinite_height():
         assert p.surfdens(0.3, -numpy.inf, use_physical=False) == -p.surfdens(
             0.3, numpy.inf, use_physical=False
         )
-        assert p.surfdens(0.3, -2.0, use_physical=False) == -p.surfdens(
-            0.3, 2.0, use_physical=False
+        # (odd up to rounding at a finite height)
+        assert (
+            numpy.fabs(
+                p.surfdens(0.3, -2.0, use_physical=False)
+                / p.surfdens(0.3, 2.0, use_physical=False)
+                + 1.0
+            )
+            < 1e-14
         )
-    # Arrays of heights: each height separately, the finite ones exactly as
-    # without an infinite one among them, and a scalar for a scalar
+
+    # Arrays of heights: each height separately (to 1e-14: vectorized
+    # functions can differ from the scalar ones in the last bit), and a
+    # scalar for a scalar
+    def same(got, each):
+        return numpy.all(
+            numpy.fabs(got - each) <= 1e-14 * numpy.fabs(each)
+        ) and numpy.array_equal(numpy.isinf(got), numpy.isinf(each))
+
     pots.append(potential.KeplerPotential(amp=2.0))
     for p in pots:
         for R in [0.3, a]:
@@ -2164,12 +2177,10 @@ def test_surfdens_infinite_height():
             mixed = numpy.array([0.5, numpy.inf, -2.0, -numpy.inf, 7.0])
             each = numpy.array([p.surfdens(R, z, use_physical=False) for z in mixed])
             assert numpy.all(numpy.isfinite(each))
-            assert numpy.array_equal(p.surfdens(R, mixed, use_physical=False), each), (
+            assert same(p.surfdens(R, mixed, use_physical=False), each), (
                 f"surfdens of {type(p).__name__} for an array of heights with infinite ones is not that of each height"
             )
-            assert numpy.array_equal(
-                p.surfdens(R, finite, use_physical=False), each[::2]
-            ), (
+            assert same(p.surfdens(R, finite, use_physical=False), each[::2]), (
                 f"surfdens of {type(p).__name__} for an array of finite heights is not that of each height"
             )
     # Arrays of radii and heights, for the potentials that accept them
@@ -2196,7 +2207,7 @@ def test_surfdens_infinite_height():
                     for R, z in zip(Rs, zs * numpy.ones(4))
                 ]
             )
-            assert numpy.array_equal(p.surfdens(Rs, zs, use_physical=False), each), (
+            assert same(p.surfdens(Rs, zs, use_physical=False), each), (
                 f"surfdens of {type(p).__name__} for arrays of radii and heights is not that of each pair"
             )
     # Also through the function for lists of potentials
