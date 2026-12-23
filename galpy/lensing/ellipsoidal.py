@@ -170,7 +170,7 @@ from ..potential.TwoPowerTriaxialPotential import (
     TriaxialNFWPotential,
 )
 from ..util import galpyWarning
-from .projection import _DEFAULT_RMIN, _parse_xy, _shift_to_rmin
+from .projection import _DEFAULT_RMIN, _parse_lengths, _parse_xy, _shift_to_rmin
 
 _DEFAULT_NU = 64
 _DEFAULT_NLOS = 64
@@ -617,11 +617,11 @@ def surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     ----------
     pot : EllipsoidalPotential
         A single potential with a density that is constant on similar ellipsoids (e.g., TriaxialNFWPotential), at any orientation (``zvec`` and ``pa``).
-    x, y : float or array
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    x, y : float, array, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
     Returns
@@ -637,6 +637,7 @@ def surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
 
     """
     _check_ellipsoidal(pot)
+    x, y, rmin = _parse_lengths(pot, x, y, rmin)
     xp, x, y, scalar = _parse_xy(pot, x, y)
     x, y = _clamp(xp, x, y, rmin)
     _, _, Pinv, prefac = _projected_shape(pot)
@@ -869,13 +870,13 @@ def deflection(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     ----------
     pot : EllipsoidalPotential
         A single potential with a density that is constant on similar ellipsoids (e.g., TriaxialNFWPotential), at any orientation (``zvec`` and ``pa``).
-    x, y : float or array
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    x, y : float, array, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     nu : int, optional
         Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
     Returns
@@ -891,6 +892,7 @@ def deflection(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
 
     """
     _check_ellipsoidal(pot)
+    x, y, rmin = _parse_lengths(pot, x, y, rmin)
     xp, x, y, scalar = _parse_xy(pot, x, y)
     x, y = _clamp(xp, x, y, rmin)
     ax, ay = _checked(pot, x, y, nu, n, False)
@@ -905,13 +907,13 @@ def hessian(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
     ----------
     pot : EllipsoidalPotential
         A single potential with a density that is constant on similar ellipsoids (e.g., TriaxialNFWPotential), at any orientation (``zvec`` and ``pa``).
-    x, y : float or array
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    x, y : float, array, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     nu : int, optional
         Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
 
     Returns
@@ -927,6 +929,7 @@ def hessian(pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN):
 
     """
     _check_ellipsoidal(pot)
+    x, y, rmin = _parse_lengths(pot, x, y, rmin)
     xp, x, y, scalar = _parse_xy(pot, x, y)
     x, y = _clamp(xp, x, y, rmin)
     pxx, pxy, pyy = _checked(pot, x, y, nu, n, True)

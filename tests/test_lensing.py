@@ -19,7 +19,7 @@ def _numpy_output(func):
         out = func(*args, **kwargs)
         if isinstance(out, (tuple, list)):
             return type(out)(as_numpy(o)[()] for o in out)
-        return as_numpy(out)[()]
+        return numpy.asarray(as_numpy(out))[()]
 
     return wrapped
 
@@ -29,6 +29,14 @@ class lensing:
     deflection = staticmethod(_numpy_output(galpy_lensing.deflection))
     hessian = staticmethod(_numpy_output(galpy_lensing.hessian))
     lensing_potential = staticmethod(_numpy_output(galpy_lensing.lensing_potential))
+
+    critical_surface_density = staticmethod(
+        _numpy_output(galpy_lensing.critical_surface_density)
+    )
+    convergence = staticmethod(_numpy_output(galpy_lensing.convergence))
+    reduced_deflection = staticmethod(_numpy_output(galpy_lensing.reduced_deflection))
+    shear = staticmethod(_numpy_output(galpy_lensing.shear))
+    magnification = staticmethod(_numpy_output(galpy_lensing.magnification))
 
     class ellipsoidal:
         surface_density = staticmethod(
@@ -590,7 +598,7 @@ def test_ellipsoidal_surface_density_and_deflection_vs_projection():
         assert numpy.all(
             numpy.fabs(
                 lensing.ellipsoidal.surface_density(pot, x, y)
-                / lensing.surface_density(pot, x, y)
+                / lensing.surface_density(pot, x, y, method="los")
                 - 1.0
             )
             < 1e-10
@@ -598,7 +606,7 @@ def test_ellipsoidal_surface_density_and_deflection_vs_projection():
             f"Fast surface density of {type(pot).__name__} does not agree with the projection"
         )
         ax, ay = lensing.ellipsoidal.deflection(pot, x, y)
-        rx, ry = lensing.deflection(pot, x, y)
+        rx, ry = lensing.deflection(pot, x, y, method="los")
         assert numpy.all(
             numpy.sqrt((ax - rx) ** 2.0 + (ay - ry) ** 2.0)
             / numpy.sqrt(rx**2.0 + ry**2.0)
@@ -612,7 +620,7 @@ def test_ellipsoidal_hessian_vs_projection():
     x, y = _ellipsoidal_test_positions()
     pot = _ellipsoidal_test_potentials(glorder=400)[0]
     fast = numpy.array(lensing.ellipsoidal.hessian(pot, x, y))
-    ref = numpy.array(lensing.hessian(pot, x, y))
+    ref = numpy.array(lensing.hessian(pot, x, y, method="los"))
     assert numpy.all(
         numpy.sqrt(numpy.sum((fast - ref) ** 2.0, axis=0))
         / numpy.sqrt(numpy.sum(ref**2.0, axis=0))
@@ -997,4 +1005,318 @@ def test_ellipsoidal_convergence_warning():
         lensing.ellipsoidal.hessian(pot, numpy.array([0.01, 1.0, 30.0]), 0.3)
         pot = potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.8, c=0.6)
         lensing.ellipsoidal.hessian(pot, 1e-6, 0.0)
+    return None
+
+
+# Choice of method in the top-level functions
+def test_method_default_vs_los_each_class():
+    # Each ellipsoidal class, aligned and rotated: the default (fast) method
+    # agrees with the line-of-sight projection
+    x = numpy.array([0.05, 0.6, -1.3, 4.0])
+    y = numpy.array([0.02, -0.4, 0.9, 2.5])
+    rot = {"zvec": [0.3, -0.5, 0.8], "pa": 0.7}
+    for kw in [{}, rot]:
+        for pot in [
+            potential.TriaxialNFWPotential(
+                amp=1.3, a=1.5, b=0.8, c=0.6, glorder=400, **kw
+            ),
+            potential.TriaxialHernquistPotential(
+                amp=2.0, a=1.2, b=0.5, c=0.3, glorder=400, **kw
+            ),
+            potential.TriaxialJaffePotential(
+                amp=1.0, a=2.0, b=0.9, c=0.4, glorder=400, **kw
+            ),
+            # glorder: galpy's own force quadrature converges slowly for a
+            # half-integer cusp (5e-8 at glorder=400, 8e-10 at 1600)
+            potential.TwoPowerTriaxialPotential(
+                amp=1.0, a=1.0, alpha=1.5, beta=3.5, b=0.7, c=0.5, glorder=1600, **kw
+            ),
+            potential.PerfectEllipsoidPotential(
+                amp=1.0, a=0.7, b=0.6, c=0.3, glorder=400, **kw
+            ),
+            potential.TriaxialGaussianPotential(
+                amp=1.0, sigma=1.3, b=0.8, c=0.5, glorder=400, **kw
+            ),
+            # alpha=2: for other slopes galpy's own force quadrature limits the
+            # line-of-sight side (alpha=2.2: 9e-6 at glorder=400, 1e-7 at 6400)
+            potential.PowerTriaxialPotential(
+                amp=1.0, alpha=2.0, b=0.8, c=0.6, glorder=400, **kw
+            ),
+        ]:
+            name = type(pot).__name__
+            assert numpy.all(
+                numpy.fabs(
+                    lensing.surface_density(pot, x, y)
+                    / lensing.surface_density(pot, x, y, method="los")
+                    - 1.0
+                )
+                < 1e-9
+            ), f"Default and line-of-sight surface density of {name} do not agree"
+            ax, ay = lensing.deflection(pot, x, y)
+            rx, ry = lensing.deflection(pot, x, y, method="los")
+            assert numpy.all(
+                numpy.sqrt((ax - rx) ** 2.0 + (ay - ry) ** 2.0)
+                / numpy.sqrt(rx**2.0 + ry**2.0)
+                < 1e-8
+            ), f"Default and line-of-sight deflection of {name} do not agree"
+            if not kw:
+                # galpy has second derivatives for aligned ellipsoids only
+                fast = numpy.array(lensing.hessian(pot, x, y))
+                ref = numpy.array(lensing.hessian(pot, x, y, method="los"))
+                assert numpy.all(
+                    numpy.sqrt(numpy.sum((fast - ref) ** 2.0, axis=0))
+                    / numpy.sqrt(numpy.sum(ref**2.0, axis=0))
+                    < 1e-8
+                ), f"Default and line-of-sight Hessian of {name} do not agree"
+    return None
+
+
+def test_method_sum_with_disk_and_wrapper():
+    # In a sum, ellipsoidal components use the fast method and everything
+    # else the line-of-sight projection
+    x, y = numpy.array([0.3, -1.3]), numpy.array([-0.4, 0.9])
+    tri = potential.TriaxialNFWPotential(
+        amp=1.3, a=1.5, b=0.8, c=0.6, zvec=[0.3, -0.5, 0.8], pa=0.7, glorder=400
+    )
+    hern = potential.TriaxialHernquistPotential(
+        amp=2.0, a=1.2, b=0.9, c=0.7, glorder=400
+    )
+    disk = potential.MiyamotoNagaiPotential(amp=0.7, a=0.5, b=0.3)
+    wrap = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(amp=0.4, a=1.0, b=0.4),
+        inclination=0.6,
+        galaxy_pa=0.3,
+        sky_pa=0.1,
+    )
+    pot = tri + disk + wrap + hern
+    assert numpy.all(
+        numpy.fabs(
+            lensing.surface_density(pot, x, y)
+            / lensing.surface_density(pot, x, y, method="los")
+            - 1.0
+        )
+        < 1e-9
+    )
+    ax, ay = lensing.deflection(pot, x, y)
+    rx, ry = lensing.deflection(pot, x, y, method="los")
+    assert numpy.all(
+        numpy.sqrt((ax - rx) ** 2.0 + (ay - ry) ** 2.0) / numpy.sqrt(rx**2.0 + ry**2.0)
+        < 1e-8
+    )
+    # the sum is the sum of its parts
+    px, py = lensing.deflection(tri + hern, x, y, method="ellipsoidal")
+    qx, qy = lensing.deflection(disk + wrap, x, y)
+    assert numpy.all(numpy.fabs(ax - px - qx) < 1e-12 * numpy.fabs(ax))
+    assert numpy.all(numpy.fabs(ay - py - qy) < 1e-12 * numpy.fabs(ay))
+    # also for the lensing potential and for scalars
+    assert numpy.all(
+        numpy.fabs(
+            lensing.lensing_potential(tri + disk, x, y)
+            - lensing.lensing_potential(tri + disk, x, y, method="los")
+        )
+        < 1e-8 * numpy.amax(numpy.fabs(lensing.lensing_potential(tri + disk, x, y)))
+    )
+    assert isinstance(lensing.surface_density(tri + disk, 1.0, 0.5), float)
+    return None
+
+
+def test_method_choice_and_errors():
+    from galpy.lensing.projection import _split_components
+
+    tri = potential.TriaxialNFWPotential(amp=1.3, a=1.5, b=0.8, c=0.6)
+    disk = potential.MiyamotoNagaiPotential(amp=0.7, a=0.5, b=0.3)
+    wrapped = potential.RotateAndTiltWrapperPotential(
+        pot=tri, inclination=0.6, galaxy_pa=0.3, sky_pa=0.1
+    )
+    # the choice is by class: bare ellipsoids only
+    fast, rest = _split_components(tri + disk + wrapped, None)
+    assert fast == [tri] and len(list(rest)) == 2
+    assert _split_components(tri, None) == ([tri], None)
+    assert _split_components(tri + disk, "los")[0] == []
+
+    # a subclass that overrides the density is not the ellipsoid of its _mdens
+    class NotAnEllipsoid(potential.TriaxialNFWPotential):
+        def _dens(self, R, z, phi=0.0, t=0.0):
+            return 2.0 * super()._dens(R, z, phi=phi, t=t)
+
+    odd = NotAnEllipsoid(amp=1.3, a=1.5, b=0.8, c=0.6)
+    assert _split_components(odd, None) == ([], odd)
+    assert (
+        numpy.fabs(
+            lensing.surface_density(odd, 1.0, 0.5)
+            / lensing.surface_density(tri, 1.0, 0.5)
+            - 2.0
+        )
+        < 1e-9
+    )
+    with pytest.raises(TypeError, match="single EllipsoidalPotential"):
+        lensing.ellipsoidal.surface_density(odd, 1.0, 0.5)
+    # errors
+    with pytest.raises(TypeError, match="other components: MiyamotoNagaiPotential"):
+        lensing.deflection(tri + disk, 1.0, 0.5, method="ellipsoidal")
+    with pytest.raises(
+        ValueError, match="method must be None, 'los', or 'ellipsoidal'"
+    ):
+        lensing.deflection(tri, 1.0, 0.5, method="fast")
+    # a power law without a finite projection raises by default, it does
+    # not fall back to the line-of-sight projection
+    bad = potential.PowerTriaxialPotential(amp=1.0, alpha=0.8)
+    with pytest.raises(ValueError, match="diverges for alpha <= 1"):
+        lensing.surface_density(bad + disk, 1.0, 0.5)
+    # and the line-of-sight projection, for which it diverges too, warns
+    with pytest.warns(galpyWarning, match="not converged"):
+        lensing.surface_density(bad, 1.0, 0.5, method="los")
+    # nu and n_ellipsoidal reach the ellipsoidal components
+    twopower = potential.TwoPowerTriaxialPotential(
+        amp=1.0, a=2.0, alpha=1.5, beta=3.5, b=0.8, c=0.6
+    )
+    with pytest.warns(galpyWarning, match=r"density \(n\) is not converged"):
+        lensing.surface_density(twopower, 1e-6, 0.0, n_ellipsoidal=6)
+    with pytest.warns(galpyWarning, match=r"surface density \(nu\) is not converged"):
+        lensing.deflection(twopower + disk, 10.0, 3.0, nu=8)
+    return None
+
+
+# Quantities that depend on the angular-diameter distances
+def test_critical_surface_density():
+    # Against c^2 D_s / (4 pi G D_d D_ds) with galpy's constants; the
+    # tests with distances and scales as Quantities are in test_quantity.py
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    pot = potential.NFWPotential(amp=1.0, a=2.0, ro=ro, vo=vo)
+    # distances as floats are in units of ro: 800, 1400, 900 Mpc
+    Dd, Ds, Dds = 8e5 / ro, 14e5 / ro, 9e5 / ro
+    # c in km/s, G in pc (km/s)^2 / Msun, distances in pc: Msun / pc^2
+    ref = (
+        (conversion._CIN10p5KMS * 1e5) ** 2.0
+        * 14e8
+        / (4.0 * numpy.pi * conversion._G * 8e8 * 9e8)
+    )
+    out = lensing.critical_surface_density(pot, Dd, Ds, Dds)
+    assert (
+        numpy.fabs(out * conversion.surfdens_in_msolpc2(vo, ro) / ref - 1.0) < 1e-10
+    ), "Critical surface density does not agree with c^2 D_s / (4 pi G D_d D_ds)"
+    # ro and vo can be given; Sigma_cr in physical units does not depend
+    # on them
+    assert (
+        numpy.fabs(
+            lensing.critical_surface_density(
+                pot, 8e5 / 5.0, 14e5 / 5.0, 9e5 / 5.0, ro=5.0, vo=180.0
+            )
+            * conversion.surfdens_in_msolpc2(180.0, 5.0)
+            / ref
+            - 1.0
+        )
+        < 1e-10
+    )
+    # the default scales are those of the potential, also in a sum
+    assert (
+        lensing.critical_surface_density(
+            pot + potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1, ro=ro, vo=vo),
+            Dd,
+            Ds,
+            Dds,
+        )
+        == out
+    )
+    for bad in [(-1.0, 2.0, 1.0), (1.0, 0.0, 1.0), (1.0, 2.0, -3.0)]:
+        with pytest.raises(ValueError, match="must be positive"):
+            lensing.critical_surface_density(pot, *bad)
+    return None
+
+
+def test_singular_isothermal_sphere_with_distances():
+    # Singular isothermal sphere with circular velocity vc = sqrt(2) sigma:
+    # Einstein radius theta_E = 4 pi (sigma/c)^2 D_ds / D_s,
+    # kappa = gamma = theta_E / (2 theta), tangential shear, alpha = theta_E,
+    # mu = 1 / (1 - theta_E / theta)
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    pot = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
+    Dd, Ds, Dds = 1e5, 1.75e5, 1.1e5
+    c = conversion._CIN10p5KMS * 1e5 / vo
+    thetaE = 2.0 * numpy.pi / c**2.0 * Dds / Ds
+    x = numpy.array([0.3, -1.2, 2.0, 0.01]) * thetaE * Dd
+    y = numpy.array([0.4, 0.5, -3.0, 0.02]) * thetaE * Dd
+    theta = numpy.sqrt(x**2.0 + y**2.0) / Dd
+    kappa = lensing.convergence(pot, x, y, Dd, Ds, Dds)
+    assert numpy.all(numpy.fabs(kappa / (thetaE / 2.0 / theta) - 1.0) < 1e-8), (
+        "Convergence of the singular isothermal sphere is wrong"
+    )
+    ax, ay = lensing.reduced_deflection(pot, x, y, Dd, Ds, Dds)
+    assert numpy.all(numpy.fabs(ax / (thetaE * x / Dd / theta) - 1.0) < 1e-8)
+    assert numpy.all(numpy.fabs(ay / (thetaE * y / Dd / theta) - 1.0) < 1e-8)
+    g1, g2 = lensing.shear(pot, x, y, Dd, Ds, Dds)
+    # tangential: gamma_1 = -gamma cos 2phi, gamma_2 = -gamma sin 2phi
+    phi = numpy.arctan2(y, x)
+    gamma = thetaE / 2.0 / theta
+    assert numpy.all(numpy.fabs(g1 + gamma * numpy.cos(2.0 * phi)) < 1e-8 * gamma)
+    assert numpy.all(numpy.fabs(g2 + gamma * numpy.sin(2.0 * phi)) < 1e-8 * gamma)
+    mu = lensing.magnification(pot, x, y, Dd, Ds, Dds)
+    assert numpy.all(numpy.fabs(mu * (1.0 - thetaE / theta) - 1.0) < 1e-7), (
+        "Magnification of the singular isothermal sphere is wrong"
+    )
+    # negative parity inside the Einstein radius
+    assert numpy.all((mu < 0.0) == (theta < thetaE))
+    return None
+
+
+def test_distance_quantities_consistency():
+    # For a triaxial halo plus a disk: kappa is Sigma / Sigma_cr and half the
+    # trace of psi_ij, and the magnification is the inverse of the Jacobian
+    # determinant of the lens mapping beta = theta - alpha(theta)
+    pot = potential.TriaxialNFWPotential(
+        amp=40.0, a=2.0, b=0.8, c=0.6, zvec=[0.3, -0.5, 0.8], pa=0.7
+    ) + potential.MiyamotoNagaiPotential(amp=3.0, a=0.5, b=0.3)
+    # distances such that the lens is close to critical at these positions
+    Dd, Ds, Dds = 1e5, 2e5, 1.3e5
+    sigma_cr = lensing.critical_surface_density(pot, Dd, Ds, Dds)
+    scale = 0.03 / lensing.surface_density(pot, 0.5, 0.2) * sigma_cr
+    pot = potential.TriaxialNFWPotential(
+        amp=40.0 * scale, a=2.0, b=0.8, c=0.6, zvec=[0.3, -0.5, 0.8], pa=0.7
+    ) + potential.MiyamotoNagaiPotential(amp=3.0 * scale, a=0.5, b=0.3)
+    x, y = numpy.array([0.5, -0.3, 0.05]), numpy.array([0.2, 0.6, -0.02])
+    args = (Dd, Ds, Dds)
+    kappa = lensing.convergence(pot, x, y, *args)
+    assert numpy.all(
+        numpy.fabs(kappa / (lensing.surface_density(pot, x, y) / sigma_cr) - 1.0)
+        < 1e-13
+    )
+    hxx, hxy, hyy = lensing.hessian(pot, x, y)
+    strength = 1.0 / (4.0 * numpy.pi * sigma_cr)
+    assert numpy.all(numpy.fabs(0.5 * strength * (hxx + hyy) / kappa - 1.0) < 1e-8), (
+        "Convergence is not half the trace of the Hessian of the lensing potential"
+    )
+    g1, g2 = lensing.shear(pot, x, y, *args)
+    mu = lensing.magnification(pot, x, y, *args)
+    assert numpy.all(
+        numpy.fabs(mu * ((1.0 - kappa) ** 2.0 - g1**2.0 - g2**2.0) - 1.0) < 1e-7
+    )
+
+    # Jacobian of the lens mapping by finite differences, in angle
+    def beta(tx, ty):
+        ax, ay = lensing.reduced_deflection(pot, tx * Dd, ty * Dd, *args)
+        return tx - ax, ty - ay
+
+    tx, ty, h = x / Dd, y / Dd, 1e-5 * 0.5 / Dd
+    bxp, byp = beta(tx + h, ty)
+    bxm, bym = beta(tx - h, ty)
+    cxp, cyp = beta(tx, ty + h)
+    cxm, cym = beta(tx, ty - h)
+    det = ((bxp - bxm) * (cyp - cym) - (cxp - cxm) * (byp - bym)) / (2.0 * h) ** 2.0
+    assert numpy.all(numpy.fabs(mu * det - 1.0) < 1e-6), (
+        "Magnification is not the inverse Jacobian determinant of the lens mapping"
+    )
+    # keywords are passed on, scalars give scalars
+    assert isinstance(lensing.convergence(pot, 0.5, 0.2, *args), float)
+    assert (
+        numpy.fabs(
+            lensing.convergence(pot, 0.5, 0.2, *args, method="los", n=800)
+            / lensing.convergence(pot, 0.5, 0.2, *args)
+            - 1.0
+        )
+        < 1e-8
+    )
     return None

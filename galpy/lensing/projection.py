@@ -82,6 +82,7 @@
 #   no warning is issued there.
 ###############################################################################
 import functools
+import operator
 import warnings
 
 import numpy
@@ -103,9 +104,10 @@ from ..potential import (
     evaluateR2derivs,
     evaluateRforces,
     evaluateRphiderivs,
+    flatten,
 )
 from ..potential.Potential import _pot_data_namespace
-from ..util import galpyWarning
+from ..util import conversion, galpyWarning
 
 _DEFAULT_N = 400
 _DEFAULT_RMIN = 1e-8
@@ -266,6 +268,101 @@ def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
     return out, R, phi
 
 
+def _split_components(Pot, method):
+    """
+    Split a potential into the components that have a fast lensing implementation and the rest.
+
+    Parameters
+    ----------
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential or a combined potential formed using addition (pot1+pot2+…).
+    method : None or str
+        None: components that are ellipsoidal potentials use galpy.lensing.ellipsoidal; "los": all components use the line-of-sight projection; "ellipsoidal": all components must be ellipsoidal potentials.
+
+    Returns
+    -------
+    tuple
+        (list of ellipsoidal components, the remaining potential or None when nothing remains).
+
+    Notes
+    -----
+    The choice is by the class of each component only. Wrapped potentials (e.g., an ellipsoidal potential inside RotateAndTiltWrapperPotential) are not ellipsoidal components.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    if method == "los":
+        return [], Pot
+    if method is not None and method != "ellipsoidal":
+        raise ValueError(
+            f"galpy.lensing: method must be None, 'los', or 'ellipsoidal', not {method!r}"
+        )
+    # Here rather than at the top: ellipsoidal imports from this module
+    from .ellipsoidal import _is_bare_ellipsoidal
+
+    # flatten returns a single potential or a combination; both iterate
+    # over their components
+    components = list(flatten(Pot))
+    fast = [pot for pot in components if _is_bare_ellipsoidal(pot)]
+    rest = [pot for pot in components if not _is_bare_ellipsoidal(pot)]
+    if method == "ellipsoidal" and len(rest) > 0:
+        raise TypeError(
+            "galpy.lensing: method='ellipsoidal' requires every component to be an EllipsoidalPotential (e.g., TriaxialNFWPotential) that is not wrapped; other components: "
+            + ", ".join(type(pot).__name__ for pot in rest)
+        )
+    if len(rest) == 0:
+        return fast, None
+    return fast, rest[0] if len(rest) == 1 else functools.reduce(operator.add, rest)
+
+
+def _ellipsoidal_kwargs(rmin, nu=None, n_ellipsoidal=None):
+    # Only what was given, so that the defaults remain those of ellipsoidal
+    kwargs = {"rmin": rmin}
+    if nu is not None:
+        kwargs["nu"] = nu
+    if n_ellipsoidal is not None:
+        kwargs["n"] = n_ellipsoidal
+    return kwargs
+
+
+def _parse_lengths(Pot, *lengths, ro=None, vo=None):
+    """
+    Convert lengths that may be astropy Quantities to internal units.
+
+    Parameters
+    ----------
+    Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        Potential that sets the default ro and vo.
+    *lengths : float, numpy.ndarray, or Quantity
+        Lengths; those without units are in internal units and returned as they are.
+    ro : float, optional
+        Distance scale in kpc (default: that of Pot).
+    vo : float, optional
+        Velocity scale in km/s (default: that of Pot).
+
+    Returns
+    -------
+    tuple
+        The lengths in internal units.
+
+    Notes
+    -----
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    if ro is None or vo is None:
+        phys = conversion.get_physical(Pot)
+        ro = phys["ro"] if ro is None else ro
+        vo = phys["vo"] if vo is None else vo
+    # Only Quantities: parse_length does not accept, e.g., lists
+    return tuple(
+        conversion.parse_length(length, ro=ro, vo=vo)
+        if conversion._APY_LOADED and isinstance(length, conversion.units.Quantity)
+        else length
+        for length in lengths
+    )
+
+
 def _parse_xy(Pot, x, y, *others):
     # The namespace (that of x, y, and others or of backend parameters of Pot),
     # the positions broadcast against each other, and whether they are scalars
@@ -278,7 +375,9 @@ def _parse_xy(Pot, x, y, *others):
     return xp, x, y, xp is numpy and x.ndim == 0
 
 
-def surface_density(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
+def surface_density(
+    Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN, method=None, n_ellipsoidal=None
+):
     r"""
     Surface density of a potential projected along the line of sight (the z axis).
 
@@ -286,14 +385,18 @@ def surface_density(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
-    x, y : float or array
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    x, y : float, array, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     t : float, optional
         Time (default: 0.0).
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+    method : str, optional
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+    n_ellipsoidal : int, optional
+        Number of nodes of the line-of-sight integral of the density for ellipsoidal components without a closed-form projection (default: that of ``galpy.lensing.ellipsoidal``); ``n`` only affects the components that use the line-of-sight projection.
 
     Returns
     -------
@@ -313,12 +416,34 @@ def surface_density(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
+    x, y, rmin = _parse_lengths(Pot, x, y, rmin)
     xp, x, y, scalar = _parse_xy(Pot, x, y, t)
-    (sigma,), _, _ = _los_integrate(xp, [evaluateDensities], Pot, x, y, t, n, rmin)
+    fast, Pot = _split_components(Pot, method)
+    sigma = xp.zeros_like(x)
+    if Pot is not None:
+        (los,), _, _ = _los_integrate(xp, [evaluateDensities], Pot, x, y, t, n, rmin)
+        sigma = sigma + los
+    if len(fast) > 0:
+        from . import ellipsoidal
+
+        for pot in fast:
+            sigma = sigma + ellipsoidal.surface_density(
+                pot, x, y, **_ellipsoidal_kwargs(rmin, None, n_ellipsoidal)
+            )
     return sigma[()] if scalar else sigma
 
 
-def deflection(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
+def deflection(
+    Pot,
+    x,
+    y,
+    t=0.0,
+    n=_DEFAULT_N,
+    rmin=_DEFAULT_RMIN,
+    method=None,
+    nu=None,
+    n_ellipsoidal=None,
+):
     r"""
     Deflection of a light ray by a potential, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the transverse gradient of the potential.
 
@@ -326,14 +451,20 @@ def deflection(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
-    x, y : float or array
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    x, y : float, array, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     t : float, optional
         Time (default: 0.0).
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+    method : str, optional
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+    nu : int, optional
+        Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
+    n_ellipsoidal : int, optional
+        Number of nodes of the line-of-sight integral of the density for ellipsoidal components without a closed-form projection (default: that of ``galpy.lensing.ellipsoidal``); ``n`` only affects the components that use the line-of-sight projection.
 
     Returns
     -------
@@ -353,17 +484,39 @@ def deflection(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
     - 2026-12-21 - Written, vectorized version of the function in the book - Bovy (UofT)
 
     """
+    x, y, rmin = _parse_lengths(Pot, x, y, rmin)
     xp, x, y, scalar = _parse_xy(Pot, x, y, t)
-    (int_Rforce, int_phitorque), R, phi = _los_integrate(
-        xp, [evaluateRforces, evaluatephitorques], Pot, x, y, t, n, rmin
-    )
-    cp, sp = xp.cos(phi), xp.sin(phi)
-    ax = -2.0 * (int_Rforce * cp - int_phitorque * sp / R)
-    ay = -2.0 * (int_Rforce * sp + int_phitorque * cp / R)
+    fast, Pot = _split_components(Pot, method)
+    ax, ay = xp.zeros_like(x), xp.zeros_like(x)
+    if Pot is not None:
+        (int_Rforce, int_phitorque), R, phi = _los_integrate(
+            xp, [evaluateRforces, evaluatephitorques], Pot, x, y, t, n, rmin
+        )
+        cp, sp = xp.cos(phi), xp.sin(phi)
+        ax = ax - 2.0 * (int_Rforce * cp - int_phitorque * sp / R)
+        ay = ay - 2.0 * (int_Rforce * sp + int_phitorque * cp / R)
+    if len(fast) > 0:
+        from . import ellipsoidal
+
+        for pot in fast:
+            fx, fy = ellipsoidal.deflection(
+                pot, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
+            )
+            ax, ay = ax + fx, ay + fy
     return (ax[()], ay[()]) if scalar else (ax, ay)
 
 
-def hessian(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
+def hessian(
+    Pot,
+    x,
+    y,
+    t=0.0,
+    n=_DEFAULT_N,
+    rmin=_DEFAULT_RMIN,
+    method=None,
+    nu=None,
+    n_ellipsoidal=None,
+):
     r"""
     Lens-plane Hessian of the projected potential, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the transverse second derivatives of the potential.
 
@@ -371,14 +524,20 @@ def hessian(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
-    x, y : float or array
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
+    x, y : float, array, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     t : float, optional
         Time (default: 0.0).
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+    method : str, optional
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+    nu : int, optional
+        Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
+    n_ellipsoidal : int, optional
+        Number of nodes of the line-of-sight integral of the density for ellipsoidal components without a closed-form projection (default: that of ``galpy.lensing.ellipsoidal``); ``n`` only affects the components that use the line-of-sight projection.
 
     Returns
     -------
@@ -398,50 +557,62 @@ def hessian(Pot, x, y, t=0.0, n=_DEFAULT_N, rmin=_DEFAULT_RMIN):
     - 2026-12-21 - Written, vectorized version of the function in the book - Bovy (UofT)
 
     """
+    x, y, rmin = _parse_lengths(Pot, x, y, rmin)
     xp, x, y, scalar = _parse_xy(Pot, x, y, t)
-    (
-        (int_Rforce, int_phitorque, int_R2deriv, int_phi2deriv, int_Rphideriv),
-        R,
-        phi,
-    ) = _los_integrate(
-        xp,
-        [
-            evaluateRforces,
-            evaluatephitorques,
-            evaluateR2derivs,
-            evaluatephi2derivs,
-            evaluateRphiderivs,
-        ],
-        Pot,
-        x,
-        y,
-        t,
-        n,
-        rmin,
-    )
-    cp, sp = xp.cos(phi), xp.sin(phi)
-    cp2, sp2, cpsp = cp**2.0, sp**2.0, cp * sp
-    hxx = 2.0 * (
-        int_R2deriv * cp2
-        - 2.0 * int_Rphideriv * cpsp / R
-        + int_phi2deriv * sp2 / R**2.0
-        - int_Rforce * sp2 / R
-        - 2.0 * int_phitorque * cpsp / R**2.0
-    )
-    hyy = 2.0 * (
-        int_R2deriv * sp2
-        + 2.0 * int_Rphideriv * cpsp / R
-        + int_phi2deriv * cp2 / R**2.0
-        - int_Rforce * cp2 / R
-        + 2.0 * int_phitorque * cpsp / R**2.0
-    )
-    hxy = 2.0 * (
-        int_R2deriv * cpsp
-        + int_Rphideriv * (cp2 - sp2) / R
-        - int_phi2deriv * cpsp / R**2.0
-        + int_Rforce * cpsp / R
-        + int_phitorque * (cp2 - sp2) / R**2.0
-    )
+    fast, Pot = _split_components(Pot, method)
+    hxx, hxy, hyy = xp.zeros_like(x), xp.zeros_like(x), xp.zeros_like(x)
+    if Pot is not None:
+        (
+            (int_Rforce, int_phitorque, int_R2deriv, int_phi2deriv, int_Rphideriv),
+            R,
+            phi,
+        ) = _los_integrate(
+            xp,
+            [
+                evaluateRforces,
+                evaluatephitorques,
+                evaluateR2derivs,
+                evaluatephi2derivs,
+                evaluateRphiderivs,
+            ],
+            Pot,
+            x,
+            y,
+            t,
+            n,
+            rmin,
+        )
+        cp, sp = xp.cos(phi), xp.sin(phi)
+        cp2, sp2, cpsp = cp**2.0, sp**2.0, cp * sp
+        hxx = hxx + 2.0 * (
+            int_R2deriv * cp2
+            - 2.0 * int_Rphideriv * cpsp / R
+            + int_phi2deriv * sp2 / R**2.0
+            - int_Rforce * sp2 / R
+            - 2.0 * int_phitorque * cpsp / R**2.0
+        )
+        hyy = hyy + 2.0 * (
+            int_R2deriv * sp2
+            + 2.0 * int_Rphideriv * cpsp / R
+            + int_phi2deriv * cp2 / R**2.0
+            - int_Rforce * cp2 / R
+            + 2.0 * int_phitorque * cpsp / R**2.0
+        )
+        hxy = hxy + 2.0 * (
+            int_R2deriv * cpsp
+            + int_Rphideriv * (cp2 - sp2) / R
+            - int_phi2deriv * cpsp / R**2.0
+            + int_Rforce * cpsp / R
+            + int_phitorque * (cp2 - sp2) / R**2.0
+        )
+    if len(fast) > 0:
+        from . import ellipsoidal
+
+        for pot in fast:
+            fxx, fxy, fyy = ellipsoidal.hessian(
+                pot, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
+            )
+            hxx, hxy, hyy = hxx + fxx, hxy + fxy, hyy + fyy
     return (hxx[()], hxy[()], hyy[()]) if scalar else (hxx, hxy, hyy)
 
 
@@ -454,6 +625,9 @@ def lensing_potential(
     n=_DEFAULT_N,
     rmin=_DEFAULT_RMIN,
     npath=_DEFAULT_NPATH,
+    method=None,
+    nu=None,
+    n_ellipsoidal=None,
 ):
     r"""
     Projected potential that gives the lensing potential, relative to its value at a reference position, in internal units and without the factor of the speed of light: twice the line-of-sight integral of the potential.
@@ -462,18 +636,24 @@ def lensing_potential(
     ----------
     Pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential or a combined potential formed using addition (pot1+pot2+…); orient it relative to the line of sight with RotateAndTiltWrapperPotential.
-    x, y : float or array
-        Lens-plane position(s) in internal units (can be arrays that broadcast against each other).
-    ref : tuple of float, optional
-        Lens-plane position (x,y) in internal units where the result is zero; cannot be the center (default: (1.0, 0.0)).
+    x, y : float, array, or Quantity
+        Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
+    ref : tuple of float or Quantity, optional
+        Lens-plane position (x,y), in internal units or as Quantities with units of length, where the result is zero; cannot be the center (default: (1.0, 0.0)).
     t : float, optional
         Time (default: 0.0).
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
-    rmin : float, optional
+    rmin : float or Quantity, optional
         Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
     npath : int, optional
         Order of the two Gauss-Legendre quadratures along the lens-plane path from the reference position (default: 32); there is no convergence check on this quadrature, see the Notes for its measured accuracy.
+    method : str, optional
+        None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
+    nu : int, optional
+        Number of nodes of the one-dimensional integral over the surface density for ellipsoidal components (default: that of ``galpy.lensing.ellipsoidal``).
+    n_ellipsoidal : int, optional
+        Number of nodes of the line-of-sight integral of the density for ellipsoidal components without a closed-form projection (default: that of ``galpy.lensing.ellipsoidal``); ``n`` only affects the components that use the line-of-sight projection.
 
     Returns
     -------
@@ -497,6 +677,7 @@ def lensing_potential(
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
+    x, y, rmin, *ref = _parse_lengths(Pot, x, y, rmin, *ref)
     xp, x, y, scalar = _parse_xy(Pot, x, y, t, *ref)
     R, phi = _polar(xp, x, y, rmin)
     xref, yref = ref if xp is numpy else coerce_coords(xp, x, y, *ref)[2:]
@@ -515,6 +696,9 @@ def lensing_potential(
         t=t,
         n=n,
         rmin=rmin,
+        method=method,
+        nu=nu,
+        n_ellipsoidal=n_ellipsoidal,
     )
     out = xp.sum(glw * (-ax * xp.sin(phis) + ay * xp.cos(phis)), axis=-1) * (
         Rref * dphi
@@ -523,6 +707,16 @@ def lensing_potential(
     dlnR = xp.log(R / Rref)
     Rs = Rref * xp.exp(dlnR[..., None] * glx)
     cp, sp = xp.cos(phi)[..., None], xp.sin(phi)[..., None]
-    ax, ay = deflection(Pot, Rs * cp, Rs * sp, t=t, n=n, rmin=rmin)
+    ax, ay = deflection(
+        Pot,
+        Rs * cp,
+        Rs * sp,
+        t=t,
+        n=n,
+        rmin=rmin,
+        method=method,
+        nu=nu,
+        n_ellipsoidal=n_ellipsoidal,
+    )
     out = out + xp.sum(glw * (ax * cp + ay * sp) * Rs, axis=-1) * dlnR
     return out[()] if scalar else out
