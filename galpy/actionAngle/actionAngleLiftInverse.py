@@ -553,10 +553,7 @@ class _LiftedTorus:
                     [0.0 * K[0], 0.0 * K[0], 2.0 * self.Lz / K[0] ** 3, 0.0 * K[0]]
                 )
                 eta = numpy.array(
-                    [
-                        G.solve(_symp(D[:, j], dX), Om, cut, drop, band)
-                        for j in range(2)
-                    ]
+                    [G.solve(_symp(D[:, j], dX), Om, cut, drop, band) for j in range(2)]
                 )
                 src = -numpy.array([_symp(N[:, j], dX) for j in range(2)])
             else:
@@ -564,9 +561,7 @@ class _LiftedTorus:
                 eta[i] = 1.0
                 src = 0.0
             rhs = numpy.einsum("ij...,j...->i...", T, eta) + src
-            xi = numpy.array(
-                [G.solve(rhs[j], Om, cut, drop, band) for j in range(2)]
-            )
+            xi = numpy.array([G.solve(rhs[j], Om, cut, drop, band) for j in range(2)])
             dK.append(
                 numpy.einsum("ci...,i...->c...", D, xi)
                 + numpy.einsum("ci...,i...->c...", N, eta)
