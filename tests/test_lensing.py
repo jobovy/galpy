@@ -112,12 +112,23 @@ def test_plummer_analytic():
     return None
 
 
+class _LosNFWPotential(potential.NFWPotential):
+    # The same model on the line-of-sight path: only the exact spherical
+    # classes go through the closed forms of galpy.lensing.ellipsoidal
+    pass
+
+
+class _LosHernquistPotential(potential.HernquistPotential):
+    pass
+
+
 def test_surface_density_vs_surfdens():
     # Against the potentials' own surfdens, out to a height where the
     # remainder is negligible (Hernquist's surfdens is nan at infinite height)
     x, y = _positions()
     for pot, zmax in [
         (potential.HernquistPotential(amp=0.8, a=0.5), 1e6),
+        (_LosHernquistPotential(amp=0.8, a=0.5), 1e6),
         (potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1), numpy.inf),
     ]:
         sigma = lensing.surface_density(pot, x, y)
@@ -135,13 +146,15 @@ def _test_potentials(rotated=True):
     # limits how well their derivatives satisfy the Poisson equation along
     # the line of sight (error ~glorder^-4; for the triaxial NFW 7e-8 at the
     # default glorder=50 and 2e-11 at glorder=400, in the trace of the Hessian)
+    # (spherical NFW both through the closed forms and, as a subclass, on
+    # the line-of-sight path; the sum on the line-of-sight path)
     out = [
         potential.NFWPotential(amp=1.3, a=2.0),
+        _LosNFWPotential(amp=1.3, a=2.0),
         potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1),
         potential.PerfectEllipsoidPotential(amp=1.0, a=0.7, b=0.6, c=0.8, glorder=100),
         potential.TriaxialNFWPotential(amp=1.0, a=1.5, b=0.8, c=0.6, glorder=400),
-        potential.HernquistPotential(amp=0.8, a=0.5)
-        + potential.NFWPotential(amp=1.3, a=2.0),
+        _LosHernquistPotential(amp=0.8, a=0.5) + _LosNFWPotential(amp=1.3, a=2.0),
     ]
     if rotated:
         # Only accepts scalar inputs, so slow; a disk at an angle is not
@@ -266,13 +279,18 @@ def test_orientation_edge_on():
 
 
 def test_additivity():
-    hp = potential.HernquistPotential(amp=0.8, a=0.5)
-    np = potential.NFWPotential(amp=1.3, a=2.0)
+    # on the line-of-sight path, and with one component through the closed
+    # forms
     x, y = _positions()
-    for func in [lensing.surface_density, lensing.deflection, lensing.hessian]:
-        both = numpy.array(func(hp + np, x, y))
-        summed = numpy.array(func(hp, x, y)) + numpy.array(func(np, x, y))
-        assert numpy.all(numpy.fabs(both - summed) <= 1e-13 * numpy.fabs(both))
+    for hp in [
+        _LosHernquistPotential(amp=0.8, a=0.5),
+        potential.HernquistPotential(amp=0.8, a=0.5),
+    ]:
+        np = _LosNFWPotential(amp=1.3, a=2.0)
+        for func in [lensing.surface_density, lensing.deflection, lensing.hessian]:
+            both = numpy.array(func(hp + np, x, y))
+            summed = numpy.array(func(hp, x, y)) + numpy.array(func(np, x, y))
+            assert numpy.all(numpy.fabs(both - summed) <= 1e-13 * numpy.fabs(both))
     return None
 
 
@@ -435,7 +453,7 @@ def test_only_scalar_only_potentials_fall_back_to_loop():
 
 def test_n_too_small_raises():
     # The convergence check needs n//2 >= 1 nodes
-    pot = potential.NFWPotential(amp=1.0, a=2.0)
+    pot = _LosNFWPotential(amp=1.0, a=2.0)
     with pytest.raises(ValueError, match="n must be at least 2"):
         lensing.surface_density(pot, 1.0, 0.5, n=1)
     return None
@@ -1455,6 +1473,117 @@ def test_Lens_critical_curve_not_around_the_center_of_the_grid():
     return None
 
 
+def test_spherical_profiles_use_the_ellipsoidal_closed_forms():
+    # NFW, Hernquist, Jaffe, and power-law spheres have the density of an
+    # ellipsoidal class with b = c = 1 and go through its closed forms:
+    # the same as that class to rounding, and as the line-of-sight
+    # projection to its accuracy
+    rng = numpy.random.default_rng(2)
+    x = 10.0 ** rng.uniform(-3.0, 2.0, 30) * rng.choice([-1.0, 1.0], 30)
+    y = 10.0 ** rng.uniform(-3.0, 2.0, 30) * rng.choice([-1.0, 1.0], 30)
+    functions = [lensing.surface_density, lensing.deflection, lensing.hessian]
+    pairs = [
+        (
+            potential.NFWPotential(amp=2.3, a=1.7),
+            potential.TriaxialNFWPotential(amp=2.3, a=1.7),
+        ),
+        (
+            potential.HernquistPotential(amp=2.3, a=1.7),
+            potential.TriaxialHernquistPotential(amp=2.3, a=1.7),
+        ),
+        (
+            potential.JaffePotential(amp=2.3, a=1.7),
+            potential.TriaxialJaffePotential(amp=2.3, a=1.7),
+        ),
+        (
+            potential.PowerSphericalPotential(amp=2.3, alpha=2.2, r1=1.7),
+            potential.PowerTriaxialPotential(amp=2.3, alpha=2.2, r1=1.7),
+        ),
+        # (normalized: the amplitude as stored)
+        (potential.NFWPotential(a=1.7, normalize=0.8), None),
+    ]
+    for spherical, triaxial in pairs:
+        for func in functions:
+            fast = numpy.array(func(spherical, x, y))
+            assert numpy.all(
+                fast == numpy.array(func(spherical, x, y, method="ellipsoidal"))
+            )
+            los = numpy.array(func(spherical, x, y, method="los", n=1600))
+            scale = numpy.sqrt(numpy.sum(numpy.atleast_2d(los) ** 2.0, axis=0))
+            assert numpy.all(numpy.fabs(fast - los) < 1e-11 * scale)
+            if triaxial is not None:
+                same = numpy.array(func(triaxial, x, y))
+                assert numpy.all(numpy.fabs(fast - same) < 1e-14 * scale)
+    # with the units of the spherical potential
+    physical = potential.NFWPotential(amp=2.3, a=1.7, ro=8.0, vo=220.0)
+    for func in functions:
+        fast = numpy.array(func(physical, 1.0, 0.5))
+        los = numpy.array(func(physical, 1.0, 0.5, method="los", n=1600))
+        assert numpy.all(numpy.fabs(fast / los - 1.0) < 1e-11)
+    # in a sum with a component that has no fast path, each on its own path
+    disk = potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.3)
+    both = numpy.array(lensing.deflection(pairs[0][0] + disk, x, y))
+    parts = numpy.array(lensing.deflection(pairs[0][0], x, y)) + numpy.array(
+        lensing.deflection(disk, x, y)
+    )
+    assert numpy.all(numpy.fabs(both - parts) < 1e-14 * numpy.fabs(parts).max())
+
+    # Far inside the scale radius, where the default nodes of the
+    # line-of-sight path are too few: with x = R / a and L = ln(2 / x),
+    #   NFW:       Sigma = amp (L - 1) / (2 pi a^2),   alpha = 2 amp x (L - 1/2) / a
+    #   Hernquist: Sigma = amp (2 L - 3) / (4 pi a^2), alpha = 2 amp x (L - 1) / a
+    # up to terms of relative order x^2
+    amp, a = 2.3, 1.7
+    R = numpy.array([1e-8, 1e-10, 1e-14, 1e-20])
+    xs, ys = R * numpy.cos(0.7), R * numpy.sin(0.7)
+    L = numpy.log(2.0 * a / R)
+    for pot, sigma, alpha in [
+        (
+            potential.NFWPotential(amp=amp, a=a),
+            amp * (L - 1.0) / (2.0 * numpy.pi * a**2.0),
+            2.0 * amp * R / a**2.0 * (L - 0.5),
+        ),
+        (
+            potential.HernquistPotential(amp=amp, a=a),
+            amp * (2.0 * L - 3.0) / (4.0 * numpy.pi * a**2.0),
+            2.0 * amp * R / a**2.0 * (L - 1.0),
+        ),
+    ]:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", galpyWarning)
+            ax, ay = lensing.deflection(pot, xs, ys)
+            out = lensing.surface_density(pot, xs, ys)
+        assert numpy.all(numpy.fabs(out / sigma - 1.0) < 1e-13)
+        assert numpy.all(numpy.fabs(numpy.hypot(ax, ay) / alpha - 1.0) < 1e-13)
+        assert numpy.all(numpy.fabs(ay / ax / numpy.tan(0.7) - 1.0) < 1e-13)
+    # The amplitude is read at each call: one changed after set-up is seen
+    pot = potential.NFWPotential(amp=amp, a=a)
+    pot.normalize(0.7)
+    before = numpy.array(lensing.deflection(pot, 1.0, 0.5))
+    pot.normalize(1.4)
+    after = numpy.array(lensing.deflection(pot, 1.0, 0.5))
+    assert numpy.all(numpy.fabs(after / before - 2.0) < 1e-13)
+    doubled = numpy.array(lensing.deflection(2.0 * pot, 1.0, 0.5))
+    assert numpy.all(numpy.fabs(doubled / after - 2.0) < 1e-13)
+
+    # Not included: a power law whose projection or central mass diverges,
+    # spherical classes without a closed-form projection, and subclasses
+    class OtherNFW(potential.NFWPotential):
+        pass
+
+    for other in [
+        potential.PowerSphericalPotential(alpha=0.5),
+        potential.PowerSphericalPotential(alpha=3.0),
+        potential.DehnenSphericalPotential(alpha=1.5),
+        potential.TwoPowerSphericalPotential(alpha=1.5, beta=3.5),
+        potential.PlummerPotential(),
+        OtherNFW(amp=2.3, a=1.7),
+    ]:
+        with pytest.raises(TypeError, match="method='ellipsoidal' requires"):
+            lensing.deflection(other, 1.0, 0.5, method="ellipsoidal")
+    return None
+
+
 def test_Lens_source_position_needs_both_coordinates():
     # One coordinate of the source alone is an error (it was ignored, and
     # the source position of each ray used instead)
@@ -1805,13 +1934,15 @@ def test_only_the_center_is_replaced():
     x, y = 1e-14 * numpy.cos(0.7), 1e-14 * numpy.sin(0.7)
     ax, ay = lensing.deflection(kepler, x, y)
     assert numpy.fabs(numpy.hypot(ax, ay) / (4.0 * 1.3 / 1e-14) - 1.0) < 1e-12
-    ax, ay = lensing.deflection(sis, x, y)
-    assert numpy.fabs(numpy.hypot(ax, ay) / (8.0 * numpy.pi**2.0 * 1.3) - 1.0) < 1e-12
-    assert numpy.fabs(ay / ax - numpy.tan(0.7)) < 1e-12
-    assert (
-        numpy.fabs(lensing.surface_density(sis, x, y) / (numpy.pi * 1.3 / 1e-14) - 1.0)
-        < 1e-12
-    )
+    # (the sphere also through its closed form, the default)
+    for method in ["los", None]:
+        ax, ay = lensing.deflection(sis, x, y, method=method)
+        assert (
+            numpy.fabs(numpy.hypot(ax, ay) / (8.0 * numpy.pi**2.0 * 1.3) - 1.0) < 1e-12
+        )
+        assert numpy.fabs(ay / ax - numpy.tan(0.7)) < 1e-12
+        sigma = lensing.surface_density(sis, x, y, method=method)
+        assert numpy.fabs(sigma / (numpy.pi * 1.3 / 1e-14) - 1.0) < 1e-12
     # Closed-form ellipsoidal profile at 1e-14: same as with more nodes
     nfw = potential.TriaxialNFWPotential(amp=1.3, a=2.0, b=0.8, c=0.6)
     ax, ay = lensing.deflection(nfw, x, y)

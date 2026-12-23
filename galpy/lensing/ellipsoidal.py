@@ -151,8 +151,14 @@ from scipy import special
 
 from ..potential.EllipsoidalPotential import EllipsoidalPotential
 from ..potential.PerfectEllipsoidPotential import PerfectEllipsoidPotential
+from ..potential.PowerSphericalPotential import PowerSphericalPotential
 from ..potential.PowerTriaxialPotential import PowerTriaxialPotential
 from ..potential.TriaxialGaussianPotential import TriaxialGaussianPotential
+from ..potential.TwoPowerSphericalPotential import (
+    HernquistPotential,
+    JaffePotential,
+    NFWPotential,
+)
 from ..potential.TwoPowerTriaxialPotential import (
     TriaxialHernquistPotential,
     TriaxialJaffePotential,
@@ -221,7 +227,80 @@ def _is_bare_ellipsoidal(pot):
     )
 
 
+class _SphericalProfile:
+    # The values that the functions of this module read from a potential,
+    # for a spherical potential whose density is that of the ellipsoidal
+    # class kind with b = c = 1: the amplitude that multiplies the density
+    # as a function of m of that class, its parameters (a or alpha), the
+    # shape, and the unit scales of the spherical potential
+    def __init__(self, pot, kind, amp, **parameters):
+        self.kind = kind
+        self._amp = amp
+        self._b2 = self._c2 = 1.0
+        self._aligned = True
+        for name in ("_ro", "_vo", "_roSet", "_voSet"):
+            setattr(self, name, getattr(pot, name))
+        for name, value in parameters.items():
+            setattr(self, name, value)
+
+
+# Spherical classes with the density of an ellipsoidal class that has a
+# closed-form projection; both have rho = amp / (4 pi a^3) times the
+# function of m = r of the ellipsoidal class
+_SPHERICAL_TWO_POWER = {
+    NFWPotential: TriaxialNFWPotential,
+    HernquistPotential: TriaxialHernquistPotential,
+    JaffePotential: TriaxialJaffePotential,
+}
+
+
+def _as_ellipsoidal(pot):
+    """
+    The form of a potential that the functions of galpy.lensing.ellipsoidal take, if it has one.
+
+    Parameters
+    ----------
+    pot : Potential
+        Potential instance.
+
+    Returns
+    -------
+    Potential, _SphericalProfile, or None
+        pot itself if it is a bare EllipsoidalPotential (see _is_bare_ellipsoidal); a description of its profile if it is an NFWPotential, HernquistPotential, JaffePotential, or a PowerSphericalPotential with 1 < alpha < 3; None otherwise.
+
+    Notes
+    -----
+    The spherical classes are compared exactly: a subclass may change the density. TwoPowerSphericalPotential and DehnenSphericalPotential have no closed-form projection in general, and the line-of-sight projection is faster for them than the ellipsoidal expressions with a quadrature for the projection, so they are not included. Neither are spherical potentials with a closed-form deflection of their own that is not implemented here (e.g., PlummerPotential).
+
+    - 2026-12-22 - Written - Bovy (UofT)
+
+    """
+    if _is_bare_ellipsoidal(pot):
+        return pot
+    kind = _SPHERICAL_TWO_POWER.get(type(pot))
+    if kind is not None:
+        return _SphericalProfile(
+            pot, kind, pot._amp / (4.0 * numpy.pi * pot.a**3.0), a=pot.a
+        )
+    if type(pot) is PowerSphericalPotential and 1.0 < pot.alpha < 3.0:
+        # rho = amp (3 - alpha) / (4 pi) r^-alpha
+        return _SphericalProfile(
+            pot,
+            PowerTriaxialPotential,
+            pot._amp * (3.0 - pot.alpha) / (4.0 * numpy.pi),
+            alpha=pot.alpha,
+        )
+    return None
+
+
+def _kind(pot):
+    # The ellipsoidal class whose density profile a component has
+    return pot.kind if type(pot) is _SphericalProfile else type(pot)
+
+
 def _check_ellipsoidal(pot):
+    if type(pot) is _SphericalProfile:
+        return None
     if not _is_bare_ellipsoidal(pot):
         raise TypeError(
             "galpy.lensing.ellipsoidal functions require a single EllipsoidalPotential instance (e.g., TriaxialNFWPotential) that does not override the density or the forces of EllipsoidalPotential"
@@ -457,7 +536,8 @@ def _abel_closed_form(pot, xi, deriv):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    if type(pot) is PowerTriaxialPotential:
+    kind = _kind(pot)
+    if kind is PowerTriaxialPotential:
         # rho = m^-alpha
         norm = (
             numpy.sqrt(numpy.pi)
@@ -467,18 +547,18 @@ def _abel_closed_form(pot, xi, deriv):
         if deriv:
             return norm * (1.0 - pot.alpha) * xi ** (-pot.alpha)
         return norm * xi ** (1.0 - pot.alpha)
-    if type(pot) is TriaxialNFWPotential:
+    if kind is TriaxialNFWPotential:
         return _abel_nfw_hernquist(pot, xi, deriv, False)
-    if type(pot) is TriaxialHernquistPotential:
+    if kind is TriaxialHernquistPotential:
         return _abel_nfw_hernquist(pot, xi, deriv, True)
-    if type(pot) is TriaxialJaffePotential:
+    if kind is TriaxialJaffePotential:
         return _abel_jaffe(pot, xi, deriv)
-    if type(pot) is PerfectEllipsoidPotential:
+    if kind is PerfectEllipsoidPotential:
         # rho = (a^2 + m^2)^-2
         if deriv:
             return -1.5 * numpy.pi * xi * (pot.a2 + xi**2.0) ** -2.5
         return 0.5 * numpy.pi * (pot.a2 + xi**2.0) ** -1.5
-    if type(pot) is TriaxialGaussianPotential:
+    if kind is TriaxialGaussianPotential:
         # rho = exp(-m^2 / [2 sigma^2])
         out = numpy.sqrt(numpy.pi * pot._twosigma2) * numpy.exp(
             -(xi**2.0) / pot._twosigma2
@@ -617,7 +697,7 @@ def _surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo
         Pinv[0, 0] * x**2.0 + 2.0 * Pinv[0, 1] * x * y + Pinv[1, 1] * y**2.0
     )
     out = pot._amp * prefac * _abel(pot, xi, n)
-    if type(pot) not in _CLOSED_FORM_PROFILES:
+    if _kind(pot) not in _CLOSED_FORM_PROFILES:
         half = pot._amp * prefac * _abel(pot, xi, n // 2)
         _warn_if_not_converged([out], [numpy.fabs(out)], {"n": [half]})
     return out[()] if scalar else out
@@ -1110,12 +1190,12 @@ def _checked_sum(pots, x, y, nu, n, hess):
 
 
 def _checked(pot, x, y, nu, n, hess):
-    if isinstance(pot, PowerTriaxialPotential):
+    if issubclass(_kind(pot), PowerTriaxialPotential):
         # Closed form: nothing to check
         return _power_law(pot, x, y, hess)
     out, norm = _deflection_and_hessian(pot, x, y, nu, n, hess)
     halves = {"nu": _deflection_and_hessian(pot, x, y, nu // 2, n, hess)[0]}
-    if type(pot) not in _CLOSED_FORM_PROFILES:
+    if _kind(pot) not in _CLOSED_FORM_PROFILES:
         # Otherwise there is no line-of-sight quadrature to check
         halves["n"] = _deflection_and_hessian(pot, x, y, nu, n // 2, hess)[0]
     _warn_if_not_converged(out, norm, halves)
