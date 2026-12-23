@@ -761,7 +761,10 @@ at release.]
   by tying the Fourier modes with small divisors smoothly to those of the
   Staeckel approximation, and a family is smooth across the resonances in
   its box, whose modes are tied at all of its nodes and restored, with a
-  smooth limit on their divisors, where the family is evaluated. Added
+  smooth limit on their divisors, where the family is evaluated; with
+  resonant_terms= as well, the family's tori are instead those without
+  the terms of the tied resonances, on which the Hamiltonian depends on
+  the resonant angles alone. Added
   actionAngleLift, the forward transformation through such a family.
 
 - Added the methods SOS and plotSOS to the inverse action-angle classes

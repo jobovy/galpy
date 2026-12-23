@@ -18348,6 +18348,7 @@ def test_actionAngleLiftInverse_resonance_band():
     with pytest.warns(galpyWarning, match="did not converge: its last step"):
         actionAngleLiftInverse(nmodes=(32, 32), resonance_band=0.02, maxiter=1, **kw)
     # only for tori from the Staeckel approximation, with all terms
+    # (with terms left out for a family alone)
     for extra in (dict(start="previous"), dict(resonant_terms=[(2, -2)])):
         with pytest.raises(ValueError, match="resonance_band= is for tori"):
             actionAngleLiftInverse(**{**kw, **extra}, resonance_band=0.02)
@@ -18455,6 +18456,67 @@ def test_actionAngleLiftInverse_resonance_band_family():
     assert dev.max() > 1e-3
     assert numpy.fabs(o.R(ts).max() / R.max() - 1.0) < 0.02
     assert numpy.fabs(numpy.fabs(o.z(ts)).max() / numpy.fabs(z).max() - 1.0) < 0.02
+    return None
+
+
+def test_actionAngleLiftInverse_resonance_band_resonant_terms():
+    # A family with resonance_band= and resonant_terms= on a box that the
+    # 1:1 resonance of the radial and vertical frequencies crosses: on its
+    # nodes' tori the Hamiltonian is a function of the resonant angle alone,
+    # unlike on those of the family with resonance_band= only, whose tied
+    # modes are those of the Staeckel approximation
+    import warnings
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014, evaluatePotentials
+    from galpy.util import galpyWarning
+
+    kw = dict(
+        pot=MWPotential2014,
+        jrs=[0.03, 0.046],
+        Lzs=[0.78, 0.82],
+        jzs=[0.045, 0.07],
+        setup_interp=True,
+        nnodes=(2, 2, 2),
+        nmodes=(16, 64),
+        resonance_band=0.02,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(resonant_terms=[(2, -2)], **kw)
+        aAT = actionAngleLiftInverse(**kw)
+    # the tied resonances, with that of resonant_terms=
+    assert (2, -2) in aAL.resonances(0.04, 0.8, 0.0575)
+    assert aAL.resonances(0.04, 0.8, 0.0575) == aAT.resonances(0.04, 0.8, 0.0575)
+    n = 64
+    th = 2.0 * numpy.pi * numpy.arange(n) / n
+    tr, tz = (a.ravel() for a in numpy.meshgrid(th, th, indexing="ij"))
+    k = numpy.fft.fftfreq(n, 1.0 / n)
+    resonant = k[:, None] == -k[None, :]
+
+    def harmonics(aA, J):
+        # rms of the resonant and of the other harmonics of the Hamiltonian
+        R, vR, vT, z, vz, _ = aA(*J, tr, 0.0, tz)
+        H = 0.5 * (vR**2 + vT**2 + vz**2) + evaluatePotentials(
+            MWPotential2014, R, z, use_physical=False
+        )
+        c = numpy.abs(numpy.fft.fft2(H.reshape((n, n)))) / n**2
+        c[0, 0] = 0.0
+        return [numpy.sqrt((c[m] ** 2).sum()) for m in (resonant, ~resonant)]
+
+    # the nodes are the corners of the box, on both sides of the resonance
+    for J in ((0.03, 0.78, 0.045), (0.046, 0.82, 0.07)):
+        res, other = harmonics(aAL, J)
+        assert res > 3e-6 and other < 0.05 * res
+        res, other = harmonics(aAT, J)
+        assert other > res
+        errs = aAL.invariance_error(*J)
+        assert errs[-1] < 1e-5 * errs[0]
+        assert errs[-1] < 1e-3 * aAT.invariance_error(*J)[-1]
+    Or, _, Oz = aAL.Freqs(0.03, 0.78, 0.045)
+    assert Or / Oz < 0.97
+    Or, _, Oz = aAL.Freqs(0.046, 0.82, 0.07)
+    assert Or / Oz > 1.03
     return None
 
 
