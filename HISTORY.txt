@@ -941,8 +941,8 @@ at release.]
   3e-7 at ``R = 1e-3 b``, 4e-4 at ``1e-4 b``, and of order one at
   ``1e-6 b``). Values at ``R < b`` change at the round-off level where the
   previous expression was accurate, those at ``R >= b`` do not change, and
-  ``R = 0`` is accepted. Its density no longer loses digits at large radii (before,
-  7e-11 at ``r = 1e6 b`` and 1e-4 at ``1e12 b``).
+  ``R = 0`` is accepted. Its density, in Python and in C, no longer loses digits
+  at large radii (before, 7e-11 at ``r = 1e6 b`` and 1e-4 at ``1e12 b``).
 
 - [slot 75]
 
