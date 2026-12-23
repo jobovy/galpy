@@ -2210,11 +2210,11 @@ def test_surfdens_infinite_height():
             assert same(p.surfdens(Rs, zs, use_physical=False), each), (
                 f"surfdens of {type(p).__name__} for arrays of radii and heights is not that of each pair"
             )
-    # Also through the function for lists of potentials
+    # Also through the function for combined potentials
     assert (
         numpy.fabs(
             potential.evaluateSurfaceDensities(
-                [pots[0], pots[3]], 0.3, numpy.inf, use_physical=False
+                pots[0] + pots[3], 0.3, numpy.inf, use_physical=False
             )
             / (
                 pots[0].surfdens(0.3, Z, use_physical=False)
