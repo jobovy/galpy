@@ -657,3 +657,64 @@ def test_lens_critical_curves_and_caustics(name):
             numpy.testing.assert_allclose(
                 _np(bcurve), numpy.array(curve), rtol=0.0, atol=1e-13
             )
+
+
+def _gaussians(q):
+    # Sum of three Gaussian components of different size, orientation, and
+    # sign, with parameters q
+    return (
+        TriaxialGaussianPotential(amp=q[0], sigma=q[1], b=q[2], c=0.5)
+        + TriaxialGaussianPotential(
+            amp=2.0, sigma=0.05, b=0.6, c=q[3], zvec=[0.3, -0.5, 0.8], pa=0.7
+        )
+        + TriaxialGaussianPotential(amp=-0.3, sigma=2.0, b=0.9, c=0.8)
+    )
+
+
+@pytest.mark.parametrize("func", (lensing.deflection, lensing.hessian))
+@pytest.mark.parametrize("name", BACKENDS)
+def test_gaussian_components(name, func):
+    # Positions near and far (series) from each of the components
+    x, y = numpy.array([0.02, 0.4, -3.0, 40.0]), numpy.array([0.01, 0.7, 5.0, 10.0])
+    q0 = numpy.array([1.3, 0.7, 0.8, 0.4, 1.0])
+
+    def f(q):
+        return _stacked(name, func(_gaussians(q), q[4] * _arr(name, x), y))
+
+    def fnp(q):
+        return _np(func(_gaussians(q), q[4] * x, y))
+
+    ref = fnp(q0)
+    scale = numpy.amax(numpy.fabs(ref), axis=0)
+    got = as_numpy(f(_arr(name, q0)))
+    assert numpy.all(numpy.fabs(got - ref) < 1e-12 * scale)
+    if name == "jax":
+        got = as_numpy(jax.jit(f)(_arr(name, q0)))
+        assert numpy.all(numpy.fabs(got - ref) < 1e-12 * scale)
+    h = 1e-3 * numpy.eye(5)
+    fd = numpy.stack(
+        [
+            (8.0 * (fnp(q0 + d) - fnp(q0 - d)) - (fnp(q0 + 2 * d) - fnp(q0 - 2 * d)))
+            / 12e-3
+            for d in h
+        ],
+        axis=-1,
+    )
+    for jac in _jacobians(name, f, _arr(name, q0)):
+        diff = numpy.fabs(as_numpy(jac) - fd)
+        assert numpy.all(diff < 1e-7 * scale[None, :, None] + 1e-13)
+    empty = func(_gaussians(q0), _arr(name, numpy.zeros(0)), _arr(name, numpy.zeros(0)))
+    assert all(as_numpy(o).shape == (0,) for o in empty)
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_center(name):
+    # Only the exact center is replaced, with a warning when there are values
+    pot = NFWPotential(amp=1.3, a=2.0) + TriaxialNFWPotential(b=0.8, c=0.6)
+    x, y = numpy.array([0.0, 1e-9]), numpy.zeros(2)
+    for func in _FUNCS[:3]:
+        with pytest.warns(galpyWarning, match="1 position.s. exactly at the center"):
+            out = func(pot, _arr(name, x), _arr(name, y))
+        with pytest.warns(galpyWarning, match="1 position.s. exactly at the center"):
+            ref = func(pot, x, y)
+        numpy.testing.assert_allclose(_np(out), _np(ref), rtol=1e-11, atol=1e-13)
