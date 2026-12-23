@@ -539,7 +539,7 @@ at release.]
   ``EllipsoidalPotential`` with a non-integer central slope can pass it as
   ``inner_slope=``.
 
-- [slot 68]
+- Fixed RotateAndTiltWrapperPotential when inclination is given without galaxy_pa, which raised a TypeError.
 
 - [slot 69]
 
