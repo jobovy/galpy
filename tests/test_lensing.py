@@ -2656,9 +2656,7 @@ def test_lensing_potential_closed_forms():
             monkeypatch.setattr(projection, "_path_integrate", None)
             assert numpy.all(lensing.lensing_potential(pot, x, y, ref=ref) == psi)
         with pytest.MonkeyPatch.context() as monkeypatch:
-            monkeypatch.setattr(
-                ellipsoidal, "_closed_form_potential", lambda *args: None
-            )
+            monkeypatch.setattr(ellipsoidal, "_fast_potential", lambda *args: None)
             path = lensing.lensing_potential(pot, x, y, ref=ref)
         assert numpy.all(
             numpy.fabs(psi - path) < 1e-12 * numpy.amax(numpy.fabs(path))
@@ -2688,17 +2686,56 @@ def test_lensing_potential_closed_forms():
     # method is still checked when no path integral is done
     with pytest.raises(ValueError, match="method must be None"):
         lensing.lensing_potential(pot[0], x, y, method="closed")
-    # Not circular, or another profile: no closed form
+    # Another profile: neither a closed form nor the integral
     assert (
-        ellipsoidal._closed_form_potential(
-            potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6), x, y
-        )
-        is None
-    )
-    assert (
-        ellipsoidal._closed_form_potential(
+        ellipsoidal._fast_potential(
             ellipsoidal._as_ellipsoidal(potential.JaffePotential(a=1.0)), x, y
         )
         is None
     )
+    return None
+
+
+def test_lensing_potential_elliptical_nfw_hernquist_integral():
+    # NFW and Hernquist profiles at any orientation: the lensing potential
+    # from one integral over u of the projected mass of the circular
+    # profile, against the integral of the deflection along the path
+    from galpy.lensing import ellipsoidal, projection
+
+    rng = numpy.random.default_rng(8)
+    r = 10.0 ** rng.uniform(-3.0, 2.0, 30)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 30)
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    ref = (0.8, -0.5)
+    for pot in (
+        potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6, normalize=1.0),
+        potential.TriaxialHernquistPotential(
+            a=1.3, b=0.5, c=0.3, amp=2.0, zvec=[0.3, 0.2, 1.0], pa=0.4
+        ),
+        potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6, normalize=0.5)
+        + potential.HernquistPotential(a=0.4, normalize=0.5),
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", galpyWarning)
+            psi = lensing.lensing_potential(pot, x, y, ref=ref)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            # no deflection is evaluated
+            monkeypatch.setattr(projection, "_path_integrate", None)
+            assert numpy.all(lensing.lensing_potential(pot, x, y, ref=ref) == psi)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(ellipsoidal, "_fast_potential", lambda *args: None)
+            path = lensing.lensing_potential(pot, x, y, ref=ref, npath=64)
+        assert numpy.all(
+            numpy.fabs(psi - path) < 1e-12 * numpy.amax(numpy.fabs(path))
+        ), (
+            "Lensing potential from the one-dimensional integral does not agree with the path integral"
+        )
+        assert numpy.fabs(lensing.lensing_potential(pot, *ref, ref=ref)) < 1e-14
+    # nu is that of this integral, and too few nodes are flagged
+    pot = potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6, normalize=1.0)
+    psi = lensing.lensing_potential(pot, x, y, ref=ref)
+    more = lensing.lensing_potential(pot, x, y, ref=ref, nu=128)
+    assert numpy.all(numpy.fabs(more - psi) < 1e-12 * numpy.amax(numpy.fabs(psi)))
+    with pytest.warns(galpyWarning, match="one-dimensional integral over the surface"):
+        lensing.lensing_potential(pot, x, y, ref=ref, nu=4)
     return None

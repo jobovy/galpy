@@ -930,9 +930,9 @@ def _circular_potential(x, hernquist):
     )
 
 
-def _closed_form_potential(pot, x, y):
+def _fast_potential(pot, x, y, nu=None):
     """
-    Lensing potential in closed form of a component that has one, up to a constant.
+    Lensing potential of a component that has it in closed form or as a one-dimensional integral, up to a constant.
 
     Parameters
     ----------
@@ -940,15 +940,17 @@ def _closed_form_potential(pot, x, y):
         Component in the form that _as_ellipsoidal returns.
     x, y : numpy.ndarray
         Lens-plane positions.
+    nu : int, optional
+        Number of nodes of the one-dimensional integral (default: 64).
 
     Returns
     -------
     numpy.ndarray or None
-        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has no closed form: it has one if it has a power-law profile at any orientation, or an NFW or Hernquist profile with a circular projection.
+        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has neither: a power-law profile at any orientation and an NFW or Hernquist profile with a circular projection have a closed form, an NFW or Hernquist profile at any other orientation the integral.
 
     Notes
     -----
-    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential.
+    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. NFW and Hernquist otherwise: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass). A ``galpyWarning`` is issued when halving the number of nodes changes it by more than 1e-6.
 
     - 2026-12-23 - Written - Bovy (UofT)
 
@@ -960,8 +962,29 @@ def _closed_form_potential(pot, x, y):
     if not issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
         return None
     P, prefac = _projected_shape(pot)
+    hernquist = issubclass(kind, TriaxialHernquistPotential)
     if P[0, 1] != 0.0 or P[0, 0] != P[1, 1]:
-        return None
+        nu = _DEFAULT_NU if nu is None else nu
+
+        def integral(nodes):
+            us, wu, _, _, xiu, _ = _u_integrand_geometry(P, x, y, nodes)
+            integrand = (
+                4.0
+                * numpy.pi
+                * pot._amp
+                * prefac
+                * pot.a**3.0
+                * wu
+                / us
+                * _circular_mass(xiu / pot.a, hernquist)
+            )
+            return numpy.sum(integrand, axis=-1), numpy.sum(
+                numpy.fabs(integrand), axis=-1
+            )
+
+        out, norm = integral(nu)
+        _warn_if_not_converged([out], [norm], {"nu": [integral(nu // 2)[0]]})
+        return out
     return (
         8.0
         * numpy.pi
@@ -970,8 +993,7 @@ def _closed_form_potential(pot, x, y):
         * P[0, 0]
         * pot.a**3.0
         * _circular_potential(
-            numpy.sqrt((x**2.0 + y**2.0) / P[0, 0]) / pot.a,
-            issubclass(kind, TriaxialHernquistPotential),
+            numpy.sqrt((x**2.0 + y**2.0) / P[0, 0]) / pot.a, hernquist
         )
     )
 

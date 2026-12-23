@@ -1118,8 +1118,8 @@ def _lensing_potential(
         raise ValueError(
             "galpy.lensing.lensing_potential: npath must be an even integer of at least 4"
         )
-    # Components with a lensing potential in closed form; the path integral
-    # is for the others
+    # Components with a lensing potential in closed form or as a
+    # one-dimensional integral; the path integral is for the others
     closed = 0.0
     # (also checks method, which the path integral may not get to see)
     _split_components(Pot, method)
@@ -1130,7 +1130,7 @@ def _lensing_potential(
         for component in components:
             form = ellipsoidal._as_ellipsoidal(component)
             value = (
-                None if form is None else ellipsoidal._closed_form_potential(form, x, y)
+                None if form is None else ellipsoidal._fast_potential(form, x, y, nu)
             )
             if value is None:
                 rest.append(component)
@@ -1138,8 +1138,8 @@ def _lensing_potential(
                 closed = (
                     closed
                     + value
-                    - ellipsoidal._closed_form_potential(
-                        form, numpy.asarray(ref[0]), numpy.asarray(ref[1])
+                    - ellipsoidal._fast_potential(
+                        form, numpy.asarray(ref[0]), numpy.asarray(ref[1]), nu
                     )
                 )
         if len(rest) == 0:
