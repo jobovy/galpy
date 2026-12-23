@@ -310,7 +310,7 @@ static int evalPoint(double * in,double * out,int npot,
     p->E= E;
     p->tau0= tau0[k];
     p->m= ms[k];
-    p->ref= k < 2 ? 0. : mu;
+    p->ref= k < 2 ? nu : mu;
     p->G0= 0.5 * mom[k] * mom[k] / weight(tau0[k],p);
     double Phi0= potProfile(p->tau0,p);
     p->a= E * (p->tau0 + p->m) - (p->tau0 - p->ref) * Phi0
