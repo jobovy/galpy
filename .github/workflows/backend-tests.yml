@@ -544,7 +544,7 @@ jobs:
       # Overwrites the previous comment on re-runs via the fixed header marker,
       # so a PR keeps exactly one always-current backend-status comment.
       if: ${{ github.event_name == 'pull_request' }}
-      uses: marocchino/sticky-pull-request-comment@v3
+      uses: marocchino/sticky-pull-request-comment@v4
       with:
         header: backend-status
         path: status.md
