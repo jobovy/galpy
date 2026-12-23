@@ -793,6 +793,7 @@ _roNecessary = {
     "angle": True,
     "angle_deg": True,
     "angle-arcsec": True,
+    "angle2-arcsec2": True,
     "velocity2distance": True,
     "proper-motion_masyr": True,
     "phasespacedensity": True,
@@ -946,6 +947,10 @@ def physical_conversion(quantity, pop=False):
                     fac = 180.0 * 3600.0 / numpy.pi
                     if _apy_units:
                         u = units.arcsec
+                elif quantity.lower() == "angle2-arcsec2":  # rad^2 to arcsec^2
+                    fac = (180.0 * 3600.0 / numpy.pi) ** 2.0
+                    if _apy_units:
+                        u = units.arcsec**2
                 elif quantity.lower() == "velocity2distance":
                     fac = vo**2.0 * ro
                     if _apy_units:

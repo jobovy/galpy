@@ -19,6 +19,19 @@
 #   Lenses", chapter 5; external shear: e.g., Keeton, Kochanek, & Seljak
 #   1997, ApJ 482, 604). gamma_1 > 0 stretches images along x.
 #
+#   The Fermat potential of a ray seen at theta from a source at beta is
+#
+#       phi(theta; beta) = |theta - beta|^2 / 2 - psi(theta) ,
+#
+#   and its arrival time is t = (1 + z_d) (D_d D_s / [c D_ds]) phi, up to a
+#   constant that is the same for all images of a source (e.g., Schneider,
+#   Ehlers, & Falco 1992, section 5.1; Refsdal 1964, MNRAS 128, 307 for the
+#   time delay). The lensing potential is only defined up to a constant
+#   (it is computed relative to a reference position, because the
+#   projection of the potential itself diverges for a lens of non-zero
+#   mass), so only differences of the Fermat potential and of the arrival
+#   time between positions have a meaning.
+#
 #   The computations are in functions of this module that take all inputs
 #   explicitly; the methods of Lens only parse units and call them.
 ###############################################################################
@@ -64,11 +77,57 @@ def _hessian(Pot, tx, ty, Dd, strength, shear, kappa_ext, **kwargs):
     )
 
 
+def _lensing_potential(Pot, tx, ty, Dd, strength, shear, kappa_ext, ref, **kwargs):
+    # psi(theta) in radians^2, zero at the angle ref: alpha = grad_theta psi
+    # with alpha = (strength / Dd) grad_x Psi and x = Dd theta gives
+    # psi = strength Psi / Dd^2
+    def external(ax, ay):
+        return (
+            0.5 * kappa_ext * (ax**2.0 + ay**2.0)
+            + 0.5 * shear[0] * (ax**2.0 - ay**2.0)
+            + shear[1] * ax * ay
+        )
+
+    return (
+        strength
+        / Dd**2.0
+        * projection._lensing_potential(
+            Pot, Dd * tx, Dd * ty, ref=(Dd * ref[0], Dd * ref[1]), **kwargs
+        )
+        + external(tx, ty)
+        - external(ref[0], ref[1])
+    )
+
+
+def _fermat_potential(
+    Pot, tx, ty, bx, by, Dd, strength, shear, kappa_ext, ref, **kwargs
+):
+    # phi = |theta - beta|^2 / 2 - psi(theta) in radians^2
+    return 0.5 * ((tx - bx) ** 2.0 + (ty - by) ** 2.0) - _lensing_potential(
+        Pot, tx, ty, Dd, strength, shear, kappa_ext, ref, **kwargs
+    )
+
+
+def _time_delay_distance(Dd, Ds, Dds, zd, vo):
+    # (1 + z_d) D_d D_s / (c D_ds) in internal units of time
+    c = conversion._CIN10p5KMS * 1e5 / vo
+    return (1.0 + zd) * Dd * Ds / Dds / c
+
+
 class Lens:
     """A gravitational lens: a potential, the distances to the deflector and the source, and external shear and convergence"""
 
     def __init__(
-        self, pot, Dd, Ds, Dds, shear=(0.0, 0.0), kappa_ext=0.0, ro=None, vo=None
+        self,
+        pot,
+        Dd,
+        Ds,
+        Dds,
+        shear=(0.0, 0.0),
+        kappa_ext=0.0,
+        zd=None,
+        ro=None,
+        vo=None,
     ):
         """
         Initialize a gravitational lens.
@@ -87,6 +146,8 @@ class Lens:
             External shear (gamma_1, gamma_2); gamma_1 > 0 stretches images along x (default: none).
         kappa_ext : float, optional
             External convergence (default: 0).
+        zd : float, optional
+            Redshift of the deflector; only needed for arrival times and time delays. The distances are not checked against it.
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default: that of pot).
         vo : float or Quantity, optional
@@ -126,6 +187,7 @@ class Lens:
         self._strength = self._Dd * self._Dds / self._Ds / c**2.0
         self._shear = (shear[0], shear[1])
         self._kappa_ext = kappa_ext
+        self._zd = zd
         return None
 
     def _parse_angles(self, x, y, kwargs):
@@ -143,7 +205,52 @@ class Lens:
         conversion.extract_physical_kwargs(kwargs)
         if "rmin" in kwargs:
             kwargs["rmin"] = parse(kwargs["rmin"]) * self._Dd
+        if "ref" in kwargs:
+            kwargs["ref"] = (parse(kwargs["ref"][0]), parse(kwargs["ref"][1]))
         return parse(x), parse(y), kwargs
+
+    def _parse_source(self, tx, ty, xs, ys, kwargs):
+        # Source position in radians; that of each ray when none is given.
+        # kwargs are those of the lensing potential: its path quadrature
+        # and reference do not apply to the deflection
+        if xs is None or ys is None:
+            kwargs = {
+                key: value
+                for key, value in kwargs.items()
+                if key not in ("ref", "npath")
+            }
+            ax, ay = _deflection(
+                self._pot,
+                tx,
+                ty,
+                self._Dd,
+                self._strength,
+                self._shear,
+                self._kappa_ext,
+                **kwargs,
+            )
+            return tx - ax, ty - ay
+        bx, by, _ = self._parse_angles(xs, ys, {})
+        return bx, by
+
+    def _fermat_potential(self, x, y, xs, ys, kwargs):
+        tx, ty, kwargs = self._parse_angles(x, y, kwargs)
+        bx, by = self._parse_source(tx, ty, xs, ys, kwargs)
+        # Default reference: the lens-plane length of one internal unit
+        ref = kwargs.pop("ref", (1.0 / self._Dd, 0.0))
+        return _fermat_potential(
+            self._pot,
+            tx,
+            ty,
+            bx,
+            by,
+            self._Dd,
+            self._strength,
+            self._shear,
+            self._kappa_ext,
+            ref,
+            **kwargs,
+        )
 
     @physical_conversion("surfacedensity", pop=True)
     def critical_surface_density(self):
@@ -356,3 +463,149 @@ class Lens:
         """
         pxx, pxy, pyy = self._hessian(x, y, kwargs)
         return 1.0 / ((1.0 - pxx) * (1.0 - pyy) - pxy**2.0)
+
+    @physical_conversion("angle2-arcsec2")
+    def lensing_potential(self, x, y, **kwargs):
+        """
+        The lensing potential psi, including external shear and convergence, relative to a reference position.
+
+        Parameters
+        ----------
+        x : float, numpy.ndarray, or Quantity
+            Angle on the sky along x: radians as a float, or a Quantity with units of angle or of length in the lens plane.
+        y : float, numpy.ndarray, or Quantity
+            Angle on the sky along y, as x.
+        **kwargs
+            ref: tuple of angles (as x, y) where the result is zero; cannot be the center (default: the angle of one internal unit of length in the lens plane along x). Also the keywords of galpy.lensing.lensing_potential (t, n, rmin, npath, method, nu, n_ellipsoidal) and of galpy's physical output (use_physical, quantity).
+
+        Returns
+        -------
+        float or numpy.ndarray
+            psi(theta) - psi(ref) in radians^2, or in arcseconds^2 when ro and vo are set. Its gradient with respect to angle is the reduced deflection.
+
+        Notes
+        -----
+        Only differences of the lensing potential have a meaning: the projection of the potential itself diverges for a lens of non-zero mass, so a constant is subtracted.
+
+        - 2026-12-21 - Written - Bovy (UofT)
+
+        """
+        tx, ty, kwargs = self._parse_angles(x, y, kwargs)
+        ref = kwargs.pop("ref", (1.0 / self._Dd, 0.0))
+        return _lensing_potential(
+            self._pot,
+            tx,
+            ty,
+            self._Dd,
+            self._strength,
+            self._shear,
+            self._kappa_ext,
+            ref,
+            **kwargs,
+        )
+
+    @physical_conversion("angle2-arcsec2")
+    def fermat_potential(self, x, y, xs=None, ys=None, **kwargs):
+        """
+        The Fermat potential phi = |theta - beta|^2 / 2 - psi(theta) of rays seen at theta from a source at beta.
+
+        Parameters
+        ----------
+        x : float, numpy.ndarray, or Quantity
+            Angle on the sky along x: radians as a float, or a Quantity with units of angle or of length in the lens plane.
+        y : float, numpy.ndarray, or Quantity
+            Angle on the sky along y, as x.
+        xs : float, numpy.ndarray, or Quantity, optional
+            Source position along x, as x (default: the source position of each ray, beta = theta - alpha(theta)).
+        ys : float, numpy.ndarray, or Quantity, optional
+            Source position along y, as xs.
+        **kwargs
+            Keywords of Lens.lensing_potential (ref, t, n, rmin, npath, method, nu, n_ellipsoidal) and of galpy's physical output (use_physical, quantity).
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Fermat potential in radians^2, or in arcseconds^2 when ro and vo are set, up to a constant: only differences between positions (e.g., between the images of one source) have a meaning, and these do not depend on ref.
+
+        Notes
+        -----
+        - 2026-12-21 - Written - Bovy (UofT)
+
+        """
+        return self._fermat_potential(x, y, xs, ys, kwargs)
+
+    @physical_conversion("time")
+    def arrival_time(self, x, y, xs=None, ys=None, **kwargs):
+        """
+        The arrival time t = (1 + z_d) (D_d D_s / [c D_ds]) phi of rays seen at theta from a source at beta, up to a constant.
+
+        Parameters
+        ----------
+        x : float, numpy.ndarray, or Quantity
+            Angle on the sky along x: radians as a float, or a Quantity with units of angle or of length in the lens plane.
+        y : float, numpy.ndarray, or Quantity
+            Angle on the sky along y, as x.
+        xs : float, numpy.ndarray, or Quantity, optional
+            Source position along x, as x (default: the source position of each ray, beta = theta - alpha(theta)).
+        ys : float, numpy.ndarray, or Quantity, optional
+            Source position along y, as xs.
+        **kwargs
+            Keywords of Lens.lensing_potential (ref, t, n, rmin, npath, method, nu, n_ellipsoidal) and of galpy's physical output (use_physical, quantity).
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Arrival time in internal units, or in Gyr when ro and vo are set, up to a constant: only differences between the images of one source have a meaning (see Lens.time_delays).
+
+        Notes
+        -----
+        Requires the deflector redshift zd to have been given to Lens.
+
+        - 2026-12-21 - Written - Bovy (UofT)
+
+        """
+        return self._time_delay_distance() * self._fermat_potential(
+            x, y, xs, ys, kwargs
+        )
+
+    def _time_delay_distance(self):
+        if self._zd is None:
+            raise ValueError(
+                "galpy.lensing.Lens: arrival times and time delays require the deflector redshift; give zd= when setting up the Lens"
+            )
+        return _time_delay_distance(self._Dd, self._Ds, self._Dds, self._zd, self._vo)
+
+    @physical_conversion("time")
+    def time_delays(self, x, y, xs=None, ys=None, **kwargs):
+        """
+        The time delays between the images of a source, relative to the first image given.
+
+        Parameters
+        ----------
+        x : numpy.ndarray or Quantity
+            Angles on the sky along x of the images: radians as floats, or a Quantity with units of angle or of length in the lens plane; the images are along the last axis.
+        y : numpy.ndarray or Quantity
+            Angles on the sky along y of the images, as x.
+        xs : float, numpy.ndarray, or Quantity, optional
+            Source position along x, as x (default: the source position of each ray, beta = theta - alpha(theta), which is the same for all images of one source).
+        ys : float, numpy.ndarray, or Quantity, optional
+            Source position along y, as xs.
+        **kwargs
+            Keywords of Lens.lensing_potential (ref, t, n, rmin, npath, method, nu, n_ellipsoidal) and of galpy's physical output (use_physical, quantity).
+
+        Returns
+        -------
+        numpy.ndarray
+            Arrival time of each image minus that of the first one, in internal units, or in Gyr when ro and vo are set; positive for images that arrive later. With ``quantity=True``, use ``.to("day")`` for days.
+
+        Notes
+        -----
+        Requires the deflector redshift zd to have been given to Lens. External convergence enters through the lensing potential only: the distances are those given to Lens.
+
+        - 2026-12-21 - Written - Bovy (UofT)
+
+        """
+        arrival = self._time_delay_distance() * self._fermat_potential(
+            x, y, xs, ys, kwargs
+        )
+        return arrival - arrival[..., :1]
