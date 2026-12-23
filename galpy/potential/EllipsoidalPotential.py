@@ -90,10 +90,54 @@ class EllipsoidalPotential(Potential):
         # Setup rotation
         self._setup_zvec_pa(zvec, pa)
         # Setup integration
+        self._mcut2 = 0.0  # set by densities that are zero beyond m^2 = _mcut2
         self._setup_gl(glorder, inner_slope)
         if not self._aligned or numpy.fabs(self._b - 1.0) > 10.0**-10.0:
             self.isNonAxi = True
         return None
+
+    def _scale_to_cutoff(self, x, y, z):
+        """
+        Scaling of a position in the aligned frame by which the integrals cover only the range in which the density contributes.
+
+        Parameters
+        ----------
+        x, y, z : float or numpy.ndarray
+            Position in the aligned frame.
+
+        Returns
+        -------
+        tuple
+            (f, f x, f y, f z, b2, c2): the integral over s in [0,f] at (x,y,z) is, with s = f v, f times that over v in [0,1] at (f x, f y, f z) for axis ratios squared 1+(b^2-1)f^2 and 1+(c^2-1)f^2. Unscaled (f=1) when the density has no cutoff.
+
+        Notes
+        -----
+        - The integrand is a function of m(s) >= s r / sqrt(1 + [q^2-1] s^2) with q = max(1,b,c), which is larger than the cutoff for s > f.
+        - 2026-12-24 - Written - Bovy (UofT)
+
+        """
+        if self._mcut2 == 0.0:
+            return 1.0, x, y, z, self._b2, self._c2
+        r2 = x**2.0 + y**2.0 + z**2.0
+        q2 = max(1.0, self._b2, self._c2)
+        far = (r2 > q2 * self._mcut2) & numpy.isfinite(r2)
+        if not numpy.any(far):
+            return 1.0, x, y, z, self._b2, self._c2
+        # ([()]: scalars for a scalar position)
+        f2 = numpy.where(
+            far,
+            self._mcut2 / numpy.where(far, r2 - (q2 - 1.0) * self._mcut2, 1.0),
+            1.0,
+        )[()]
+        f = numpy.sqrt(f2)
+        return (
+            f,
+            f * x,
+            f * y,
+            f * z,
+            numpy.where(far, 1.0 + (self._b2 - 1.0) * f2, self._b2)[()],
+            numpy.where(far, 1.0 + (self._c2 - 1.0) * f2, self._c2)[()],
+        )
 
     def _setup_zvec_pa(self, zvec, pa):
         if not pa is None:
@@ -172,14 +216,14 @@ class EllipsoidalPotential(Potential):
     def _evaluate_xyz(self, x, y, z):
         """Evaluation of the potential as a function of (x,y,z) in the
         aligned coordinate frame"""
+        f, x, y, z, b2, c2 = self._scale_to_cutoff(x, y, z)
         return (
             2.0
             * numpy.pi
             * self._b
             * self._c
-            * _potInt(
-                x, y, z, self._psi, self._b2, self._c2, glx=self._glx, glw=self._glw
-            )
+            * f
+            * _potInt(x, y, z, self._psi, b2, c2, glx=self._glx, glw=self._glw)
         )
 
     def _compute_forces(self, x, y, z):
@@ -191,14 +235,15 @@ class EllipsoidalPotential(Potential):
             else:
                 xyzp = numpy.tensordot(self._rot, numpy.array([x, y, z]), axes=1)
                 xp, yp, zp = xyzp[0], xyzp[1], xyzp[2]
-            prefac = -4.0 * numpy.pi * self._b * self._c
+            f, xp, yp, zp, b2, c2 = self._scale_to_cutoff(xp, yp, zp)
+            prefac = -4.0 * numpy.pi * self._b * self._c * f**2.0
             Fx, Fy, Fz = _forceInt_all(
                 xp,
                 yp,
                 zp,
                 lambda m: self._mdens(m),
-                self._b2,
-                self._c2,
+                b2,
+                c2,
                 glx=self._glx,
                 glw=self._glw,
             )
@@ -255,15 +300,16 @@ class EllipsoidalPotential(Potential):
         aligned frame"""
         new_hash = _array_cache_key(numpy.array(numpy.broadcast_arrays(x, y, z)))
         if new_hash != self._2ndderiv_hash:
-            prefac = 4.0 * numpy.pi * self._b * self._c
+            f, x, y, z, b2, c2 = self._scale_to_cutoff(x, y, z)
+            prefac = 4.0 * numpy.pi * self._b * self._c * f**3.0
             xx, xy, xz, yy, yz, zz = _2ndDerivInt_all(
                 x,
                 y,
                 z,
                 lambda m: self._mdens(m),
                 lambda m: self._mdens_deriv(m),
-                self._b2,
-                self._c2,
+                b2,
+                c2,
                 glx=self._glx,
                 glw=self._glw,
             )
