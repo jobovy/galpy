@@ -1462,3 +1462,155 @@ def test_Lens_refine_images_fixed_form():
         numpy.hypot(x - start_x, y - start_y) <= 1e-3 * thetaE * (1.0 + 1e-12)
     )
     return None
+
+
+def _inclined_gaussians():
+    # Gaussian components of different widths, shapes and orientations
+    return [
+        potential.TriaxialGaussianPotential(
+            amp=amp,
+            sigma=sigma,
+            b=b,
+            c=c,
+            zvec=[0.3, numpy.sin(inc), numpy.cos(inc)],
+            pa=pa,
+        )
+        for amp, sigma, b, c, inc, pa in [
+            (1.0, 0.3, 1.0, 0.6, 1.1, 0.0),
+            (2.5, 1.0, 0.8, 0.5, 0.4, 0.7),
+            (0.7, 3.0, 0.9, 0.2, 1.5, -0.3),
+            (1.3, 0.2, 1.0, 0.9, 0.9, 0.2),
+        ]
+    ]
+
+
+def test_gaussian_kernel_vs_generic_ellipsoidal_code():
+    # The kernel for Gaussian components is the same integral as that of
+    # the other profiles, for a batch of one and for several components
+    from galpy.lensing import ellipsoidal
+
+    pots = _inclined_gaussians()
+    x = numpy.array([[1e-4, 0.05, 0.6], [-1.3, 2.0, 0.0]])
+    y = numpy.array([[-3e-4, 0.02, -0.4], [0.9, 1.5, 1.0]])
+    for hess, func in [(False, lensing.deflection), (True, lensing.hessian)]:
+        total = None
+        for pot in pots:
+            generic, _ = ellipsoidal._deflection_and_hessian(pot, x, y, 64, 64, hess)
+            generic = numpy.array(generic)
+            single = numpy.array(func(pot, x, y))
+            size = numpy.sqrt(numpy.sum(generic**2.0, axis=0))
+            assert numpy.all(numpy.fabs(single - generic) < 1e-13 * size), (
+                "Gaussian kernel for one component differs from the generic "
+                "ellipsoidal integral"
+            )
+            total = generic if total is None else total + generic
+        batch = numpy.array(func(sum(pots[1:], pots[0]), x, y))
+        size = numpy.sqrt(numpy.sum(total**2.0, axis=0))
+        assert numpy.all(numpy.fabs(batch - total) < 1e-13 * size), (
+            "Gaussian kernel for several components differs from the sum of "
+            "the generic ellipsoidal integrals"
+        )
+
+
+def test_gaussian_kernel_blocks_and_mixed_sum():
+    # Results do not depend on the block size, and Gaussians mixed with
+    # other profiles and non-ellipsoidal components give the sum
+    from galpy.lensing import ellipsoidal
+
+    pots = _inclined_gaussians()
+    nfw = potential.TriaxialNFWPotential(amp=1.0, a=2.0, b=0.9, c=0.7)
+    plummer = potential.PlummerPotential(amp=1.0, b=0.5)
+    rng = numpy.random.default_rng(4)
+    x, y = rng.uniform(-3.0, 3.0, (2, 7, 11))
+    whole = numpy.array(lensing.deflection(pots[0] + pots[1] + pots[2], x, y))
+    block = ellipsoidal._GAUSSIAN_BLOCK
+    try:
+        # 192 rows: blocks of five positions, the last one incomplete
+        ellipsoidal._GAUSSIAN_BLOCK = 5 * 192
+        blocked = numpy.array(lensing.deflection(pots[0] + pots[1] + pots[2], x, y))
+    finally:
+        ellipsoidal._GAUSSIAN_BLOCK = block
+    assert numpy.all(numpy.fabs(blocked - whole) < 1e-13 * numpy.fabs(whole).max()), (
+        "Gaussian kernel depends on the block size"
+    )
+    for func in [lensing.deflection, lensing.hessian]:
+        mixed = numpy.array(func(pots[0] + nfw + pots[1] + plummer, x, y))
+        separate = sum(
+            numpy.array(func(pot, x, y)) for pot in [pots[0], nfw, pots[1], plummer]
+        )
+        assert numpy.all(
+            numpy.fabs(mixed - separate) < 1e-13 * numpy.fabs(separate).max()
+        ), "Sum of Gaussians and other components is not the sum of the components"
+    # no positions
+    ax, ay = lensing.deflection(pots[0] + pots[1], numpy.zeros(0), numpy.zeros(0))
+    assert ax.shape == (0,) and ay.shape == (0,)
+
+
+def test_gaussian_kernel_norm_and_negative_amplitude():
+    # The norm of the convergence check uses the absolute values of the
+    # amplitudes: it equals the length of the deflection when all are
+    # positive and does not cancel when two components nearly do
+    from galpy.lensing import ellipsoidal
+
+    pots = _inclined_gaussians()
+    x = numpy.array([0.01, 0.5, 2.0, 6.0])
+    y = numpy.array([0.02, -0.3, 1.0, 3.0])
+    out, norm = ellipsoidal._gaussian_kernel(pots, x, y, 64, False)
+    assert numpy.all(numpy.fabs(numpy.hypot(*out) / norm - 1.0) < 1e-13), (
+        "Norm of the deflection of positive Gaussians is not its length"
+    )
+    out, norm = ellipsoidal._gaussian_kernel(pots, x, y, 64, True)
+    assert numpy.all(norm > 0.0) and numpy.all(numpy.fabs(numpy.array(out)) < norm), (
+        "Norm of the Hessian of positive Gaussians does not bound its components"
+    )
+    kwargs = dict(b=1.0, c=0.6, zvec=[0.0, numpy.sin(1.0), numpy.cos(1.0)])
+    pair = [
+        potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, **kwargs),
+        potential.TriaxialGaussianPotential(amp=-0.999, sigma=1.001, **kwargs),
+    ]
+    for hess, func in [(False, lensing.deflection), (True, lensing.hessian)]:
+        out, norm = ellipsoidal._gaussian_kernel(pair, x, y, 64, hess)
+        _, positive = ellipsoidal._gaussian_kernel(pair[:1], x, y, 64, hess)
+        assert numpy.all(norm > 1.9 * positive), (
+            "Norm of nearly cancelling Gaussians is not that of the sum of "
+            "their absolute values"
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", galpyWarning)
+            both = numpy.array(func(pair[0] + pair[1], x, y))
+        separate = numpy.array(func(pair[0], x, y)) + numpy.array(func(pair[1], x, y))
+        assert numpy.all(numpy.fabs(both - separate) < 1e-13 * norm), (
+            "Nearly cancelling Gaussians are not the sum of the two"
+        )
+
+
+def test_gaussian_kernel_weights_positive():
+    # The norm above assumes that every row has a positive weight and a
+    # positive-definite matrix; also for a flat, nearly edge-on Gaussian
+    from galpy.lensing import ellipsoidal
+
+    pot = potential.TriaxialGaussianPotential(
+        amp=1.0, sigma=1.0, b=0.3, c=0.02, zvec=[0.2, numpy.sin(1.5), numpy.cos(1.5)]
+    )
+    for nu in [8, 64, 512]:
+        _, W, absW, f, i00, i01, i11 = ellipsoidal._gaussian_rows([pot], nu)
+        assert numpy.all(W > 0.0) and numpy.all(W == absW) and numpy.all(f > 0.0)
+        assert numpy.all(i00 > 0.0) and numpy.all(i00 * i11 - i01**2.0 > 0.0)
+
+
+def test_gaussian_far_outside_warns():
+    # Far outside a Gaussian the default number of nodes is not enough: the
+    # check has to say so, and more nodes have to fix it
+    pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=1.0, c=0.5)
+    x, y = numpy.array([600.0, 0.0]), numpy.array([300.0, 1000.0])
+    with pytest.warns(galpyWarning, match="integral over the surface density"):
+        coarse = numpy.array(lensing.deflection(pot, x, y))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        fine = numpy.array(lensing.deflection(pot, x, y, nu=256))
+        # at 10 sigma the default is enough
+        lensing.deflection(pot, x / 100.0, y / 100.0)
+    finer = numpy.array(lensing.deflection(pot, x, y, nu=512))
+    size = numpy.hypot(*finer)
+    assert numpy.all(numpy.hypot(*(fine - finer)) < 1e-12 * size)
+    assert numpy.any(numpy.hypot(*(coarse - finer)) > 1e-9 * size)
