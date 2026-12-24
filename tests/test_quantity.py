@@ -13579,6 +13579,28 @@ def test_estimateDeltaStaeckelTriaxial_units():
     return None
 
 
+def test_estimateRotationStaeckelTriaxial_units():
+    from galpy.actionAngle import estimateRotationStaeckelTriaxial
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        MiyamotoNagaiPotential,
+        RotateAndTiltWrapperPotential,
+    )
+
+    # the axes depend on the radius
+    disk = MiyamotoNagaiPotential(normalize=0.5, a=0.5, b=0.1, ro=9.0, vo=230.0)
+    pot = LogarithmicHaloPotential(
+        normalize=0.5, b=0.9, q=0.8, ro=9.0, vo=230.0
+    ) + RotateAndTiltWrapperPotential(
+        pot=disk, inclination=0.4, galaxy_pa=0.0, ro=9.0, vo=230.0
+    )
+    est = estimateRotationStaeckelTriaxial(pot, r=2.0)
+    estu = estimateRotationStaeckelTriaxial(pot, r=18.0 * units.kpc)
+    assert numpy.all(numpy.fabs(est - estu) < 1e-10)
+    assert numpy.any(numpy.fabs(est - estimateRotationStaeckelTriaxial(pot)) > 1e-3)
+    return None
+
+
 def test_actionAngleStaeckelGrid_setup_delta_units():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.potential import MWPotential

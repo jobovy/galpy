@@ -13,7 +13,9 @@
 #             EccZmaxRperiRap: returns (e,zmax,rperi,rap)
 #             orbit_class: returns the orbit class
 #
-#      function: estimateDeltaStaeckelTriaxial: estimates delta1 and delta2
+#      functions: estimateDeltaStaeckelTriaxial: estimates delta1 and delta2
+#                 estimateRotationStaeckelTriaxial: estimates the directions of the
+#                                                   axes of a potential
 #
 ###############################################################################
 # Notation: with Dy = delta2^2 and Dx = delta1^2 + delta2^2, the ellipsoidal
@@ -33,7 +35,11 @@ import warnings
 
 import numpy
 
-from ..potential import CompositePotential, TriaxialStaeckelWrapperPotential
+from ..potential import (
+    CompositePotential,
+    RotateAndTiltWrapperPotential,
+    TriaxialStaeckelWrapperPotential,
+)
 from ..potential.Potential import (
     PotentialError,
     _accepts_node_array,
@@ -121,7 +127,7 @@ def _expand(arr, like):
 class actionAngleStaeckelTriaxial(actionAngle):
     """Action-angle formalism for triaxial potentials using the Staeckel approximation of Sanders & Binney (2015)
 
-    The potential must be static and symmetric about the planes x=0, y=0, and z=0, with x the long, y the intermediate, and z the short axis. Use RotateAndTiltWrapperPotential for a potential with its axes in another order. The actions are those along the ellipsoidal coordinates (lambda,mu,nu), returned in that order. For tubes around the short axis they are the radial action, the angular momentum around the z axis (with its sign), and the vertical action, that is, the triaxial versions of the (jr,lz,jz) of actionAngleStaeckel:
+    The potential must be static and symmetric about the planes x=0, y=0, and z=0, with x the long, y the intermediate, and z the short axis. For a potential with other axes, give these with rotation=. The actions are those along the ellipsoidal coordinates (lambda,mu,nu), returned in that order. For tubes around the short axis they are the radial action, the angular momentum around the z axis (with its sign), and the vertical action, that is, the triaxial versions of the (jr,lz,jz) of actionAngleStaeckel:
 
     ====================  ======================  ======================  ======================
     Orbit class           first (jr)              second (lz)             third (jz)
@@ -142,11 +148,13 @@ class actionAngleStaeckelTriaxial(actionAngle):
         Parameters
         ----------
         pot : potential or a combined potential formed using addition (pot1+pot2+…) (3D)
-            The potential; must be static and symmetric about the planes x=0, y=0, and z=0.
+            The potential; must be static and symmetric about the planes x=0, y=0, and z=0, or about those of the axes given by rotation.
         delta1 : float, numpy.ndarray, or Quantity
             Focal length of the ellipsoidal coordinate system in the (x,y) plane (Delta_1 of Sanders & Binney 2015); zero in the axisymmetric limit. An array gives each phase-space point its own. Not necessary for a potential that supplies its own focal lengths: a TriaxialStaeckelWrapperPotential, a triaxial PerfectEllipsoidPotential, or an axisymmetric potential of Staeckel form.
         delta2 : float, numpy.ndarray, or Quantity
             Focal length of the ellipsoidal coordinate system in the (y,z) plane (Delta_2 of Sanders & Binney 2015); the delta of actionAngleStaeckel in the axisymmetric limit. An array gives each phase-space point its own. Not necessary in the same cases as delta1.
+        rotation : numpy.ndarray or str, optional
+            Directions of the axes of the potential, for one with axes that are not (x,y,z): a rotation matrix with the unit vectors along the long, intermediate, and short axis as its rows; estimateRotationStaeckelTriaxial finds these for a given potential. If 'auto', they are those that estimateRotationStaeckelTriaxial gives for its default radius. A potential that is not symmetric about the planes of these axes is allowed, with a warning.
         order : int, optional
             Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20. Integrals that are not converged automatically use more points; these are mainly those of orbits close to the boundary between two orbit classes.
         c : bool, optional
@@ -160,6 +168,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         -----
         - The boundary between boxes and tubes depends strongly on delta1: if delta1 is too large, many short-axis tubes are taken to be boxes, especially in a potential that is close to axisymmetric. Check this for a few orbits: L_z = x v_y - y v_x of a short-axis tube never changes sign, while that of a box does.
         - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
+        - With rotation=, all output is that in the frame of the axes of the potential: for example, the second action of a short-axis tube is the angular momentum around the short axis, and zmax is along that axis.
         - In an axisymmetric potential, J_phi and J_z are those of actionAngleStaeckel, while J_r is only the same in a Staeckel potential: it uses the potential at the point's v, where actionAngleStaeckel uses that in the plane z = 0, and typically varies less along an orbit.
         - 2026-12-21 - Started - Bovy (UofT).
         """
@@ -167,6 +176,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         if not "pot" in kwargs:
             raise OSError("Must specify pot= for actionAngleStaeckelTriaxial")
         self._pot = _check_potential_list_and_deprecate(kwargs["pot"])
+        self._setup_rotation(kwargs.get("rotation", None))
         self._delta1, self._delta2 = (
             conversion.parse_length(kwargs.get(name, own), ro=self._ro)
             for name, own in zip(("delta1", "delta2"), _focal_lengths_of(self._pot))
@@ -188,6 +198,12 @@ class actionAngleStaeckelTriaxial(actionAngle):
             and _check_c(self._pot)
             and potential_in_c(self._pot)
         )
+        if self._c:
+            self._pot_c = (
+                self._pot
+                if self._rotation is None
+                else _rotate(self._pot, self._rotation)
+            )
         if kwargs.get("c", False) and not self._c:
             warnings.warn(
                 "C module not used because potential does not have a C implementation",
@@ -220,7 +236,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         - For a family of tori (setup_interp=True), the actions, frequencies, and angles are those of the family: they are found by iteration, starting from those of the Staeckel potential of the torus through each point, until the family returns the point. Points that are of another orbit class or outside the range of the family are NaN, with a warning. EccZmaxRperiRap and orbit_class use the Staeckel potential of the torus.
         - 2026-12-22 - Written - Bovy (UofT)
         """
-        for name in ("pot", "delta1", "delta2"):
+        for name in ("pot", "delta1", "delta2", "rotation"):
             if name in kwargs:
                 raise TypeError(
                     f"{name}= cannot be given to from_inverse: the inverse supplies it"
@@ -244,25 +260,52 @@ class actionAngleStaeckelTriaxial(actionAngle):
             out._family = aAI._family
         return out
 
+    def _setup_rotation(self, rotation):
+        """The rotation to the frame of the axes of the potential"""
+        # as given, for Orbit
+        self._rotation_arg = rotation
+        self._rotation = None
+        if rotation is None:
+            return None
+        if isinstance(rotation, str):
+            if rotation != "auto":
+                raise ValueError("rotation= must be 'auto' or a rotation matrix")
+            rotation = estimateRotationStaeckelTriaxial(self._pot)
+        self._rotation = _parse_rotation(rotation)
+        return None
+
     def _check_symmetry(self):
-        """Raise an error for a potential without the required symmetry"""
+        """Raise an error for a potential without the required symmetry, or give a
+        warning if the axes were given"""
         signs = numpy.array([[1, 1, 1], [-1, 1, 1], [1, -1, 1], [1, 1, -1]])
         for xyz in ([0.7, 0.4, 0.3], [2.1, 1.7, 0.9]):
             x, y, z = (signs * numpy.array(xyz)).T
             pots = self._potential(x, y, z)
             later = self._potential(x, y, z, t=1.234)
-            if numpy.any(
-                numpy.fabs(numpy.append(pots, later) - pots[0])
-                > 1e-8 * numpy.fabs(pots[0])
-            ):
-                raise PotentialError(
-                    "actionAngleStaeckelTriaxial requires a static potential "
-                    "that is symmetric about the planes x=0, y=0, and z=0"
+            tol = 1e-8 * numpy.fabs(pots[0])
+            static = numpy.all(numpy.fabs(later - pots) <= tol)
+            if static and numpy.all(numpy.fabs(pots - pots[0]) <= tol):
+                continue
+            if static and self._rotation is not None:
+                warnings.warn(
+                    "The potential is not symmetric about the planes of the axes "
+                    "given by rotation=; actionAngleStaeckelTriaxial then uses the "
+                    "potential in the octant where the coordinates along all three "
+                    "axes are positive",
+                    galpyWarning,
                 )
+                break
+            raise PotentialError(
+                "actionAngleStaeckelTriaxial requires a static potential "
+                "that is symmetric about the planes x=0, y=0, and z=0 "
+                "(use rotation= for a potential with other axes)"
+            )
         return None
 
     def _potential(self, x, y, z, t=0.0):
-        """The potential at arrays of Cartesian positions"""
+        """The potential at arrays of Cartesian positions along its axes"""
+        if self._rotation is not None:
+            x, y, z = numpy.tensordot(self._rotation.T, [x, y, z], axes=1)
         R, phi = numpy.hypot(x, y), numpy.arctan2(y, x)
         if self._vectorized:
             return _evaluatePotentials(self._pot, R, z, phi=phi, t=t)
@@ -336,6 +379,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
         c, s = numpy.cos(phi), numpy.sin(phi)
         x = numpy.array([R * c, R * s, z])
         v = numpy.array([vR * c - vT * s, vR * s + vT * c, vz])
+        if self._rotation is not None:
+            x, v = numpy.dot(self._rotation, x), numpy.dot(self._rotation, v)
         # reflect to the octant x,y,z >= 0
         signs = numpy.where(x < 0.0, -1.0, 1.0)
         x, v = x * signs, v * signs
@@ -526,7 +571,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _evaluate_c(self, s, mode, order):
         """The orbit class, actions, frequencies, and angles using C"""
-        out, err = actionAngleStaeckelTriaxial_c(self._pot, s["points"], mode, order)
+        out, err = actionAngleStaeckelTriaxial_c(self._pot_c, s["points"], mode, order)
         if err > 0:
             raise UnboundError("Orbit seems to be unbound")
         return out.T
@@ -1115,9 +1160,28 @@ def _find_zero(func, a, fa, b, fb, solve):
     return numpy.where(numpy.fabs(fa) < numpy.fabs(fb), a, b)
 
 
+def _parse_rotation(rotation):
+    """rotation as an array, checking that it is a rotation matrix"""
+    rotation = numpy.array(rotation, dtype="float64")
+    if (
+        rotation.shape != (3, 3)
+        or numpy.any(numpy.fabs(numpy.dot(rotation, rotation.T) - numpy.eye(3)) > 1e-8)
+        or numpy.linalg.det(rotation) < 0.0
+    ):
+        raise ValueError("rotation= must be 'auto' or a rotation matrix")
+    return rotation
+
+
+def _rotate(pot, rotation):
+    """The potential in the frame with the rows of rotation as its axes"""
+    return RotateAndTiltWrapperPotential(pot=pot, orientation=rotation.T)
+
+
 @potential_physical_input
 @physical_conversion("position", pop=True)
-def estimateDeltaStaeckelTriaxial(pot, R, z, *, phi, weight_power=0.0, delta0=1e-6):
+def estimateDeltaStaeckelTriaxial(
+    pot, R, z, *, phi, weight_power=0.0, delta0=1e-6, rotation=None
+):
     """
     Estimate good values for the focal lengths delta1 and delta2 of actionAngleStaeckelTriaxial
 
@@ -1134,6 +1198,8 @@ def estimateDeltaStaeckelTriaxial(pot, R, z, *, phi, weight_power=0.0, delta0=1e
         weight the positions by r^weight_power, with r the spherical radius, in the fit; the default of 0 (equal weights) works well in general, but 1 is typically better for box orbits, because the positions close to the center otherwise dominate their fit
     delta0 : float, optional
         smallest value to return, for example for delta1 in an axisymmetric potential
+    rotation : numpy.ndarray, optional
+        directions of the axes of the potential, as in actionAngleStaeckelTriaxial
 
     Returns
     -------
@@ -1151,6 +1217,10 @@ def estimateDeltaStaeckelTriaxial(pot, R, z, *, phi, weight_power=0.0, delta0=1e
     R, z, phi = numpy.broadcast_arrays(*numpy.atleast_1d(R, z, phi))
     # The symmetry planes do not constrain the focal lengths: move off them
     x = [R * numpy.cos(phi), R * numpy.sin(phi), z]
+    if rotation is not None:
+        rotation = _parse_rotation(rotation)
+        pot = _rotate(pot, rotation)
+        x = numpy.tensordot(rotation, x, axes=1)
     x = [numpy.where(numpy.fabs(xi) < 1e-4, 1e-4, xi) for xi in x]
     R, phi = numpy.hypot(x[0], x[1]), numpy.arctan2(x[1], x[0])
     c, s = numpy.cos(phi), numpy.sin(phi)
@@ -1202,3 +1272,82 @@ def estimateDeltaStaeckelTriaxial(pot, R, z, *, phi, weight_power=0.0, delta0=1e
     # When one is negative, it is zero in the constrained solution
     d1, d2 = numpy.where(d2 < 0.0, b1 / A11, d1), numpy.where(d1 < 0.0, b2 / A22, d2)
     return numpy.sqrt(numpy.maximum([d1, d2], delta0**2.0))
+
+
+def estimateRotationStaeckelTriaxial(pot, r=1.0):
+    """
+    Estimate the directions of the axes of a potential, for the rotation= of actionAngleStaeckelTriaxial
+
+    Parameters
+    ----------
+    pot : Potential instance or a combined potential formed using addition (pot1+pot2+…)
+    r : float or Quantity, optional
+        spherical radius at which to find the axes
+
+    Returns
+    -------
+    numpy.ndarray
+        [3,3] rotation matrix with the unit vectors along the long, intermediate, and short axis as its rows
+
+    Notes
+    -----
+    - The axes are the eigenvectors of the average of Phi(r n) n_i n_j over all directions n, with the potential lowest along the long axis. In a potential whose axes twist, they depend on r.
+    - When two of the axes are equivalent, as in an axisymmetric potential, those closest to the original axes are returned; the same holds for the signs of the axes.
+    - 2026-12-24 - Written - Bovy (UofT)
+    """
+    pot = _check_potential_list_and_deprecate(pot)
+    r = conversion.parse_length(r, ro=conversion.get_physical(pot)["ro"])
+    cost, weight = _legendre(20)[:2]
+    phi = numpy.arange(40) * numpy.pi / 20.0
+    cost, phi = (a.ravel() for a in numpy.meshgrid(cost, phi, indexing="ij"))
+    weight = numpy.repeat(weight, 40) / 80.0
+    sint = numpy.sqrt(1.0 - cost**2.0)
+    n = numpy.array([sint * numpy.cos(phi), sint * numpy.sin(phi), cost])
+    axes = numpy.eye(3)
+    scale = numpy.fabs(
+        _evaluatePotentials(pot, 2.0 * r, 0.0, phi=0.0)
+        - _evaluatePotentials(pot, r, 0.0, phi=0.0)
+    )
+    # Again with the directions n in the frame of the axes found, where the errors of
+    # the average have the symmetry of the potential and do not affect the axes
+    for _ in range(4):
+        x, y, z = r * numpy.dot(axes.T, n)
+        values = numpy.array(
+            [
+                _evaluatePotentials(pot, tR, tz, phi=tphi)
+                for tR, tz, tphi in zip(numpy.hypot(x, y), z, numpy.arctan2(y, x))
+            ]
+        )
+        axes = _principal_axes(weight * (values - numpy.mean(values)), n, axes, scale)
+    return axes
+
+
+def _principal_axes(values, n, frame, scale):
+    """The principal axes (long, intermediate, short) of values at directions n
+    in frame, both as the rows of rotation matrices; scale is that of the values"""
+    size, axes = numpy.linalg.eigh(numpy.dot(values * n, n.T))
+    # Axes with the same eigenvalue: those closest to the original ones
+    same = numpy.diff(size) < 1e-10 * scale
+    if numpy.all(same):
+        return numpy.eye(3)
+    long_axis, _, short_axis = numpy.dot(axes.T, frame)
+    if same[0]:
+        long_axis = _closest_axis(short_axis, 0)
+    elif same[1]:
+        short_axis = _closest_axis(long_axis, 2)
+    # The signs for which the axes are closest to the original ones
+    long_axis, short_axis = (
+        a * numpy.sign(a[k] if numpy.fabs(a[k]) > 1e-8 else a[numpy.argmax(a**2.0)])
+        for a, k in ((long_axis, 0), (short_axis, 2))
+    )
+    return numpy.array([long_axis, numpy.cross(short_axis, long_axis), short_axis])
+
+
+def _closest_axis(axis, k):
+    """The unit vector perpendicular to axis closest to the original axis k, or to y
+    if axis is along that"""
+    for kk in (k, 1):
+        out = numpy.eye(3)[kk] - axis[kk] * axis
+        if numpy.sum(out**2.0) > 1e-8:
+            break
+    return out / numpy.sqrt(numpy.sum(out**2.0))

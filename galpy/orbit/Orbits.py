@@ -3425,7 +3425,7 @@ class Orbit:
                 2) 'staeckel'
                 3) 'isochroneApprox'
                 4) 'spherical'
-                5) 'staeckelTriaxial', which requires delta1= and delta2=, unless the potential supplies them (see actionAngleStaeckelTriaxial)
+                5) 'staeckelTriaxial', which requires delta1= and delta2=, unless the potential supplies them, and takes rotation= for a potential with other axes (see actionAngleStaeckelTriaxial)
 
         Returns
         -------
@@ -3495,6 +3495,12 @@ class Orbit:
                     and hasattr(self._aA, f"_{name}")
                     and numpy.any(kwargs[name] != getattr(self._aA, f"_{name}"))
                     for name in ("delta1", "delta2")
+                )
+                or (
+                    "rotation" in kwargs
+                    and not numpy.array_equal(
+                        kwargs["rotation"], getattr(self._aA, "_rotation_arg", None)
+                    )
                 )
                 or (
                     "ip" in kwargs
