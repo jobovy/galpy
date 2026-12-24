@@ -1548,6 +1548,144 @@ def _checked_sum(pots, x, y, nu, n, hess):
     return out
 
 
+# Closed form of the elliptical NFW lens (see _elliptical_nfw): not used
+# within this distance of a focus of the ellipse through the scale radius,
+# in units of the projected scale semi-major axis
+_NFW_FOCUS = 0.1
+
+
+def _elliptical_nfw(pot, x, y, hess):
+    """
+    Deflection or Hessian in closed form of a component with an NFW profile whose projection is not circular.
+
+    Parameters
+    ----------
+    pot : TriaxialNFWPotential
+        Component with an NFW profile.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    tuple or None
+        (list, numpy.ndarray): [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy], and a boolean array that is True for the positions at which the closed form is not accurate and the result has to come from the integral over u (the list is not to be used there); None for another profile or a circular projection.
+
+    Notes
+    -----
+    Heyrovsky & Karamazov (2024; A&A 690, A19) give the deflection and the shear of a lens with convergence kappa(a) = 2 kappa_s (1-F[a]) / (a^2-1), a^2 = x1^2 + x2^2 / (1-e^2), in terms of
+
+    f1 = F(a) / sqrt(1-e^2) ,  f2 = ln(sqrt[x1^2+x2^2] / [1 + sqrt(1-e^2)]) ,  f3 = arctan(x1 x2 [1 - sqrt(1-e^2)] / [x1^2 sqrt(1-e^2) + x2^2])    (eq. 32)
+
+    as their eqs. 30 and 31 (deflection) and 35 and 36 (shear), with positions in units of the projected scale semi-major axis and the major axis along x1. They are implemented as printed, except that
+
+    - F and kappa near a = 1 come from their series in a^2-1, and the function f0 of the shear (eq. 37), which is 0/0 at a = 1 as printed, is written as f0 = 1 - sqrt(1-e^2)/2 + (1 - e^2 x1^2) kappa / (4 sqrt[1-e^2] kappa_s), which is the same function (found by the sub-agent that transcribed and checked the equations).
+    - Near the foci (+-e, 0) the expressions are differences of terms that are larger by (focus distance)^-2 for the deflection and ^-3 for the shear (measured: 2e-16 / d^2 and 3e-15 / d^3), so positions within _NFW_FOCUS of a focus are returned as not accurate. The paper gives the values at the foci (its App. B) but not near them.
+
+    Measured against the integral over u with 256 nodes, from 1e-6 to 1e4 scale lengths: deflection 2e-14 to 2e-13, Hessian 3e-13 to 2e-12, for axis ratios 0.95 to 0.3. For 10,000 positions the deflection takes 2 ms and the Hessian 3 ms, against 0.17 s and 0.32 s for the integral with its convergence check.
+
+    - 2026-12-24 - Written - Bovy (UofT)
+
+    """
+    if not issubclass(_kind(pot), TriaxialNFWPotential):
+        return None
+    P, mean, diff, q2 = _gaussian_shape(pot)
+    if diff == 0.0:
+        return None
+    _, prefac = _projected_shape(pot)
+    kappas = 4.0 * numpy.pi * pot._amp * prefac * pot.a
+    q, e2 = numpy.sqrt(q2), 1.0 - q2
+    e = numpy.sqrt(e2)
+    major = pot.a * numpy.sqrt(mean + diff)
+    rot = numpy.exp(0.5j * numpy.arctan2(2.0 * P[0, 1], P[0, 0] - P[1, 1]))
+    z = (x + 1j * y) * numpy.conj(rot) / major
+    x1, x2 = z.real, z.imag
+    x12, x22 = x1**2.0, x2**2.0
+    r2 = x12 + x22
+    # kappa / kappa_s and F on the ellipse through the position
+    a = numpy.sqrt(x12 + x22 / q2)
+    u = (a - 1.0) * (a + 1.0)
+    near = numpy.fabs(u) < _SERIES_EMAX
+    un = numpy.where(near, u, 0.0)
+    kappa = 2.0 * numpy.where(
+        near,
+        _series(_NFW_COEFFS, un, False),
+        (1.0 - _arcfunc(numpy.where(near, 2.0, a))) / numpy.where(near, 1.0, u),
+    )
+    F = numpy.where(
+        near,
+        _series(_ARCFUNC_COEFFS, un, False),
+        _arcfunc(numpy.where(near, 2.0, a)),
+    )
+    f1 = F / q
+    f2 = numpy.log(numpy.sqrt(r2) / (1.0 + q))
+    f3 = numpy.arctan(x1 * x2 * (1.0 - q) / (x12 * q + x22))
+    D1, D2 = (x1 - e) ** 2.0 + x22, (x1 + e) ** 2.0 + x22
+    focus = numpy.minimum(D1, D2) < _NFW_FOCUS**2.0
+    D = numpy.where(focus, 1.0, D1 * D2)
+    if not hess:
+        pre = 4.0 * q / D * kappas * major
+        alpha = (
+            pre
+            * (
+                x1 * ((x12 - e2) * (1.0 - e2) + x22 * (1.0 + e2)) * f1
+                + x1 * (r2 - e2) * f2
+                - x2 * (r2 + e2) * f3
+                + 1.0j
+                * (
+                    x2 * (x12 * (1.0 - 2.0 * e2) + x22 + e2) * f1
+                    + x2 * (r2 + e2) * f2
+                    + x1 * (r2 - e2) * f3
+                )
+            )
+            * rot
+        )
+        return [alpha.real, alpha.imag], focus
+    f0 = 1.0 - 0.5 * q + (1.0 - e2 * x12) * kappa / (4.0 * q)
+    w, s = x12 - x22 - e2, r2 + e2
+    B = w * (r2**2.0 - e2**2.0) - 8.0 * e2 * x12 * x22
+    C = s**2.0 - 4.0 * e2 * (x22 + e2)
+    gamma = (
+        4.0
+        * q
+        / D**2.0
+        * kappas
+        * (
+            D * w * f0
+            + (
+                2.0 * e2 * (x12 - 1.0) * (w**2.0 - 4.0 * x12 * x22)
+                - w**3.0 * (3.0 + e2) / 2.0
+                + 6.0 * x12 * x22 * (e2 - 1.0) * w
+            )
+            * f1
+            - B * f2
+            + 2.0 * x1 * x2 * C * f3
+            + 1.0j
+            * (
+                2.0 * x1 * x2 * D * f0
+                + x1
+                * x2
+                * (
+                    s
+                    * (
+                        (5.0 * e2 - 3.0) * x12
+                        - 3.0 * (1.0 + e2) * x22
+                        + (5.0 - 3.0 * e2) * e2
+                    )
+                    - 4.0 * e2 * x12 * (1.0 + e2)
+                )
+                * f1
+                - 2.0 * x1 * x2 * C * f2
+                - B * f3
+            )
+        )
+        * rot**2.0
+    )
+    kappa = kappas * kappa
+    return [kappa + gamma.real, gamma.imag, kappa - gamma.real], focus
+
+
 def _checked(pot, x, y, nu, n, hess):
     if issubclass(_kind(pot), PowerTriaxialPotential):
         # Closed form: nothing to check
@@ -1556,6 +1694,24 @@ def _checked(pot, x, y, nu, n, hess):
     if out is not None:
         # Closed form as well
         return out
+    closed = _elliptical_nfw(pot, x, y, hess)
+    if closed is not None:
+        # Closed form, except next to the foci: the integral there
+        out, focus = closed
+        if numpy.any(focus):
+            shape = x.shape
+            focus = numpy.ravel(focus)
+            out = [numpy.array(o).ravel() for o in out]
+            for o, f in zip(
+                out, _integrated(pot, x.ravel()[focus], y.ravel()[focus], nu, n, hess)
+            ):
+                o[focus] = f
+            out = [o.reshape(shape) for o in out]
+        return out
+    return _integrated(pot, x, y, nu, n, hess)
+
+
+def _integrated(pot, x, y, nu, n, hess):
     out, norm = _deflection_and_hessian(pot, x, y, nu, n, hess)
     halves = {"nu": _deflection_and_hessian(pot, x, y, nu // 2, n, hess)[0]}
     if _kind(pot) not in _CLOSED_FORM_PROFILES:
