@@ -648,6 +648,133 @@ def test_deflection_is_gradient_of_lensing_potential():
     return None
 
 
+def _edge_on_disk_in_halo(b):
+    # Singular isothermal halo plus a thin Miyamoto-Nagai disk seen edge-on
+    return potential.LogarithmicHaloPotential(
+        normalize=0.6
+    ) + potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(a=0.4, b=b, normalize=0.4),
+        inclination=numpy.pi / 2.0,
+        galaxy_pa=0.0,
+    )
+
+
+def test_lensing_potential_edge_on_thin_disk():
+    # The deflection changes across the plane of an edge-on thin disk within
+    # its thickness, which a single panel for each leg of the path does not
+    # resolve: against the line-of-sight integral of the potential
+    # difference of the disk plus the closed form of the halo,
+    # 2 pi vc^2 (R-Rref). The tolerance is that of the bisection of the
+    # path (largest error here: 7e-8 of the largest value, at the fourth
+    # position)
+    pot = _edge_on_disk_in_halo(0.04)
+    disk = pot[1]
+    phis = numpy.array([0.3, 1.2, 2.9, 3.3, 4.6, 6.1])
+    rs = numpy.array([0.7, 1.3, 0.9, 1.1, 0.6, 1.4])
+    x, y = rs * numpy.cos(phis), rs * numpy.sin(phis)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        psi = lensing.lensing_potential(pot, x, y)
+    for ii in range(len(x)):
+        expect = 2.0 * numpy.pi * 0.6 * (rs[ii] - 1.0) + 2.0 * sum(
+            integrate.quad(
+                lambda z: (
+                    potential.evaluatePotentials(disk, rs[ii], z, phi=phis[ii])
+                    - potential.evaluatePotentials(disk, 1.0, z, phi=0.0)
+                ),
+                a,
+                b,
+                epsabs=1e-13,
+                epsrel=1e-13,
+                limit=400,
+            )[0]
+            for a, b in [(-numpy.inf, -3.0), (-3.0, 0.0), (0.0, 3.0), (3.0, numpy.inf)]
+        )
+        assert numpy.fabs(psi[ii] - expect) < 1e-6 * numpy.amax(numpy.fabs(psi)), (
+            "lensing_potential of an edge-on thin disk in a halo does not agree with the potential difference"
+        )
+    return None
+
+
+def test_lensing_potential_path_bisection_and_warning(monkeypatch):
+    from galpy.lensing import projection
+
+    # A thinner disk: converged with the bisections, without a warning
+    pot = _edge_on_disk_in_halo(0.012)
+    x, y = numpy.array([-0.8, 0.3, 0.9]), numpy.array([0.5, -1.1, 0.02])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        psi = lensing.lensing_potential(pot, x, y)
+        fine = lensing.lensing_potential(pot, x, y, npath=128)
+    assert numpy.all(numpy.fabs(psi - fine) < 1e-6 * numpy.amax(numpy.fabs(fine))), (
+        "lensing_potential of an edge-on thin disk in a halo is not converged with the default npath"
+    )
+    # Without bisections: the result is that of a single panel for each
+    # leg, which is off by 8% of the largest value at the first position,
+    # with a warning that counts that position; the other two are converged
+    # with a single panel
+    monkeypatch.setattr(projection, "_PATH_MAX_BISECTIONS", 0)
+    with pytest.warns(galpyWarning, match="path integral of the lensing") as record:
+        single = lensing.lensing_potential(pot, x, y)
+    message = [str(w.message) for w in record if "path integral" in str(w.message)]
+    assert len(message) == 1 and "at 1 position(s)" in message[0], (
+        "The warning for the path integral of lensing_potential does not give the positions that are not converged"
+    )
+    assert numpy.fabs(single[0] - fine[0]) > 1e-2 * numpy.amax(numpy.fabs(fine))
+    assert numpy.all(
+        numpy.fabs(single[1:] - fine[1:]) < 1e-10 * numpy.amax(numpy.fabs(fine))
+    )
+    # A circular lens: nothing to bisect, no warning from rounding along
+    # the circle, where the integrand is zero
+    monkeypatch.undo()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        psi = lensing.lensing_potential(
+            potential.KeplerPotential(amp=1.3),
+            numpy.array([0.6, -1.0, 0.0]),
+            numpy.array([0.8, 0.0, 1.0]),
+        )
+    assert numpy.all(numpy.fabs(psi) < 1e-13)
+    return None
+
+
+def test_lensing_potential_npath_input():
+    hp = potential.HernquistPotential(amp=2.0, a=1.3)
+    for npath in (2, 33):
+        with pytest.raises(ValueError, match="npath must be an even integer"):
+            lensing.lensing_potential(hp, 0.3, 0.4, npath=npath)
+    # Any even npath: the rule with half the intervals is contained
+    assert (
+        numpy.fabs(
+            lensing.lensing_potential(hp, 0.3, 0.4, npath=6)
+            - lensing.lensing_potential(hp, 0.3, 0.4, npath=64)
+        )
+        < 1e-10
+    )
+    return None
+
+
+def test_Lens_time_delays_edge_on_thin_disk():
+    # The time delay between two positions on opposite sides of an edge-on
+    # disk galaxy (226 days): with a single panel for each leg of the path
+    # of the lensing potential it is off by 1.6e-4
+    pot = _edge_on_disk_in_halo(0.04)
+    ro, vo = 8.0, 220.0
+    lens = lensing.Lens(pot, 8e5 / ro, 14e5 / ro, 9e5 / ro, zd=0.5, ro=ro, vo=vo)
+    theta = ro / 8e5  # angle of one internal unit of length
+    tx = numpy.array([0.9, -0.7]) * numpy.cos(1.1) * theta
+    ty = numpy.array([0.9, -0.7]) * numpy.sin(1.1) * theta
+    xs, ys = lens.source_position(tx[0], ty[0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        dt = lens.time_delays(tx, ty, xs, ys)
+        fine = lens.time_delays(tx, ty, xs, ys, npath=128)
+    assert numpy.fabs(dt[1] - fine[1]) < 1e-7 * numpy.fabs(fine[1]), (
+        "Lens.time_delays for an edge-on thin disk in a halo is not converged with the default npath"
+    )
+    return None
+
+
 def test_lensing_potential_shapes_and_reference():
     hp = potential.HernquistPotential(amp=0.8, a=0.5)
     assert numpy.ndim(lensing.lensing_potential(hp, 0.3, 0.4)) == 0
