@@ -1365,12 +1365,37 @@ def _gaussian_far_field(pots, x, y, hess):
 # Closed form of Gaussian components: for a projected axis ratio q with
 # 1-q^2 above _GAUSSIAN_CLOSED_MIN; rounder ones go through the integral
 # over u, except those round to _GAUSSIAN_ROUND, which have their own form
-_GAUSSIAN_CLOSED_MIN = 1e-3
+_GAUSSIAN_CLOSED_MIN = 1e-2
 _GAUSSIAN_ROUND = 1e-13
 _GAUSSIAN_DAWSON_YMAX = 0.5
 
 
 def _gaussian_closed_form(pot, x, y, hess):
+    # PROTOTYPE: for the Hessian the closed form up to _GAUSSIAN_FAR widths and
+    # the far-field series beyond (the closed form of the shear cancels far
+    # out; that of the deflection does not)
+    P, _ = _projected_shape(pot)
+    mean = 0.5 * (P[0, 0] + P[1, 1])
+    diff = numpy.sqrt(0.25 * (P[0, 0] - P[1, 1]) ** 2.0 + P[0, 1] ** 2.0)
+    q2 = (mean - diff) / (mean + diff)
+    if _GAUSSIAN_ROUND <= 1.0 - q2 < _GAUSSIAN_CLOSED_MIN:
+        return None
+    if not hess:
+        return _gaussian_closed_form_near(pot, x, y, hess)
+    shape = x.shape
+    x, y = x.ravel(), y.ravel()
+    far = x**2.0 + y**2.0 >= _GAUSSIAN_FAR**2.0 * 0.5 * pot._twosigma2 * (mean + diff)
+    near = ~far
+    out = [numpy.empty(x.shape) for _ in range(3)]
+    for o, c in zip(out, _gaussian_closed_form_near(pot, x[near], y[near], hess)):
+        o[near] = c
+    if numpy.any(far):
+        for o, c in zip(out, _gaussian_far_field([pot], x[far], y[far], hess)[0]):
+            o[far] = c
+    return [o.reshape(shape) for o in out]
+
+
+def _gaussian_closed_form_near(pot, x, y, hess):
     # PROTOTYPE: deflection or Hessian of one Gaussian component in closed
     # form; returns None when the component has to go through the integral
     P, prefac = _projected_shape(pot)
@@ -1432,30 +1457,17 @@ def _gaussian_closed_form(pot, x, y, hess):
 
 
 def _checked_gaussians(pots, x, y, nu, hess):
-    # The closed form for the components that have one, for the Hessian
-    # only up to where the far-field series starts (the closed form of the
-    # shear cancels far out, that of the deflection does not); the series
-    # and the integral over u for the other components
+    # The closed form for the components that have one; the far-field
+    # series and the integral over u for the others
     closed = [_gaussian_closed_form(pot, x, y, hess) for pot in pots]
     rest = [pot for pot, c in zip(pots, closed) if c is None]
-    if hess:
-        far, farnorm, near = _gaussian_far_field(pots, x, y, hess)
-        total = list(far)
-        for ii, c in enumerate(closed):
-            if c is not None:
-                mask = near[ii].reshape(x.shape)
-                total = [t + mask * cc for t, cc in zip(total, c)]
-        near = near[[ii for ii, c in enumerate(closed) if c is None]]
-    else:
-        total = [numpy.zeros(x.shape), numpy.zeros(x.shape)]
-        for c in closed:
-            if c is not None:
-                total = [t + cc for t, cc in zip(total, c)]
-        if len(rest) > 0:
-            far, farnorm, near = _gaussian_far_field(rest, x, y, hess)
-            total = [t + f for t, f in zip(total, far)]
+    total = [numpy.zeros(x.shape) for _ in range(3 if hess else 2)]
+    for c in closed:
+        if c is not None:
+            total = [t + cc for t, cc in zip(total, c)]
     if len(rest) == 0:
         return total
+    far, farnorm, near = _gaussian_far_field(rest, x, y, hess)
     out, norm = _gaussian_kernel(rest, x, y, nu, hess, near=near)
     # Three quarters of the nodes rather than half: half of the default is
     # too few for flat, nearly edge-on Gaussians where the default itself
@@ -1464,7 +1476,7 @@ def _checked_gaussians(pots, x, y, nu, hess):
     _warn_if_not_converged(
         out, [norm + farnorm], {"nu": fewer}, fewer="using three quarters of the nodes"
     )
-    return [o + t for o, t in zip(out, total)]
+    return [o + f + t for o, f, t in zip(out, far, total)]
 
 
 def _checked_sum(pots, x, y, nu, n, hess):
