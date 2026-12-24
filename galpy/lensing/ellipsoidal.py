@@ -175,10 +175,14 @@ from .projection import (
     _parse_lengths,
     _parse_xy,
     _physical_output,
-    _shift_to_rmin,
+    _replace_center,
 )
 
 _DEFAULT_NU = 64
+# For Gaussian components: far outside a Gaussian only u < ~40 sigma^2 / R^2
+# contributes, where the nodes are sparse; see _gaussian_kernel for the
+# accuracy with 128 nodes
+_DEFAULT_NU_GAUSSIAN = 128
 _DEFAULT_NLOS = 64
 # Warn when the rules with half the nodes differ by more than this
 _HALF_RULE_TOL = 1e-6
@@ -606,13 +610,8 @@ def _u_rule(nu):
 
 
 def _clamp(xp, x, y, rmin):
-    if xp is not numpy:
-        return _shift_to_rmin(xp, x, y, rmin)
-    R = numpy.sqrt(x**2.0 + y**2.0)
-    scale = numpy.where(R < rmin, rmin / numpy.where(R > 0.0, R, 1.0), 1.0)
-    x = numpy.where(R > 0.0, x * scale, rmin)
-    y = numpy.where(R > 0.0, y * scale, 0.0)
-    return x, y
+    # Only the position exactly at the center is moved, to (rmin, 0)
+    return _replace_center(xp, x, y, rmin)
 
 
 def _surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None):
@@ -628,7 +627,7 @@ def _surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional
-        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+        The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     ro : float or Quantity, optional
         Distance scale for translation into internal units (default: that of the potential).
     vo : float or Quantity, optional
@@ -791,7 +790,7 @@ def _has_values(out):
     return has_concrete_truth_value(get_namespace(out).sum(out))
 
 
-def _warn_if_not_converged(full, norm, halves):
+def _warn_if_not_converged(full, norm, halves, fewer="halving the number of nodes"):
     """
     Warn when results computed with half the nodes of one of the quadratures differ from the full results.
 
@@ -830,7 +829,7 @@ def _warn_if_not_converged(full, norm, halves):
                 else "one-dimensional integral over the surface density (nu)"
             )
             warnings.warn(
-                f"galpy.lensing.ellipsoidal: the {which} is not converged at {nbad} of {norm.size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase {name}",
+                f"galpy.lensing.ellipsoidal: the {which} is not converged at {nbad} of {norm.size} positions: {fewer} changes the result by up to {maxdiff:.1e} (relative to the integral of the absolute value of the integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase {name}",
                 galpyWarning,
             )
 
@@ -859,6 +858,347 @@ def _deflection_and_hessian(pot, x, y, nu, n, hess):
     )
 
 
+# Largest number of elements of the (components x nodes, positions) arrays
+# of the Gaussian kernel; positions are processed in blocks of this size
+# over the number of rows
+_GAUSSIAN_BLOCK = 2**20
+
+
+def _sqrt(value):
+    # Of a Python or backend scalar
+    return (
+        get_namespace(value).sqrt(value)
+        if is_backend_array(value)
+        else math.sqrt(value)
+    )
+
+
+def _gaussian_rows(pots, nu, ref):
+    """
+    The quantities of the Gaussian kernel that depend on the component and the node, but not on the position.
+
+    Parameters
+    ----------
+    pots : list of TriaxialGaussianPotential
+        Gaussian components.
+    nu : int
+        Number of nodes of the integral over u.
+    ref : array
+        Array with the namespace and device of the output.
+
+    Returns
+    -------
+    tuple of array
+        (expo, W, absW, f, i00, i01, i11): expo has shape (M, 3) and the others (M,), with M = len(pots) x nu rows. The integrand of row k at (x,y) is W_k exp(-expo_k . [x^2, x y, y^2]) times B_k^-1 r for the deflection, with B_k^-1 = [[i00, i01], [i01, i11]]; f = 2 u / (2 sigma^2) is the factor of the derivative of the exponential; absW is W for the absolute value of the amplitude.
+
+    Notes
+    -----
+    This is the integrand of the header of this file for kappa(xi) = norm sqrt(2 pi) sigma exp(-xi^2 / [2 sigma^2]), for which xi(u)^2 = u r^T B^-1 r is a quadratic form in the position.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(ref)
+    us, ws = (as_backend_constant(xp, v, ref) for v in _u_rule(nu))
+    rows = []
+    for pot in pots:
+        P, detP, _, prefac = _projected_shape(pot)
+        s = _sqrt(detP)
+        B00 = us * P[0] + s * (1.0 - us)
+        B11 = us * P[2] + s * (1.0 - us)
+        B01 = us * P[1]
+        detB = B00 * B11 - B01**2.0
+        i00, i01, i11 = B11 / detB, -B01 / detB, B00 / detB
+        # weight of the node times kappa at xi = 0 without the amplitude
+        w = (
+            ws
+            * detP
+            / xp.sqrt(detB)
+            * 4.0
+            * numpy.pi
+            * prefac
+            * _sqrt(numpy.pi * pot._twosigma2)
+        )
+        f = 2.0 * us / pot._twosigma2
+        rows.append(
+            (
+                xp.stack((0.5 * f * i00, f * i01, 0.5 * f * i11), axis=-1),
+                pot._amp * w,
+                abs(pot._amp) * w,
+                f,
+                i00,
+                i01,
+                i11,
+            )
+        )
+    return tuple(xp.concatenate([row[ii] for row in rows]) for ii in range(7))
+
+
+def _gaussian_kernel(pots, x, y, nu, hess, near=None):
+    """
+    The deflection or the Hessian of a sum of Gaussian components, for all components and nodes at once.
+
+    Parameters
+    ----------
+    pots : list of TriaxialGaussianPotential
+        Gaussian components.
+    x, y : array
+        Lens-plane positions.
+    nu : int
+        Number of nodes of the integral over u.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+    near : array, optional
+        Array of shape (components, positions) that is one for the pairs to include and zero for those to leave out (default: all pairs).
+
+    Returns
+    -------
+    tuple
+        (list of the components of the deflection or of the Hessian, norm for the convergence check).
+
+    Notes
+    -----
+    With E the (rows, positions) array of exp(-expo . [x^2, x y, y^2]) (see _gaussian_rows), every output is a polynomial in x and y whose coefficients are products of a (rows,) weight vector with E, so that the sums over components and nodes are matrix products.
+
+    The norm of the convergence check is not the integral of the absolute value of the integrand, which is not such a product. For the deflection it is the length of the deflection computed with the absolute values of the amplitudes: every row then contributes a vector with r . (B^-1 r) > 0, so rows cannot cancel along r. For the Hessian it is the sum, with the absolute values of the amplitudes, of the traces of its two terms, B^-1 and f (B^-1 r)(B^-1 r)^T, which are each positive semi-definite but of opposite sign. The length is divided by sqrt(2) and the sum of traces by 2: the largest component of a vector in the plane is at least its length over sqrt(2) and the largest entry of a positive semi-definite 2x2 matrix at least half its trace, so that the norm is comparable to that of the other profiles, the largest component of the integral of the absolute value of the integrand; for the Hessian it can still be larger than that, by up to 2.8 in the cases tried, because of the cancellation between the two terms (form suggested by the galpy-backends session).
+
+    Accuracy of the default number of nodes (128), measured against 2048 nodes for axis ratios 0.9 to 0.02 and inclinations 0.3 to 1.5: out to 1000 sigma the deflection is good to 4e-12 for axis ratios of 0.5 or more and to 1e-10 for all, and the Hessian to 3e-11 and 8e-9; at 1e4 sigma the deflection is good to 1e-8 (4e-7 for flat, nearly edge-on Gaussians) and the Hessian to 7e-7 (7e-6). Farther out the convergence check warns and nu must be increased.
+
+    - 2026-12-21 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(x)
+    expo, W, absW, f, i00, i01, i11 = _gaussian_rows(pots, nu, x)
+    if not hess:
+        weights = xp.stack(
+            (W * i00, W * i01, W * i11, absW * i00, absW * i01, absW * i11)
+        )
+    else:
+        weights = xp.stack(
+            (
+                # constant, x^2, x y, and y^2 coefficients of H_xx, H_xy, H_yy
+                W * i00,
+                W * i01,
+                W * i11,
+                -W * f * i00**2.0,
+                -W * f * i00 * i01,
+                -W * f * i01**2.0,
+                -2.0 * W * f * i00 * i01,
+                -W * f * (i00 * i11 + i01**2.0),
+                -2.0 * W * f * i01 * i11,
+                -W * f * i01**2.0,
+                -W * f * i01 * i11,
+                -W * f * i11**2.0,
+                # norm: tr(B^-1) + f |B^-1 r|^2
+                absW * (i00 + i11),
+                absW * f * (i00**2.0 + i01**2.0),
+                2.0 * absW * f * i01 * (i00 + i11),
+                absW * f * (i01**2.0 + i11**2.0),
+            )
+        )
+    shape = x.shape
+    x, y = xp.reshape(x, (-1,)), xp.reshape(y, (-1,))
+    block = max(_GAUSSIAN_BLOCK // expo.shape[0], 1)
+    parts = []
+    for start in range(0, x.shape[0], block):
+        xb, yb = x[start : start + block], y[start : start + block]
+        E = xp.exp(-(expo @ xp.stack((xb**2.0, xb * yb, yb**2.0))))
+        if near is not None:
+            # each component's mask for all of its nodes
+            nearb = near[:, start : start + block]
+            E = E * xp.reshape(
+                xp.broadcast_to(
+                    nearb[:, None, :], (nearb.shape[0], nu, nearb.shape[1])
+                ),
+                E.shape,
+            )
+        parts.append(weights @ E)
+    A = xp.concatenate(parts, axis=-1) if len(parts) > 0 else weights[:, :1] * x
+    if not hess:
+        out = [x * A[0] + y * A[1], x * A[1] + y * A[2]]
+        norm = xp.sqrt(
+            0.5 * ((x * A[3] + y * A[4]) ** 2.0 + (x * A[4] + y * A[5]) ** 2.0)
+        )
+    else:
+        x2, xy, y2 = x**2.0, x * y, y**2.0
+        out = [
+            A[ii] + x2 * A[3 + ii] + xy * A[6 + ii] + y2 * A[9 + ii] for ii in range(3)
+        ]
+        norm = 0.5 * (A[12] + x2 * A[13] + xy * A[14] + y2 * A[15])
+    return [xp.reshape(o, shape) for o in out], xp.reshape(norm, shape)
+
+
+# Far field of Gaussian components: used beyond this many projected
+# major-axis widths, with this many terms of the series (see
+# _gaussian_far_field for the measurements behind the choice)
+_GAUSSIAN_FAR = 10.0
+_GAUSSIAN_FAR_TERMS = 20
+
+
+def _gaussian_far_field(pots, x, y, hess):
+    """
+    The deflection or the Hessian of Gaussian components at the positions far outside them, from the multipole series.
+
+    Parameters
+    ----------
+    pots : list of TriaxialGaussianPotential
+        Gaussian components.
+    x, y : array
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    tuple
+        (list of the components of the deflection or of the Hessian summed over the components that each position is far from, norm of that sum for the convergence check, array of shape (components, positions) that is one for the pairs that a_re not far and zero for those that a_re).
+
+    Notes
+    -----
+    With z = x + i y, the deflection of a surface density Sigma is alpha_x - i alpha_y = 4 int d^2w Sigma(w) / (z - w) (the field 4 M / z of a point mass, summed), which outside the mass is the multipole series 4 sum_n mu_n / z^(n+1) with mu_n = int d^2w Sigma(w) w^n. For an elliptical Gaussian with covariance sigma^2 P, w = x + i y is a linear combination of Gaussian variables, so by Wick's theorem mu_n = M (n-1)!! D^(n/2) for even n and zero for odd n, with D = <w^2> = sigma^2 (P_xx - P_yy + 2 i P_xy):
+
+        alpha_x - i alpha_y = (4 M / z) sum_k (2k-1)!! (D / z^2)^k ,
+
+    and the derivative with respect to z gives the Hessian, (psi_xx - psi_yy)/2 - i psi_xy = -(4 M / z^2) sum_k (2k+1)!! (D / z^2)^k, with psi_xx + psi_yy = 0 because the surface density at the position is neglected. These moments a_re those of a line of rms sqrt(D) along the major axis: the series is the large-argument expansion of the closed form in terms of the complex error function (e.g., Shajib 2019, MNRAS, 488, 1387), and it is asymptotic: because a Gaussian has no edge, the terms decrease until k ~ |z|^2 / (2 |D|) and grow afterwards, and what is left out is of order exp(-R^2 / [2 sigma_major^2]). Derived for this module; no code was consulted.
+
+    The series is used where R is at least _GAUSSIAN_FAR = 10 times the projected major-axis width, with terms up to k = _GAUSSIAN_FAR_TERMS = 20 (there the terms still decrease, the last being below 2e-17, and exp(-50) is left out). Measured against the integral over u with 1024 nodes for projected axis ratios 0.81 to 0.066: 1e-14 for the deflection and the Hessian at 10, 12, 16 and 24 widths; at 8 widths 2e-13 and 5e-12, at 6 widths 3e-8 and 1e-6, and more terms make it worse there, so the radius and the number of terms have to be changed together.
+
+    The series is evaluated in real arithmetic by Horner's rule, for all (component, position) pairs; for the pairs that a_re not far, a position on the unit circle and D = 0 a_re substituted before the evaluation, so that every intermediate value is finite.
+
+    - 2026-12-22 - Written - Bovy (UofT)
+
+    """
+    shape = x.shape
+    xp = get_namespace(x)
+    x, y = xp.reshape(x, (-1,)), xp.reshape(y, (-1,))
+    mass, Dre, Dim, far2 = [], [], [], []
+    for pot in pots:
+        P = _projected_shape(pot)[0]
+        mass.append(
+            pot._amp * (numpy.pi * pot._twosigma2) ** 1.5 * _sqrt(pot._b2 * pot._c2)
+        )
+        Dre.append(0.5 * pot._twosigma2 * (P[0] - P[2]))
+        Dim.append(pot._twosigma2 * P[1])
+        # largest eigenvalue of sigma^2 P: the square of the major-axis width
+        # (only compared with, so without derivatives)
+        P00, P01, P11, twosigma2 = map(stop_gradient, (*P, pot._twosigma2))
+        far2.append(
+            _GAUSSIAN_FAR**2.0
+            * 0.5
+            * twosigma2
+            * (0.5 * (P00 + P11) + _sqrt(0.25 * (P00 - P11) ** 2.0 + P01**2.0))
+        )
+    mass, Dre, Dim, far2 = (
+        xp.stack([as_backend_constant(xp, v, x) for v in a])[:, None]
+        for a in (mass, Dre, Dim, far2)
+    )
+    # (2k-1)!!, times 2k+1 for the Hessian
+    coeffs = [1.0]
+    for k in range(1, _GAUSSIAN_FAR_TERMS + 1):
+        coeffs.append(coeffs[-1] * (2.0 * k - 1.0))
+    if hess:
+        coeffs = [c * (2.0 * k + 1.0) for k, c in enumerate(coeffs)]
+    outs = [[] for _ in range(4 if hess else 3)]
+    nears = []
+    block = max(_GAUSSIAN_BLOCK // (8 * len(pots)), 1)
+    for start in range(0, x.shape[0], block):
+        xb, yb = x[start : start + block], y[start : start + block]
+        far = (xb**2.0 + yb**2.0) >= far2
+        xf, yf = xp.where(far, xb, 1.0), xp.where(far, yb, 0.0)
+        r2 = xf**2.0 + yf**2.0
+        # 1/z and t = D / z^2, zero for the pairs that a_re not far
+        zinv_re, zinv_im = xf / r2, -yf / r2
+        zinv2_re, zinv2_im = zinv_re**2.0 - zinv_im**2.0, 2.0 * zinv_re * zinv_im
+        D_re, D_im = xp.where(far, Dre, 0.0), xp.where(far, Dim, 0.0)
+        t_re, t_im = (
+            D_re * zinv2_re - D_im * zinv2_im,
+            D_re * zinv2_im + D_im * zinv2_re,
+        )
+        S_re, S_im = coeffs[-1] + 0.0 * t_re, 0.0 * t_re
+        for c in coeffs[-2::-1]:
+            S_re, S_im = S_re * t_re - S_im * t_im + c, S_re * t_im + S_im * t_re
+        fmass = xp.where(far, mass, 0.0)
+        if not hess:
+            # alpha_x - i alpha_y = 4 M S / z
+            a_re, a_im = (
+                4.0 * (S_re * zinv_re - S_im * zinv_im),
+                4.0 * (S_re * zinv_im + S_im * zinv_re),
+            )
+            outs[0].append(xp.sum(fmass * a_re, axis=0))
+            outs[1].append(-xp.sum(fmass * a_im, axis=0))
+            outs[2].append(
+                xp.sqrt(
+                    0.5
+                    * (
+                        xp.sum(xp.abs(fmass) * a_re, axis=0) ** 2.0
+                        + xp.sum(xp.abs(fmass) * a_im, axis=0) ** 2.0
+                    )
+                )
+            )
+        else:
+            # (psi_xx - psi_yy)/2 - i psi_xy = -4 M S / z^2
+            d_re, d_im = (
+                -4.0 * (S_re * zinv2_re - S_im * zinv2_im),
+                -4.0 * (S_re * zinv2_im + S_im * zinv2_re),
+            )
+            outs[0].append(xp.sum(fmass * d_re, axis=0))
+            outs[1].append(-xp.sum(fmass * d_im, axis=0))
+            outs[2].append(-xp.sum(fmass * d_re, axis=0))
+            outs[3].append(xp.sum(xp.abs(fmass) * 4.0 / r2, axis=0))
+        nears.append(xp.where(far, 0.0, 1.0))
+    if len(nears) == 0:
+        zero = xp.reshape(x, shape)  # empty
+        return [zero for _ in outs[:-1]], zero, mass * x
+    outs = [xp.reshape(xp.concatenate(o), shape) for o in outs]
+    return outs[:-1], outs[-1], xp.concatenate(nears, axis=-1)
+
+
+def _checked_gaussians(pots, x, y, nu, hess):
+    # The series far outside each component, the integral over u for the
+    # other (component, position) pairs
+    far, farnorm, near = _gaussian_far_field(pots, x, y, hess)
+    out, norm = _gaussian_kernel(pots, x, y, nu, hess, near=near)
+    if _has_values(out[0]):
+        # Three quarters of the nodes rather than half: half of the default is
+        # too few for flat, nearly edge-on Gaussians where the default itself
+        # is accurate
+        fewer, _ = _gaussian_kernel(pots, x, y, (3 * nu) // 4, hess, near=near)
+        _warn_if_not_converged(
+            out,
+            [norm + farnorm],
+            {"nu": fewer},
+            fewer="using three quarters of the nodes",
+        )
+    return [o + f for o, f in zip(out, far)]
+
+
+def _checked_sum(xp, pots, x, y, nu, n, hess):
+    # All Gaussian components in one call of the Gaussian kernel (a single
+    # Gaussian is a batch of one), every other component by itself; grouped
+    # by class only
+    gaussians = [pot for pot in pots if type(pot) is TriaxialGaussianPotential]
+    others = [pot for pot in pots if type(pot) is not TriaxialGaussianPotential]
+    out = [xp.zeros_like(x) for _ in range(3 if hess else 2)]
+    if len(gaussians) > 0:
+        out = [
+            o + g
+            for o, g in zip(
+                out,
+                _checked_gaussians(
+                    gaussians, x, y, _DEFAULT_NU_GAUSSIAN if nu is None else nu, hess
+                ),
+            )
+        ]
+    for pot in others:
+        out = [
+            o + c
+            for o, c in zip(
+                out, _checked(pot, x, y, _DEFAULT_NU if nu is None else nu, n, hess)
+            )
+        ]
+    return out
+
+
 def _checked(pot, x, y, nu, n, hess):
     if isinstance(pot, PowerTriaxialPotential):
         # Closed form: nothing to check
@@ -875,7 +1215,7 @@ def _checked(pot, x, y, nu, n, hess):
 
 
 def _deflection(
-    pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None
+    pot, x, y, nu=None, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None
 ):
     r"""
     Deflection by an ellipsoidal potential in internal units, from a one-dimensional integral over its projected surface density.
@@ -887,11 +1227,11 @@ def _deflection(
     x, y : float, array, or Quantity
         Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     nu : int, optional
-        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
+        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64; 128 for Gaussian components).
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional
-        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+        The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     ro : float or Quantity, optional
         Distance scale for translation into internal units (default: that of the potential).
     vo : float or Quantity, optional
@@ -911,17 +1251,17 @@ def _deflection(
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    _check_ellipsoidal(pot)
-    x, y, rmin = _parse_lengths(pot, x, y, rmin, ro=ro, vo=vo)
-    xp, x, y, scalar = _parse_xy(pot, x, y)
+    pots = pot if isinstance(pot, list) else [pot]
+    for component in pots:
+        _check_ellipsoidal(component)
+    x, y, rmin = _parse_lengths(pots[0], x, y, rmin, ro=ro, vo=vo)
+    xp, x, y, scalar = _parse_xy(pots[0], x, y)
     x, y = _clamp(xp, x, y, rmin)
-    ax, ay = _checked(pot, x, y, nu, n, False)
+    ax, ay = _checked_sum(xp, pots, x, y, nu, n, False)
     return (ax[()], ay[()]) if scalar else (ax, ay)
 
 
-def _hessian(
-    pot, x, y, nu=_DEFAULT_NU, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None
-):
+def _hessian(pot, x, y, nu=None, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo=None):
     r"""
     Hessian of the lensing potential of an ellipsoidal potential in internal units, from one-dimensional integrals over its projected surface density.
 
@@ -932,11 +1272,11 @@ def _hessian(
     x, y : float, array, or Quantity
         Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     nu : int, optional
-        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64).
+        Number of Gauss-Legendre nodes of the one-dimensional integral over the surface density (default: 64; 128 for Gaussian components).
     n : int, optional
         Number of quadrature nodes of each of the two pieces of the line-of-sight integral of the density (default: 64); a ``galpyWarning`` is issued when the result changes by more than 1e-6 when halving the number of nodes, the change is measured relative to the largest component of the result, so a much smaller component (e.g., a small off-diagonal second derivative) can have a larger relative error without a warning. See the header of ``galpy/lensing/ellipsoidal.py`` for the cases in which the defaults are not sufficient.
     rmin : float or Quantity, optional
-        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+        The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     ro : float or Quantity, optional
         Distance scale for translation into internal units (default: that of the potential).
     vo : float or Quantity, optional
@@ -956,11 +1296,13 @@ def _hessian(
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    _check_ellipsoidal(pot)
-    x, y, rmin = _parse_lengths(pot, x, y, rmin, ro=ro, vo=vo)
-    xp, x, y, scalar = _parse_xy(pot, x, y)
+    pots = pot if isinstance(pot, list) else [pot]
+    for component in pots:
+        _check_ellipsoidal(component)
+    x, y, rmin = _parse_lengths(pots[0], x, y, rmin, ro=ro, vo=vo)
+    xp, x, y, scalar = _parse_xy(pots[0], x, y)
     x, y = _clamp(xp, x, y, rmin)
-    pxx, pxy, pyy = _checked(pot, x, y, nu, n, True)
+    pxx, pxy, pyy = _checked_sum(xp, pots, x, y, nu, n, True)
     return (pxx[()], pxy[()], pyy[()]) if scalar else (pxx, pxy, pyy)
 
 

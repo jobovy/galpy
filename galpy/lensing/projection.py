@@ -95,7 +95,11 @@ from ..backend import (
     has_concrete_truth_value,
     is_backend_array,
 )
-from ..backend._namespaces import stop_gradient, untraceable_setup
+from ..backend._namespaces import (
+    as_numpy_constant,
+    stop_gradient,
+    untraceable_setup,
+)
 from ..backend.quadrature import gauss_legendre_01
 from ..potential import (
     evaluateDensities,
@@ -169,25 +173,21 @@ def _evaluate_on_nodes(func, Pot, R, z, phi, t):
     return xp.broadcast_to(out, R.shape)
 
 
-def _polar(xp, x, y, rmin):
-    # Polar coordinates of (x,y), with R at least rmin
+def _replace_center(xp, x, y, rmin):
+    # The position exactly at the center is evaluated at (rmin, 0), with a
+    # warning; every other position is used as given, however close to the
+    # center. Done on x and y, before any radius is formed; on a backend as a
+    # constant shift, so that derivatives there are those at (rmin, 0)
+    center = (stop_gradient(x) == 0.0) & (stop_gradient(y) == 0.0)
+    ncenter = xp.sum(center)
+    if has_concrete_truth_value(ncenter > 0) and ncenter > 0:
+        warnings.warn(
+            f"galpy.lensing: {int(ncenter)} position(s) exactly at the center evaluated at (x,y) = (rmin,0) with rmin = {float(as_numpy_constant(rmin)):g} instead; the result there is not defined for a singular model",
+            galpyWarning,
+        )
     if xp is numpy:
-        R = numpy.sqrt(x**2.0 + y**2.0)
-        phi = numpy.arctan2(y, x)
-        return numpy.where(R < rmin, rmin, R), phi
-    x, y = _shift_to_rmin(xp, x, y, rmin)
-    return xp.sqrt(x**2.0 + y**2.0), xp.arctan2(y, x)
-
-
-def _shift_to_rmin(xp, x, y, rmin):
-    # A constant shift of the positions within rmin to R=rmin, so that
-    # derivatives there are those at R=rmin rather than zero or nan
-    xs, ys = stop_gradient(x), stop_gradient(y)
-    inside = xp.sqrt(xs**2.0 + ys**2.0) < rmin
-    phis = xp.arctan2(ys, xs)
-    x = x + xp.where(inside, rmin * xp.cos(phis) - xs, 0.0 * xs)
-    y = y + xp.where(inside, rmin * xp.sin(phis) - ys, 0.0 * ys)
-    return x, y
+        return numpy.where(center, rmin, x), y
+    return x + xp.where(center, rmin * xp.ones_like(x), xp.zeros_like(x)), y
 
 
 def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
@@ -209,7 +209,7 @@ def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
     n : int
         Number of quadrature nodes on each side of z=0.
     rmin : float
-        Positions with R < rmin are evaluated at R=rmin.
+        The position at the center, x = y = 0, is evaluated at (rmin, 0).
 
     Returns
     -------
@@ -225,7 +225,8 @@ def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
         raise ValueError(
             "galpy.lensing: n must be at least 2 (the convergence check uses n//2 nodes)"
         )
-    R, phi = _polar(xp, x, y, rmin)
+    x, y = _replace_center(xp, x, y, rmin)
+    R, phi = xp.sqrt(x**2.0 + y**2.0), xp.arctan2(y, x)
 
     def integrate(nodes, weights):
         nodes, weights = (as_backend_constant(xp, v, R) for v in (nodes, weights))
@@ -456,7 +457,7 @@ def _surface_density(
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
     rmin : float or Quantity, optional
-        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+        The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     method : str, optional
         None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
     n_ellipsoidal : int, optional
@@ -488,6 +489,8 @@ def _surface_density(
     """
     x, y, rmin = _parse_lengths(Pot, x, y, rmin, ro=ro, vo=vo)
     xp, x, y, scalar = _parse_xy(Pot, x, y, t)
+    # Once here, so that a sum of components warns once
+    x, y = _replace_center(xp, x, y, rmin)
     fast, Pot = _split_components(Pot, method)
     sigma = xp.zeros_like(x)
     if Pot is not None:
@@ -530,7 +533,7 @@ def _deflection(
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
     rmin : float or Quantity, optional
-        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+        The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     method : str, optional
         None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
     nu : int, optional
@@ -564,6 +567,8 @@ def _deflection(
     """
     x, y, rmin = _parse_lengths(Pot, x, y, rmin, ro=ro, vo=vo)
     xp, x, y, scalar = _parse_xy(Pot, x, y, t)
+    # Once here, so that a sum of components warns once
+    x, y = _replace_center(xp, x, y, rmin)
     fast, Pot = _split_components(Pot, method)
     ax, ay = xp.zeros_like(x), xp.zeros_like(x)
     if Pot is not None:
@@ -576,11 +581,11 @@ def _deflection(
     if len(fast) > 0:
         from . import ellipsoidal
 
-        for pot in fast:
-            fx, fy = ellipsoidal._deflection(
-                pot, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
-            )
-            ax, ay = ax + fx, ay + fy
+        # All ellipsoidal components in one call: Gaussians are batched
+        fx, fy = ellipsoidal._deflection(
+            fast, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
+        )
+        ax, ay = ax + fx, ay + fy
     return (ax[()], ay[()]) if scalar else (ax, ay)
 
 
@@ -611,7 +616,7 @@ def _hessian(
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
     rmin : float or Quantity, optional
-        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+        The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     method : str, optional
         None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not an ellipsoidal potential. The choice only depends on the class of each component. Convergence of the quadratures is checked for each ellipsoidal component and for the line-of-sight part separately, each relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts.
     nu : int, optional
@@ -645,6 +650,8 @@ def _hessian(
     """
     x, y, rmin = _parse_lengths(Pot, x, y, rmin, ro=ro, vo=vo)
     xp, x, y, scalar = _parse_xy(Pot, x, y, t)
+    # Once here, so that a sum of components warns once
+    x, y = _replace_center(xp, x, y, rmin)
     fast, Pot = _split_components(Pot, method)
     hxx, hxy, hyy = xp.zeros_like(x), xp.zeros_like(x), xp.zeros_like(x)
     if Pot is not None:
@@ -694,11 +701,11 @@ def _hessian(
     if len(fast) > 0:
         from . import ellipsoidal
 
-        for pot in fast:
-            fxx, fxy, fyy = ellipsoidal._hessian(
-                pot, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
-            )
-            hxx, hxy, hyy = hxx + fxx, hxy + fxy, hyy + fyy
+        # All ellipsoidal components in one call: Gaussians are batched
+        fxx, fxy, fyy = ellipsoidal._hessian(
+            fast, x, y, **_ellipsoidal_kwargs(rmin, nu, n_ellipsoidal)
+        )
+        hxx, hxy, hyy = hxx + fxx, hxy + fxy, hyy + fyy
     return (hxx[()], hxy[()], hyy[()]) if scalar else (hxx, hxy, hyy)
 
 
@@ -733,7 +740,7 @@ def _lensing_potential(
     n : int, optional
         Number of line-of-sight quadrature nodes on each side of z=0 (default: 400); a larger n is needed for thin disks seen at an inclination, see the header of ``galpy/lensing/projection.py``.
     rmin : float or Quantity, optional
-        Positions closer to the center than rmin are evaluated at projected radius rmin (default: 1e-8).
+        The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     npath : int, optional
         Order of the two Gauss-Legendre quadratures along the lens-plane path from the reference position (default: 32); there is no convergence check on this quadrature, see the Notes for its measured accuracy.
     method : str, optional
@@ -773,7 +780,8 @@ def _lensing_potential(
     """
     x, y, rmin, *ref = _parse_lengths(Pot, x, y, rmin, *ref, ro=ro, vo=vo)
     xp, x, y, scalar = _parse_xy(Pot, x, y, t, *ref)
-    R, phi = _polar(xp, x, y, rmin)
+    x, y = _replace_center(xp, x, y, rmin)
+    R, phi = xp.sqrt(x**2.0 + y**2.0), xp.arctan2(y, x)
     xref, yref = ref if xp is numpy else coerce_coords(xp, x, y, *ref)[2:]
     Rref, phiref = xp.sqrt(xref**2.0 + yref**2.0), xp.arctan2(yref, xref)
     # Gauss-Legendre nodes on [0,1] along the trailing axis
