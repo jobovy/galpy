@@ -18560,6 +18560,88 @@ def test_actionAngleLiftInverse_resonant_terms_node_at_resonance():
     return None
 
 
+def test_actionAngleLiftInverse_resonant_torus():
+    # The tori of the potential at a resonance of a family with
+    # resonant_terms=, trapped and not: they follow the orbits where the
+    # family's own tori, which leave the resonance's terms out, do not
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+    from galpy.util import conversion
+
+    aAL = actionAngleLiftInverse(
+        pot=MWPotential2014,
+        jrs=[0.037, 0.043],
+        Lzs=[0.799, 0.801],
+        jzs=[0.054, 0.063],
+        setup_interp=True,
+        nnodes=(2, 2, 3),
+        nmodes=(16, 64),
+        resonance_band=0.02,
+        resonant_terms=[(2, -2)],
+    )
+    ts = numpy.linspace(0.0, 80.0, 801)
+
+    def deviation(torus, Om):
+        # of the orbit from a torus, over about twenty radial periods
+        R, vR, vT, z, vz, phi = torus(Om[0] * ts, 0.3 + Om[1] * ts, 1.0 + Om[2] * ts)
+        o = Orbit([R[0], vR[0], vT[0], z[0], vz[0], phi[0]])
+        o.integrate(ts, MWPotential2014, method="dop853_c")
+        return (
+            numpy.sqrt((o.R(ts) - R) ** 2 + (o.z(ts) - z) ** 2).max(),
+            numpy.fabs(numpy.angle(numpy.exp(1j * (o.phi(ts) - phi)))).max(),
+        )
+
+    for jz, trapped, gain in [(0.0555, True, 0.05), (0.061, False, 0.5)]:
+        J = (0.04, 0.8, jz)
+        own = deviation(lambda *angles: aAL(*J, *angles), aAL.Freqs(*J))
+        torus = aAL.resonant_torus(*J)
+        assert torus.trapped == trapped
+        dev = deviation(torus, torus.Freqs())
+        assert dev[0] < gain * own[0]
+        assert dev[0] < 0.03 and dev[1] < 0.03
+    # the trapped torus librates slowly; the other one has the frequencies of
+    # the radial and vertical angles
+    Ol, Op, Oz = aAL.resonant_torus(0.04, 0.8, 0.0555).Freqs()
+    assert 0.0 < Ol < 0.02 * Oz
+    Or, Op, Oz = torus.Freqs()
+    assert numpy.all(
+        numpy.fabs(numpy.array([Or, Op, Oz]) / numpy.array(aAL.Freqs(*J)) - 1.0) < 0.03
+    )
+    assert numpy.fabs(Or - Oz) > 0.02
+    # the resonance given, angles of any shape, and the torus through another
+    # resonant angle
+    same = aAL.resonant_torus(*J, term=(2, -2))
+    angles = numpy.array([[0.1, 0.9], [2.3, 4.1]])
+    assert numpy.all(
+        numpy.array(same(angles, 0.5, 1.0 + angles))
+        == numpy.array(torus(angles, 0.5, 1.0 + angles))
+    )
+    assert same(angles, 0.5, 1.0 + angles)[0].shape == angles.shape
+    other = aAL.resonant_torus(0.04, 0.8, 0.0555, angle=0.5)
+    assert other.trapped
+    assert other.Freqs()[0] != Ol
+    # physical outputs
+    R = torus(0.3, 0.5, 1.0)[0]
+    aAL.turn_physical_on(ro=8.0, vo=220.0)
+    assert numpy.fabs(torus(0.3, 0.5, 1.0)[0] / 8.0 - R) < 1e-12
+    assert numpy.fabs(torus(0.3, 0.5, 1.0, use_physical=False)[0] - R) < 1e-12
+    assert (
+        numpy.fabs(torus.Freqs()[2] / conversion.freq_in_Gyr(220.0, 8.0) - Oz) < 1e-12
+    )
+    assert torus.Freqs(use_physical=False)[2] == Oz
+    aAL.turn_physical_off()
+    # a torus that does not fit in the box
+    with pytest.raises(ValueError, match="leaves the box"):
+        aAL.resonant_torus(0.0375, 0.8, 0.0545)
+    # only for a family with resonant_terms=
+    with pytest.raises(ValueError, match="needs a family with resonant_terms="):
+        actionAngleLiftInverse(
+            pot=MWPotential2014, jrs=[0.05], Lzs=[0.9], jzs=[0.02], nmodes=(16, 16)
+        ).resonant_torus(0.05, 0.9, 0.02)
+    return None
+
+
 def test_actionAngleLiftInverse_hessian():
     # The Hessian dOmega/dJ from the torus itself is symmetric and agrees
     # with differences of the frequencies of neighboring tori
