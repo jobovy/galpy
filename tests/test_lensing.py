@@ -2739,3 +2739,52 @@ def test_lensing_potential_elliptical_nfw_hernquist_integral():
     with pytest.warns(galpyWarning, match="one-dimensional integral over the surface"):
         lensing.lensing_potential(pot, x, y, ref=ref, nu=4)
     return None
+
+
+def test_isothermal_power_law_closed_form():
+    # The angular function of the power-law deflection for the isothermal
+    # slope, 2F1(1, 1/2; 3/2; -u) = arctan(sqrt[u]) / sqrt(u), against 40
+    # digits for |u| from 1e-12 to 1 at any phase, which covers the series
+    # used for |u| < 0.01 and the hand-over
+    import mpmath
+    from scipy import special
+
+    from galpy.lensing import ellipsoidal
+
+    mpmath.mp.dps = 40
+    rng = numpy.random.default_rng(2)
+    u = 10.0 ** rng.uniform(-12.0, -1e-4, 400) * numpy.exp(
+        1j * rng.uniform(0.0, 2.0 * numpy.pi, 400)
+    )
+    expect = numpy.array(
+        [complex(mpmath.hyp2f1(1, 0.5, 1.5, -mpmath.mpc(complex(v)))) for v in u]
+    )
+    out = ellipsoidal._power_law_hyp2f1(1.0, u)
+    assert numpy.all(numpy.absolute(out / expect - 1.0) < 1e-14), (
+        "Closed form of the isothermal angular function is not accurate"
+    )
+    # Any other slope goes through the general function
+    assert numpy.all(
+        ellipsoidal._power_law_hyp2f1(1.2, u) == special.hyp2f1(1.0, 0.6, 1.4, -u)
+    )
+    # The deflection and Hessian of isothermal ellipsoids are continuous in
+    # the slope through the isothermal one: a slope that differs by 1e-13
+    # goes through the general function and must agree to 1e-11
+    xs, ys = rng.uniform(-2.0, 2.0, (2, 50))
+    for b, c in ((0.7, 0.7), (1.0, 1.0), (0.9, 0.3), (0.999, 0.2)):
+        iso = potential.PowerTriaxialPotential(amp=1.3, alpha=2.0, b=b, c=c)
+        near = potential.PowerTriaxialPotential(amp=1.3, alpha=2.0 + 1e-13, b=b, c=c)
+        if b != c:
+            iso, near = (
+                potential.RotateAndTiltWrapperPotential(
+                    pot=p, inclination=1.1, galaxy_pa=0.4
+                )
+                for p in (iso, near)
+            )
+        for func in (lensing.deflection, lensing.hessian):
+            one = numpy.array(func(iso, xs, ys))
+            two = numpy.array(func(near, xs, ys))
+            assert numpy.all(
+                numpy.fabs(one - two) < 1e-11 * numpy.amax(numpy.fabs(two), axis=0)
+            ), "Isothermal closed form does not agree with the general power law"
+    return None
