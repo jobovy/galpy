@@ -841,3 +841,36 @@ def test_cyl_forces_match_separate(backend, tdep_scf):
             numpy.testing.assert_array_equal(
                 as_numpy(g), as_numpy(f(pot, R, z, phi=phi, t=t))
             )
+
+
+@pytest.mark.parametrize("backend", AD_BACKENDS)
+def test_inclination_without_galaxy_pa(backend):
+    # An omitted galaxy_pa is zero also when the inclination is a backend
+    # array, or a function of time that returns one, and is differentiable
+    inner = potential.TriaxialNFWPotential(amp=1.5, a=1.3, b=0.8, c=0.6)
+    R, z, phi, t = _POINTS[0]
+
+    def zforce(inc, pa=0.0, func=False):
+        pot = potential.RotateAndTiltWrapperPotential(
+            pot=inner,
+            inclination=(lambda t: inc) if func else inc,
+            **({} if pa is None else {"galaxy_pa": pa}),
+        )
+        return evaluatezforces(pot, R, z, phi=phi, t=t, use_physical=False)
+
+    if backend == "jax":
+        inc = jnp.asarray(1.1)
+        grad = jax.grad(lambda inc: zforce(inc, None))(inc)
+    else:
+        inc = torch.tensor(1.1, dtype=torch.float64, requires_grad=True)
+        (grad,) = torch.autograd.grad(zforce(inc, None), inc)
+    for func in (False, True):
+        numpy.testing.assert_allclose(
+            as_numpy(zforce(inc, None, func)), zforce(1.1), rtol=1e-12
+        )
+    h = 1e-3
+    fd = (
+        8.0 * (zforce(1.1 + h) - zforce(1.1 - h))
+        - (zforce(1.1 + 2.0 * h) - zforce(1.1 - 2.0 * h))
+    ) / (12.0 * h)
+    numpy.testing.assert_allclose(as_numpy(grad), fd, rtol=1e-8)

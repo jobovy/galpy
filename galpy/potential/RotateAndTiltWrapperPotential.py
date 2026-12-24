@@ -189,6 +189,8 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
             return (zvec, galaxy_pa)
         if sky_pa is None:
             sky_pa = 0.0
+        if galaxy_pa is None:
+            galaxy_pa = 0.0
         refs = [x for x in (inclination, sky_pa, galaxy_pa) if is_backend_array(x)]
         if refs:
             return self._parse_inclination_backend(
