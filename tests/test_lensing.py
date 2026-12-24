@@ -2532,6 +2532,7 @@ def test_circular_nfw_hernquist_closed_form():
 # unit scale radius, ln^2(x/2) - arccosh^2(1/x) for x < 1 and ln^2(x/2) +
 # arccos^2(1/x) for x > 1, computed once with mpmath at 70 digits at the
 # values of x of _NFW_HERNQUIST_REFERENCE: x and the potential
+# fmt: off
 _NFW_POTENTIAL_REFERENCE = numpy.array(
     [
         (1e-14, 1.6464669241238292e-27),
@@ -2596,6 +2597,7 @@ _NFW_POTENTIAL_REFERENCE = numpy.array(
         (100000000000000.0, 997.4310335421275),
     ]
 )
+# fmt: on
 
 
 def test_lensing_potential_closed_forms():
