@@ -364,13 +364,22 @@ def _arcfunc(x):
 
 
 def _series(coeffs, e, deriv):
-    # sum_k coeffs[k] e^k or its derivative with respect to e (Horner)
+    # sum_k coeffs[k] e^k or its derivative with respect to e (Horner). The
+    # callers set e to zero where the series is not used, which is most
+    # positions: the sum is only computed where e is not zero (elsewhere it
+    # is coeffs[0], as Horner gives exactly)
     if deriv:
         coeffs = coeffs[1:] * numpy.arange(1, len(coeffs))
-    out = numpy.zeros_like(e) + coeffs[-1]
+    e = numpy.asarray(e)
+    used = e != 0.0
+    eu = e[used]
+    sub = numpy.zeros_like(eu) + coeffs[-1]
     for coeff in coeffs[-2::-1]:
-        out = out * e + coeff
-    return out
+        sub = sub * eu + coeff
+    out = numpy.full(e.shape, coeffs[0], dtype=sub.dtype)
+    out[used] = sub
+    # (a scalar for a scalar)
+    return out[()]
 
 
 _KS = numpy.arange(_SERIES_TERMS)

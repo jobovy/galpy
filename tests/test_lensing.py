@@ -3449,3 +3449,30 @@ def test_power_law_circular_projection_any_radius():
                     numpy.fabs(h - h0 * s ** (-t))
                     <= 1e-12 * numpy.sqrt((h0**2.0).sum(axis=0)) * s ** (-t)
                 ), "Hessian of a circular power law does not scale as r^-t"
+
+
+def test_series_only_where_used():
+    # The power series of the closed forms are only summed where their
+    # argument is not zero (the callers set it to zero where the series is
+    # not used): the result is that of the plain Horner sum, to the bit,
+    # for arrays of any shape, scalars, complex arguments and derivatives
+    from galpy.lensing import ellipsoidal
+
+    def horner(coeffs, e, deriv):
+        if deriv:
+            coeffs = coeffs[1:] * numpy.arange(1, len(coeffs))
+        out = numpy.zeros_like(e) + coeffs[-1]
+        for coeff in coeffs[-2::-1]:
+            out = out * e + coeff
+        return out
+
+    rng = numpy.random.default_rng(17)
+    e = rng.uniform(-0.2, 0.2, (7, 11))
+    e[rng.uniform(size=e.shape) < 0.6] = 0.0
+    for coeffs in (ellipsoidal._NFW_COEFFS, ellipsoidal._HERNQUIST_COEFFS):
+        for deriv in (False, True):
+            for arg in (e, e[0], e * (1.0 + 0.3j), numpy.zeros(5), 0.1, 0.0):
+                out = ellipsoidal._series(coeffs, arg, deriv)
+                ref = horner(coeffs, arg, deriv)
+                assert numpy.shape(out) == numpy.shape(ref)
+                assert numpy.all(out == ref), "Series differs from its Horner sum"
