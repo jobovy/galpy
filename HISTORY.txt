@@ -526,7 +526,16 @@ at release.]
   wrong shape (or raised an error) when evaluated with numpy at the same
   points in a different shape.
 
-- [slot 66]
+- Added ``actionAngleStaeckelTriaxial``, the Staeckel approximation
+  for static triaxial potentials of Sanders & Binney (2015), with focal
+  lengths ``delta1`` and ``delta2``: actions, frequencies, angles,
+  eccentricity, zmax, rperi, and rap, and, with ``orbit_class``, the orbit
+  class (box, short-axis tube, or inner or outer long-axis tube).
+  ``estimateDeltaStaeckelTriaxial`` estimates the focal lengths, optionally
+  weighting the positions by a power of radius. Implemented in Python, in C,
+  and on jax and torch, with derivatives with respect to the phase-space
+  point, the focal lengths, and the parameters of the potential, and
+  available in ``Orbit`` methods with ``type='staeckelTriaxial'``.
 
 - Ellipsoidal potentials (``PowerTriaxialPotential``,
   ``TwoPowerTriaxialPotential``, ``TriaxialNFWPotential``, etc.) use better

@@ -28,6 +28,7 @@
 #
 # with G(tau) = E tau^2 - a tau + b + f(tau) in a Staeckel potential.
 import functools
+import warnings
 
 import numpy
 
@@ -60,6 +61,7 @@ from ..potential import CompositePotential
 from ..potential.Potential import (
     PotentialError,
     _accepts_node_array,
+    _check_c,
     _check_potential_list_and_deprecate,
     _evaluatephitorques,
     _evaluatePotentials,
@@ -72,13 +74,15 @@ from ..potential.Potential import (
     evaluateRzderivs,
     evaluatez2derivs,
 )
-from ..util import conversion
+from ..util import conversion, galpyWarning
 from ..util.conversion import (
     actionAngle_physical_input,
     physical_conversion,
     potential_physical_input,
 )
 from .actionAngle import UnboundError, actionAngle
+from .actionAngleStaeckelTriaxial_c import _ext_loaded as ext_loaded
+from .actionAngleStaeckelTriaxial_c import actionAngleStaeckelTriaxial_c, potential_in_c
 
 # smallest focal length used: the axisymmetric limit delta1 -> 0 is approached
 # as delta1^2, while the ellipsoidal coordinates degenerate at delta1 = 0
@@ -186,6 +190,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
             Focal length of the ellipsoidal coordinate system in the (y,z) plane (Delta_2 of Sanders & Binney 2015); the delta of actionAngleStaeckel in the axisymmetric limit. An array gives each phase-space point its own.
         order : int, optional
             Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20. Integrals that are not converged automatically use more points; these are mainly those of orbits close to the boundary between two orbit classes.
+        c : bool, optional
+            If True (default), use C where the potential has an implementation in C of its value.
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -209,6 +215,17 @@ class actionAngleStaeckelTriaxial(actionAngle):
         self._order = kwargs.get("order", 20)
         self._vectorized = _vectorizes(self._pot)
         self._check_symmetry()
+        self._c = (
+            kwargs.get("c", True)
+            and ext_loaded
+            and _check_c(self._pot)
+            and potential_in_c(self._pot)
+        )
+        if kwargs.get("c", False) and not self._c:
+            warnings.warn(
+                "C module not used because potential does not have a C implementation",
+                galpyWarning,
+            )
         # Check the units
         self._check_consistent_units()
         return None
@@ -299,6 +316,27 @@ class actionAngleStaeckelTriaxial(actionAngle):
                     namespace_from_arrays((param,)), *points, device=device_of(param)
                 )
         return points
+
+    def _using_c(self, method, args, kwargs):
+        """method on numpy arrays, and thus with C, for jax/torch points whose
+        values are known and that carry no derivative, back on their backend;
+        None for any other input"""
+        if not (self._c and kwargs.get("c", True)):
+            return None
+        points = self._parse(args, kwargs)
+        xp = get_namespace(*points)
+        if (
+            xp is numpy
+            or under_trace(*points)
+            or requires_backend_grad(*points)
+            or param_grad_array(self._pot) is not None
+        ):
+            return None
+        ref = coerce_coords(xp, *points)[0] * 1.0
+        kw = dict(zip(("delta1", "delta2"), map(as_numpy, points[6:])))
+        with use("numpy", force=True):
+            out = method(tuple(as_numpy(p) for p in points[:6]), {**kwargs, **kw})
+        return tuple(xp.astype(like(ref, o), ref.dtype) for o in out)
 
     def _setup(self, args, kwargs):
         """The ellipsoidal coordinates, their momenta, and the functions
@@ -393,14 +431,26 @@ class actionAngleStaeckelTriaxial(actionAngle):
         s["momenta"] = (pu, pp, pq)
         v2 = xp.sum(v**2.0, axis=0)
         vLv = xp.sum(x * v, axis=0) ** 2.0 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
-        E = v2 / 2.0 + self._potential(*x)
-        s["G"] = self._separate(E, (lam, mu, nu), v2, vLv, s)
-        # (used by every integral: see cotangent_cut)
-        cut = functools.partial(cotangent_cut, xp)
-        s.update({key: cut(s[key]) for key in ("Dx", "Dy", "d1")})
-        s["coords"] = tuple(map(cut, s["coords"]))
-        s["G"] = [tuple(map(cut, G)) for G in s["G"]]
+        if xp is not numpy or not self._c or not kwargs.get("c", True):
+            E = v2 / 2.0 + self._potential(*x)
+            s["G"] = self._separate(E, (lam, mu, nu), v2, vLv, s)
+            # (used by every integral: see cotangent_cut)
+            cut = functools.partial(cotangent_cut, xp)
+            s.update({key: cut(s[key]) for key in ("Dx", "Dy", "d1")})
+            s["coords"] = tuple(map(cut, s["coords"]))
+            s["G"] = [tuple(map(cut, G)) for G in s["G"]]
+        else:
+            s["points"] = numpy.vstack(
+                (s["coords"], s["momenta"], signs, d1, Dy, v2, vLv)
+            ).T
         return s
+
+    def _evaluate_c(self, s, mode, order):
+        """The orbit class, actions, frequencies, and angles using C"""
+        out, err = actionAngleStaeckelTriaxial_c(self._pot, s["points"], mode, order)
+        if err > 0:
+            raise UnboundError("Orbit seems to be unbound")
+        return out.T
 
     def _separate(self, E, taus, v2, vLv, s):
         """The parameters of the three functions G(tau): the profile of the potential along each
@@ -555,6 +605,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
             same for delta2
         order: int, optional
             number of points to use in the Gauss-Legendre numerical integration of the actions
+        c: bool, optional
+            False to not use C for this evaluation
 
         Returns
         -------
@@ -579,7 +631,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 1) floats: phase-space value for single object (each can be a Quantity)
                 2) numpy.ndarray: [N] phase-space values for N objects (each can be a Quantity)
             b) Orbit instance: initial condition used if that's it, orbit(t) if there is a time given as well as the second argument
-        delta1, delta2, order: optional
+        delta1, delta2, order, c: optional
             override the object-wide values, as for __call__
 
         Returns
@@ -606,7 +658,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 1) floats: phase-space value for single object (each can be a Quantity)
                 2) numpy.ndarray: [N] phase-space values for N objects (each can be a Quantity)
             b) Orbit instance: initial condition used if that's it, orbit(t) if there is a time given as well as the second argument
-        delta1, delta2, order: optional
+        delta1, delta2, order, c: optional
             override the object-wide values, as for __call__
 
         Returns
@@ -624,9 +676,19 @@ class actionAngleStaeckelTriaxial(actionAngle):
     @untraceable_setup
     def _integrate(self, args, kwargs, freqs=False, angles=False):
         """The actions and, optionally, the frequencies and angles"""
+        out = self._using_c(
+            lambda a, kw: self._integrate(a, kw, freqs=freqs, angles=angles),
+            args,
+            kwargs,
+        )
+        if out is not None:
+            return out
         s = self._setup(args, kwargs)
         xp = get_namespace(s["Dx"])
         order = min(kwargs.get("order", self._order), _ORDERS[-1])
+        if "points" in s:
+            mode = 1 + freqs + angles
+            return tuple(self._evaluate_c(s, mode, order)[: 3 * mode])
         sx, sy, sz = s["signs"]
         # M = d(J_lambda,J_mu,J_nu)/dI, W = d(int p dq)/dI from zero phase, for
         # G = E (tau-Dx) (tau-Dy) + I_2 (tau-Dy) + I_3
@@ -815,7 +877,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 1) floats: phase-space value for single object (each can be a Quantity)
                 2) numpy.ndarray: [N] phase-space values for N objects (each can be a Quantity)
             b) Orbit instance: initial condition used if that's it, orbit(t) if there is a time given as well as the second argument
-        delta1, delta2: optional
+        delta1, delta2, c: optional
             override the object-wide values, as for __call__
 
         Returns
@@ -828,10 +890,18 @@ class actionAngleStaeckelTriaxial(actionAngle):
         - rperi and rap are the smallest and largest distance from the center that a non-resonant orbit reaches after a long time; for a box orbit rperi=0 and e=1.
         - 2026-12-22 - Written - Bovy (UofT)
         """
+        out = self._using_c(lambda a, kw: self._EccZmaxRperiRap(*a, **kw), args, kwargs)
+        if out is not None:
+            return out
         s = self._setup(args, kwargs)
         xp = get_namespace(s["Dx"])
-        limits = self._limits(s)
-        limits = xp.stack([xp.stack([lim[ii] for lim in limits]) for ii in range(2)])
+        if "points" in s:
+            limits = self._evaluate_c(s, 0, 1)[10:].reshape((2, 3, -1))
+        else:
+            limits = self._limits(s)
+            limits = xp.stack(
+                [xp.stack([lim[ii] for lim in limits]) for ii in range(2)]
+            )
         # r^2 = lambda+mu+nu-Dx-Dy and z^2 = lambda mu nu/(Dx Dy) increase with
         # each coordinate, and orbits fill the range of all three
         u, p, q = (limits[:, k] for k in range(3))
@@ -928,11 +998,12 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """
         points = self._parse(args, kwargs)
         kwargs = {**kwargs, "delta1": points[6], "delta2": points[7]}
-        # (numpy positions do not mix with jax/torch parameters)
+        # (numpy positions do not mix with jax/torch parameters outside of C)
+        use_c = self._c and kwargs.get("c", True)
         if (
             not under_trace(*points)
             and not requires_backend_grad(*points)
-            and param_grad_array(self._pot, any_backend=True) is None
+            and param_grad_array(self._pot, any_backend=not use_c) is None
         ):
             points = tuple(as_numpy(p) for p in points)
             kwargs.update(delta1=points[6], delta2=points[7])
@@ -943,6 +1014,9 @@ class actionAngleStaeckelTriaxial(actionAngle):
     def _orbit_class(self, args, kwargs):
         """The classes of points whose values are known"""
         s = self._setup(args, kwargs)
+        if "points" in s:
+            oclass = self._evaluate_c(s, 0, 1)[9].astype(int)
+            return _CLASSES[oclass % 2, oclass // 2]
         limits = self._limits(s)
         return _CLASSES[
             as_numpy_constant(limits[0][2]).astype(int),
