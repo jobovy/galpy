@@ -590,3 +590,70 @@ def test_lens_ray_source_and_critical_surface_density(name):
         lens.critical_surface_density(),
         rtol=1e-14,
     )
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_lens_image_positions(name):
+    # Values and derivatives with respect to the source and
+    # the lens, and what cannot be done
+    q0 = numpy.concatenate((_LENS_Q[:6], [50.0, 0.1e-5, 0.2e-5]))
+
+    def images(q):
+        return _lens(q[:7]).image_positions(q[7], q[8], 5e-5, ngrid=24, niter=12)
+
+    ref = images(q0)
+    assert len(ref[0]) == 3
+    out = images(_arr(name, q0))
+    assert all(not isinstance(o, numpy.ndarray) for o in out)
+    numpy.testing.assert_allclose(_np(out), numpy.array(ref), rtol=1e-9, atol=1e-15)
+
+    # scale the source position to have parameters of order unity
+    unit = numpy.concatenate((numpy.ones(6), [50.0, 1e-5, 1e-5]))
+
+    def f(p):
+        return _stacked(name, tuple(1e5 * o for o in images(p * _arr(name, unit))))
+
+    def fnp(p):
+        return 1e5 * numpy.array(images(p * unit))
+
+    p0 = q0 / unit
+    h = 1e-3 * numpy.eye(9)
+    fd = numpy.stack(
+        [
+            (8.0 * (fnp(p0 + d) - fnp(p0 - d)) - (fnp(p0 + 2 * d) - fnp(p0 - 2 * d)))
+            / 12e-3
+            for d in h
+        ],
+        axis=-1,
+    )
+    # (reverse mode only: eager jax compiles for every new number of points)
+    jacrev = jax.jacrev if name == "jax" else torch.func.jacrev
+    numpy.testing.assert_allclose(
+        as_numpy(jacrev(f)(_arr(name, p0))),
+        fd,
+        rtol=0.0,
+        atol=1e-6 * numpy.amax(numpy.fabs(fd)),
+    )
+
+    # no images: empty
+    empty = _lens(_arr(name, q0[:7])).image_positions(1e-3, 0.0, 1e-5)
+    assert all(as_numpy(o).shape == (0,) for o in empty)
+    with pytest.raises(TypeError, match="cannot be computed under jax.jit"):
+        if name == "jax":
+            jax.jit(f)(_arr(name, p0))
+        else:
+            torch.func.vmap(f)(_arr(name, p0)[None])
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_lens_critical_curves_and_caustics(name):
+    q = numpy.append(_LENS_Q[:6], 50.0)
+    lens, blens = _lens(q), _lens(_arr(name, q))
+    for method in ("critical_curves", "caustics"):
+        ref, out = (getattr(tlens, method)(5e-5, ngrid=24) for tlens in (lens, blens))
+        assert len(ref) == len(out) > 0
+        for curve, bcurve in zip(ref, out):
+            assert all(not isinstance(o, numpy.ndarray) for o in bcurve)
+            numpy.testing.assert_allclose(
+                _np(bcurve), numpy.array(curve), rtol=0.0, atol=1e-13
+            )

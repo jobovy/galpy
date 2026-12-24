@@ -21886,6 +21886,46 @@ def test_lensing_Lens_potentials_quantity_output_by_default():
     return None
 
 
+def test_lensing_Lens_image_positions_quantity_output_by_default():
+    # As test_lensing_quantity_output_by_default, for image positions
+    from galpy import potential
+
+    lensing = _lensing_with_numpy_output()
+
+    # singular isothermal sphere with shear: two or more images
+    pot = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=8.0, vo=220.0)
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.03, -0.02))
+    args = (0.05 * units.arcsec, 0.02 * units.arcsec, 5.0 * units.arcsec)
+    out = lens.image_positions(*args)
+    assert len(out[0]) > 1, "Source is not multiply imaged"
+    _lensing_same_as_float_output(
+        out, lens.image_positions(*args, quantity=False), units.arcsec
+    )
+    return None
+
+
+def test_lensing_Lens_critical_curves_quantity_output_by_default():
+    # As test_lensing_quantity_output_by_default, for critical curves and
+    # caustics
+    from galpy import potential
+
+    lensing = _lensing_with_numpy_output()
+
+    pot = potential.TriaxialNFWPotential(
+        amp=20.0, a=2.0, b=0.8, c=0.6, ro=8.0, vo=220.0
+    )
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    lens = lensing.Lens(pot, Dd, Ds, Dds, shear=(0.03, -0.02))
+    for func in [lens.critical_curves, lens.caustics]:
+        out = func(5.0 * units.arcsec)
+        assert len(out) > 0, "No curve found"
+        _lensing_same_as_float_output(
+            out, func(5.0 * units.arcsec, quantity=False), units.arcsec
+        )
+    return None
+
+
 def test_lensing_critical_surface_density_units(monkeypatch):
     _lensing_float_output(monkeypatch)
     # Distances and scales as Quantities, against astropy's constants
@@ -22390,4 +22430,222 @@ def test_lensing_Lens_potential_and_time_delays(monkeypatch):
     out = lens.time_delays(xx * units.arcsec, 0.0 * xx * units.arcsec)
     assert out.shape == (2, 2)
     assert numpy.fabs(out[1, 1] / out[0, 1] - 2.0) < 1e-9
+    return None
+
+
+def test_lensing_Lens_image_positions(monkeypatch):
+    _lensing_float_output(monkeypatch)
+    from galpy import potential
+
+    lensing = _lensing_with_numpy_output()
+
+    ro, vo = 8.0, 220.0
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    # Singular isothermal sphere: images at beta + theta_E and, for
+    # beta < theta_E, at beta - theta_E; no central image
+    sis = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
+    lens = lensing.Lens(sis, Dd, Ds, Dds, zd=0.3)
+    thetaE = numpy.hypot(*lens.deflection(1.0 * units.arcsec, 0.0 * units.arcsec))
+    extent = 3.0 * thetaE * units.arcsec
+    for beta in [0.3, 0.9, 0.99]:
+        x, y = lens.image_positions(
+            beta * thetaE * units.arcsec, 0.0 * units.arcsec, extent
+        )
+        assert len(x) == 2, "Singular isothermal sphere does not have two images"
+        assert numpy.all(
+            numpy.fabs(x / thetaE - numpy.array([beta - 1.0, beta + 1.0])) < 1e-9
+        )
+        assert numpy.all(numpy.fabs(y / thetaE) < 1e-9)
+    x, y = lens.image_positions(1.2 * thetaE * units.arcsec, 0.0 * units.arcsec, extent)
+    assert len(x) == 1 and numpy.fabs(x[0] / thetaE - 2.2) < 1e-9
+    # off axis, and in radians for a source in radians
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    x, y = lens.image_positions(
+        0.3 * thetaE / arcsec,
+        0.4 * thetaE / arcsec,
+        3.0 * thetaE / arcsec,
+        use_physical=False,
+    )
+    assert numpy.all(
+        numpy.fabs(
+            numpy.sort(numpy.hypot(x, y)) * arcsec / thetaE - numpy.array([0.5, 1.5])
+        )
+        < 1e-9
+    )
+    # nothing within a search disk that is too small
+    x, y = lens.image_positions(
+        1.2 * thetaE * units.arcsec, 0.0 * units.arcsec, 0.5 * thetaE * units.arcsec
+    )
+    assert len(x) == 0 and len(y) == 0
+    # the images found give the closed-form time delay
+    x, y = lens.image_positions(0.3 * thetaE * units.arcsec, 0.0 * units.arcsec, extent)
+    delays = lens.time_delays(x[::-1] * units.arcsec, y[::-1] * units.arcsec)
+    assert (
+        numpy.fabs(delays[1] * units.Gyr.to(units.day) / 5.471202781960581 - 1.0) < 1e-9
+    )
+
+    # Singular isothermal ellipsoid with external shear: four images inside
+    # the tangential caustic, two between it and the cut, one outside; every
+    # image satisfies the lens equation and parities are as they must be
+    ellipsoid = potential.PowerTriaxialPotential(
+        alpha=2.0, amp=1.2 / 4.0 / numpy.pi, b=0.7, c=0.7, ro=ro, vo=vo
+    )
+    lens = lensing.Lens(ellipsoid, Dd, Ds, Dds, shear=(0.03, 0.01))
+    expected = {0.02: 4, 0.05: 4, 0.06: 4, 0.07: 2, 0.08: 2, 0.3: 2, 0.5: 2, 0.8: 1}
+    for beta, number in expected.items():
+        bx, by = beta * thetaE * units.arcsec, 0.3 * beta * thetaE * units.arcsec
+        x, y = lens.image_positions(bx, by, extent)
+        assert len(x) == number, (
+            f"Number of images of a source at {beta} Einstein radii is {len(x)}, not {number}"
+        )
+        sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
+        assert numpy.all(
+            numpy.hypot(sx - bx.value, sy - by.value) < 1e-10 * extent.value
+        ), "Image does not satisfy the lens equation"
+        mu = lens.magnification(x * units.arcsec, y * units.arcsec)
+        # one more image of positive parity than of negative parity, less
+        # the central image that this singular lens does not have
+        assert numpy.sum(mu > 0.0) == number // 2 + number % 2
+        assert numpy.sum(mu < 0.0) == number // 2
+        assert numpy.all(numpy.diff(x) >= 0.0), "Images are not ordered"
+
+    # A source close to a caustic: the merging images are found (measured
+    # limit with the default grid: 1e-5 Einstein radii inside a fold, 1e-4
+    # inside a cusp); fold at 0.06948 along (1,0.3), and, without gamma_2,
+    # cusps at 0.13616 on the x axis and 0.11302 on the y axis
+    for shear, direction, caustic, inside in [
+        ((0.03, 0.01), (1.0, 0.3), 0.06948, 5e-5),
+        ((0.03, 0.0), (1.0, 0.0), 0.13616, 3e-4),
+        ((0.03, 0.0), (0.0, 1.0), 0.11302, 3e-4),
+    ]:
+        lens = lensing.Lens(ellipsoid, Dd, Ds, Dds, shear=shear)
+        for beta, number in [(caustic - inside, 4), (caustic + inside, 2)]:
+            bx = beta * direction[0] * thetaE * units.arcsec
+            by = beta * direction[1] * thetaE * units.arcsec
+            x, y = lens.image_positions(bx, by, extent)
+            assert len(x) == number, (
+                f"Number of images {inside} Einstein radii from a caustic is {len(x)}, not {number}"
+            )
+            sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
+            assert numpy.all(
+                numpy.hypot(sx - bx.value, sy - by.value) < 1e-10 * extent.value
+            )
+
+    # A cored lens has a central image: three images, the central one
+    # strongly demagnified
+    plummer = potential.PlummerPotential(amp=1.0, b=0.05, ro=ro, vo=vo)
+    lens = lensing.Lens(plummer, Dd, Ds, Dds)
+    x, y = lens.image_positions(
+        0.2 * units.arcsec, 0.0 * units.arcsec, 6.0 * units.arcsec
+    )
+    assert len(x) == 3, "Cored lens does not have three images"
+    mu = lens.magnification(x * units.arcsec, y * units.arcsec)
+    assert numpy.fabs(x[1]) < 0.01 and 0.0 < mu[1] < 1e-3
+    assert mu[0] < 0.0 < mu[2]
+    sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
+    assert numpy.all(numpy.hypot(sx - 0.2, sy) < 6e-10)
+    return None
+
+
+def test_lensing_Lens_critical_curves_and_caustics(monkeypatch):
+    _lensing_float_output(monkeypatch)
+    from galpy import potential
+
+    lensing = _lensing_with_numpy_output()
+
+    ro, vo = 8.0, 220.0
+    Dd, Ds, Dds = 800.0 * units.Mpc, 1400.0 * units.Mpc, 900.0 * units.Mpc
+    sis = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
+    lens = lensing.Lens(sis, Dd, Ds, Dds)
+    thetaE = numpy.hypot(*lens.deflection(1.0 * units.arcsec, 0.0 * units.arcsec))
+    extent = 3.0 * thetaE * units.arcsec
+    # Singular isothermal sphere: the Einstein ring, with a caustic that is
+    # a point, and no radial critical curve
+    curves = lens.critical_curves(extent)
+    assert len(curves) == 1
+    x, y = curves[0]
+    assert numpy.all(numpy.fabs(numpy.hypot(x, y) / thetaE - 1.0) < 1e-12)
+    assert x[0] == x[-1] and y[0] == y[-1], "Critical curve is not closed"
+    ((bx, by),) = lens.caustics(extent)
+    assert numpy.all(numpy.hypot(bx, by) < 1e-12 * thetaE)
+    # with external shear: det A = 1 - g^2 - (theta_E / theta)
+    # (1 - g1 cos 2 phi - g2 sin 2 phi) = 0
+    g1, g2 = 0.05, -0.03
+    lens = lensing.Lens(sis, Dd, Ds, Dds, shear=(g1, g2))
+    ((x, y),) = lens.critical_curves(extent)
+    phi = numpy.arctan2(y, x)
+    ref = (
+        thetaE
+        * (1.0 - g1 * numpy.cos(2.0 * phi) - g2 * numpy.sin(2.0 * phi))
+        / (1.0 - g1**2.0 - g2**2.0)
+    )
+    assert numpy.all(numpy.fabs(numpy.hypot(x, y) - ref) < 1e-12 * thetaE), (
+        "Critical curve of the singular isothermal sphere with shear is wrong"
+    )
+    # the points go once around, in order
+    assert (
+        numpy.fabs(
+            numpy.fabs(numpy.sum(numpy.diff(numpy.unwrap(phi)))) - 2.0 * numpy.pi
+        )
+        < 1e-8
+    )
+    # the magnification is infinite on the curve, and of opposite sign on
+    # either side
+    inside = lens.magnification(0.999 * x * units.arcsec, 0.999 * y * units.arcsec)
+    outside = lens.magnification(1.001 * x * units.arcsec, 1.001 * y * units.arcsec)
+    assert numpy.all(inside < -100.0) and numpy.all(outside > 100.0)
+    # without the refinement, the contour of the grid is good to the grid
+    ((x0, y0),) = lens.critical_curves(extent, niter=0)
+    phi0 = numpy.arctan2(y0, x0)
+    ref0 = (
+        thetaE
+        * (1.0 - g1 * numpy.cos(2.0 * phi0) - g2 * numpy.sin(2.0 * phi0))
+        / (1.0 - g1**2.0 - g2**2.0)
+    )
+    err0 = numpy.amax(numpy.fabs(numpy.hypot(x0, y0) - ref0)) / thetaE
+    assert 1e-6 < err0 < 1e-2
+    # radians for a potential without units and with use_physical=False
+    ((xr, yr),) = lens.critical_curves(extent, use_physical=False)
+    assert numpy.all(numpy.fabs(xr * 180.0 * 3600.0 / numpy.pi - x) < 1e-12 * thetaE)
+    ((xq, yq),) = lens.critical_curves(extent, quantity=True)
+    assert xq.unit == units.arcsec
+
+    # Singular isothermal ellipsoid: the critical curve is the ellipse
+    # kappa = 1/2; with shear along the axes the cusps of the caustic are
+    # where the number of images changes from four to two
+    ellipsoid = potential.PowerTriaxialPotential(
+        alpha=2.0, amp=1.2 / 4.0 / numpy.pi, b=0.7, c=0.7, ro=ro, vo=vo
+    )
+    lens = lensing.Lens(ellipsoid, Dd, Ds, Dds)
+    ((x, y),) = lens.critical_curves(extent)
+    m2 = x**2.0 + y**2.0 / 0.7**2.0
+    assert numpy.all(numpy.fabs(m2 / numpy.mean(m2) - 1.0) < 1e-12)
+    assert numpy.all(
+        numpy.fabs(lens.convergence(x * units.arcsec, y * units.arcsec) - 0.5) < 1e-12
+    )
+    lens = lensing.Lens(ellipsoid, Dd, Ds, Dds, shear=(0.03, 0.0))
+    ((bx, by),) = lens.caustics(extent)
+    for cusp, direction in [(numpy.amax(bx), (1.0, 0.0)), (numpy.amax(by), (0.0, 1.0))]:
+        for offset, number in [(-1e-3 * thetaE, 4), (1e-3 * thetaE, 2)]:
+            x, y = lens.image_positions(
+                (cusp + offset) * direction[0] * units.arcsec,
+                (cusp + offset) * direction[1] * units.arcsec,
+                extent,
+            )
+            assert len(x) == number, (
+                "Number of images does not change by two across the caustic"
+            )
+
+    # A cored lens has a radial critical curve inside the tangential one
+    plummer = potential.PlummerPotential(amp=1.0, b=0.05, ro=ro, vo=vo)
+    lens = lensing.Lens(plummer, Dd, Ds, Dds)
+    curves = lens.critical_curves(6.0 * units.arcsec)
+    assert len(curves) == 2
+    radii = sorted(numpy.mean(numpy.hypot(x, y)) for x, y in curves)
+    assert radii[0] < 0.2 * radii[1]
+    for x, y in curves:
+        assert numpy.all(
+            numpy.fabs(1.0 / lens.magnification(x * units.arcsec, y * units.arcsec))
+            < 1e-9
+        ), "Inverse magnification is not zero on a critical curve"
     return None
