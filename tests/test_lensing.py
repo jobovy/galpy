@@ -3381,3 +3381,71 @@ def test_elliptical_closed_forms_nearly_round():
             assert numpy.all(ea < 1e-12) and numpy.all(eh < 1e-12), (
                 f"Closed forms of a nearly round {T.__name__} are not accurate"
             )
+
+
+def test_power_law_circular_projection():
+    # A power law with a circular projection is computed with real
+    # arithmetic; it is the limit of the general, complex expression, which
+    # a lens that is elliptical by 1e-13 goes through (measured: they differ
+    # by 5e-14 to 1e-13), over 24 decades of radius
+    rng = numpy.random.default_rng(16)
+    r = 10.0 ** rng.uniform(-12.0, 12.0, 500)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 500)
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    for alpha in (1.2, 2.0, 2.5, 2.9):
+        general = potential.PowerTriaxialPotential(
+            alpha=alpha, amp=1.3, b=1.0 + 1e-13, c=0.6
+        )
+        for pot in (
+            potential.PowerSphericalPotential(alpha=alpha, amp=1.3),
+            potential.PowerTriaxialPotential(alpha=alpha, amp=1.3, b=1.0, c=0.6),
+        ):
+            # (the spherical one has another normalization: compare shapes)
+            for func in (lensing.deflection, lensing.hessian):
+                out = numpy.array(func(pot, x, y))
+                ref = numpy.array(func(general, x, y))
+                ref *= out[0, 0] / ref[0, 0]
+                diff = numpy.sqrt(((out - ref) ** 2.0).sum(axis=0))
+                assert numpy.all(diff < 1e-11 * numpy.sqrt((ref**2.0).sum(axis=0))), (
+                    f"{func.__name__} of a power law with a circular projection is not the limit of the elliptical one"
+                )
+    # The singular isothermal sphere, rho = amp / r^2: Sigma = pi amp / R,
+    # M(<R) = 2 pi^2 amp R and a deflection 4 M(<R) / R = 8 pi^2 amp of
+    # constant size along the radius
+    size = 8.0 * numpy.pi**2.0 * 1.3
+    ax, ay = lensing.deflection(
+        potential.PowerSphericalPotential(alpha=2.0, amp=1.3), x, y
+    )
+    assert numpy.all(numpy.fabs(ax - size * x / r) < 1e-13 * size)
+    assert numpy.all(numpy.fabs(ay - size * y / r) < 1e-13 * size)
+
+
+def test_power_law_circular_projection_any_radius():
+    # The circular power law is computed from r^(1-t), r^-t and the
+    # direction, without squares of the coordinates: its exact scaling,
+    # alpha(s x) = s^(1-t) alpha(x) and psi_ij(s x) = s^-t psi_ij(x), holds
+    # to rounding for scalings by 1e-180 to 1e+144 (powers of two, which are
+    # exact; measured: 4e-16, and 4e-14 for the powers of the steepest slope)
+    rng = numpy.random.default_rng(18)
+    r = rng.uniform(1.0, 2.0, 300)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 300)
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    for alpha in (1.2, 2.0, 2.9):
+        t = alpha - 1.0
+        pot = potential.PowerSphericalPotential(alpha=alpha, amp=1.3)
+        a0 = numpy.array(lensing.deflection(pot, x, y))
+        h0 = numpy.array(lensing.hessian(pot, x, y))
+        for k in (-600, -400, 400, 480):
+            s = 2.0**k
+            a = numpy.array(lensing.deflection(pot, s * x, s * y))
+            assert numpy.all(
+                numpy.fabs(a - a0 * s ** (1.0 - t))
+                <= 1e-12 * numpy.sqrt((a0**2.0).sum(axis=0)) * s ** (1.0 - t)
+            ), "Deflection of a circular power law does not scale as r^(1-t)"
+            # (where the Hessian itself does not overflow)
+            if k * t > -1000.0:
+                h = numpy.array(lensing.hessian(pot, s * x, s * y))
+                assert numpy.all(
+                    numpy.fabs(h - h0 * s ** (-t))
+                    <= 1e-12 * numpy.sqrt((h0**2.0).sum(axis=0)) * s ** (-t)
+                ), "Hessian of a circular power law does not scale as r^-t"

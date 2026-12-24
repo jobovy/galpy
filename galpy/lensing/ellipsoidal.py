@@ -777,6 +777,26 @@ def _power_law(pot, x, y, hess):
         * special.gamma(0.5 * t)
         / special.gamma(0.5 * (t + 1.0))
     )
+    if eps == 0.0:
+        # Circular projection: the angular function is one and the deflection
+        # is radial, so that no complex arithmetic is needed (three to four
+        # times faster); alpha = 2 kappa r / (2-t), gamma = -t kappa / (2-t)
+        # e^(2 i theta). In terms of r^(1-t) and r^-t and of the direction
+        # (x, y) / r, without squares of the coordinates or kappa / r^2, so
+        # that nothing overflows or underflows at very small or large r
+        # that does not do so in the result
+        r = numpy.hypot(x, y)
+        cx, cy = x / r, y / r
+        if not hess:
+            alpha = 2.0 * knorm / (2.0 - t) * P[0, 0] ** (0.5 * t) * r ** (1.0 - t)
+            return [alpha * cx, alpha * cy]
+        kappa = knorm * (r / numpy.sqrt(P[0, 0])) ** (-t)
+        gamma = -t / (2.0 - t) * kappa
+        return [
+            kappa + gamma * (cx - cy) * (cx + cy),
+            2.0 * gamma * cx * cy,
+            kappa - gamma * (cx - cy) * (cx + cy),
+        ]
     z = x + 1j * y
     w = z - eps * numpy.conj(z)
     absw = numpy.absolute(w)
@@ -785,7 +805,7 @@ def _power_law(pot, x, y, hess):
         * knorm
         / (2.0 - t)
         * g**t
-        * absw ** (1.0 - t)
+        * (1.0 if t == 1.0 else absw ** (1.0 - t))
         * (w / absw)
         * _power_law_hyp2f1(t, numpy.conj(eps) * w / numpy.conj(w))
     )
