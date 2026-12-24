@@ -802,6 +802,96 @@ def _power_law(pot, x, y, hess):
     return [kappa + gamma.real, gamma.imag, kappa - gamma.real]
 
 
+def _circular_mass(x, hernquist):
+    # Integral of S(x') x' dx' from 0 to x for the projected profiles S of
+    # _abel_nfw_hernquist with a = 1 (the projected mass within x, divided
+    # by 2 pi), in terms of F(x) (see _arcfunc) and e = x^2-1:
+    #   NFW:       2 [ln(x/2) + F]   (Bartelmann 1996, A&A 313, 697, eq. 11)
+    #   Hernquist: x^2 (1-F) / e     (Hernquist 1990, ApJ 356, 359, eq. 37)
+    # Near x = 1 from the series in e. For the NFW profile at x < 1, where
+    # the two terms cancel (to leading order both are ln x), written with
+    # s = sqrt(1-x^2) as
+    #   ln(x/2) + F = (log1p[-x^2 / (2 [1+s])] - x^2 ln(x/2) / [1+s]) / s
+    e = (x - 1.0) * (x + 1.0)
+    near = numpy.fabs(e) < _SERIES_EMAX
+    en = numpy.where(near, e, 0.0)
+    xs = numpy.where(near, 2.0, x)
+    es = numpy.where(near, 3.0, e)
+    F = _arcfunc(xs)
+    if hernquist:
+        return x**2.0 * numpy.where(
+            near, _series(_NFW_COEFFS, en, False), (1.0 - F) / es
+        )
+    inside = xs < 1.0
+    xi = numpy.where(inside, xs, 0.5)
+    s = numpy.sqrt((1.0 - xi) * (1.0 + xi))
+    return 2.0 * numpy.where(
+        near,
+        numpy.log(x / 2.0) + _series(_ARCFUNC_COEFFS, en, False),
+        numpy.where(
+            inside,
+            (
+                numpy.log1p(-(xi**2.0) / (2.0 * (1.0 + s)))
+                - xi**2.0 * numpy.log(xi / 2.0) / (1.0 + s)
+            )
+            / s,
+            numpy.log(xs / 2.0) + F,
+        ),
+    )
+
+
+def _circular(pot, x, y, hess):
+    """
+    Deflection or Hessian in closed form of a component with an NFW or Hernquist profile whose projection is circular.
+
+    Parameters
+    ----------
+    pot : TriaxialNFWPotential, TriaxialHernquistPotential, or _SphericalProfile
+        Component with one of these two profiles.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    list of numpy.ndarray or None
+        [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy]; None if the projection of the component is not circular (it is for a spherical component, and for an axisymmetric one seen along its symmetry axis) or its profile is not one of the two.
+
+    Notes
+    -----
+    For a circular surface density the deflection is radial and equal to 4 M(<R) / R in terms of the projected mass within R, and the Hessian follows from it and the surface density, psi_RR = 8 pi Sigma - alpha / R; see _circular_mass for the projected masses.
+
+    - 2026-12-23 - Written - Bovy (UofT)
+
+    """
+    kind = _kind(pot)
+    if not issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
+        return None
+    P, prefac = _projected_shape(pot)
+    if P[0, 1] != 0.0 or P[0, 0] != P[1, 1]:
+        return None
+    hernquist = issubclass(kind, TriaxialHernquistPotential)
+    norm = 4.0 * numpy.pi * pot._amp * prefac
+    R = numpy.sqrt(x**2.0 + y**2.0)
+    xi = R / numpy.sqrt(P[0, 0])
+    # alpha / R
+    aR = (
+        2.0
+        * norm
+        * P[0, 0]
+        * pot.a**3.0
+        * _circular_mass(xi / pot.a, hernquist)
+        / R**2.0
+    )
+    if not hess:
+        return [aR * x, aR * y]
+    # psi_RR - alpha / R
+    diff = 2.0 * (norm * _abel_nfw_hernquist(pot, xi, False, hernquist) - aR)
+    cx, sy = x / R, y / R
+    return [aR + diff * cx * cx, diff * cx * sy, aR + diff * sy * sy]
+
+
 def _warn_if_not_converged(full, norm, halves, fewer="halving the number of nodes"):
     """
     Warn when results computed with half the nodes of one of the quadratures differ from the full results.
@@ -1193,6 +1283,10 @@ def _checked(pot, x, y, nu, n, hess):
     if issubclass(_kind(pot), PowerTriaxialPotential):
         # Closed form: nothing to check
         return _power_law(pot, x, y, hess)
+    out = _circular(pot, x, y, hess)
+    if out is not None:
+        # Closed form as well
+        return out
     out, norm = _deflection_and_hessian(pot, x, y, nu, n, hess)
     halves = {"nu": _deflection_and_hessian(pot, x, y, nu // 2, n, hess)[0]}
     if _kind(pot) not in _CLOSED_FORM_PROFILES:
