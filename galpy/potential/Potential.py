@@ -39,6 +39,7 @@ from ..backend import (
     use,
 )
 from ..backend import quadrature as _bquad
+from ..backend._coerce import where
 from ..backend._input import params_changed
 from ..backend._namespaces import (
     has_concrete_truth_value,
@@ -63,6 +64,45 @@ if _APY_LOADED:
     from astropy import units
 
 _INF = 10**12.0
+
+
+def _surfdens_all_heights(pot, R, z):
+    """
+    Evaluate the explicit surface density of a potential at finite and infinite heights.
+
+    Parameters
+    ----------
+    pot : Potential
+        Potential with a _surfdens_finite(R, z) method for finite heights and a _surfdens_infinite(R) method that gives its limit for z -> +infinity.
+    R : float or array
+        Cylindrical Galactocentric radius.
+    z : float or array
+        Vertical height; can be infinite.
+
+    Returns
+    -------
+    float or array
+        pot._surfdens_finite(R, z), with the limit at the infinite heights (with the sign of z, as the explicit surface densities are odd in z).
+
+    Notes
+    -----
+    - 2026-12-24 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(R, z)
+    R, z = coerce_coords(xp, R, z)
+    infinite = xp.isinf(z)
+    # (traced heights: both expressions)
+    if (xp is numpy or has_concrete_truth_value(infinite)) and not (
+        infinite if isinstance(infinite, numpy.bool_) else xp.any(infinite)
+    ):
+        return pot._surfdens_finite(R, z)
+    limit = xp.sign(z) * pot._surfdens_infinite(R)
+    if xp is numpy and numpy.ndim(z) == 0:
+        return limit
+    return xp.where(
+        infinite, limit, pot._surfdens_finite(R, where(xp, infinite, 1.0, z))
+    )
 
 
 def _normalize_requested(normalize):

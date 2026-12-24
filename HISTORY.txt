@@ -543,11 +543,27 @@ at release.]
 
 - Fixed RotateAndTiltWrapperPotential when inclination is given without galaxy_pa, which raised a TypeError.
 
-- [slot 69]
+- The surface density of ``HernquistPotential``, ``JaffePotential``,
+  ``NFWPotential``, ``PlummerPotential``, ``IsochronePotential``,
+  ``BurkertPotential``, ``PowerSphericalPotential``, and ``KeplerPotential``
+  at an infinite height, ``surfdens(R, numpy.inf)``, is the projection along
+  the entire line of sight (before, it was nan).
 
-- [slot 70]
+- The surface density ``surfdens(R, z)`` of ``HernquistPotential``,
+  ``JaffePotential``, and ``NFWPotential`` is computed from an expression
+  without cancellation (before, it lost digits close to ``R = a``, close to
+  the sphere ``r = a``, and at small ``R``: for ``HernquistPotential`` the
+  error was 1e-5 at 0.1% from ``R = a`` and of order one within 1e-6 of it,
+  and ``surfdens(a, 0)`` raised an error). Values elsewhere change at the
+  round-off level.
 
-- [slot 71]
+- The surface density ``surfdens(R, z)`` of ``IsochronePotential`` is
+  computed from an expression without cancellation (before, the error was
+  3e-7 at ``R = 1e-3 b``, 4e-4 at ``1e-4 b``, and of order one at
+  ``1e-6 b``). Values at ``R < b`` change at the round-off level where the
+  previous expression was accurate, those at ``R >= b`` do not change, and
+  ``R = 0`` is accepted. Its density, in Python and in C, no longer loses digits
+  at large radii (before, 7e-11 at ``r = 1e6 b`` and 1e-4 at ``1e12 b``).
 
 - [slot 72]
 
