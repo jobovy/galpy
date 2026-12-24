@@ -8338,6 +8338,15 @@ def test_TriaxialGaussianPotential_quadrature():
                 f"{name} of TriaxialGaussianPotential inaccurate for b={b}, c={c}: "
                 f"{numpy.amax(numpy.fabs(diff) / scale)}"
             )
+    # and agrees with adaptive integration (glorder=None)
+    tp = potential.TriaxialGaussianPotential(sigma=sigma, b=0.7, c=0.4)
+    ref = potential.TriaxialGaussianPotential(sigma=sigma, b=0.7, c=0.4, glorder=None)
+    for name in ["__call__", "Rforce", "zforce", "phitorque"]:
+        for tR, tz in [(0.1, 0.05), (0.5, -0.3), (2.0, 1.0)]:
+            val, refval = (getattr(p, name)(tR, tz, phi=0.3) for p in (tp, ref))
+            assert numpy.fabs(val / refval - 1.0) < 1e-9, (
+                f"{name} of TriaxialGaussianPotential does not agree with adaptive integration: {val}, {refval}"
+            )
     # Poisson equation far outside the Gaussian, where the density is zero
     tp = potential.TriaxialGaussianPotential(sigma=sigma, b=1.0, c=0.2)
     tR, tz = numpy.array([3.0, 8.0]), numpy.array([-2.0, 1.0])
