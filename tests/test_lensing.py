@@ -2526,3 +2526,179 @@ def test_circular_nfw_hernquist_closed_form():
         is None
     )
     return None
+
+
+# Reference values for the lensing potential of a circular NFW lens with
+# unit scale radius, ln^2(x/2) - arccosh^2(1/x) for x < 1 and ln^2(x/2) +
+# arccos^2(1/x) for x > 1, computed once with mpmath at 70 digits at the
+# values of x of _NFW_HERNQUIST_REFERENCE: x and the potential
+# fmt: off
+_NFW_POTENTIAL_REFERENCE = numpy.array(
+    [
+        (1e-14, 1.6464669241238292e-27),
+        (1e-13, 1.531337669474127e-25),
+        (1e-12, 1.4162084148244247e-23),
+        (1e-11, 1.3010791601747222e-21),
+        (1e-10, 1.18594990552502e-19),
+        (1e-09, 1.070820650875318e-17),
+        (1e-08, 9.556913962256156e-16),
+        (1e-07, 8.405621415759162e-14),
+        (1e-06, 7.254328869264767e-12),
+        (1e-05, 6.103036322987702e-10),
+        (0.0001, 4.9517437942121034e-08),
+        (0.001, 3.8004525924409974e-06),
+        (0.01, 0.0002649251781775299),
+        (0.1, 0.015028848240051828),
+        (0.8651593783806542, 0.3982888209409242),
+        (0.8668914291882229, 0.39933531715508197),
+        (0.9, 0.4193898020361214),
+        (0.99, 0.4743186457096187),
+        (0.999, 0.4798393347997363),
+        (0.9999, 0.4803916436191584),
+        (0.99999, 0.48044687686446075),
+        (0.999999, 0.480452400212589),
+        (0.9999999, 0.4804529525476378),
+        (0.99999999, 0.480453007781145),
+        (0.999999999, 0.4804530133044958),
+        (0.9999999999, 0.48045301385683087),
+        (0.99999999999, 0.48045301391206435),
+        (0.999999999999, 0.4804530139175877),
+        (0.9999999999999, 0.48045301391814005),
+        (0.99999999999999, 0.4804530139181953),
+        (1.00000000000001, 0.48045301391820755),
+        (1.0000000000001, 0.48045301391826273),
+        (1.000000000001, 0.4804530139188152),
+        (1.00000000001, 0.4804530139243385),
+        (1.0000000001, 0.480453013979572),
+        (1.000000001, 0.48045301453190714),
+        (1.00000001, 0.48045302005525775),
+        (1.0000001, 0.48045307528876563),
+        (1.000001, 0.48045362762386673),
+        (1.00001, 0.4804591509772383),
+        (1.0001, 0.4805143847468547),
+        (1.001, 0.48106674599774457),
+        (1.01, 0.48659267873248063),
+        (1.1, 0.5420508825631215),
+        (1.116915954761145, 0.5525076351396423),
+        (1.1191520227386447, 0.553890514308742),
+        (10.0, 4.7530397720645405),
+        (100.0, 17.74000864844668),
+        (1000.0, 41.08561432407017),
+        (10000.0, 75.00966681091357),
+        (100000.0, 119.53497180824213),
+        (1000000.0, 174.66381856732303),
+        (10000000.0, 240.39643610055825),
+        (100000000.0, 316.7328473100612),
+        (1000000000.0, 403.6730544860519),
+        (10000000000.0, 501.21705785755256),
+        (100000000000.0, 609.3648574474653),
+        (1000000000000.0, 728.1164532580804),
+        (10000000000000.0, 857.4718452896268),
+        (100000000000000.0, 997.4310335421275),
+    ]
+)
+# fmt: on
+
+
+def test_lensing_potential_closed_forms():
+    # Power laws at any orientation and NFW and Hernquist profiles with a
+    # circular projection have the lensing potential in closed form
+    from galpy.lensing import ellipsoidal, projection
+
+    # The functions against 70 digits over 28 decades and next to x = 1; the
+    # potential of the Hernquist profile, ln(x/2) + F, is half of the
+    # projected mass of the NFW profile
+    rng = numpy.random.default_rng(5)
+    xs = _NFW_POTENTIAL_REFERENCE[:, 0]
+    assert numpy.all(xs == _NFW_HERNQUIST_REFERENCE[:, 0])
+    for hern, expect in (
+        (False, _NFW_POTENTIAL_REFERENCE[:, 1]),
+        (True, 0.5 * _NFW_HERNQUIST_REFERENCE[:, 1]),
+    ):
+        assert numpy.all(
+            numpy.fabs(ellipsoidal._circular_potential(xs, hern) / expect - 1.0) < 1e-13
+        ), "Lensing potential of a circular NFW or Hernquist lens is not accurate"
+    # At the scale radius itself, where the expressions are 0/0
+    one = numpy.array([1.0])
+    assert (
+        numpy.fabs(
+            ellipsoidal._circular_potential(one, False)[0] - numpy.log(2.0) ** 2.0
+        )
+        < 1e-15
+    )
+    assert (
+        numpy.fabs(ellipsoidal._circular_potential(one, True)[0] - 1.0 + numpy.log(2.0))
+        < 1e-15
+    )
+    # Against the integral of the deflection along the path, which is what
+    # was done before and is still done without the closed forms; the path
+    # is not used otherwise
+    x, y = rng.uniform(-3.0, 3.0, (2, 12))
+    ref = (0.8, -0.5)
+    disk = potential.MiyamotoNagaiPotential(a=0.5, b=0.3, normalize=0.4)
+    for pot in (
+        potential.NFWPotential(a=2.0, normalize=1.0),
+        potential.HernquistPotential(a=1.3, amp=2.0),
+        potential.TriaxialHernquistPotential(a=0.7, b=1.0, c=1.4, amp=3.0),
+        potential.PowerSphericalPotential(alpha=1.6, amp=1.3),
+        potential.PowerTriaxialPotential(
+            alpha=2.3, b=0.7, c=0.5, normalize=1.0, zvec=[0.3, 0.2, 1.0], pa=0.4
+        ),
+        potential.NFWPotential(a=2.0, normalize=0.6)
+        + potential.PowerTriaxialPotential(alpha=2.0, b=0.7, c=0.7, normalize=0.4),
+    ):
+        psi = lensing.lensing_potential(pot, x, y, ref=ref)
+        assert psi.shape == x.shape
+        assert numpy.ndim(lensing.lensing_potential(pot, x[0], y[0], ref=ref)) == 0
+        assert numpy.fabs(lensing.lensing_potential(pot, *ref, ref=ref)) < 1e-14
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            # no deflection is evaluated
+            monkeypatch.setattr(projection, "_path_integrate", None)
+            assert numpy.all(lensing.lensing_potential(pot, x, y, ref=ref) == psi)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(
+                ellipsoidal, "_closed_form_potential", lambda *args: None
+            )
+            path = lensing.lensing_potential(pot, x, y, ref=ref)
+        assert numpy.all(
+            numpy.fabs(psi - path) < 1e-12 * numpy.amax(numpy.fabs(path))
+        ), "Closed-form lensing potential does not agree with the path integral"
+    # and against the line-of-sight projection for the spherical ones
+    for pot in (
+        potential.NFWPotential(a=2.0, normalize=1.0),
+        potential.HernquistPotential(a=1.3, amp=2.0),
+    ):
+        assert numpy.all(
+            numpy.fabs(
+                lensing.lensing_potential(pot, x, y, ref=ref)
+                - lensing.lensing_potential(pot, x, y, ref=ref, method="los")
+            )
+            < 1e-8
+        ), (
+            "Closed-form lensing potential does not agree with the line-of-sight projection"
+        )
+    # In a sum with a component without a closed form, the path integral
+    # is for that component only
+    pot = potential.NFWPotential(a=2.0, normalize=0.6) + disk
+    psi = lensing.lensing_potential(pot, x, y, ref=ref)
+    parts = lensing.lensing_potential(
+        pot[0], x, y, ref=ref
+    ) + lensing.lensing_potential(disk, x, y, ref=ref)
+    assert numpy.all(numpy.fabs(psi - parts) < 1e-13 * numpy.amax(numpy.fabs(psi)))
+    # method is still checked when no path integral is done
+    with pytest.raises(ValueError, match="method must be None"):
+        lensing.lensing_potential(pot[0], x, y, method="closed")
+    # Not circular, or another profile: no closed form
+    assert (
+        ellipsoidal._closed_form_potential(
+            potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6), x, y
+        )
+        is None
+    )
+    assert (
+        ellipsoidal._closed_form_potential(
+            ellipsoidal._as_ellipsoidal(potential.JaffePotential(a=1.0)), x, y
+        )
+        is None
+    )
+    return None

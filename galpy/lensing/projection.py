@@ -111,10 +111,20 @@
 #   The difference of a function that is integrated (the radial force and
 #   the torque for the deflection; these and the three second derivatives
 #   for the Hessian) is relative to the integral of its own absolute value,
-#   but it only counts when it exceeds 1e-12 (the square of the tolerance)
-#   of the largest such integral among the functions, after division by
-#   the power of R that gives them the same dimension: a function that is
-#   zero up to rounding has no converged digits. This is the case for the
+#   but it only counts when it exceeds 1e-14 (rounding noise is 1e-16; see
+#   _NOISE_FLOOR) of the largest such integral among the functions, after
+#   division by the power of R that gives them the same dimension: a
+#   function that is zero up to rounding has no converged digits. The
+#   result of the first rule is compared with the rules of n/2 and of n/3
+#   nodes, because next to a symmetry axis of an inclined disk the torque
+#   is small without being noise and on the axis it is zero, so that only
+#   the radial force can show a failure, and its rules with n and n/2
+#   nodes can agree by accident. Measured for 900 inclined Miyamoto-Nagai
+#   disks (a=1, b=1e-3 to 0.5, R=2 to 100; by the galpy-backends session):
+#   deflection errors above 1e-6 without a warning at 7 positions on an
+#   axis (largest 1e-5; 4 and 1.7e-6 when rounding noise still triggered
+#   warnings, 56 of 442 of which were for results right to 1e-9), none
+#   from 1e-7 rad off the axis (largest 1e-7; 2 and 9e-6 before). This is the case for the
 #   derivatives with respect to the azimuth of a potential that is
 #   axisymmetric around the line of sight but computes them numerically (a
 #   TriaxialNFWPotential with b=1 seen face-on), for which the Hessian was
@@ -1108,6 +1118,35 @@ def _lensing_potential(
         raise ValueError(
             "galpy.lensing.lensing_potential: npath must be an even integer of at least 4"
         )
+    # Components with a lensing potential in closed form; the path integral
+    # is for the others
+    closed = 0.0
+    # (also checks method, which the path integral may not get to see)
+    _split_components(Pot, method)
+    if method != "los":
+        from . import ellipsoidal
+
+        components, rest = list(flatten(Pot)), []
+        for component in components:
+            form = ellipsoidal._as_ellipsoidal(component)
+            value = (
+                None if form is None else ellipsoidal._closed_form_potential(form, x, y)
+            )
+            if value is None:
+                rest.append(component)
+            else:
+                closed = (
+                    closed
+                    + value
+                    - ellipsoidal._closed_form_potential(
+                        form, numpy.asarray(ref[0]), numpy.asarray(ref[1])
+                    )
+                )
+        if len(rest) == 0:
+            out = closed + numpy.zeros(R.shape)
+            return out[()] if scalar else out
+        if len(rest) < len(components):
+            Pot = rest[0] if len(rest) == 1 else functools.reduce(operator.add, rest)
     shape = R.shape
     R, phi = R.ravel(), phi.ravel()
     # Leg 1: along the circle R=Rref from phiref to phi, the short way around
@@ -1138,7 +1177,7 @@ def _lensing_potential(
             numpy.sqrt(ax**2.0 + ay**2.0) * numpy.fabs(jac),
         )
 
-    out = _path_integrate(integrand, R.size, npath).reshape(shape)
+    out = closed + _path_integrate(integrand, R.size, npath).reshape(shape)
     return out[()] if scalar else out
 
 

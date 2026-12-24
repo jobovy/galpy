@@ -892,6 +892,90 @@ def _circular(pot, x, y, hess):
     return [aR + diff * cx * cx, diff * cx * sy, aR + diff * sy * sy]
 
 
+def _circular_potential(x, hernquist):
+    # Integral of _circular_mass(x') / x' dx' from 0 to x: the lensing
+    # potential of a circular lens up to its normalization,
+    #   NFW:       ln^2(x/2) - arccosh^2(1/x)   for x < 1,
+    #              ln^2(x/2) + arccos^2(1/x)    for x > 1
+    #     (Golse & Kneib 2002, A&A 390, 821, eq. 9; the form for x < 1 is
+    #     also eq. 9 of Meneghetti, Bartelmann & Moscardini 2003, MNRAS 340,
+    #     105; its derivative is 2 [ln(x/2) + F] / x),
+    #   Hernquist: ln(x/2) + F
+    #     (derivative x [1-F] / [x^2-1], by parts with dF/dx),
+    # which is half of the projected mass of the NFW profile. In terms of
+    # F(x) (see _arcfunc) and e = x^2-1 both branches of the NFW form are
+    #   ln^2(x/2) + e F^2 ,
+    # which is smooth through x = 1 with the series of F in e there. For
+    # x < 1 away from the series it is written with s = sqrt(1-x^2) as the
+    # product
+    #   ln([1+s]/2) ln(x^2 / [2 (1+s)]) ,
+    # which does not cancel for x -> 0
+    if hernquist:
+        return 0.5 * _circular_mass(x, False)
+    e = (x - 1.0) * (x + 1.0)
+    near = numpy.fabs(e) < _SERIES_EMAX
+    F = numpy.where(
+        near,
+        _series(_ARCFUNC_COEFFS, numpy.where(near, e, 0.0), False),
+        _arcfunc(numpy.where(near, 2.0, x)),
+    )
+    inside = (x < 1.0) & ~near
+    xi = numpy.where(inside, x, 0.5)
+    s = numpy.sqrt((1.0 - xi) * (1.0 + xi))
+    return numpy.where(
+        inside,
+        numpy.log1p(-(xi**2.0) / (2.0 * (1.0 + s)))
+        * numpy.log(xi**2.0 / (2.0 * (1.0 + s))),
+        numpy.log(x / 2.0) ** 2.0 + e * F**2.0,
+    )
+
+
+def _closed_form_potential(pot, x, y):
+    """
+    Lensing potential in closed form of a component that has one, up to a constant.
+
+    Parameters
+    ----------
+    pot : EllipsoidalPotential or _SphericalProfile
+        Component in the form that _as_ellipsoidal returns.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has no closed form: it has one if it has a power-law profile at any orientation, or an NFW or Hernquist profile with a circular projection.
+
+    Notes
+    -----
+    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential.
+
+    - 2026-12-23 - Written - Bovy (UofT)
+
+    """
+    kind = _kind(pot)
+    if issubclass(kind, PowerTriaxialPotential):
+        ax, ay = _power_law(pot, x, y, False)
+        return (x * ax + y * ay) / (3.0 - pot.alpha)
+    if not issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
+        return None
+    P, prefac = _projected_shape(pot)
+    if P[0, 1] != 0.0 or P[0, 0] != P[1, 1]:
+        return None
+    return (
+        8.0
+        * numpy.pi
+        * pot._amp
+        * prefac
+        * P[0, 0]
+        * pot.a**3.0
+        * _circular_potential(
+            numpy.sqrt((x**2.0 + y**2.0) / P[0, 0]) / pot.a,
+            issubclass(kind, TriaxialHernquistPotential),
+        )
+    )
+
+
 def _warn_if_not_converged(full, norm, halves, fewer="halving the number of nodes"):
     """
     Warn when results computed with half the nodes of one of the quadratures differ from the full results.
