@@ -90,7 +90,11 @@
 #   agree on the rest: a thin disk (thickness 1e-6 to 0.3 scale lengths)
 #   in a halo was missed without a warning in about 5% of random cases,
 #   with errors up to 100%, and in none when integrated per component
-#   (measured by the galpy-backends session, 12000 cases, R = 1e-8 to 100).
+#   (surface density; measured by the galpy-backends session, 12000 cases,
+#   R = 1e-8 to 100). For the deflection and the Hessian a few such cases
+#   remain, nearly edge-on disks thinner than 1e-4 scale lengths: of 3500
+#   cases (R = 1e-5 to 100), 12 deflections are wrong by more than 1e-6
+#   without a warning (largest 3e-4) and 18 Hessians (largest 4e-6).
 #   The number of evaluations of the first rule is unchanged. A sum inside
 #   a wrapper is one component and does not have this protection.
 #
