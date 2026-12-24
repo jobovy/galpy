@@ -18975,7 +18975,9 @@ def test_actionAngleStaeckelTriaxialInverse_roundtrip():
         assert all(numpy.all(numpy.fabs(jfa[k] - js[k]) < 1e-9) for k in range(3)), (
             f"Actions not recovered for the {orbit_class}"
         )
-        assert numpy.all(numpy.fabs(jfa[3:6] - numpy.array(xvO[6:])) < 2e-6), (
+        # (less precise for the libration of very small amplitude)
+        tol = numpy.where(numpy.min(numpy.fabs(js), axis=0) > 1e-5, 1e-7, 1e-5)
+        assert numpy.all(numpy.fabs(jfa[3:6] - numpy.array(xvO[6:])) < tol), (
             f"Frequencies not recovered for the {orbit_class}"
         )
         # the angle of a libration of very small amplitude is poorly determined
