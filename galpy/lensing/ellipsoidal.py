@@ -1362,19 +1362,102 @@ def _gaussian_far_field(pots, x, y, hess):
     return outs[:-1], outs[-1], numpy.concatenate(nears, axis=-1)
 
 
+# Closed form of Gaussian components: for a projected axis ratio q with
+# 1-q^2 above _GAUSSIAN_CLOSED_MIN; rounder ones go through the integral
+# over u, except those round to _GAUSSIAN_ROUND, which have their own form
+_GAUSSIAN_CLOSED_MIN = 1e-3
+_GAUSSIAN_ROUND = 1e-13
+_GAUSSIAN_DAWSON_YMAX = 0.5
+
+
+def _gaussian_closed_form(pot, x, y, hess):
+    # PROTOTYPE: deflection or Hessian of one Gaussian component in closed
+    # form; returns None when the component has to go through the integral
+    P, prefac = _projected_shape(pot)
+    kappa0 = 4.0 * numpy.pi * pot._amp * prefac * numpy.sqrt(numpy.pi * pot._twosigma2)
+    mean = 0.5 * (P[0, 0] + P[1, 1])
+    diff = numpy.sqrt(0.25 * (P[0, 0] - P[1, 1]) ** 2.0 + P[0, 1] ** 2.0)
+    q2 = (mean - diff) / (mean + diff)
+    s2 = 0.5 * pot._twosigma2 * (mean - diff)
+    if 1.0 - q2 < _GAUSSIAN_ROUND:
+        R2 = x**2.0 + y**2.0
+        center = R2 == 0.0
+        t = numpy.where(center, 1.0, R2 / (2.0 * s2))
+        g = kappa0 * numpy.where(center, 1.0, -numpy.expm1(-t) / t)
+        if not hess:
+            return [g * x, g * y]
+        kappa = kappa0 * numpy.exp(-R2 / (2.0 * s2))
+        dg = numpy.where(center, 0.0, (kappa - g) / numpy.where(center, 1.0, R2))
+        return [g + 2.0 * x**2.0 * dg, 2.0 * x * y * dg, g + 2.0 * y**2.0 * dg]
+    if 1.0 - q2 < _GAUSSIAN_CLOSED_MIN:
+        return None
+    q = numpy.sqrt(q2)
+    rot = numpy.exp(0.5j * numpy.arctan2(2.0 * P[0, 1], P[0, 0] - P[1, 1]))
+    z = (x + 1j * y) * numpy.conj(rot)
+    xr, ya = z.real, numpy.fabs(z.imag)
+    scale = q / numpy.sqrt(2.0 * s2 * (1.0 - q2))
+    Z = scale * (xr + 1j * ya)
+    Zp = q * Z.real + 1j * Z.imag / q
+    E = numpy.exp(-(q2 * xr**2.0 + ya**2.0) / (2.0 * s2))
+    low = Zp.imag < _GAUSSIAN_DAWSON_YMAX
+    high = ~low
+    vs = numpy.empty(Z.shape, dtype=complex)
+    vs[low] = (
+        2.0
+        / numpy.sqrt(numpy.pi)
+        * (special.dawsn(Z[low]) - E[low] * special.dawsn(Zp[low]))
+    )
+    vs[high] = -1.0j * (special.wofz(Z[high]) - E[high] * special.wofz(Zp[high]))
+    # varsigma at the position itself rather than at |y|
+    vs = numpy.where(z.imag < 0.0, numpy.conj(vs), vs)
+    if not hess:
+        alpha = (
+            kappa0
+            * numpy.sqrt(2.0 * numpy.pi * s2 / (1.0 - q2))
+            * numpy.conj(vs)
+            * rot
+        )
+        return [alpha.real, alpha.imag]
+    kappa = kappa0 * E
+    gamma = (
+        -numpy.conj(
+            (1.0 + q2) * kappa
+            - 2.0 * q * kappa0
+            + 2.0 * numpy.sqrt(numpy.pi) * q * kappa0 * scale * z * vs
+        )
+        / (1.0 - q2)
+        * rot**2.0
+    )
+    return [kappa + gamma.real, gamma.imag, kappa - gamma.real]
+
+
 def _checked_gaussians(pots, x, y, nu, hess):
-    # The series far outside each component, the integral over u for the
-    # other (component, position) pairs
+    # The series far outside each component; for the other (component,
+    # position) pairs the closed form, or the integral over u for the
+    # components that have none
     far, farnorm, near = _gaussian_far_field(pots, x, y, hess)
-    out, norm = _gaussian_kernel(pots, x, y, nu, hess, near=near)
+    total = [f for f in far]
+    rest, restnear = [], []
+    for ii, pot in enumerate(pots):
+        closed = _gaussian_closed_form(pot, x, y, hess)
+        if closed is None:
+            rest.append(pot)
+            restnear.append(near[ii])
+            continue
+        mask = near[ii].reshape(x.shape)
+        total = [t + mask * c for t, c in zip(total, closed)]
+    if len(rest) == 0:
+        return total
+    near = numpy.stack(restnear)
+    out, norm = _gaussian_kernel(rest, x, y, nu, hess, near=near)
     # Three quarters of the nodes rather than half: half of the default is
     # too few for flat, nearly edge-on Gaussians where the default itself
     # is accurate
-    fewer, _ = _gaussian_kernel(pots, x, y, (3 * nu) // 4, hess, near=near)
+    fewer, _ = _gaussian_kernel(rest, x, y, (3 * nu) // 4, hess, near=near)
     _warn_if_not_converged(
         out, [norm + farnorm], {"nu": fewer}, fewer="using three quarters of the nodes"
     )
-    return [o + f for o, f in zip(out, far)]
+    return [o + t for o, t in zip(out, total)]
 
 
 def _checked_sum(pots, x, y, nu, n, hess):
