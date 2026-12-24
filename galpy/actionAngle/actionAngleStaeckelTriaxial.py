@@ -34,6 +34,7 @@ import functools
 import warnings
 
 import numpy
+from scipy import special
 
 from ..potential import (
     CompositePotential,
@@ -89,8 +90,9 @@ _NZERO = 100
 # smaller for q, for which thin disks have structure on small scales
 _SMALL = (1e-3, 1e-3, 1e-4)
 _HCURV = (1e-2, 1e-2, 3e-3)
-# smallest |cos(psi)| at which the integrands of the angles are evaluated
-_MINCOS = 1e-3
+# smallest |cos(psi)| at which the integrands of the angles are evaluated, for
+# orbits without and with a large rounding error in the momentum
+_MINCOS = (1e-3, 0.3)
 # orders for the integrals that are not converged at the given order, the size
 # of the last Legendre coefficients relative to the first at which they are (the
 # relative error of the integral is about its square), and the smallest momentum
@@ -101,7 +103,7 @@ _TAIL = 1e-4
 _MINMOM = 1e-6
 # rounding error of the squared momentum relative to the terms it is the sum of,
 # and its size relative to the squared momentum above which an oscillation with
-# at most the given amplitude is also treated as harmonic
+# at most the given amplitude can also be treated as harmonic
 _ROUND = 64.0 * numpy.finfo(float).eps
 _NOISE = 1e-6
 _NOISE_AMPL = 0.3
@@ -127,7 +129,7 @@ def _expand(arr, like):
 class actionAngleStaeckelTriaxial(actionAngle):
     """Action-angle formalism for triaxial potentials using the Staeckel approximation of Sanders & Binney (2015)
 
-    The potential must be static and symmetric about the planes x=0, y=0, and z=0, with x the long, y the intermediate, and z the short axis. For a potential with other axes, give these with rotation=. The actions are those along the ellipsoidal coordinates (lambda,mu,nu), returned in that order. For tubes around the short axis they are the radial action, the angular momentum around the z axis (with its sign), and the vertical action, that is, the triaxial versions of the (jr,lz,jz) of actionAngleStaeckel:
+    The potential must be static and symmetric about the planes x=0, y=0, and z=0, with x the long, y the intermediate, and z the short axis. For a potential with other axes, give these with rotation=. The actions are those along the ellipsoidal coordinates (lambda,mu,nu), returned in that order. For tubes around the short axis they are the radial action, the action of the rotation around the z axis (with the sign of the rotation; not the instantaneous angular momentum, which is not conserved, but equal to it in the axisymmetric limit), and the vertical action, that is, the triaxial versions of the (jr,lz,jz) of actionAngleStaeckel:
 
     ====================  ======================  ======================  ======================
     Orbit class           first (jr)              second (lz)             third (jz)
@@ -156,7 +158,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         rotation : numpy.ndarray or str, optional
             Directions of the axes of the potential, for one with axes that are not (x,y,z): a rotation matrix with the unit vectors along the long, intermediate, and short axis as its rows; estimateRotationStaeckelTriaxial finds these for a given potential. If 'auto', they are those that estimateRotationStaeckelTriaxial gives for its default radius. A potential that is not symmetric about the planes of these axes is allowed, with a warning.
         order : int, optional
-            Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20. Integrals that are not converged automatically use more points; these are mainly those of orbits close to the boundary between two orbit classes.
+            Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20 and the maximum is 1024. Integrals that are not converged automatically use more points; these are mainly those of orbits close to the boundary between two orbit classes.
         c : bool, optional
             If True (default), use C where the potential has an implementation in C of its value.
         ro : float or Quantity, optional
@@ -189,7 +191,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 "unless the potential supplies its own focal lengths (such as a "
                 "TriaxialStaeckelWrapperPotential)"
             )
-        self._order = kwargs.get("order", 20)
+        self._order = _parse_order(kwargs.get("order", 20))
         # set by from_inverse
         self._model, self._family = None, None
         self._vectorized = _accepts_node_array(self._pot, "_evaluate")
@@ -308,19 +310,17 @@ class actionAngleStaeckelTriaxial(actionAngle):
             ]
         ).reshape(R.shape)
 
-    def _potential_ellipsoidal(self, lam, mu, nu, s):
+    def _potential_ellipsoidal(self, u, p, q, s):
         """The potential at arrays of ellipsoidal positions"""
+        lam, mu, nu = (_tau(k, x, s) for k, x in enumerate((u, p, q)))
         if "model" in s:
-            shape = lam.shape
-            tau = (a.reshape((shape[0], -1)) for a in (lam, mu, nu))
-            return s["model"]._potential_tau(*tau).reshape(shape)
-        Dx, Dy, d1 = (_expand(s[k], lam) for k in ("Dx", "Dy", "d1"))
-        x2 = (lam - Dx) * (Dx - mu) * (Dx - nu) / (d1 * Dx)
-        y2 = (lam - Dy) * (mu - Dy) * (Dy - nu) / (d1 * Dy)
-        z2 = lam * mu * nu / (Dx * Dy)
-        # Round-off can make these slightly negative on the symmetry planes
+            tau = (a.reshape((len(a), -1)) for a in (lam, mu, nu))
+            return s["model"]._potential_tau(*tau).reshape(lam.shape)
+        Dx, d1 = (_expand(s[k], u) for k in ("Dx", "d1"))
         return self._potential(
-            *(numpy.sqrt(numpy.maximum(a, 0.0)) for a in (x2, y2, z2))
+            numpy.sqrt(d1 * (Dx - nu) / Dx) * numpy.sinh(u) * numpy.cos(p),
+            numpy.sqrt(d1) * numpy.cosh(u) * numpy.sin(p) * numpy.cos(q),
+            numpy.sqrt(lam * mu / Dx) * numpy.sin(q),
         )
 
     def _setup(self, args, kwargs, models=True):
@@ -351,20 +351,17 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 )
             )
         )
-        d1, Dy = (
+        deltas = (
             numpy.broadcast_to(
-                numpy.maximum(
-                    conversion.parse_length(kwargs.get(name, default), ro=self._ro),
-                    _MIN_DELTA,
-                )
-                ** 2.0,
+                conversion.parse_length(kwargs.get(name, default), ro=self._ro),
                 R.shape,
             )
             for name, default in (("delta1", self._delta1), ("delta2", self._delta2))
         )
         # points that are not finite have output NaN; any orbit instead of these
-        values = numpy.array([R, vR, vT, z, vz, phi, d1, Dy])
+        values = numpy.array([R, vR, vT, z, vz, phi, *deltas])
         bad = ~numpy.all(numpy.isfinite(values), axis=0)
+        values[6:] = numpy.maximum(values[6:], _MIN_DELTA) ** 2.0
         values[:, bad] = numpy.array([1.0, 0.0, 0.0, 0.5, 0.0, 0.5, 0.1, 0.1])[:, None]
         R, vR, vT, z, vz, phi, d1, Dy = values
         Dx = d1 + Dy
@@ -385,8 +382,12 @@ class actionAngleStaeckelTriaxial(actionAngle):
             for k in range(2)
         )
         for w in (x, v):
+            size = numpy.sqrt(numpy.sum(w**2.0, axis=0))
             w[1] = numpy.where(in_y, tilt * numpy.where(in_x, w[2], w[0]), w[1])
             w[0] = numpy.where(in_x, tilt * numpy.where(in_y, w[2], w[1]), w[0])
+            # (a rotation: the size does not change, which can unbind an orbit)
+            new = numpy.sqrt(numpy.sum(w**2.0, axis=0))
+            w *= numpy.where(new > 0.0, size / numpy.where(new > 0.0, new, 1.0), 1.0)
         L = x.T[:, :, None] * x.T[:, None, :]
         L[:, 0, 0] += Dx
         L[:, 1, 1] += Dy
@@ -422,16 +423,30 @@ class actionAngleStaeckelTriaxial(actionAngle):
         )
         s["momenta"] = (pu, pp, pq)
         v2 = numpy.sum(v**2.0, axis=0)
-        vLv = numpy.sum(x * v, axis=0) ** 2.0 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
+        # v^T (L-n) v / 2 for n = nu and mu
+        xv2 = numpy.sum(x * v, axis=0) ** 2.0
+        s["kinetic"] = (
+            numpy.array(
+                [
+                    v2,
+                    xv2
+                    + (Dx - nu) * v[0] ** 2.0
+                    + nuy * v[1] ** 2.0
+                    - nu * v[2] ** 2.0,
+                    xv2 + mux * v[0] ** 2.0 - muy * v[1] ** 2.0 - mu * v[2] ** 2.0,
+                ]
+            )
+            / 2.0
+        )
         if self._model is not None and models:
-            s.update(v2=v2, vLv=vLv, xv=numpy.vstack((x * signs, v * signs)))
+            s["vLv"] = xv2 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
+            s["xv"] = numpy.vstack((x * signs, v * signs))
             self._set_models(s)
         elif not self._c or not kwargs.get("c", True):
-            E = v2 / 2.0 + self._potential(*x)
-            s["G"] = self._separate(E, (lam, mu, nu), v2, vLv, s)
+            self._separate(s)
         else:
             s["points"] = numpy.vstack(
-                (s["coords"], s["momenta"], signs, d1, Dy, v2, vLv)
+                (s["coords"], s["momenta"], signs, d1, Dy, *s["kinetic"])
             ).T
         return s
 
@@ -473,7 +488,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """The reference points of the Staeckel potentials of the tori through the
         points, by iteration, and their last change, which is infinite for a torus
         that is not a long-axis tube or not, as long_axis if that is given"""
-        n = len(s["v2"])
+        n = s["kinetic"].shape[1]
         ref, change = numpy.empty((3, n)), numpy.full(n, numpy.inf)
         last, step = numpy.zeros((3, n)), numpy.ones(n)
         todo = numpy.arange(n)
@@ -536,24 +551,36 @@ class actionAngleStaeckelTriaxial(actionAngle):
     def _separate_model(self, s):
         """_separate in the points' Staeckel potentials, or in the approximation
         at each point if there are none yet"""
+        if "model" not in s:
+            return self._separate(s)
         taus = [_tau(k, s["coords"][k], s) for k in range(3)]
-        E = s["v2"] / 2.0 + self._potential_ellipsoidal(*taus, s)
-        s["G"] = self._separate(E, taus, s["v2"], s["vLv"], s)
-        if "model" in s:
-            # F of _momentum2 is that of the potential up to a linear function
-            for k, (E, a, _, tau0, m, ref, G0) in enumerate(s["G"]):
-                km, kref = ((1, 2), (0, 2), (0, 1))[k]
-                far = numpy.maximum(m - ref, 1e-7 * s["Dx"])
-                linear = (
-                    self._model_F(km, m, s) / far,
-                    -self._model_F(kref, ref, s) / far,
-                )
-                F0 = (
-                    self._model_F(k, tau0, s)
-                    - linear[0] * (tau0 - ref)
-                    - linear[1] * (tau0 - m)
-                )
-                s["G"][k] = (E, a, F0, tau0, m, ref, G0, *linear)
+        v2 = 2.0 * s["kinetic"][0]
+        E = v2 / 2.0 + self._potential_ellipsoidal(*s["coords"], s)
+        s["G"] = []
+        for k, G0 in enumerate(self._G0(s)):
+            # tau at the point, the coordinate m whose reference is that of the
+            # point, and the third coordinate n, whose reference is nu=0, which
+            # keeps the precision near the foci, or mu
+            tau0, m, n = (taus[i] for i in ((0, 1, 2), (1, 0, 2), (2, 0, 1))[k])
+            ref = n if k == 2 else numpy.zeros_like(n)
+            # F is that of the potential up to a linear function
+            km, kref = ((1, 2), (0, 2), (0, 1))[k]
+            far = numpy.maximum(m - ref, 1e-7 * s["Dx"])
+            linear = (
+                self._model_F(km, m, s) / far,
+                -self._model_F(kref, ref, s) / far,
+            )
+            F0 = (
+                self._model_F(k, tau0, s)
+                - linear[0] * (tau0 - ref)
+                - linear[1] * (tau0 - m)
+            )
+            tau = [tau0, m, ref]
+            Phi0 = s["model"]._potential_tau(
+                *(tau[i][:, None] for i in ((0, 1, 2), (1, 0, 2), (1, 2, 0))[k])
+            )[:, 0]
+            a = E * (tau0 + m) - (tau0 - ref) * Phi0 - (s["vLv"] - n * v2) / 2.0
+            s["G"].append((E, a, F0, tau0, m, ref, G0, *linear))
         return None
 
     def _model_F(self, k, t, s):
@@ -568,72 +595,94 @@ class actionAngleStaeckelTriaxial(actionAngle):
             raise UnboundError("Orbit seems to be unbound")
         return out.T
 
-    def _separate(self, E, taus, v2, vLv, s):
-        """The parameters of the three functions G(tau): the profile of the potential along each
-        coordinate at the point's values of the other two, and the constants
-        from the phase-space point"""
-        lam, mu, nu = taus
-        # the potential of a torus is the same for any value; nu=0 keeps the
-        # precision near the foci
-        ref_nu = numpy.zeros_like(nu) if "model" in s else nu
-        pu, pp, pq = s["momenta"]
-        out = []
-        # tau at the point, the coordinate m whose reference is that of the
-        # point, the third coordinate n and its reference, G at the point
-        for k, (tau0, m, n, ref, G0) in enumerate(
-            (
-                (lam, mu, nu, ref_nu, pu**2.0 * lam / 2.0),
-                (mu, lam, nu, ref_nu, -(pp**2.0) * mu / 2.0),
-                (nu, lam, mu, mu, pq**2.0 * (s["Dx"] - nu) / 2.0),
-            )
-        ):
-            Phi0 = self._profile(k, tau0, m, ref, s)
-            a = E * (tau0 + m) - (tau0 - ref) * Phi0 - (vLv - n * v2) / 2.0
-            F0 = (tau0 - m) * (tau0 - ref) * Phi0
+    def _G0(self, s):
+        """G(tau) at the points, from the momenta"""
+        lam, mu, nu = (_tau(k, s["coords"][k], s) for k in range(3))
+        weights = (lam, -mu, s["Dx"] - nu)
+        return [p**2.0 * w / 2.0 for p, w in zip(s["momenta"], weights)]
 
-            out.append((E, a, F0, tau0, m, ref, G0))
-        return out
-
-    def _profile(self, k, tau, m, ref, s):
-        """The potential along coordinate k at fixed values of the other two"""
-        m, ref = (numpy.broadcast_to(_expand(a, tau), tau.shape) for a in (m, ref))
-        order = ((tau, m, ref), (m, tau, ref), (m, ref, tau))[k]
-        return self._potential_ellipsoidal(*order, s)
+    def _separate(self, s):
+        """The parameters of the three functions G(tau) of the approximation, which
+        follow from the phase-space point and the potential along each coordinate at the
+        point's values of the other two"""
+        T, Knu, Kmu = s["kinetic"]
+        Phi0 = self._potential_ellipsoidal(*s["coords"], s)
+        s["G"] = [
+            (T, K, G0, Phi0, *s["coords"])
+            for K, G0 in zip((Knu, Knu, Kmu), self._G0(s))
+        ]
+        return None
 
     def _momentum2(self, k, x, s, rounding=False):
         """The squared momentum of u, p, or q for k = 0, 1, or 2, and optionally
         its rounding error"""
         t = _tau(k, x, s)
-        E, a, F0, tau0, m, ref, G0, *linear = (_expand(arr, t) for arr in s["G"][k])
-        if "model" in s:
-            F = self._model_F(k, t, s) - linear[0] * (t - ref) - linear[1] * (t - m)
-        else:
-            F = (t - m) * (t - ref) * self._profile(k, t, *s["G"][k][4:6], s)
-        G = E * (t**2.0 - tau0**2.0) - a * (t - tau0) - (F - F0) + G0
+        G = self._G_model if "model" in s else self._G
+        G, terms = G(k, x, t, s, *(_expand(arr, t) for arr in s["G"][k]))
         weight = 2.0 / (t, -t, _expand(s["Dx"], t) - t)[k]
         if not rounding:
             return weight * G
-        terms = (
-            numpy.fabs(E) * (t**2.0 + tau0**2.0)
-            + numpy.fabs(a) * (t + tau0)
-            + numpy.fabs(F)
-            + numpy.fabs(F0)
-            + numpy.fabs(G0)
-        )
-        return weight * G, _ROUND * numpy.fabs(weight) * terms
+        return weight * G, _ROUND * numpy.fabs(weight) * sum(map(numpy.fabs, terms))
+
+    def _G(self, k, x, t, s, T, K, G0, Phi0, *coords):
+        """G(tau) and the terms that it is the sum of. With the energy and the
+        potential relative to the potential at the point and with the differences
+        between coordinates from those in (u,p,q), these are not larger than G close
+        to the center, where E tau^2 and the like are much larger"""
+        Dy, d1 = (_expand(s[key], x) for key in ("Dy", "d1"))
+        x0 = coords[k]
+        if k == 0:
+            diff = d1 * numpy.sinh(x - x0) * numpy.sinh(x + x0)
+        else:
+            diff = (d1, Dy)[k - 1] * numpy.sin(x - x0) * numpy.sin(x + x0)
+        u, p, q = (x if i == k else coords[i] for i in range(3))
+        # lambda-mu, lambda-nu, and mu-nu
+        nuy = Dy * numpy.cos(q) ** 2.0
+        lm = d1 * (numpy.sinh(u) ** 2.0 + numpy.cos(p) ** 2.0)
+        ln = d1 * numpy.cosh(u) ** 2.0 + nuy
+        mn = d1 * numpy.sin(p) ** 2.0 + nuy
+        # t minus the first and second of the other two
+        dm, dn = ((lm, ln), (-lm, mn), (-ln, -mn))[k]
+        Phi = self._potential_ellipsoidal(u, p, q, s)
+        out = diff * (T * dm + K) + G0 - dm * dn * (Phi - Phi0)
+        return out, (diff * T * dm, diff * K, G0, dm * dn * Phi, dm * dn * Phi0)
+
+    def _G_model(self, k, x, t, s, E, a, F0, tau0, m, ref, G0, *linear):
+        """_G for the points' Staeckel potentials"""
+        F = self._model_F(k, t, s) - linear[0] * (t - ref) - linear[1] * (t - m)
+        out = E * (t**2.0 - tau0**2.0) - a * (t - tau0) - (F - F0) + G0
+        return out, (E * t**2.0, E * tau0**2.0, a * t, a * tau0, F, F0, G0)
+
+    def _subset(self, k, s, indx):
+        """What _momentum2 along coordinate k uses, for the points indx"""
+        sub = {key: s[key][indx] for key in ("Dx", "Dy", "d1")}
+        sub["G"] = {k: tuple(arr[indx] for arr in s["G"][k])}
+        if "model" in s:
+            sub["model"] = s["model"]._select(indx)
+        return sub
 
     def _limits(self, s):
         """The range of each coordinate in the octant and whether it reaches
         the symmetry planes: [(qmin, qmax, at_min, at_max) for u, p, q]"""
         out = []
         for k in range(3):
-            func = lambda t, k=k: self._momentum2(k, t, s)
+
+            def func(x, todo, k=k):
+                """The squared momentum at x for the points todo, 0 for others"""
+                if numpy.all(todo):
+                    return self._momentum2(k, x, s)
+                out, indx = numpy.zeros(x.shape), numpy.flatnonzero(todo)
+                if len(indx) > 0:
+                    out[indx] = self._momentum2(k, x[indx], self._subset(k, s, indx))
+                return out
+
             x0 = s["coords"][k]
             qmin, at_min = _turning_point(func, x0, numpy.zeros_like(x0))
             if k == 0:
                 far = x0 + _SCANSTEP
+                inside = numpy.ones(x0.shape, dtype=bool)
                 for _ in range(_NUSTEP):
-                    inside = func(far) >= 0.0
+                    inside = inside & (func(far, inside) >= 0.0)
                     if not numpy.any(inside):
                         break
                     far = numpy.where(inside, far + _SCANSTEP, far)
@@ -730,7 +779,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
         Notes
         -----
-        - The angle of a radial oscillation is zero at pericenter, that of an oscillation in x, y, or z where that coordinate is zero and increasing, and that of a rotation around z (x) on the positive x (y) axis, for the motion along each ellipsoidal coordinate by itself.
+        - All three angles are zero where the motion along each ellipsoidal coordinate is at its origin: pericenter for a radial oscillation, the upward crossing of zero for an oscillation in x, y, or z, and the positive x (y) axis for a rotation around z (x). Each angle depends on the motion along all three coordinates, so a single angle is in general not zero where only its own coordinate is at its origin.
         - 2026-12-21 - Written - Bovy (UofT)
         """
         return self._integrate(args, kwargs, freqs=True, angles=True)
@@ -765,7 +814,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _integrate_setup(self, s, kwargs, freqs, angles):
         """_integrate for points that are set up"""
-        order = min(kwargs.get("order", self._order), _ORDERS[-1])
+        order = _parse_order(kwargs.get("order", self._order))
         if "points" in s:
             mode = 1 + freqs + angles
             return _mask_bad(s, self._evaluate_c(s, mode, order)[: 3 * mode])
@@ -794,10 +843,6 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 out = numpy.empty((len(psi1), 1 if action else 3))
                 todo = numpy.arange(len(psi1))
                 for n in (order,) + tuple(n for n in _ORDERS if n > order):
-                    sub = {key: s[key][todo] for key in ("Dx", "Dy", "d1")}
-                    sub["G"] = {k: tuple(arr[todo] for arr in s["G"][k])}
-                    if "model" in s:
-                        sub["model"] = s["model"]._select(todo)
                     out[todo], converged = self._quadrature(
                         k,
                         psi1[todo],
@@ -805,7 +850,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
                         action,
                         n,
                         {key: arr[todo] for key, arr in motion.items()},
-                        sub,
+                        self._subset(k, s, todo),
                     )
                     todo = todo[~converged]
                     if len(todo) == 0:
@@ -830,7 +875,14 @@ class actionAngleStaeckelTriaxial(actionAngle):
             ) / (12.0 * h**2.0)
             with numpy.errstate(divide="ignore", invalid="ignore"):
                 ratio = -curv / 2.0 * ampl**2.0 / pc
-                noisy = (error > _NOISE * pc) & (numpy.fabs(ratio - 1.0) < 0.5)
+                noise = numpy.where(pc > 0.0, error / pc, 1.0)
+                # Close to the turning points, the relative error of the momentum is
+                # the noise / cos^2(psi) and evaluating it only for cos(psi) > c gives an
+                # error c^3: the best c is noise^(1/5), and the error noise^(3/5)
+                motion["mincos"] = numpy.clip((noise / 64.0) ** 0.2, *_MINCOS)
+                # that of a harmonic oscillation goes as the amplitude squared
+                harmonic = numpy.maximum(numpy.fabs(ratio - 1.0), 2.0 * ampl**2.0)
+                noisy = (noise > _NOISE) & (harmonic < noise**0.6)
                 # without a valid curvature (rounding), from p^2 at the center
                 omega2 = numpy.where(curv < 0.0, -curv / 2.0, pc / ampl**2.0)
             small = (ampl < _SMALL[k]) | (noisy & (ampl < _NOISE_AMPL))
@@ -919,7 +971,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         if not action:
             # dy/p is smooth and even around the turning points, but 0/0 there:
             # evaluate it slightly away from them
-            cos = numpy.maximum(cos, _MINCOS)
+            cos = numpy.maximum(cos, wide(motion["mincos"]))
             sin = numpy.sign(sin) * numpy.sqrt(1.0 - cos**2.0)
         y = numpy.where(rot, psi, center + ampl * sin)
         cos = numpy.where(rot, 1.0, cos)
@@ -1049,7 +1101,7 @@ def _take(s, indx):
     """The set-up of the points indx"""
     return {
         key: numpy.asarray(s[key])[..., indx]
-        for key in ("Dx", "Dy", "d1", "coords", "momenta", "v2", "vLv")
+        for key in ("Dx", "Dy", "d1", "coords", "momenta", "kinetic", "vLv")
     }
 
 
@@ -1085,11 +1137,18 @@ def _tau(k, x, s):
     return Dy * numpy.sin(x) ** 2.0
 
 
+def _parse_order(order):
+    """order= as an integer, at most the largest order"""
+    if order != order or order < 1 or order != numpy.floor(order):
+        raise ValueError("order= must be a positive integer")
+    return int(min(order, _ORDERS[-1]))
+
+
 @functools.lru_cache(maxsize=16)
 def _legendre(order):
     """Nodes and weights of the Gauss-Legendre quadrature, and the weights for
     the last two Legendre coefficients of the integrand"""
-    x, w = numpy.polynomial.legendre.leggauss(order)
+    x, w = special.roots_legendre(order)
     # P_{n-1} from the weights and P_{n-2} from the recurrence with P_n = 0
     P1 = numpy.sqrt(2.0 * (1.0 - x**2.0) / w) / order
     P1[order - 2 :: -2] *= -1.0
@@ -1101,17 +1160,18 @@ def _turning_point(func, x0, end):
     """The first zero of func (>= 0 at x0) between x0 and end: (zero, False),
     or (end, True) where there is none"""
     inside, outside = x0, end
-    finside = func(x0)
+    finside = func(x0, numpy.ones(x0.shape, dtype=bool))
     foutside = numpy.full(x0.shape, -1.0)
     found = numpy.zeros(x0.shape, dtype=bool)
     nscan = numpy.ceil(numpy.fabs(end - x0) / _SCANSTEP).clip(1, _NSCAN)
     for ii in range(1, _NSCAN + 1):
         x = numpy.where(ii < nscan, x0 + (end - x0) * ii / nscan, end)
-        fx = func(x)
-        new = (fx < 0.0) & ~found
+        todo = ~found & (ii <= nscan)
+        fx = func(x, todo)
+        new = (fx < 0.0) & todo
         outside, foutside = numpy.where(new, [x, fx], [outside, foutside])
         found = found | new
-        inside, finside = numpy.where(found, [inside, finside], [x, fx])
+        inside, finside = numpy.where(todo & ~new, [x, fx], [inside, finside])
         if numpy.all(found | (ii >= nscan)):
             break
     # (rounding can put the point itself just outside of its range)
@@ -1130,7 +1190,7 @@ def _find_zero(func, a, fa, b, fb, solve):
     with numpy.errstate(divide="ignore", invalid="ignore"):
         for _ in range(_NZERO):
             x = numpy.where(todo, a + t * (b - a), a)
-            fx = numpy.where(todo, func(x), fa)
+            fx = numpy.where(todo, func(x, todo), fa)
             same = (fx > 0.0) == (fa > 0.0)
             newb = numpy.where(same, [b, fb, a, fa], [a, fa, b, fb])
             b, fb, c, fc = numpy.where(todo, newb, [b, fb, c, fc])

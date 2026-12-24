@@ -18484,6 +18484,93 @@ def test_actionAngleStaeckelTriaxial_small_oscillations(c):
     return None
 
 
+# Close to the center of an oblate or nearly oblate model, G is much smaller than
+# the energy and potential terms that it is the difference of
+@pytest.mark.parametrize("c", [True, False])
+@pytest.mark.parametrize("b", [1.0, 0.9999])
+def test_actionAngleStaeckelTriaxial_harmonic_core(b, c):
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.orbit import Orbit
+    from galpy.potential import PerfectEllipsoidPotential
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=b, c=0.6)
+    aA = actionAngleStaeckelTriaxial(pot=pot, c=c)
+    oblate = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=1.0, c=0.6)
+    kappa, omega = oblate.epifreq(1e-3), oblate.vcirc(1e-3) / 1e-3
+    # orbits of different sizes and eccentricities, also nearly circular ones
+    for size in (1e-3, 2e-3, 5e-3):
+        vT = size * omega * numpy.array([0.1, 0.5, 0.8, 0.9, 0.97, 0.99])
+        out = aA.actionsFreqs(
+            size, 0.0, vT, 0.1 * size, 0.0, numpy.linspace(0.3, 1.2, 6)
+        )
+        box = aA.orbit_class(
+            size, 0.0, vT, 0.1 * size, 0.0, numpy.linspace(0.3, 1.2, 6)
+        ) == ["box"]
+        # the first oscillation of a box goes through the center
+        expected = numpy.where(box, kappa / 2.0, kappa)
+        assert numpy.all(numpy.fabs(out[3] / expected - 1.0) < 3e-3)
+        assert numpy.all(numpy.fabs(out[4] / omega - 1.0) < 3e-3)
+    # the frequencies of the integrated orbit
+    vxvv = [2e-3, 0.0, 7.458e-4, 0.0, 0.0, 0.5]
+    o = Orbit(vxvv)
+    ts = numpy.linspace(0.0, 400.0, 4001)
+    o.integrate(ts, pot, method="dop853_c")
+    Op = numpy.unwrap(o.phi(ts))
+    if b == 1.0:
+        assert (
+            numpy.fabs(aA.actionsFreqs(*vxvv)[4][0] / (Op[-1] - Op[0]) * 400.0 - 1.0)
+            < 1e-3
+        )
+    # no dependence on the order
+    for order in (10, 100, 400):
+        assert numpy.all(
+            numpy.fabs(
+                numpy.array(aA.actionsFreqs(*vxvv, order=order))[[0, 1, 3, 4, 5]]
+                / numpy.array(aA.actionsFreqs(*vxvv))[[0, 1, 3, 4, 5]]
+                - 1.0
+            )
+            < 1e-5
+        )
+    return None
+
+
+# An orbit in a symmetry plane is moved slightly out of it, which should not unbind it
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_nearly_unbound(c):
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+
+    pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=3.0, Delta=0.45)
+    aA = actionAngleStaeckelTriaxial(pot=pot, c=c)
+    v = numpy.sqrt(-2.0 * pot(1.0, 0.0)) * (1.0 - 1e-9)
+    phi = numpy.array([0.0, 2e-4, 0.5, numpy.pi / 2.0, numpy.pi])
+    jr = aA(1.0, v, 0.0, 0.0, 0.0, phi)[0]
+    # twice that of a Kepler orbit, because these boxes go through the center
+    E = v**2.0 / 2.0 + pot(1.0, 0.0)
+    GM = -1e6 * pot(1e6, 0.0)
+    assert numpy.all(numpy.fabs(jr / (2.0 * GM / numpy.sqrt(-2.0 * E)) - 1.0) < 1e-3)
+    assert numpy.ptp(jr) < 1e-5 * jr[0]
+    return None
+
+
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_order(c):
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import PerfectEllipsoidPotential
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    aA = actionAngleStaeckelTriaxial(pot=pot, c=c)
+    x = (1.0, 0.1, 0.4, 0.2, 0.1, 0.5)
+    for order in (0, -3, 2.5, numpy.nan):
+        with pytest.raises(ValueError, match="order= must be a positive integer"):
+            aA(*x, order=order)
+        with pytest.raises(ValueError, match="order= must be a positive integer"):
+            actionAngleStaeckelTriaxial(pot=pot, order=order)
+    # larger orders than the maximum use that
+    assert numpy.all(numpy.array(aA(*x, order=5000)) == numpy.array(aA(*x, order=1024)))
+    return None
+
+
 def test_actionAngleStaeckelTriaxial_rotation_sign():
     # Reversing the velocity changes the sign of the action of the rotation of
     # tubes and nothing else
@@ -20091,6 +20178,12 @@ def test_actionAngleStaeckelTriaxial_notfinite():
     aA = actionAngleStaeckelTriaxial(**kw)
     out = numpy.array(aA(*points[:, [0, 3]], delta1=numpy.array([0.33, numpy.nan])))
     assert numpy.all(numpy.isnan(out) == [False, True])
+    # focal lengths that are not finite
+    aA = actionAngleStaeckelTriaxial(**kw)
+    for bad in (-numpy.inf, numpy.inf, numpy.nan):
+        for name in ("delta1", "delta2"):
+            for c in (True, False):
+                assert numpy.all(numpy.isnan(aA(*good, c=c, **{name: bad})))
     return None
 
 

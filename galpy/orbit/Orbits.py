@@ -3491,16 +3491,9 @@ class Orbit:
                     and numpy.any(b != self._aA._aAI.b)
                 )
                 or any(
-                    name in kwargs
-                    and hasattr(self._aA, f"_{name}")
-                    and numpy.any(kwargs[name] != getattr(self._aA, f"_{name}"))
-                    for name in ("delta1", "delta2")
-                )
-                or (
-                    "rotation" in kwargs
-                    and not numpy.array_equal(
-                        kwargs["rotation"], getattr(self._aA, "_rotation_arg", None)
-                    )
+                    # (also when these were given before and are not now)
+                    not numpy.array_equal(kwargs.get(name), value)
+                    for name, value in self._aA_triaxial_args.items()
                 )
                 or (
                     "ip" in kwargs
@@ -3519,6 +3512,9 @@ class Orbit:
         _check_consistent_units(self, pot)
         self._aAPot = pot
         self._aAType = type
+        self._aA_triaxial_args = {
+            name: kwargs.get(name) for name in ("delta1", "delta2", "rotation")
+        }
         # Setup
         if self._aAType.lower() == "adiabatic":
             self._aA = actionAngle.actionAngleAdiabatic(pot=self._aAPot, **kwargs)
@@ -4163,7 +4159,7 @@ class Orbit:
         Returns
         -------
         float, numpy.ndarray or Quantity [\*input_shape]
-            Azimuthal action.
+            Azimuthal action; for type='staeckelTriaxial', the second action, whose meaning depends on the orbit class (see actionAngleStaeckelTriaxial).
 
         Notes
         -----

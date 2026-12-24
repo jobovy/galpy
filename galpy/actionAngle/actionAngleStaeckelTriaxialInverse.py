@@ -1583,9 +1583,9 @@ class _Family:
         a = numpy.append(0.0, numpy.geomspace(1e-5, 1.0 - 1e-5, 200))
         one = numpy.ones_like(a)
         pot = aA._potential_ellipsoidal(
-            (Dx + r2) * one,
-            (Dy + d1 / 2.0) * one,
-            Dy * a,
+            numpy.arcsinh(numpy.sqrt(r2 / d1)) * one,
+            numpy.pi / 4.0 * one,
+            numpy.arcsin(numpy.sqrt(a)),
             {"Dx": Dx * one, "Dy": Dy * one, "d1": d1 * one},
         )
         slope = (pot[1:] - pot[0]) / a[1:]
