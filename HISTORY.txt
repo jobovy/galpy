@@ -922,7 +922,11 @@ at release.]
   ``EllipsoidalPotential`` with a non-integer central slope can pass it as
   ``inner_slope=``.
 
-- [slot 72]
+- The surface density of ``HernquistPotential``, ``JaffePotential``,
+  ``NFWPotential``, ``PlummerPotential``, ``IsochronePotential``,
+  ``BurkertPotential``, ``PowerSphericalPotential``, and ``KeplerPotential``
+  at an infinite height, ``surfdens(R, numpy.inf)``, is the projection along
+  the entire line of sight (before, it was nan).
 
 - [slot 73]
 

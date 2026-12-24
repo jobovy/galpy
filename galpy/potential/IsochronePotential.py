@@ -9,7 +9,7 @@ import numpy
 
 from ..util import conversion
 from ._smallr import radial_limits
-from .Potential import Potential
+from .Potential import Potential, _surfdens_at_infinite_height
 
 
 class IsochronePotential(Potential):
@@ -119,7 +119,24 @@ class IsochronePotential(Potential):
         # inf - inf at r = inf, where the density is 0
         return radial_limits(R**2.0 + z**2.0, dens, atinf=0.0)
 
+    def _surfdens_infinite(self, R):
+        # The limit z -> +infinity of _surfdens: the projection along the
+        # entire line of sight
+        return (
+            self.b
+            * (
+                numpy.pi / 2.0
+                - numpy.arctan(self.b / R)
+                - self.b * R / (self.b**2 + R**2)
+            )
+            / R**3
+            / 2.0
+            / numpy.pi
+        )
+
     def _surfdens(self, R, z, phi=0.0, t=0.0):
+        if numpy.any(numpy.isinf(z)):
+            return _surfdens_at_infinite_height(self, R, z, phi, t)
         r2 = R**2.0 + z**2.0
         rb = numpy.sqrt(r2 + self.b2)
         return (

@@ -2112,6 +2112,121 @@ def test_poisson_potential(potname):
     return None
 
 
+# Test that the explicit surface densities of spherical potentials give the
+# projection along the entire line of sight for an infinite height (they
+# returned nan)
+def test_surfdens_infinite_height():
+    a = 1.3
+    pots = [
+        potential.HernquistPotential(amp=2.0, a=a),
+        potential.JaffePotential(amp=2.0, a=a),
+        potential.NFWPotential(amp=2.0, a=a),
+        potential.PlummerPotential(amp=2.0, b=a),
+        potential.IsochronePotential(amp=2.0, b=a),
+        potential.BurkertPotential(amp=2.0, a=a),
+        potential.PowerSphericalPotential(amp=2.0, alpha=2.2),
+        potential.PowerSphericalPotential(amp=2.0, alpha=1.4),
+    ]
+    # Compare with a large finite height, plus the remainder beyond it for
+    # the power laws, whose density falls off slowly (int_Z^inf dz z^-alpha
+    # to relative order (R/Z)^2). R = a is a separate branch for some
+    Z = 1e6
+    for p in pots:
+        for R in [0.01, 0.3, a, 2.0, 40.0]:
+            ref = p.surfdens(R, Z, use_physical=False)
+            if isinstance(p, potential.PowerSphericalPotential):
+                ref += 2.0 * p.dens(Z, 0.0, use_physical=False) * Z / (p.alpha - 1.0)
+            got = p.surfdens(R, numpy.inf, use_physical=False)
+            assert numpy.fabs(got / ref - 1.0) < 1e-8, (
+                f"surfdens(R={R}, inf) of {type(p).__name__} = {got:e} differs from that at a large height plus the remainder {ref:e}"
+            )
+    # A power law with alpha <= 1 has an infinite projection, and a point
+    # mass none away from the center
+    for alpha in [1.0, 0.4]:
+        p = potential.PowerSphericalPotential(amp=2.0, alpha=alpha)
+        assert p.surfdens(0.7, numpy.inf, use_physical=False) == numpy.inf
+    assert potential.KeplerPotential(amp=2.0).surfdens(0.7, numpy.inf) == 0.0
+    # A negative infinite height: the explicit surface densities are odd in z
+    for p in pots:
+        assert p.surfdens(0.3, -numpy.inf, use_physical=False) == -p.surfdens(
+            0.3, numpy.inf, use_physical=False
+        )
+        # (odd up to rounding at a finite height)
+        assert (
+            numpy.fabs(
+                p.surfdens(0.3, -2.0, use_physical=False)
+                / p.surfdens(0.3, 2.0, use_physical=False)
+                + 1.0
+            )
+            < 1e-14
+        )
+
+    # Arrays of heights: each height separately (to 1e-14: vectorized
+    # functions can differ from the scalar ones in the last bit), and a
+    # scalar for a scalar
+    def same(got, each):
+        return numpy.all(
+            numpy.fabs(got - each) <= 1e-14 * numpy.fabs(each)
+        ) and numpy.array_equal(numpy.isinf(got), numpy.isinf(each))
+
+    pots.append(potential.KeplerPotential(amp=2.0))
+    for p in pots:
+        for R in [0.3, a]:
+            assert numpy.ndim(p.surfdens(R, numpy.inf, use_physical=False)) == 0
+            finite = numpy.array([0.5, -2.0, 7.0])
+            mixed = numpy.array([0.5, numpy.inf, -2.0, -numpy.inf, 7.0])
+            each = numpy.array([p.surfdens(R, z, use_physical=False) for z in mixed])
+            assert numpy.all(numpy.isfinite(each))
+            assert same(p.surfdens(R, mixed, use_physical=False), each), (
+                f"surfdens of {type(p).__name__} for an array of heights with infinite ones is not that of each height"
+            )
+            assert same(p.surfdens(R, finite, use_physical=False), each[::2]), (
+                f"surfdens of {type(p).__name__} for an array of finite heights is not that of each height"
+            )
+    # Arrays of radii and heights, for the potentials that accept them
+    Rs = numpy.array([0.3, a, 2.0, 0.7])
+    for p in pots:
+        if isinstance(
+            p,
+            (
+                potential.HernquistPotential,
+                potential.JaffePotential,
+                potential.NFWPotential,
+                potential.BurkertPotential,
+            ),
+        ):
+            continue
+        for zs in [
+            numpy.array([0.5, 2.0, 7.0, 1.0]),
+            numpy.array([0.5, numpy.inf, -numpy.inf, 1.0]),
+            numpy.inf,
+        ]:
+            each = numpy.array(
+                [
+                    p.surfdens(R, z, use_physical=False)
+                    for R, z in zip(Rs, zs * numpy.ones(4))
+                ]
+            )
+            assert same(p.surfdens(Rs, zs, use_physical=False), each), (
+                f"surfdens of {type(p).__name__} for arrays of radii and heights is not that of each pair"
+            )
+    # Also through the function for combined potentials
+    assert (
+        numpy.fabs(
+            potential.evaluateSurfaceDensities(
+                pots[0] + pots[3], 0.3, numpy.inf, use_physical=False
+            )
+            / (
+                pots[0].surfdens(0.3, Z, use_physical=False)
+                + pots[3].surfdens(0.3, Z, use_physical=False)
+            )
+            - 1.0
+        )
+        < 1e-8
+    )
+    return None
+
+
 # Test that the generic vertical surfdens quadrature stays accurate when the
 # integral itself is tiny. scipy.integrate.quad's default epsabs=1.49e-8 is an
 # ABSOLUTE criterion, so an integral of order 1e-8 or below is satisfied by the

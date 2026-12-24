@@ -7,7 +7,11 @@
 import numpy
 
 from ..util import conversion
-from .Potential import Potential, kms_to_kpcGyrDecorator
+from .Potential import (
+    Potential,
+    _surfdens_at_infinite_height,
+    kms_to_kpcGyrDecorator,
+)
 
 
 class PlummerPotential(Potential):
@@ -73,7 +77,14 @@ class PlummerPotential(Potential):
     def _dens(self, R, z, phi=0.0, t=0.0):
         return 3.0 / 4.0 / numpy.pi * self._b2 * (R**2.0 + z**2.0 + self._b2) ** -2.5
 
+    def _surfdens_infinite(self, R):
+        # The limit z -> +infinity of _surfdens: the projection along the
+        # entire line of sight
+        return self._b2 / (R**2.0 + self._b2) ** 2.0 / numpy.pi
+
     def _surfdens(self, R, z, phi=0.0, t=0.0):
+        if numpy.any(numpy.isinf(z)):
+            return _surfdens_at_infinite_height(self, R, z, phi, t)
         Rb = R**2.0 + self._b2
         return (
             self._b2
