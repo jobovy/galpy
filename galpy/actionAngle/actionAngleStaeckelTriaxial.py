@@ -180,7 +180,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         self._order = kwargs.get("order", 20)
         # set by from_inverse
         self._model, self._family = None, None
-        self._vectorized = _vectorizes(self._pot)
+        self._vectorized = _accepts_node_array(self._pot, "_evaluate")
         self._check_symmetry()
         self._c = (
             kwargs.get("c", True)
@@ -280,11 +280,12 @@ class actionAngleStaeckelTriaxial(actionAngle):
             tau = (a.reshape((shape[0], -1)) for a in (lam, mu, nu))
             return s["model"]._potential_tau(*tau).reshape(shape)
         Dx, Dy, d1 = (_expand(s[k], lam) for k in ("Dx", "Dy", "d1"))
-        root = lambda a: numpy.sqrt(numpy.maximum(a, 0.0))
+        x2 = (lam - Dx) * (Dx - mu) * (Dx - nu) / (d1 * Dx)
+        y2 = (lam - Dy) * (mu - Dy) * (Dy - nu) / (d1 * Dy)
+        z2 = lam * mu * nu / (Dx * Dy)
+        # Round-off can make these slightly negative on the symmetry planes
         return self._potential(
-            root((lam - Dx) * (Dx - mu) * (Dx - nu) / (d1 * Dx)),
-            root((lam - Dy) * (mu - Dy) * (Dy - nu) / (d1 * Dy)),
-            root(lam * mu * nu / (Dx * Dy)),
+            *(numpy.sqrt(numpy.maximum(a, 0.0)) for a in (x2, y2, z2))
         )
 
     def _setup(self, args, kwargs, models=True):
@@ -1019,15 +1020,6 @@ def _mask_bad(s, out):
     """Set the output to NaN for points that are not finite or that have no torus of
     the inverse"""
     return tuple(numpy.where(s["bad"], numpy.nan, o) for o in out)
-
-
-def _vectorizes(pot):
-    """Whether a potential, and any that it wraps, takes arrays of positions"""
-    return all(
-        _accepts_node_array(p, "_evaluate")
-        and (not hasattr(p, "_pot") or _vectorizes(p._pot))
-        for p in (pot if isinstance(pot, CompositePotential) else [pot])
-    )
 
 
 def _unmirror(y, mirror):

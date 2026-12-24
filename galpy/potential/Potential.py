@@ -82,7 +82,17 @@ def check_potential_inputs_not_arrays(func):
 def _accepts_node_array(pot, *methods):
     """Whether ``pot``'s ``methods`` broadcast over an array of positions:
     False if any of them carries the scalar-only marker set by
-    :func:`check_potential_inputs_not_arrays`"""
+    :func:`check_potential_inputs_not_arrays`, for a combined potential or a
+    wrapper also if those of any of its components or of the wrapped potential do"""
+    from .CompositePotential import CompositePotential
+    from .WrapperPotential import WrapperPotential
+
+    if isinstance(pot, CompositePotential):
+        return all(_accepts_node_array(p, *methods) for p in pot)
+    if isinstance(pot, WrapperPotential) and not _accepts_node_array(
+        pot._pot, *methods
+    ):
+        return False
     for name in methods:
         meth = getattr(type(pot), name, None)
         if meth is not None and getattr(meth, "_galpy_scalar_only", False):
