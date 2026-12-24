@@ -111,10 +111,20 @@
 #   The difference of a function that is integrated (the radial force and
 #   the torque for the deflection; these and the three second derivatives
 #   for the Hessian) is relative to the integral of its own absolute value,
-#   but it only counts when it exceeds 1e-12 (the square of the tolerance)
-#   of the largest such integral among the functions, after division by
-#   the power of R that gives them the same dimension: a function that is
-#   zero up to rounding has no converged digits. This is the case for the
+#   but it only counts when it exceeds 1e-14 (rounding noise is 1e-16; see
+#   _NOISE_FLOOR) of the largest such integral among the functions, after
+#   division by the power of R that gives them the same dimension: a
+#   function that is zero up to rounding has no converged digits. The
+#   result of the first rule is compared with the rules of n/2 and of n/3
+#   nodes, because next to a symmetry axis of an inclined disk the torque
+#   is small without being noise and on the axis it is zero, so that only
+#   the radial force can show a failure, and its rules with n and n/2
+#   nodes can agree by accident. Measured for 900 inclined Miyamoto-Nagai
+#   disks (a=1, b=1e-3 to 0.5, R=2 to 100; by the galpy-backends session):
+#   deflection errors above 1e-6 without a warning at 7 positions on an
+#   axis (largest 1e-5; 4 and 1.7e-6 when rounding noise still triggered
+#   warnings, 56 of 442 of which were for results right to 1e-9), none
+#   from 1e-7 rad off the axis (largest 1e-7; 2 and 9e-6 before). This is the case for the
 #   derivatives with respect to the azimuth of a potential that is
 #   axisymmetric around the line of sight but computes them numerically (a
 #   TriaxialNFWPotential with b=1 seen face-on), for which the Hessian was
