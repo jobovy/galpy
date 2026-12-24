@@ -2528,36 +2528,91 @@ def test_circular_nfw_hernquist_closed_form():
     return None
 
 
+# Reference values for the lensing potential of a circular NFW lens with
+# unit scale radius, ln^2(x/2) - arccosh^2(1/x) for x < 1 and ln^2(x/2) +
+# arccos^2(1/x) for x > 1, computed once with mpmath at 70 digits at the
+# values of x of _NFW_HERNQUIST_REFERENCE: x and the potential
+_NFW_POTENTIAL_REFERENCE = numpy.array(
+    [
+        (1e-14, 1.6464669241238292e-27),
+        (1e-13, 1.531337669474127e-25),
+        (1e-12, 1.4162084148244247e-23),
+        (1e-11, 1.3010791601747222e-21),
+        (1e-10, 1.18594990552502e-19),
+        (1e-09, 1.070820650875318e-17),
+        (1e-08, 9.556913962256156e-16),
+        (1e-07, 8.405621415759162e-14),
+        (1e-06, 7.254328869264767e-12),
+        (1e-05, 6.103036322987702e-10),
+        (0.0001, 4.9517437942121034e-08),
+        (0.001, 3.8004525924409974e-06),
+        (0.01, 0.0002649251781775299),
+        (0.1, 0.015028848240051828),
+        (0.8651593783806542, 0.3982888209409242),
+        (0.8668914291882229, 0.39933531715508197),
+        (0.9, 0.4193898020361214),
+        (0.99, 0.4743186457096187),
+        (0.999, 0.4798393347997363),
+        (0.9999, 0.4803916436191584),
+        (0.99999, 0.48044687686446075),
+        (0.999999, 0.480452400212589),
+        (0.9999999, 0.4804529525476378),
+        (0.99999999, 0.480453007781145),
+        (0.999999999, 0.4804530133044958),
+        (0.9999999999, 0.48045301385683087),
+        (0.99999999999, 0.48045301391206435),
+        (0.999999999999, 0.4804530139175877),
+        (0.9999999999999, 0.48045301391814005),
+        (0.99999999999999, 0.4804530139181953),
+        (1.00000000000001, 0.48045301391820755),
+        (1.0000000000001, 0.48045301391826273),
+        (1.000000000001, 0.4804530139188152),
+        (1.00000000001, 0.4804530139243385),
+        (1.0000000001, 0.480453013979572),
+        (1.000000001, 0.48045301453190714),
+        (1.00000001, 0.48045302005525775),
+        (1.0000001, 0.48045307528876563),
+        (1.000001, 0.48045362762386673),
+        (1.00001, 0.4804591509772383),
+        (1.0001, 0.4805143847468547),
+        (1.001, 0.48106674599774457),
+        (1.01, 0.48659267873248063),
+        (1.1, 0.5420508825631215),
+        (1.116915954761145, 0.5525076351396423),
+        (1.1191520227386447, 0.553890514308742),
+        (10.0, 4.7530397720645405),
+        (100.0, 17.74000864844668),
+        (1000.0, 41.08561432407017),
+        (10000.0, 75.00966681091357),
+        (100000.0, 119.53497180824213),
+        (1000000.0, 174.66381856732303),
+        (10000000.0, 240.39643610055825),
+        (100000000.0, 316.7328473100612),
+        (1000000000.0, 403.6730544860519),
+        (10000000000.0, 501.21705785755256),
+        (100000000000.0, 609.3648574474653),
+        (1000000000000.0, 728.1164532580804),
+        (10000000000000.0, 857.4718452896268),
+        (100000000000000.0, 997.4310335421275),
+    ]
+)
+
+
 def test_lensing_potential_closed_forms():
     # Power laws at any orientation and NFW and Hernquist profiles with a
     # circular projection have the lensing potential in closed form
-    import mpmath
-
     from galpy.lensing import ellipsoidal, projection
 
-    mpmath.mp.dps = 70
-
-    def nfw(x):
-        if x < 1:
-            return mpmath.log(x / 2) ** 2 - mpmath.acosh(1 / x) ** 2
-        return mpmath.log(x / 2) ** 2 + mpmath.acos(1 / x) ** 2
-
-    def hernquist(x):
-        if x < 1:
-            return mpmath.log(x / 2) + mpmath.acosh(1 / x) / mpmath.sqrt(1 - x * x)
-        return mpmath.log(x / 2) + mpmath.acos(1 / x) / mpmath.sqrt(x * x - 1)
-
+    # The functions against 70 digits over 28 decades and next to x = 1; the
+    # potential of the Hernquist profile, ln(x/2) + F, is half of the
+    # projected mass of the NFW profile
     rng = numpy.random.default_rng(5)
-    xs = numpy.concatenate(
-        [
-            10.0 ** rng.uniform(-14.0, 14.0, 300),
-            1.0 + rng.uniform(-0.3, 0.3, 100),
-            1.0 + 10.0 ** rng.uniform(-14.0, -1.0, 50) * rng.choice([-1.0, 1.0], 50),
-        ]
-    )
-    xs = xs[xs != 1.0]
-    for hern, func in ((False, nfw), (True, hernquist)):
-        expect = numpy.array([float(func(mpmath.mpf(float(x)))) for x in xs])
+    xs = _NFW_POTENTIAL_REFERENCE[:, 0]
+    assert numpy.all(xs == _NFW_HERNQUIST_REFERENCE[:, 0])
+    for hern, expect in (
+        (False, _NFW_POTENTIAL_REFERENCE[:, 1]),
+        (True, 0.5 * _NFW_HERNQUIST_REFERENCE[:, 1]),
+    ):
         assert numpy.all(
             numpy.fabs(ellipsoidal._circular_potential(xs, hern) / expect - 1.0) < 1e-13
         ), "Lensing potential of a circular NFW or Hernquist lens is not accurate"
