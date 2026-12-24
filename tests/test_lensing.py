@@ -2429,6 +2429,52 @@ def test_circular_nfw_hernquist_closed_form():
                 assert numpy.all(numpy.fabs(c[:6] - l) < 1e-8 * scale[:6]), (
                     f"Closed-form {func.__name__} of a circular {type(pot).__name__} does not agree with the line-of-sight projection"
                 )
+    # The deflection and the Hessian themselves over 20 decades and next to
+    # the scale radius (x = 1 +- 1e-12 to 0.25), against 60 digits:
+    # NFWPotential has rho = amp / (4 pi a^3) / (x [1+x]^2), HernquistPotential
+    # rho = amp / (4 pi a^3) / (x [1+x]^3); at (R, 0), psi_yy = alpha / R and
+    # psi_xx = 8 pi Sigma - alpha / R
+    amp, a = 1.7, 2.0
+    xs = numpy.concatenate(
+        [
+            10.0 ** rng.uniform(-10.0, 10.0, 200),
+            1.0 + 10.0 ** rng.uniform(-12.0, -0.6, 100) * rng.choice([-1.0, 1.0], 100),
+        ]
+    )
+    for hern, pot in (
+        (False, potential.NFWPotential(amp=amp, a=a)),
+        (True, potential.HernquistPotential(amp=amp, a=a)),
+    ):
+        expect = []
+        for xx in xs:
+            xx = mpmath.mpf(float(xx))
+            e = xx * xx - 1
+            if hern:
+                sigma = ((3 + e) * arcfunc(xx) - 3) / e**2
+                mass = hernquist(xx)
+            else:
+                sigma = 2 * (1 - arcfunc(xx)) / e
+                mass = nfw(xx)
+            alphaR = 2 * amp * mass / (a * xx) ** 2
+            expect.append(
+                [
+                    float(alphaR * a * xx),
+                    float(alphaR),
+                    float(2 * amp * sigma / a**2 - alphaR),
+                ]
+            )
+        expect = numpy.array(expect)
+        ax, ay = lensing.deflection(pot, xs * a, 0.0 * xs)
+        pxx, pxy, pyy = lensing.hessian(pot, xs * a, 0.0 * xs)
+        assert numpy.all(ay == 0.0) and numpy.all(pxy == 0.0)
+        for name, out, col in (
+            ("alpha_x", ax, 0),
+            ("psi_yy", pyy, 1),
+            ("psi_xx", pxx, 2),
+        ):
+            assert numpy.all(numpy.fabs(out / expect[:, col] - 1.0) < 1e-12), (
+                f"Closed-form {name} of a circular {type(pot).__name__} is not accurate"
+            )
     # Not used when the projection is not circular, or for another profile
     assert (
         ellipsoidal._circular(
