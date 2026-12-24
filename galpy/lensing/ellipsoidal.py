@@ -1432,23 +1432,30 @@ def _gaussian_closed_form(pot, x, y, hess):
 
 
 def _checked_gaussians(pots, x, y, nu, hess):
-    # The series far outside each component; for the other (component,
-    # position) pairs the closed form, or the integral over u for the
-    # components that have none
-    far, farnorm, near = _gaussian_far_field(pots, x, y, hess)
-    total = [f for f in far]
-    rest, restnear = [], []
-    for ii, pot in enumerate(pots):
-        closed = _gaussian_closed_form(pot, x, y, hess)
-        if closed is None:
-            rest.append(pot)
-            restnear.append(near[ii])
-            continue
-        mask = near[ii].reshape(x.shape)
-        total = [t + mask * c for t, c in zip(total, closed)]
+    # The closed form for the components that have one, for the Hessian
+    # only up to where the far-field series starts (the closed form of the
+    # shear cancels far out, that of the deflection does not); the series
+    # and the integral over u for the other components
+    closed = [_gaussian_closed_form(pot, x, y, hess) for pot in pots]
+    rest = [pot for pot, c in zip(pots, closed) if c is None]
+    if hess:
+        far, farnorm, near = _gaussian_far_field(pots, x, y, hess)
+        total = list(far)
+        for ii, c in enumerate(closed):
+            if c is not None:
+                mask = near[ii].reshape(x.shape)
+                total = [t + mask * cc for t, cc in zip(total, c)]
+        near = near[[ii for ii, c in enumerate(closed) if c is None]]
+    else:
+        total = [numpy.zeros(x.shape), numpy.zeros(x.shape)]
+        for c in closed:
+            if c is not None:
+                total = [t + cc for t, cc in zip(total, c)]
+        if len(rest) > 0:
+            far, farnorm, near = _gaussian_far_field(rest, x, y, hess)
+            total = [t + f for t, f in zip(total, far)]
     if len(rest) == 0:
         return total
-    near = numpy.stack(restnear)
     out, norm = _gaussian_kernel(rest, x, y, nu, hess, near=near)
     # Three quarters of the nodes rather than half: half of the default is
     # too few for flat, nearly edge-on Gaussians where the default itself
