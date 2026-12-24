@@ -150,6 +150,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         - Points for which the solution for the phases does not converge in maxiter iterations are NaN, with a warning.
         - Points on tori of a family that are very close to the boundary with another class can be on orbits of that class because of the error of the interpolation. In a test in a Staeckel potential with the default grid, this was so for 2% to 6% of the points for labels of the shape within 0.001 of a boundary and for none farther away, except for inner long-axis tubes: 14% within 0.001 and 6% between 0.001 and 0.01. This does not happen for tori with given actions.
         - All actions have to be non-zero.
+        - Tori that are much smaller than the core of the potential are less accurate, because of the round-off in the potential: in a perfect ellipsoid, the errors of the frequencies are up to about 1e-5 for tori with a size of 0.003 times the scale length and 1e-3 for 1e-4 times, where some tori are not found.
         - delta1 has to suit the potential: if it is too large, orbits that start on a torus of boxes can be short-axis tubes (see actionAngleStaeckelTriaxial).
         - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
         - 2026-12-22 - Started - Bovy (UofT).
@@ -439,7 +440,7 @@ class _Torus:
     def _set(self, I):
         """Set up the torus with integrals I = (E,I2,I3)"""
         self._I = I
-        self._series, J, dJdI = [], [], []
+        self._series, J, dJdI, rounding, p2max = [], [], [], [], []
         for k, motion in enumerate(self._motions):
             rot = motion == "rotation"
             N, tail = _NMIN, numpy.inf
@@ -466,11 +467,16 @@ class _Torus:
                 if tail < 1e-13 or N >= _NMAX or 1e-8 > tail > 0.5 * last:
                     break
                 N *= 2
+            rounding.append(self._rounding(k, y))
+            p2max.append(numpy.max(p2))
             sign = self._sign[k]
             J.append(sign * self._ca[k][1] * numpy.mean(P * cos**2.0))
             dJdI.append(sign * co[:3, 0].real)
             self._series.append(co[:, :-1])
         self.J, self._dJdI = numpy.array(J), numpy.array(dJdI)
+        # the relative round-off in the actions: that in p_k^2, which the integrals
+        # pass on from each coordinate to the others
+        self._noise = numpy.max(rounding) / numpy.array(p2max)
         self._dIdJ = numpy.linalg.inv(self._dJdI)
         self.Omega = self._dIdJ[0]
         return self
@@ -534,6 +540,12 @@ class _Torus:
             )
             dist = misfit(res)
             new = residual(labels + frac * step)
+            if not misfit(new) < dist:
+                # no progress because of the round-off in the momenta, which is large
+                # for a small torus close to the center?
+                residual(labels)
+                if numpy.all(numpy.fabs(res) < self._noise):
+                    return True
             while not misfit(new) < dist:
                 frac /= 2.0
                 if frac < 1e-6:

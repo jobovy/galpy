@@ -19441,6 +19441,46 @@ def test_actionAngleStaeckelTriaxialInverse_freqs_arrays():
     return None
 
 
+# Tori that are much smaller than the core of the potential, for which the
+# round-off in the potential limits the accuracy of the actions
+def test_actionAngleStaeckelTriaxialInverse_core():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import PerfectEllipsoidPotential
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    aA = actionAngleStaeckelTriaxial(pot=pot, order=100)
+    for size, tol in ((1e-2, 1e-6), (3e-3, 1e-4)):
+        xv = size * numpy.array(
+            [
+                [0.6, 0.5, 0.3],
+                [0.2, -0.1, 0.5],
+                [0.3, 0.6, -0.2],
+                [0.4, 0.3, 0.6],
+                [0.5, 0.2, 0.4],
+                [1.0 / size, 0.4 / size, 2.0 / size],
+            ]
+        )
+        jfa = numpy.array(aA.actionsFreqsAngles(*xv))
+        for x, j, freqs, angles in zip(xv.T, jfa[:3].T, jfa[3:6].T, jfa[6:].T):
+            aAI = actionAngleStaeckelTriaxialInverse(
+                pot=pot, orbit_class="box", jrs=j[0], jphis=j[1], jzs=j[2]
+            )
+            out = numpy.array([numpy.ravel(o)[0] for o in aAI.xvFreqs(*j, *angles)])
+            assert numpy.all(numpy.fabs(out[:5] - x[:5]) < tol * size), (
+                "Small torus close to the center does not go through the point with its actions and angles"
+            )
+            assert numpy.fabs(out[5] - x[5]) < tol, (
+                "Small torus close to the center does not go through the point with its actions and angles"
+            )
+            assert numpy.all(numpy.fabs(out[6:] / freqs - 1.0) < tol), (
+                "Frequencies of a small torus close to the center are incorrect"
+            )
+    return None
+
+
 # Test the errors that are raised by the setup of the tori
 def test_actionAngleStaeckelTriaxialInverse_errors():
     from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
