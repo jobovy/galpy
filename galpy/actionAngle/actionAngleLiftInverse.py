@@ -20,7 +20,7 @@ from math import gcd
 
 import numpy
 from numpy.polynomial import chebyshev
-from scipy import linalg
+from scipy import integrate, interpolate, linalg
 
 from ..potential import (
     evaluatePotentials,
@@ -734,6 +734,249 @@ class _LiftedTorus:
         return self.G.mean(rate), self.G.solve(rate, Om, cut, band=band)
 
 
+class _ResonantChart:
+    """The motion at a resonance n = (n_R, n_z) on the tori of a family that
+    leaves the resonance's terms out, at given L_z and fast action
+    F = J_z - (n_z / n_R) J_R. At each point of a family torus, the flow of
+    the potential is written as rates of the family's actions and angles;
+    averaged over the fast angle (theta_z at fixed psi = theta_R +
+    (n_z / n_R) theta_z) they are the slow flow of (I = J_R, psi), with
+    the rates of the fast angle and of theta_phi along it, and their
+    parts that vary with the fast angle are periodic shifts of the
+    angles"""
+
+    def __init__(self, aA, n, Lz, F, ngrid):
+        fam = aA._family
+        NI, NP, NF = ngrid
+        self.aA, self.Lz, self.F, self.c = aA, Lz, F, n[1] / n[0]
+        lo, hi = fam["box"][::2, 0] ** 2, fam["box"][::2, 1] ** 2
+        # the part of the line J_z = F + c J_R within the box
+        ends = numpy.sort((numpy.array([lo[1], hi[1]]) - F) / self.c)
+        pad = 1e-6 * (hi[0] - lo[0])
+        self.I = numpy.linspace(
+            max(lo[0], ends[0]) + pad, min(hi[0], ends[1]) - pad, NI
+        )
+        psi = 2.0 * numpy.pi * numpy.arange(NP) / NP
+        thf = 2.0 * numpy.pi * numpy.arange(NF) / NF
+        thr = (psi[:, None] - self.c * thf).ravel()
+        thz = numpy.tile(thf, NP)
+        tau = _anomaly(fam["e"], thr)
+        er = fam["weight"] * numpy.exp(1j * fam["n"] * tau[:, None])
+        ez = numpy.exp(1j * fam["m"] * (thz - _shear(fam["shear"], tau))[:, None])
+        dtau = 1.0 / (1.0 - fam["e"] * numpy.cos(tau))
+        dshear = _shear(fam["shear"], tau, deriv=True)
+        rates = numpy.empty((NI, 4, NP, NF))
+        Ws = aA._family_weights(self.I, Lz + 0.0 * self.I, F + self.c * self.I, True)
+        for ii in range(NI):
+            C, _, (dCr, dCz) = aA._family_tori(
+                Ws[0][ii : ii + 1], (Ws[1][ii : ii + 1], Ws[2][ii : ii + 1])
+            )
+            R, z, pR, pz, _ = _fourier_sum(C[0], er, ez).real
+            # derivatives with respect to (J_R, J_z, theta_R, theta_z)
+            dx = numpy.empty((5, 4, len(thr)))
+            dx[:, 0] = _fourier_sum(dCr[0], er, ez).real
+            dx[:, 1] = _fourier_sum(dCz[0], er, ez).real
+            dx[:, 3] = _fourier_sum(C[0], er, ez * 1j * fam["m"]).real
+            dx[:, 2] = (
+                _fourier_sum(C[0], er * 1j * fam["n"], ez).real - dshear * dx[:, 3]
+            ) * dtau
+            flow = numpy.array(
+                [
+                    pR,
+                    pz,
+                    evaluateRforces(aA._pot, R, z, use_physical=False) + Lz**2 / R**3,
+                    evaluatezforces(aA._pot, R, z, use_physical=False),
+                ]
+            )
+            r = numpy.linalg.solve(dx[:4].transpose((2, 0, 1)), flow.T[:, :, None])[
+                :, :, 0
+            ].T
+            # of I, psi, the fast angle, and theta_phi
+            rates[ii] = numpy.array(
+                [
+                    r[0],
+                    r[2] + self.c * r[3],
+                    r[3],
+                    Lz / R**2 - (dx[4] * r).sum(axis=0),
+                ]
+            ).reshape((4, NP, NF))
+        # splines on (I, psi), periodic in psi
+        wrap = numpy.arange(-8, NP + 9)
+        self._psi = 2.0 * numpy.pi * wrap / NP
+
+        def spline(q):
+            return interpolate.RectBivariateSpline(
+                self.I, self._psi, q[:, wrap % NP], kx=5, ky=5
+            )
+
+        avg = rates.mean(axis=3)
+        self._slow = [spline(avg[:, k]) for k in range(4)]
+        # the angles' shifts g: psidot dg/dpsi + fastdot dg/dfast = the
+        # rates' parts that vary with the fast angle, for each harmonic
+        # exp(i j fast)
+        self._j = numpy.arange(1, NF // 2)
+        cf = numpy.fft.rfft(rates[:, 1:], axis=3)[..., 1 : NF // 2] / NF
+        D = numpy.fft.ifft(
+            1j
+            * numpy.fft.fftfreq(NP, 1.0 / NP)[:, None]
+            * numpy.fft.fft(numpy.eye(NP), axis=0),
+            axis=0,
+        )
+        g = numpy.empty_like(cf)
+        for ii in range(NI):
+            for j in self._j:
+                A = avg[ii, 1][:, None] * D + numpy.diag(1j * j * avg[ii, 2])
+                g[ii, :, :, j - 1] = (
+                    2.0 * numpy.linalg.solve(A, cf[ii, :, :, j - 1].T).T
+                )
+        self._shift = [
+            [
+                (spline(g[:, k, :, j].real), spline(g[:, k, :, j].imag))
+                for j in range(len(self._j))
+            ]
+            for k in range(3)
+        ]
+
+    def rates(self, t, y):
+        psi = numpy.mod(y[1], 2.0 * numpy.pi)
+        return [float(s.ev(y[0], psi)) for s in self._slow]
+
+    def shifts(self, I, psi, fast):
+        """The shifts of (psi, the fast angle, theta_phi) at these points"""
+        psi = numpy.mod(psi, 2.0 * numpy.pi)
+        return [
+            sum(
+                ((re.ev(I, psi) + 1j * im.ev(I, psi)) * numpy.exp(1j * j * fast)).real
+                for j, (re, im) in zip(self._j, shift)
+            )
+            for shift in self._shift
+        ]
+
+
+@conversion.physical_conversion_actionAngleInverse("Freqs", pop=True)
+def _physical_freqs(aA, Om):
+    """Frequencies in the units of aA's outputs"""
+    return Om
+
+
+class _ResonantTorus:
+    """A torus of the potential at a resonance of a family: the solution of
+    the slow flow of a _ResonantChart through (I0, psi0), on which psi
+    either circulates or librates (trapped)"""
+
+    def __init__(self, chart, I0, psi0):
+        self._chart = chart
+        start = [I0, psi0, 0.0, 0.0]
+        self._sgn = numpy.sign(chart.rates(0.0, start)[1])
+        period = 2.0 * numpy.pi / numpy.fabs(chart.rates(0.0, start)[2])
+
+        def circulated(t, y):
+            return y[1] - psi0 - self._sgn * 2.0 * numpy.pi
+
+        def returned(t, y):
+            return y[1] - psi0
+
+        circulated.terminal = True
+        returned.direction = self._sgn
+        self._sol = integrate.solve_ivp(
+            chart.rates,
+            (0.0, 2000.0 * period),
+            start,
+            events=(circulated, returned),
+            dense_output=True,
+            method="DOP853",
+            rtol=1e-12,
+            atol=1e-14,
+        )
+        ends = numpy.append(
+            self._sol.t_events[0],
+            self._sol.t_events[1][self._sol.t_events[1] > 1e-3 * period],
+        )
+        if (
+            len(ends) == 0
+            or self._sol.y[0].min() < chart.I[0]
+            or self._sol.y[0].max() > chart.I[-1]
+        ):
+            raise ValueError(
+                "The torus leaves the box of the family of tori, or does not "
+                "close (at the edge of the resonance's island)"
+            )
+        self.trapped = len(self._sol.t_events[0]) == 0
+        self._T = ends.min()
+        end = self._sol.sol(self._T)
+        self._Os = 2.0 * numpy.pi * (1.0 if self.trapped else self._sgn) / self._T
+        self._Of, self._Op = end[2] / self._T, end[3] / self._T
+
+    def Freqs(self, **kwargs):
+        """
+        Return the torus's frequencies.
+
+        Parameters
+        ----------
+        **kwargs : dict, optional
+            use_physical=, ro=, and vo= as for the instance that the torus is from.
+
+        Returns
+        -------
+        tuple
+            (Omega_R, Omega_phi, Omega_z) of a torus that is not trapped; for a trapped torus (Omega_l, Omega_phi, Omega_z): the frequency of the libration, and those of the azimuthal and vertical angles.
+
+        Notes
+        -----
+        - 2026-12-23 - Written - Bovy (UofT)
+        """
+        Or = self._Os if self.trapped else self._Os - self._chart.c * self._Of
+        return _physical_freqs(self._chart.aA, (Or, self._Op, self._Of), **kwargs)
+
+    def __call__(self, angle1, anglephi, anglez, **kwargs):
+        """
+        Evaluate the torus.
+
+        Parameters
+        ----------
+        angle1 : numpy.ndarray
+            Radial angle; for a trapped torus the angle of the libration.
+        anglephi : numpy.ndarray
+            Azimuthal angle.
+        anglez : numpy.ndarray
+            Vertical angle.
+
+        Returns
+        -------
+        tuple
+            (R, vR, vT, z, vz, phi)
+
+        Notes
+        -----
+        - 2026-12-23 - Written - Bovy (UofT)
+        """
+        chart = self._chart
+        a1, ap, az = (
+            numpy.asarray(a, dtype="float")
+            for a in numpy.broadcast_arrays(angle1, anglephi, anglez)
+        )
+        # the time along the slow solution, within its period
+        ts = (a1 if self.trapped else a1 + chart.c * az) / self._Os
+        k = numpy.floor(ts / self._T)
+        t = ts - k * self._T
+        I, psi, fast, phi = self._sol.sol(t.ravel())
+        if not self.trapped:
+            psi = psi + k.ravel() * self._sgn * 2.0 * numpy.pi
+        fast = az.ravel() + fast - self._Of * t.ravel()
+        dpsi, dfast, dphi = chart.shifts(I, psi, fast)
+        fast = fast + dfast
+        out = chart.aA(
+            I,
+            chart.Lz + 0.0 * I,
+            chart.F + chart.c * I,
+            psi + dpsi - chart.c * fast,
+            ap.ravel() + phi - self._Op * t.ravel() + dphi,
+            fast,
+            **kwargs,
+        )
+        return tuple(o.reshape(a1.shape) for o in out)
+
+
 class actionAngleLiftInverse(actionAngleInverse):
     """Inverse action-angle transformation for a general axisymmetric potential: the potential's own tori, from the tori of its Staeckel approximation by Newton's method on the invariance equation"""
 
@@ -864,6 +1107,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
         self._band = resonance_band
         self._pinned = ()
+        self._charts = {}
         if resonance_band is not None and (
             start != "staeckel" or (resonant_terms and not setup_interp)
         ):
@@ -1805,6 +2049,50 @@ class actionAngleLiftInverse(actionAngleInverse):
         if self._interp:
             return list(self._pinned or self._terms)
         return self._torus(jr, jphi, jz)["resonances"]
+
+    def resonant_torus(self, jr, jphi, jz, angle=0.0, term=None, ngrid=(49, 128, 16)):
+        """
+        Return the torus of the potential at a resonance of a family set up with resonant_terms=.
+
+        Parameters
+        ----------
+        jr : float or Quantity
+            Radial action of the family's torus through which the torus passes.
+        jphi : float or Quantity
+            Azimuthal action.
+        jz : float or Quantity
+            Vertical action of the family's torus through which the torus passes.
+        angle : float, optional
+            Resonant angle n_R theta_R + n_z theta_z at which the torus passes through this torus of the family.
+        term : tuple, optional
+            The resonance (n_R, n_z), one of resonant_terms=; by default the one that the family's torus is closest to.
+        ngrid : tuple, optional
+            Numbers of points of the grid on which the motion at the resonance is tabulated: in the radial action, in the resonant angle, and in the vertical angle.
+
+        Returns
+        -------
+        object
+            The torus: called with angles (angle1, anglephi, anglez) it returns (R, vR, vT, z, vz, phi), and its Freqs() returns the frequencies of these angles. Its attribute trapped tells whether the torus is trapped by the resonance. For a torus that is not trapped, the angles are (theta_R, theta_phi, theta_z) and the torus is that of the potential, also where the family's own torus is not because it leaves the resonance's terms out. For a trapped torus angle1 is the angle of the libration around the resonance and anglez runs along the resonant orbit.
+
+        Notes
+        -----
+        - On the family's tori, which leave the resonance's terms out, the potential moves an orbit slowly from torus to torus at a fixed value of J_z - (n_z / n_R) J_R. This slow motion is tabulated once for each L_z and each such value, from the flow of the potential at points of the family's tori averaged over the vertical angle at fixed resonant angle, and the torus is its solution through the given point. The family's box must hold the whole torus. The torus is as accurate as the family's interpolation between its nodes.
+        - 2026-12-23 - Written - Bovy (UofT)
+        """
+        if not (self._interp and self._terms):
+            raise ValueError("resonant_torus needs a family with resonant_terms=")
+        jr, Lz, jz = (
+            float(conversion.parse_angmom(t, ro=self._ro, vo=self._vo))
+            for t in (jr, jphi, jz)
+        )
+        if term is None:
+            Om = self._Freqs(jr, Lz, jz)
+            term = min(self._terms, key=lambda n: abs(n[0] * Om[0] + n[1] * Om[2]))
+        term = tuple(term)
+        key = (term, Lz, jz - term[1] / term[0] * jr, tuple(ngrid))
+        if key not in self._charts:
+            self._charts[key] = _ResonantChart(self, *key)
+        return _ResonantTorus(self._charts[key], jr, angle / term[0])
 
     def resonance_distance(self, jr, jphi, jz):
         """
