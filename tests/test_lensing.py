@@ -648,6 +648,83 @@ def test_deflection_is_gradient_of_lensing_potential():
     return None
 
 
+def test_line_of_sight_check_ignores_functions_that_are_rounding_noise():
+    # The derivatives with respect to the azimuth of a potential that is
+    # axisymmetric around the line of sight, but computes them numerically,
+    # are zero up to rounding: no convergence warning for them (the Hessian
+    # was flagged with differences of 6% to 17%), and the result agrees
+    # with the one-dimensional integral to the accuracy of the potential's
+    # own quadrature (1.2e-7 for the default glorder)
+    pot = potential.TriaxialNFWPotential(a=2.0, b=1.0, c=0.6, normalize=1.0)
+    x, y = numpy.array([0.7, -1.9, 0.02]), numpy.array([0.4, 2.2, -0.01])
+    for func in (lensing.deflection, lensing.hessian):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", galpyWarning)
+            los = func(pot, x, y, method="los")
+        fast = func(pot, x, y)
+        scale = numpy.sqrt(sum(f**2.0 for f in fast))
+        for one, other in zip(los, fast):
+            assert numpy.all(numpy.fabs(one - other) < 1e-6 * scale), (
+                f"Line-of-sight {func.__name__} of a face-on axisymmetric TriaxialNFWPotential does not agree with the one-dimensional integral"
+            )
+    # A function that is not converged is still flagged when the others are
+    # (a thin inclined disk)
+    disk = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(a=1.0, b=1e-3, normalize=1.0),
+        inclination=1.2,
+        galaxy_pa=0.4,
+    )
+    for func in (lensing.deflection, lensing.hessian):
+        with pytest.warns(galpyWarning, match="line-of-sight quadrature is not"):
+            func(disk, 0.8, 0.3, method="los")
+    # A case for which only the smaller function gives the error away: the
+    # deflection is not converged (it changes by 3e-5 from n = 400 to 800,
+    # and by more beyond), in the radial force and in the torque, but the
+    # two rules only disagree by more than the tolerance for the torque,
+    # whose integral is 20 times smaller. Measuring the torque against the
+    # integral of the radial force instead loses this warning
+    disk = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(
+            a=1.0, b=0.0001001446752665518, normalize=1.0
+        ),
+        inclination=1.3368341382966755,
+        galaxy_pa=0.31028412944652695,
+    )
+    r, phi = 10.06516641727172, 2.5037319225550925
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    with pytest.warns(galpyWarning, match="line-of-sight quadrature is not"):
+        ax, ay = lensing.deflection(disk, x, y, method="los")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", galpyWarning)
+        rx, ry = lensing.deflection(disk, x, y, method="los", n=800)
+    assert numpy.hypot(ax - rx, ay - ry) > 1e-5 * numpy.hypot(rx, ry)
+    # On a symmetry axis of an inclined disk, and next to it, the torque is
+    # zero or small because of the symmetry, not because it is noise. The
+    # deflection here changes by 7.7e-6 from n = 400 to 800. At 1e-7 rad
+    # from the axis the torque is the only function whose rules disagree
+    # (so the floor below which a difference is ignored has to be that of
+    # rounding noise); on the axis itself the rules with n and n/2 nodes
+    # agree by accident for the radial force, and only the rule with n/3
+    # nodes shows that it is not converged
+    disk = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(
+            a=1.0, b=0.0012356648178602578, normalize=1.0
+        ),
+        inclination=1.2468524929545328,
+        galaxy_pa=0.0,
+    )
+    r = 70.76890677425934
+    for dphi in (0.0, 1e-7):
+        x, y = r * numpy.cos(dphi), r * numpy.sin(dphi)
+        with pytest.warns(galpyWarning, match="line-of-sight quadrature is not"):
+            ax, ay = lensing.deflection(disk, x, y, method="los")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", galpyWarning)
+            rx, ry = lensing.deflection(disk, x, y, method="los", n=800)
+        assert numpy.hypot(ax - rx, ay - ry) > 5e-6 * numpy.hypot(rx, ry)
+    return None
+
+
 def _edge_on_disk_in_halo(b):
     # Singular isothermal halo plus a thin Miyamoto-Nagai disk seen edge-on
     return potential.LogarithmicHaloPotential(
