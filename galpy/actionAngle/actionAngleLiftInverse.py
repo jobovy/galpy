@@ -749,6 +749,9 @@ class _ResonantChart:
         fam = aA._family
         NI, NP, NF = ngrid
         self.aA, self.Lz, self.F, self.c = aA, Lz, F, n[1] / n[0]
+        # the fast angle closes after this many turns of theta_z at fixed psi
+        self.a = abs(n[0]) // numpy.gcd(n[0], n[1])
+        NF = NF * self.a
         lo, hi = fam["box"][::2, 0] ** 2, fam["box"][::2, 1] ** 2
         # the part of the line J_z = F + c J_R within the box
         ends = numpy.sort((numpy.array([lo[1], hi[1]]) - F) / self.c)
@@ -757,7 +760,7 @@ class _ResonantChart:
             max(lo[0], ends[0]) + pad, min(hi[0], ends[1]) - pad, NI
         )
         psi = 2.0 * numpy.pi * numpy.arange(NP) / NP
-        thf = 2.0 * numpy.pi * numpy.arange(NF) / NF
+        thf = 2.0 * numpy.pi * self.a * numpy.arange(NF) / NF
         thr = (psi[:, None] - self.c * thf).ravel()
         thz = numpy.tile(thf, NP)
         tau = _anomaly(fam["e"], thr)
@@ -825,7 +828,7 @@ class _ResonantChart:
         g = numpy.empty_like(cf)
         for ii in range(NI):
             for j in self._j:
-                A = avg[ii, 1][:, None] * D + numpy.diag(1j * j * avg[ii, 2])
+                A = avg[ii, 1][:, None] * D + numpy.diag(1j * j / self.a * avg[ii, 2])
                 g[ii, :, :, j - 1] = (
                     2.0 * numpy.linalg.solve(A, cf[ii, :, :, j - 1].T).T
                 )
@@ -846,7 +849,10 @@ class _ResonantChart:
         psi = numpy.mod(psi, 2.0 * numpy.pi)
         return [
             sum(
-                ((re.ev(I, psi) + 1j * im.ev(I, psi)) * numpy.exp(1j * j * fast)).real
+                (
+                    (re.ev(I, psi) + 1j * im.ev(I, psi))
+                    * numpy.exp(1j * j / self.a * fast)
+                ).real
                 for j, (re, im) in zip(self._j, shift)
             )
             for shift in self._shift
@@ -2067,7 +2073,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         term : tuple, optional
             The resonance (n_R, n_z), one of resonant_terms=; by default the one that the family's torus is closest to.
         ngrid : tuple, optional
-            Numbers of points of the grid on which the motion at the resonance is tabulated: in the radial action, in the resonant angle, and in the vertical angle.
+            Numbers of points of the grid on which the motion at the resonance is tabulated: in the radial action, in the resonant angle, and in the vertical angle per turn (at fixed resonant angle the tori close after ``|n_R| / gcd(n_R, n_z)`` turns of the vertical angle, and the grid covers them all).
 
         Returns
         -------
@@ -2076,7 +2082,7 @@ class actionAngleLiftInverse(actionAngleInverse):
 
         Notes
         -----
-        - On the family's tori, which leave the resonance's terms out, the potential moves an orbit slowly from torus to torus at a fixed value of J_z - (n_z / n_R) J_R. This slow motion is tabulated once for each L_z and each such value, from the flow of the potential at points of the family's tori averaged over the vertical angle at fixed resonant angle, and the torus is its solution through the given point. The family's box must hold the whole torus. The torus is as accurate as the family's interpolation between its nodes.
+        - On the family's tori, which leave the resonance's terms out, the potential moves an orbit slowly from torus to torus at a fixed value of J_z - (n_z / n_R) J_R. This slow motion is tabulated once for each L_z and each such value, from the flow of the potential at points of the family's tori averaged over the vertical angle at fixed resonant angle (over all of its turns until the torus closes), and the torus is its solution through the given point. The family's box must hold the whole torus. The torus is as accurate as the family's interpolation between its nodes.
         - 2026-12-23 - Written - Bovy (UofT)
         """
         if not (self._interp and self._terms):

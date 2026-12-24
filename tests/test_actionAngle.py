@@ -18642,6 +18642,43 @@ def test_actionAngleLiftInverse_resonant_torus():
     return None
 
 
+def test_actionAngleLiftInverse_resonant_torus_oddradial():
+    # A resonance with |n_R| = 3: at fixed resonant angle the tori close only
+    # after three turns of the vertical angle, over which the chart averages;
+    # trapped and not, the tori follow the orbits
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    aAL = actionAngleLiftInverse(
+        pot=MWPotential2014,
+        jrs=[0.0297, 0.0377],
+        Lzs=[0.387, 0.389],
+        jzs=[0.0016, 0.0136],
+        setup_interp=True,
+        nnodes=(2, 2, 3),
+        nmodes=(16, 64),
+        resonance_band=0.02,
+        resonant_terms=[(3, -2)],
+    )
+    ts = numpy.linspace(0.0, 80.0, 801)
+
+    def deviation(torus, Om):
+        R, vR, vT, z, vz, phi = torus(Om[0] * ts, 0.3 + Om[1] * ts, 1.0 + Om[2] * ts)
+        o = Orbit([R[0], vR[0], vT[0], z[0], vz[0], phi[0]])
+        o.integrate(ts, MWPotential2014, method="dop853_c")
+        return numpy.sqrt((o.R(ts) - R) ** 2 + (o.z(ts) - z) ** 2).max()
+
+    for jz, angle, trapped in [(0.0078, numpy.pi / 3.0, True), (0.0085, 0.0, False)]:
+        J = (0.0337, 0.388, jz)
+        own = deviation(lambda *angles: aAL(*J, *angles), aAL.Freqs(*J))
+        torus = aAL.resonant_torus(*J, angle=angle)
+        assert torus.trapped == trapped
+        dev = deviation(torus, torus.Freqs())
+        assert dev < 0.2 * own and dev < 0.02
+    return None
+
+
 def test_actionAngleLiftInverse_hessian():
     # The Hessian dOmega/dJ from the torus itself is symmetric and agrees
     # with differences of the frequencies of neighboring tori
