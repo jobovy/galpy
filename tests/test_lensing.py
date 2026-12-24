@@ -3107,3 +3107,78 @@ def test_elliptical_nfw_closed_form():
         )
         is None
     )
+
+
+def test_elliptical_hernquist_closed_form():
+    # Components with a Hernquist profile and an elliptical projection have
+    # the deflection and the Hessian in closed form (derived from that of
+    # the NFW lens), except next to the foci, where the integral over u is
+    # kept
+    from galpy.lensing import ellipsoidal
+
+    T = potential.TriaxialHernquistPotential
+    rng = numpy.random.default_rng(13)
+    # Ten decades of radius, and 500 positions around the scale radius
+    r = 10.0 ** rng.uniform(-6.0, 4.0, 1500)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 1500)
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    x[:500], y[:500] = rng.uniform(-3.0, 3.0, (2, 500))
+    for pot in (
+        T(amp=1.3, a=2.0, b=0.7, c=0.7),
+        T(amp=0.8, a=1.5, b=1.0, c=0.6, zvec=[0.3, -0.5, 0.81], pa=0.7),
+        T(amp=0.8, a=0.7, b=0.8, c=0.3, zvec=[-0.7, 0.1, 0.2], pa=-1.2),
+        T(amp=0.8, a=1.0, b=1.0, c=0.1, zvec=[1.0, 0.0, 0.05], pa=0.2),
+        T(amp=1.0, a=1.0, b=0.999, c=0.999),
+    ):
+        for hess, func, tol in (
+            (False, lensing.deflection, 1e-12),
+            (True, lensing.hessian, 3e-12),
+        ):
+            ref = numpy.array(
+                ellipsoidal._deflection_and_hessian(pot, x, y, 512, 64, hess)[0]
+            )
+            out = numpy.array(func(pot, x, y))
+            diff = numpy.sqrt(((out - ref) ** 2.0).sum(axis=0))
+            assert numpy.all(diff < tol * numpy.sqrt((ref**2.0).sum(axis=0))), (
+                f"Closed-form {func.__name__} of an elliptical Hernquist component does not agree with the one-dimensional integral"
+            )
+    # Next to the unit ellipse, where the expressions are 0/0, and on both
+    # sides of the hand-over to the series in a^2-1
+    pot = T(amp=1.3, a=2.0, b=0.7, c=0.7)
+    m = 1.0 + 10.0 ** rng.uniform(-14.0, -0.5, 400) * rng.choice([-1.0, 1.0], 400)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 400)
+    x, y = 2.0 * m * numpy.cos(phi), 2.0 * 0.7 * m * numpy.sin(phi)
+    for hess, func in ((False, lensing.deflection), (True, lensing.hessian)):
+        ref = numpy.array(
+            ellipsoidal._deflection_and_hessian(pot, x, y, 512, 64, hess)[0]
+        )
+        out = numpy.array(func(pot, x, y))
+        diff = numpy.sqrt(((out - ref) ** 2.0).sum(axis=0))
+        assert numpy.all(diff < 3e-12 * numpy.sqrt((ref**2.0).sum(axis=0)))
+    # Within 0.1 of a focus the integral is used
+    foc = 2.0 * numpy.sqrt(1.0 - 0.7**2.0)
+    d = 2.0 * 10.0 ** rng.uniform(-8.0, -1.1, 40)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 40)
+    x = rng.choice([-1.0, 1.0], 40) * foc + d * numpy.cos(phi)
+    y = d * numpy.sin(phi)
+    x[:5], y[:5] = rng.uniform(-3.0, 3.0, (2, 5))
+    for hess, func in ((False, lensing.deflection), (True, lensing.hessian)):
+        closed, focus = ellipsoidal._elliptical_hernquist(pot, x, y, hess)
+        assert numpy.sum(~focus) == 5 and not numpy.any(focus[:5])
+        out = func(pot, x, y)
+        integral = ellipsoidal._deflection_and_hessian(
+            pot, x, y, ellipsoidal._DEFAULT_NU, 64, hess
+        )[0]
+        for o, c, i in zip(out, closed, integral):
+            assert numpy.all(o[focus] == i[focus])
+            assert numpy.all(o[~focus] == c[~focus])
+    # Not used for a circular projection or for another profile
+    assert (
+        ellipsoidal._elliptical_hernquist(T(a=2.0, b=1.0, c=0.6), x, y, False) is None
+    )
+    assert (
+        ellipsoidal._elliptical_hernquist(
+            potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6), x, y, False
+        )
+        is None
+    )
