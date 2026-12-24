@@ -8121,6 +8121,59 @@ def test_EllipsoidalPotential_flattened():
     return None
 
 
+def test_TriaxialGaussianPotential_quadrature():
+    # The default quadrature is accurate from the center to many sigma, where
+    # only a small part of the integration range contributes, and for strongly
+    # flattened Gaussians
+    def value(pot, name, *args, **kwargs):
+        return as_numpy(getattr(pot, name)(*args, **kwargs))
+
+    sigma = 0.3
+    rs = sigma * numpy.array([0.1, 1.0, 3.0, 10.0, 20.0, 30.0])
+    angles = numpy.array([0.05, 0.6, 1.3])
+    R = (rs[:, None] * numpy.cos(angles)).flatten()
+    z = (rs[:, None] * numpy.sin(angles)).flatten()
+    r = numpy.sqrt(R**2.0 + z**2.0)
+    for b, c, maxr, tol in [
+        (1.0, 1.0, 30.0, 1e-11),
+        (0.7, 2.5, 30.0, 1e-11),
+        (1.0, 0.6, 30.0, 1e-11),
+        (1.0, 0.2, 30.0, 1e-10),
+        (0.1, 0.4, 20.0, 1e-10),
+        (0.8, 0.05, 10.0, 1e-9),  # round-off of z2deriv close to z=0
+        (0.8, 0.05, 20.0, 1e-7),
+    ]:
+        tp = potential.TriaxialGaussianPotential(sigma=sigma, b=b, c=c)
+        ref = potential.TriaxialGaussianPotential(sigma=sigma, b=b, c=c, glorder=1000)
+        indx = r < 1.001 * maxr * sigma
+        tR, tz, tr = R[indx], z[indx], r[indx]
+        force = numpy.sqrt(
+            value(ref, "Rforce", tR, tz, phi=0.3) ** 2.0
+            + value(ref, "zforce", tR, tz, phi=0.3) ** 2.0
+        )
+        for name, scale in [
+            ("__call__", numpy.fabs(value(ref, "__call__", tR, tz, phi=0.3))),
+            ("Rforce", force),
+            ("zforce", force),
+            ("phitorque", force * tr),
+            ("R2deriv", force / tr),
+            ("z2deriv", force / tr),
+            ("Rzderiv", force / tr),
+        ]:
+            diff = value(tp, name, tR, tz, phi=0.3) - value(ref, name, tR, tz, phi=0.3)
+            assert numpy.all(numpy.fabs(diff) < tol * scale), (
+                f"{name} of TriaxialGaussianPotential inaccurate for b={b}, c={c}: "
+                f"{numpy.amax(numpy.fabs(diff) / scale)}"
+            )
+    # Poisson equation far outside the Gaussian, where the density is zero
+    tp = potential.TriaxialGaussianPotential(sigma=sigma, b=1.0, c=0.2)
+    tR, tz = numpy.array([3.0, 8.0]), numpy.array([-2.0, 1.0])
+    FR_R = value(tp, "Rforce", tR, tz) / tR
+    lapl = value(tp, "R2deriv", tR, tz) - FR_R + value(tp, "z2deriv", tR, tz)
+    assert numpy.all(numpy.fabs(lapl) < 1e-10 * numpy.fabs(FR_R))
+    return None
+
+
 # Test that TwoPowerTriaxial setup raises an error for bad values of alpha
 # and beta
 def test_TwoPowerTriaxialPotential_alphahigherror():

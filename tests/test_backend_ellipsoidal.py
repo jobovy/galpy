@@ -806,12 +806,44 @@ def test_quadrature_nodes_traced_parameters(method):
 
 
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
+@pytest.mark.parametrize("method", ["Rforce", "z2deriv"])
+def test_gaussian_quadrature_nodes_traced_parameters(backend_name, method):
+    # the same for a Gaussian, whose nodes only depend on b and c for axis
+    # ratios below 0.2; and the derivative with respect to c, far outside it
+    if backend_name == "jax":
+        asarr, vmap, grad = jnp.asarray, jax.vmap, jax.grad
+    else:
+        asarr = lambda v: torch.tensor(v, dtype=torch.float64)  # noqa: E731
+        vmap, grad = torch.func.vmap, torch.func.grad
+    params = numpy.array([[0.8, 0.05], [0.9, 0.6], [1.0, 1.0], [0.1, 1.4]])
+
+    def f(b, c, R, z):
+        pot = TriaxialGaussianPotential(sigma=0.1, b=b, c=c)
+        return getattr(pot, method)(R, z, phi=0.4)
+
+    for R, z in [(0.05, 0.02), (1.5, 0.4)]:
+        ref = [f(b, c, R, z) for b, c in params]
+        got = vmap(lambda q: f(q[0], q[1], asarr(R), asarr(z)))(asarr(params))
+        numpy.testing.assert_allclose(as_numpy(got), ref, rtol=1e-9)
+        h = 1e-4
+        fd = [
+            (f(b, c * (1.0 + h), R, z) - f(b, c * (1.0 - h), R, z)) / (2.0 * c * h)
+            for b, c in params
+        ]
+        got = vmap(
+            grad(lambda c, b: f(b, c, asarr(R), asarr(z))),
+        )(asarr(params[:, 1]), asarr(params[:, 0]))
+        numpy.testing.assert_allclose(as_numpy(got), fd, rtol=1e-5)
+
+
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
 @pytest.mark.parametrize(
     "pot",
     [
         TriaxialNFWPotential(a=2.0, b=0.8, c=0.6),
         TriaxialJaffePotential(a=2.0, b=0.8, c=0.6),
         PowerTriaxialPotential(alpha=2.5, b=0.8, c=0.6),
+        TriaxialGaussianPotential(sigma=2.0, b=0.8, c=0.05),
     ],
 )
 def test_float32_accurate_and_no_overflow(backend_name, pot):

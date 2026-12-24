@@ -516,7 +516,10 @@ def eager_value_memo(owner, slot, args, compute):
         import weakref
 
         _EAGER_MEMOS = weakref.WeakKeyDictionary()
-    key = (_object_key(owner), tuple(_value_key(a) for a in args))
+    try:
+        key = (_object_key(owner), tuple(_value_key(a) for a in args))
+    except RuntimeError:  # torch.func.vmap over a parameter: it has no value
+        return compute()
     memos = _EAGER_MEMOS.setdefault(owner, {})
     hit = memos.get(slot)
     if hit is not None and hit[0] == key:

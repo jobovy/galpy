@@ -384,3 +384,20 @@ def test_ferrers_b_gradient(backend_name, mode, b, method):
         [0.9, 0.2, 0.4],
         rtol=1e-8,
     )
+
+
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+def test_ferrers_mapped_b(backend_name):
+    # a b that is mapped over has no value, and is not taken as axisymmetric
+    R, z, phi, bs = 0.9, 0.2, 0.4, numpy.array([0.3, 0.6, 1.0])
+
+    def force(b, asarr=float):
+        pot = FerrersPotential(amp=1.0, a=1.0, b=b, c=0.2)
+        return pot.Rforce(asarr(R), asarr(z), phi=asarr(phi))
+
+    if backend_name == "jax":
+        got = jax.vmap(lambda b: force(b, jnp.asarray))(jnp.asarray(bs))
+    else:
+        got = torch.func.vmap(lambda b: force(b, torch.tensor))(torch.tensor(bs))
+    ref = [force(b) for b in bs]
+    numpy.testing.assert_allclose(as_numpy(got), ref, rtol=1e-12)
