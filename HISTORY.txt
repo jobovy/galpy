@@ -928,7 +928,13 @@ at release.]
   at an infinite height, ``surfdens(R, numpy.inf)``, is the projection along
   the entire line of sight (before, it was nan).
 
-- [slot 73]
+- The surface density ``surfdens(R, z)`` of ``HernquistPotential``,
+  ``JaffePotential``, and ``NFWPotential`` is computed from an expression
+  without cancellation (before, it lost digits close to ``R = a``, close to
+  the sphere ``r = a``, and at small ``R``: for ``HernquistPotential`` the
+  error was 1e-5 at 0.1% from ``R = a`` and of order one within 1e-6 of it,
+  and ``surfdens(a, 0)`` raised an error). Values elsewhere change at the
+  round-off level, and arrays of ``R`` are now accepted.
 
 - [slot 74]
 
