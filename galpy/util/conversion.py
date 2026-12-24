@@ -968,13 +968,18 @@ def physical_conversion(quantity, pop=False):
                     fac = 1.0
                     if _apy_units:
                         u = units.deg
-                elif quantity.lower() == "angle-arcsec":  # rad to arcsec
-                    fac = 180.0 * 3600.0 / numpy.pi
+                elif quantity.lower() == "angle-arcsec":
+                    # in rad, like the angles given as floats, such that the
+                    # output can be used as input; as a Quantity in arcsec
+                    fac = 1.0
                     if _apy_units:
+                        fac = 180.0 * 3600.0 / numpy.pi
                         u = units.arcsec
-                elif quantity.lower() == "angle2-arcsec2":  # rad^2 to arcsec^2
-                    fac = (180.0 * 3600.0 / numpy.pi) ** 2.0
+                elif quantity.lower() == "angle2-arcsec2":
+                    # in rad^2; as a Quantity in arcsec^2
+                    fac = 1.0
                     if _apy_units:
+                        fac = (180.0 * 3600.0 / numpy.pi) ** 2.0
                         u = units.arcsec**2
                 elif quantity.lower() == "velocity2distance":
                     fac = vo**2.0 * ro

@@ -33,8 +33,9 @@
 #   cosmology only enter through the distances, which are always given
 #   explicitly. Output: the convergence, shear, and magnification are
 #   dimensionless; with galpy's physical output on (ro and vo set for the
-#   potential or given), the reduced deflection is in arcseconds instead
-#   of radians and the critical surface density in Msun/pc^2.
+#   potential or given), the critical surface density is in Msun/pc^2; the
+#   reduced deflection is in radians as a float, such that it can be used
+#   as an angle given to the Lens class, and in arcseconds as a Quantity.
 ###############################################################################
 import math
 
@@ -225,7 +226,7 @@ def _reduced_deflection(Pot, x, y, Dd, Ds, Dds, ro=None, vo=None, **kwargs):
     Returns
     -------
     tuple of floats or numpy.ndarrays
-        (alpha_x, alpha_y) in radians, or in arcseconds when ro and vo are set for Pot or given (galpy's physical output: floats, or Quantities when galpy's astropy-units setting is on; ``use_physical=False`` gives radians).
+        (alpha_x, alpha_y) in radians as floats, also when ro and vo are set, or as Quantities in arcseconds (``quantity=True`` or galpy's astropy-units setting, with ro and vo set for Pot or given).
 
     Notes
     -----

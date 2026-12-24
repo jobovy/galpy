@@ -2149,3 +2149,39 @@ def test_only_the_center_is_replaced():
                 ), (
                     f"{func.__name__} of a position in an array with the center differs from that position alone"
                 )
+
+
+def test_Lens_float_output_can_be_given_as_input():
+    # With ro and vo set and no Quantities, the angles that the methods of
+    # Lens return are floats in radians, like those that they take: the
+    # images of a source can be given back to the other methods
+    ro, vo = 8.0, 330.0
+    pot = potential.PowerTriaxialPotential(
+        alpha=2.0, b=0.7, c=0.8, normalize=1.0, ro=ro, vo=vo
+    )
+    lens = lensing.Lens(pot, 8e5 / ro, 14e5 / ro, 9e5 / ro, shear=(0.03, 0.01))
+    bx, by, extent = 2e-7, 1e-7, 2e-5
+    images = lens.image_positions(bx, by, extent)
+    assert len(images[0]) == 4, "Source inside the caustic does not have four images"
+    internal = lens.image_positions(bx, by, extent, use_physical=False)
+    for image, same in zip(images, internal):
+        assert numpy.all(image == same), (
+            "Images as floats with ro and vo set are not in radians"
+        )
+    sx, sy = lens.source_position(*images)
+    assert numpy.all(numpy.hypot(sx - bx, sy - by) < 1e-10 * extent), (
+        "Source position of the images returned as floats is not that given"
+    )
+    mu = lens.magnification(*images)
+    assert numpy.all(
+        numpy.fabs(mu / lens.magnification(*internal, use_physical=False) - 1.0) < 1e-12
+    ), "Magnification at the images returned as floats is wrong"
+    # (not close to one, which is what angles misread by a factor of
+    # 206265 would give)
+    assert numpy.all(numpy.fabs(mu) > 2.0)
+    # The deflection as well: the lens equation with floats only
+    ax, ay = lens.deflection(*images)
+    assert numpy.all(
+        numpy.hypot(images[0] - ax - bx, images[1] - ay - by) < 1e-10 * extent
+    ), "Lens equation does not hold for the deflection returned as floats"
+    return None
