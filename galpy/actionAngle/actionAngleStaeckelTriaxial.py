@@ -85,11 +85,17 @@ _NSCAN = 24
 _SCANSTEP = numpy.pi / 2.0 / _NSCAN
 _NUSTEP = 400
 _NZERO = 100
-# amplitudes of (u,p,q) below which the frequency of an oscillation is that of a
-# harmonic oscillator, and steps in the second derivative that it follows from;
-# smaller for q, for which thin disks have structure on small scales
+# amplitudes of (u,p,q) below which an oscillation can be treated as harmonic, if the
+# relative error is at most _HARMONIC; largest steps in the second derivative that its
+# frequency follows from, and the number of times that these can be reduced by a factor
+# of four, because thin disks have structure on very small scales, until the relative
+# change is below _CURVTOL or the rounding error, or increases after one below _CURVBEST
 _SMALL = (1e-3, 1e-3, 1e-4)
+_HARMONIC = 1e-4
 _HCURV = (1e-2, 1e-2, 3e-3)
+_NCURV = 12
+_CURVTOL = 1e-9
+_CURVBEST = 1e-3
 # smallest |cos(psi)| at which the integrands of the angles are evaluated, for
 # orbits without and with a large rounding error in the momentum
 _MINCOS = (1e-3, 0.3)
@@ -152,7 +158,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         pot : potential or a combined potential formed using addition (pot1+pot2+…) (3D)
             The potential; must be static and symmetric about the planes x=0, y=0, and z=0, or about those of the axes given by rotation.
         delta1 : float, numpy.ndarray, or Quantity
-            Focal length of the ellipsoidal coordinate system in the (x,y) plane (Delta_1 of Sanders & Binney 2015); zero in the axisymmetric limit. An array gives each phase-space point its own. Not necessary for a potential that supplies its own focal lengths: a TriaxialStaeckelWrapperPotential, a triaxial PerfectEllipsoidPotential, or an axisymmetric potential of Staeckel form.
+            Focal length of the ellipsoidal coordinate system in the (x,y) plane (Delta_1 of Sanders & Binney 2015); zero in the axisymmetric limit. An array gives each phase-space point its own. Not necessary for a potential that supplies its own focal lengths: a TriaxialStaeckelWrapperPotential, a triaxial PerfectEllipsoidPotential, or an axisymmetric potential of Staeckel form, also with other axes if rotation is given.
         delta2 : float, numpy.ndarray, or Quantity
             Focal length of the ellipsoidal coordinate system in the (y,z) plane (Delta_2 of Sanders & Binney 2015); the delta of actionAngleStaeckel in the axisymmetric limit. An array gives each phase-space point its own. Not necessary in the same cases as delta1.
         rotation : numpy.ndarray or str, optional
@@ -170,7 +176,9 @@ class actionAngleStaeckelTriaxial(actionAngle):
         -----
         - The boundary between boxes and tubes depends strongly on delta1: if delta1 is too large, many short-axis tubes are taken to be boxes, especially in a potential that is close to axisymmetric. Check this for a few orbits: L_z = x v_y - y v_x of a short-axis tube never changes sign, while that of a box does.
         - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
-        - With rotation=, all output is that in the frame of the axes of the potential: for example, the second action of a short-axis tube is the angular momentum around the short axis, and zmax is along that axis.
+        - The frequencies and angles of orbits that are extremely close to the boundary between two orbit classes, where the periods diverge, can have errors larger than the usual ones, because their integrals do not converge.
+        - Orbits in the planes x=0 and y=0 are moved out of these by an angle of 1e-4; in a non-axisymmetric potential, this can unbind an orbit whose velocity is within about 1e-10 of the escape velocity.
+        - With rotation=, all output is that in the frame of the axes of the potential: for example, the second action of a short-axis tube is that of the rotation around the short axis, and zmax is along that axis.
         - In an axisymmetric potential, J_phi and J_z are those of actionAngleStaeckel, while J_r is only the same in a Staeckel potential: it uses the potential at the point's v, where actionAngleStaeckel uses that in the plane z = 0, and typically varies less along an orbit.
         - 2026-12-21 - Started - Bovy (UofT).
         """
@@ -183,7 +191,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
         self._rotation = _parse_rotation(self._rotation_arg, self._pot)
         self._delta1, self._delta2 = (
             conversion.parse_length(kwargs.get(name, own), ro=self._ro)
-            for name, own in zip(("delta1", "delta2"), _focal_lengths_of(self._pot))
+            for name, own in zip(
+                ("delta1", "delta2"),
+                _focal_lengths_of(self._pot, self._rotation is not None),
+            )
         )
         if self._delta1 is None or self._delta2 is None:
             raise OSError(
@@ -317,10 +328,11 @@ class actionAngleStaeckelTriaxial(actionAngle):
             tau = (a.reshape((len(a), -1)) for a in (lam, mu, nu))
             return s["model"]._potential_tau(*tau).reshape(lam.shape)
         Dx, d1 = (_expand(s[k], u) for k in ("Dx", "d1"))
+        # Always in the octant x,y,z >= 0, also for a potential without the symmetry
         return self._potential(
-            numpy.sqrt(d1 * (Dx - nu) / Dx) * numpy.sinh(u) * numpy.cos(p),
-            numpy.sqrt(d1) * numpy.cosh(u) * numpy.sin(p) * numpy.cos(q),
-            numpy.sqrt(lam * mu / Dx) * numpy.sin(q),
+            numpy.sqrt(d1 * (Dx - nu) / Dx) * numpy.fabs(numpy.sinh(u) * numpy.cos(p)),
+            numpy.sqrt(d1) * numpy.cosh(u) * numpy.fabs(numpy.sin(p) * numpy.cos(q)),
+            numpy.sqrt(lam * mu / Dx) * numpy.fabs(numpy.sin(q)),
         )
 
     def _setup(self, args, kwargs, models=True):
@@ -835,8 +847,9 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
             motion = {"rot": rot, "mirror": mirror, "center": center, "ampl": ampl}
 
-            def p2(y, k=k, mirror=mirror, **kw):
-                return self._momentum2(k, _unmirror(y, mirror), s, **kw)
+            def p2(y, todo, k=k, mirror=mirror, **kw):
+                y = _unmirror(y, mirror[todo])
+                return self._momentum2(k, y, self._subset(k, s, todo), **kw)
 
             def integrals(psi1, psi2, action, k=k, motion=motion):
                 """Increase the order for the points that are not converged"""
@@ -866,27 +879,47 @@ class actionAngleStaeckelTriaxial(actionAngle):
             if not freqs:
                 continue
             # Small oscillations are harmonic: p^2 = omega^2 (ampl^2-(y-center)^2)
-            h = numpy.maximum(_HCURV[k], ampl / 2.0)
-            pc, error = p2(center, rounding=True)
-            curv = (
-                16.0 * (p2(center + h) + p2(center - h))
-                - (p2(center + 2.0 * h) + p2(center - 2.0 * h))
-                - 30.0 * pc
-            ) / (12.0 * h**2.0)
-            with numpy.errstate(divide="ignore", invalid="ignore"):
-                ratio = -curv / 2.0 * ampl**2.0 / pc
-                noise = numpy.where(pc > 0.0, error / pc, 1.0)
-                # Close to the turning points, the relative error of the momentum is
-                # the noise / cos^2(psi) and evaluating it only for cos(psi) > c gives an
-                # error c^3: the best c is noise^(1/5), and the error noise^(3/5)
-                motion["mincos"] = numpy.clip((noise / 64.0) ** 0.2, *_MINCOS)
-                # that of a harmonic oscillation goes as the amplitude squared
-                harmonic = numpy.maximum(numpy.fabs(ratio - 1.0), 2.0 * ampl**2.0)
-                noisy = (noise > _NOISE) & (harmonic < noise**0.6)
-                # without a valid curvature (rounding), from p^2 at the center
-                omega2 = numpy.where(curv < 0.0, -curv / 2.0, pc / ampl**2.0)
-            small = (ampl < _SMALL[k]) | (noisy & (ampl < _NOISE_AMPL))
-            omega = numpy.sqrt(numpy.where(small & (omega2 > 0.0), omega2, 1.0))
+            pc, error = p2(center, numpy.arange(len(ampl)), rounding=True)
+            noise = numpy.ones_like(pc)
+            numpy.divide(error, pc, out=noise, where=pc > 0.0)
+            # Close to the turning points, the relative error of the momentum is
+            # the noise / cos^2(psi) and evaluating it only for cos(psi) > c gives an
+            # error c^3: the best c is noise^(1/5), and the error noise^(3/5)
+            motion["mincos"] = numpy.clip((noise / 64.0) ** 0.2, *_MINCOS)
+            small, omega = numpy.zeros(len(ampl), dtype=bool), numpy.ones(len(ampl))
+            todo = numpy.flatnonzero(
+                (ampl < _SMALL[k]) | ((noise > _NOISE) & (ampl < _NOISE_AMPL))
+            )
+            if len(todo) > 0:
+                a, pc = ampl[todo], pc[todo]
+                curv, anharmonic = _curvature(
+                    lambda dy, indx, c=center[todo], todo=todo: p2(
+                        c[indx] + dy, todo[indx]
+                    ),
+                    pc,
+                    error[todo],
+                    numpy.maximum(_HCURV[k], a / 2.0),
+                )
+                # The error of a harmonic oscillation goes as the amplitude squared; it
+                # follows from p^2 at the center or, if small, the change in the curvature.
+                # Without a libration or a momentum there is only the curvature
+                with numpy.errstate(divide="ignore", invalid="ignore"):
+                    ratio = -curv / 2.0 * a**2.0 / pc
+                    harmonic = numpy.fabs(ratio - 1.0)
+                    harmonic = numpy.where(
+                        a < _SMALL[k],
+                        numpy.fmin(harmonic, anharmonic * a**2.0),
+                        harmonic,
+                    )
+                    harmonic = numpy.maximum(harmonic, 2.0 * a**2.0)
+                    small[todo] = ~(
+                        harmonic > numpy.maximum(noise[todo] ** 0.6, _HARMONIC)
+                    ) | (pc <= 0.0)
+                    # without a valid curvature (rounding), from p^2 at the center
+                    omega2 = numpy.where(curv < 0.0, -curv / 2.0, pc / a**2.0)
+                omega[todo] = numpy.sqrt(
+                    numpy.where(small[todo] & (omega2 > 0.0), omega2, 1.0)
+                )
             motion.update({"small": small, "omega": omega})
             full = integrals(start, start + period, False)
             M.append((sign * norm)[:, None] * full)
@@ -1055,12 +1088,16 @@ class actionAngleStaeckelTriaxial(actionAngle):
         return _CLASSES[numpy.dot([8, 4, 2, 1], numpy.array(planes, dtype=int))]
 
 
-def _focal_lengths_of(pot):
+def _focal_lengths_of(pot, rotated=False):
     """The focal lengths (delta1,delta2) that a potential supplies, or that the
     components of a combined potential all supply, if these are the same;
-    (None,None) otherwise"""
+    (None,None) otherwise. With rotated, also those of a potential with other axes"""
+    if rotated and isinstance(pot, RotateAndTiltWrapperPotential):
+        return _focal_lengths_of(pot._pot, rotated)
+    if rotated and hasattr(pot, "_rotated_deltas"):
+        return pot._rotated_deltas
     if isinstance(pot, CompositePotential):
-        deltas = [_focal_lengths_of(p) for p in pot]
+        deltas = [_focal_lengths_of(p, rotated) for p in pot]
         if (None, None) in deltas or not numpy.allclose(
             deltas, deltas[0], rtol=1e-10, atol=1e-10
         ):
@@ -1139,7 +1176,7 @@ def _tau(k, x, s):
 
 def _parse_order(order):
     """order= as an integer, at most the largest order"""
-    if order != order or order < 1 or order != numpy.floor(order):
+    if not numpy.isfinite(order) or order < 1 or order != numpy.floor(order):
         raise ValueError("order= must be a positive integer")
     return int(min(order, _ORDERS[-1]))
 
@@ -1154,6 +1191,37 @@ def _legendre(order):
     P1[order - 2 :: -2] *= -1.0
     P2 = (2.0 * order - 1.0) / max(order - 1.0, 1.0) * x * P1
     return x, w, (2.0 * order - 1.0) * w * P1, (2.0 * order - 3.0) * w * P2
+
+
+def _curvature(func, f0, error, h):
+    """The second derivative of func(dy,indx) for the points indx at dy=0, where it is f0
+    with a rounding error, and its relative change per dy^2. The steps start at h and
+    are reduced until this only adds rounding error: the predicted one, or when the
+    change in the derivative increases again (potentials can be less precise)"""
+
+    def deriv(h, indx):
+        out = 16.0 * (func(h, indx) + func(-h, indx)) - 30.0 * f0[indx]
+        return (out - func(2.0 * h, indx) - func(-2.0 * h, indx)) / (12.0 * h**2.0)
+
+    todo = numpy.arange(len(f0))
+    last = deriv(h, todo)
+    out, best, width = last.copy(), numpy.full(len(f0), numpy.inf), h.copy()
+    for _ in range(_NCURV):
+        new = deriv(h / 4.0, todo)
+        size = numpy.maximum(numpy.fabs(new), numpy.fabs(last))
+        change = numpy.fabs(new - last) / numpy.where(size > 0.0, size, 1.0)
+        rounded = change * size <= 16.0 * error[todo] / h**2.0
+        better = change < best[todo]
+        done = rounded | (change < _CURVTOL) | (~better & (best[todo] < _CURVBEST))
+        # (the larger step has the smaller rounding error)
+        use = todo[better]
+        out[use] = numpy.where(rounded, last, new)[better]
+        best[use], width[use] = change[better], h[better]
+        todo, last, h = todo[~done], new[~done], h[~done] / 4.0
+        if len(todo) == 0:
+            break
+    # the error of the derivative goes as h^4, that of a harmonic oscillation as h^2
+    return out, numpy.sqrt(best) / width**2.0
 
 
 def _turning_point(func, x0, end):
@@ -1224,6 +1292,7 @@ def _parse_rotation(rotation, pot=None):
     rotation = numpy.array(rotation, dtype="float64")
     if (
         rotation.shape != (3, 3)
+        or not numpy.all(numpy.isfinite(rotation))
         or numpy.any(numpy.fabs(numpy.dot(rotation, rotation.T) - numpy.eye(3)) > 1e-8)
         or numpy.linalg.det(rotation) < 0.0
     ):
@@ -1257,8 +1326,8 @@ def estimateDeltaStaeckelTriaxial(
         weight the positions by r^weight_power, with r the spherical radius, in the fit; the default of 0 (equal weights) works well in general, but 1 is typically better for box orbits, because the positions close to the center otherwise dominate their fit
     delta0 : float, optional
         smallest value to return, for example for delta1 in an axisymmetric potential
-    rotation : numpy.ndarray, optional
-        directions of the axes of the potential, as in actionAngleStaeckelTriaxial
+    rotation : numpy.ndarray or str, optional
+        directions of the axes of the potential or 'auto', as in actionAngleStaeckelTriaxial
 
     Returns
     -------
@@ -1277,7 +1346,7 @@ def estimateDeltaStaeckelTriaxial(
     # The symmetry planes do not constrain the focal lengths: move off them
     x = [R * numpy.cos(phi), R * numpy.sin(phi), z]
     if rotation is not None:
-        rotation = _parse_rotation(rotation)
+        rotation = _parse_rotation(rotation, pot)
         pot = _rotate(pot, rotation)
         x = numpy.tensordot(rotation, x, axes=1)
     x = [numpy.where(numpy.fabs(xi) < 1e-4, 1e-4, xi) for xi in x]

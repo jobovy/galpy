@@ -18534,6 +18534,101 @@ def test_actionAngleStaeckelTriaxial_harmonic_core(b, c):
     return None
 
 
+# The vertical frequency of small oscillations in very thin disks
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_thin_disk(c):
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+
+    for ac in (3.0, 100.0, 1000.0, 10000.0):
+        pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=ac, Delta=0.45)
+        aA = actionAngleStaeckelTriaxial(pot=pot, c=c)
+        Oz = aA.actionsFreqs(1.0, 0.0, 1.0, 0.0, numpy.array([0.0, 1e-6, 1e-5]), 0.5)[5]
+        assert numpy.all(numpy.fabs(Oz / pot.verticalfreq(1.0) - 1.0) < 2e-4)
+    return None
+
+
+# Potentials that are rotated themselves, for different numbers of points
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_rotated_ellipsoid(c):
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import (
+        PerfectEllipsoidPotential,
+        RotateAndTiltWrapperPotential,
+        TriaxialNFWPotential,
+    )
+
+    R = numpy.array([1.0, 0.8, 1.2, 0.5])
+    rest = [
+        numpy.array([0.1, 0.2, -0.1, 0.0]),
+        numpy.array([0.4, 0.3, 0.05, -0.3]),
+        numpy.array([0.2, -0.1, 0.1, 0.1]),
+        numpy.array([0.1, 0.1, 0.0, 0.2]),
+    ]
+    phi = numpy.array([0.5, 2.0, 4.0, 6.0])
+    for cls, kw, deltas in (
+        (PerfectEllipsoidPotential, {"a": 1.0, "b": 0.8, "c": 0.6}, {}),
+        (
+            TriaxialNFWPotential,
+            {"a": 2.0, "b": 0.9, "c": 0.7},
+            {"delta1": 0.2, "delta2": 0.35},
+        ),
+    ):
+        expected = actionAngleStaeckelTriaxial(pot=cls(**kw), c=c, **deltas)
+        aA = actionAngleStaeckelTriaxial(
+            pot=cls(pa=0.3, **kw), rotation="auto", c=c, **deltas
+        )
+        for n in range(1, 5):
+            assert numpy.all(
+                numpy.fabs(
+                    numpy.array(aA(R[:n], *(a[:n] for a in rest), phi[:n]))
+                    - numpy.array(
+                        expected(R[:n], *(a[:n] for a in rest), phi[:n] - 0.3)
+                    )
+                )
+                < 1e-8
+            )
+    # the focal lengths of a wrapped potential
+    pot = PerfectEllipsoidPotential(a=1.0, b=0.8, c=0.6)
+    aA = actionAngleStaeckelTriaxial(
+        pot=RotateAndTiltWrapperPotential(pot=pot, galaxy_pa=0.3), rotation="auto", c=c
+    )
+    expected = actionAngleStaeckelTriaxial(pot=pot, c=c)
+    assert numpy.all(
+        numpy.fabs(
+            numpy.array(aA(R, *rest, phi)) - numpy.array(expected(R, *rest, phi - 0.3))
+        )
+        < 1e-8
+    )
+    return None
+
+
+# Without symmetry about the given axes, the potential is that in the octant x,y,z >= 0:
+# reflected points are on the same torus
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_octant(c):
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import LogarithmicHaloPotential, RotateAndTiltWrapperPotential
+    from galpy.util import galpyWarning
+
+    pot = RotateAndTiltWrapperPotential(
+        pot=LogarithmicHaloPotential(normalize=0.6, b=0.95, q=0.85, core=0.2),
+        galaxy_pa=0.6,
+    )
+    with pytest.warns(galpyWarning):
+        aA = actionAngleStaeckelTriaxial(
+            pot=pot, rotation=numpy.eye(3), delta1=0.2, delta2=0.4, c=c
+        )
+    # y -> -y and the reversed velocity: the same direction of rotation, but the
+    # angles come from another quadrant
+    out = numpy.array(aA.actionsFreqsAngles(1.0, 0.1, 0.8, 0.1, 0.05, 0.3))[:, 0]
+    mirrored = numpy.array(aA.actionsFreqsAngles(1.0, -0.1, 0.8, 0.1, -0.05, -0.3))
+    assert numpy.all(numpy.fabs(mirrored[:6, 0] - out[:6]) < 1e-9)
+    diff = mirrored[6:, 0] - (numpy.array([0.0, 0.0, numpy.pi]) - out[6:])
+    assert numpy.all(numpy.fabs((diff + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) < 1e-8)
+    return None
+
+
 # An orbit in a symmetry plane is moved slightly out of it, which should not unbind it
 @pytest.mark.parametrize("c", [True, False])
 def test_actionAngleStaeckelTriaxial_nearly_unbound(c):
@@ -18561,7 +18656,7 @@ def test_actionAngleStaeckelTriaxial_order(c):
     pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
     aA = actionAngleStaeckelTriaxial(pot=pot, c=c)
     x = (1.0, 0.1, 0.4, 0.2, 0.1, 0.5)
-    for order in (0, -3, 2.5, numpy.nan):
+    for order in (0, -3, 2.5, numpy.nan, numpy.inf):
         with pytest.raises(ValueError, match="order= must be a positive integer"):
             aA(*x, order=order)
         with pytest.raises(ValueError, match="order= must be a positive integer"):
@@ -18934,6 +19029,7 @@ def test_estimateRotationStaeckelTriaxial():
 
 def test_estimateDeltaStaeckelTriaxial_rotation():
     from galpy.actionAngle import estimateDeltaStaeckelTriaxial
+    from galpy.potential import PerfectEllipsoidPotential, RotateAndTiltWrapperPotential
 
     pot, aligned, rotation, points, points_aligned = _rotated_triaxial_setup()
     est, expected = (
@@ -18944,6 +19040,12 @@ def test_estimateDeltaStaeckelTriaxial_rotation():
         )
     )
     assert numpy.all(numpy.fabs(est - expected) < 1e-8)
+    # axes that are found
+    pot = RotateAndTiltWrapperPotential(
+        pot=PerfectEllipsoidPotential(a=1.0, b=0.8, c=0.6), galaxy_pa=0.3
+    )
+    est = estimateDeltaStaeckelTriaxial(pot, 1.0, 0.2, phi=0.5, rotation="auto")
+    assert numpy.all(numpy.fabs(est - [0.6, numpy.sqrt(0.28)]) < 1e-6)
     return None
 
 

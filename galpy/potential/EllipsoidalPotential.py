@@ -147,7 +147,7 @@ class EllipsoidalPotential(Potential):
         if self._aligned:
             return self._evaluate_xyz(x, y, z)
         else:
-            xyzp = numpy.dot(self._rot, numpy.array([x, y, z]))
+            xyzp = numpy.tensordot(self._rot, numpy.array([x, y, z]), axes=1)
             return self._evaluate_xyz(xyzp[0], xyzp[1], xyzp[2])
 
     def _evaluate_xyz(self, x, y, z):

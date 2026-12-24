@@ -27,6 +27,10 @@
 #define NUSTEP 400
 static const double SMALL_AMPL[3]= {1.e-3,1.e-3,1.e-4};
 static const double HCURV[3]= {1.e-2,1.e-2,3.e-3};
+#define HARMONIC 1.e-4
+#define NCURV 12
+#define CURVTOL 1.e-9
+#define CURVBEST 1.e-3
 #define MINCOS 1.e-3
 #define MINCOS_NOISE 0.3
 #define MAXORDER 1024
@@ -98,10 +102,11 @@ static double potEllipsoidal(double * sn,double * cs,struct triaxialArg * p){
   double out= 0.;
   double lam= p->Dx + p->d1 * sn[0] * sn[0];
   double mu= p->Dy + p->d1 * sn[1] * sn[1];
+  // always in the octant x,y,z >= 0, also for a potential without the symmetry
   double x= sqrt(p->d1 * (p->Dx - p->Dy * sn[2] * sn[2]) / p->Dx)
-    * sn[0] * cs[1];
-  double y= sqrt(p->d1) * cs[0] * sn[1] * cs[2];
-  double z= sqrt(lam * mu / p->Dx) * sn[2];
+    * fabs(sn[0] * cs[1]);
+  double y= sqrt(p->d1) * cs[0] * fabs(sn[1] * cs[2]);
+  double z= sqrt(lam * mu / p->Dx) * fabs(sn[2]);
   double R= sqrt(x*x+y*y);
   double phi= atan2(y,x);
   for (ii=0; ii < p->npot; ii++)
@@ -300,6 +305,37 @@ static void derivIntegrals(double psi1,double psi2,struct motion * o,
   }
   for (kk=0; kk < 3; kk++) *(out+kk)*= half;
 }
+//The second derivative of the squared momentum at y, where it is f0, for a step h
+static double secondDeriv(double y,double h,double f0,struct triaxialArg * p){
+  return (16. * (momentum2(y+h,p) + momentum2(y-h,p)) - 30. * f0
+	  - momentum2(y+2.*h,p) - momentum2(y-2.*h,p)) / (12. * h * h);
+}
+//and with steps that are reduced until this only adds rounding error, and its relative
+//change per dy^2; see _curvature in Python
+static double curvature(double y,double h,double f0,double error,
+			struct triaxialArg * p,double * anharmonic){
+  int ii;
+  double new, size, change, best= INFINITY, width= h;
+  double last= secondDeriv(y,h,f0,p), out= last;
+  for (ii=0; ii < NCURV; ii++) {
+    new= secondDeriv(y,h/4.,f0,p);
+    size= fmax(fabs(new),fabs(last));
+    change= fabs(new - last) / (size > 0. ? size : 1.);
+    bool rounded= change * size <= 16. * error / h / h;
+    bool better= change < best;
+    bool done= rounded || change < CURVTOL || (!better && best < CURVBEST);
+    if ( better ) {
+      out= rounded ? last : new;
+      best= change;
+      width= h;
+    }
+    if ( done ) break;
+    last= new;
+    h/= 4.;
+  }
+  *anharmonic= sqrt(best) / width / width;
+  return out;
+}
 //The rules for the given order and the higher ones, which GSL has tabulated;
 //returns the memory to free
 static double * setupRules(struct glRule * rules,int order){
@@ -414,15 +450,16 @@ static int evalPoint(double * in,double * out,int npot,
     // Small oscillations are harmonic
     o.tiny= false;
     if ( o.ampl < SMALL_AMPL[k] || ( noise > NOISE && o.ampl < NOISE_AMPL ) ) {
-      double h= fmax(HCURV[k],0.5 * o.ampl);
-      double curv= (16. * (momentum2(o.center+h,p) + momentum2(o.center-h,p))
-		    - momentum2(o.center+2.*h,p) - momentum2(o.center-2.*h,p)
-		    - 30. * pc) / (12. * h * h);
-      double ratio= -0.5 * curv * o.ampl * o.ampl / pc;
-      o.tiny= o.ampl < SMALL_AMPL[k]
-	|| fmax(fabs(ratio - 1.),2. * o.ampl * o.ampl) < pow(noise,0.6);
+      double a2= o.ampl * o.ampl;
+      double anharmonic;
+      double curv= curvature(o.center,fmax(HCURV[k],0.5 * o.ampl),pc,error,p,
+			     &anharmonic);
+      double harmonic= fabs(-0.5 * curv * a2 / pc - 1.);
+      if ( o.ampl < SMALL_AMPL[k] ) harmonic= fmin(harmonic,anharmonic * a2);
+      harmonic= fmax(harmonic,2. * a2);
+      o.tiny= pc <= 0. || !( harmonic > fmax(pow(noise,0.6),HARMONIC) );
       // without a valid curvature (rounding), from p^2 at the center
-      double omega2= curv < 0. ? -0.5 * curv : pc / o.ampl / o.ampl;
+      double omega2= curv < 0. ? -0.5 * curv : pc / a2;
       o.omega= o.tiny && omega2 > 0. ? sqrt(omega2) : 1.;
     }
     double full[3], part[3];

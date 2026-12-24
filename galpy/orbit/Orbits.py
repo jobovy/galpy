@@ -3456,6 +3456,10 @@ class Orbit:
         for name in ("delta1", "delta2"):
             if name in kwargs:
                 kwargs[name] = conversion.parse_length(kwargs[name], ro=self._ro)
+        # copies, because these are compared with those of the next call
+        for name in ("delta1", "delta2", "rotation"):
+            if name in kwargs:
+                kwargs[name] = copy.deepcopy(kwargs[name])
         delta = kwargs.pop("delta", None)
         if not delta is None:
             delta = conversion.parse_length(delta, ro=self._ro)
