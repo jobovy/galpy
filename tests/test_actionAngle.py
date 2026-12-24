@@ -18520,6 +18520,46 @@ def test_actionAngleLiftInverse_resonance_band_resonant_terms():
     return None
 
 
+def test_actionAngleLiftInverse_resonant_terms_node_at_resonance():
+    # A family with resonance_band= and resonant_terms= that has nodes right
+    # next to the 1:1 resonance of the radial and vertical frequencies: these
+    # converge like the nodes far from it
+    import warnings
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014,
+            jrs=[0.03, 0.046],
+            Lzs=[0.799, 0.801],
+            jzs=[0.05591, 0.07],
+            setup_interp=True,
+            nnodes=(2, 2, 2),
+            nmodes=(24, 96),
+            resonance_band=0.02,
+            resonant_terms=[(2, -2)],
+        )
+    # two nodes are within 3e-4 of the resonance, two are 4% from it
+    near = [(0.03, 0.799, 0.05591), (0.03, 0.801, 0.05591)]
+    far = [(0.03, 0.799, 0.07), (0.046, 0.801, 0.07)]
+    for J in near:
+        Or, _, Oz = aAL.Freqs(*J)
+        assert numpy.fabs(Or / Oz - 1.0) < 3e-4
+    for J in far:
+        Or, _, Oz = aAL.Freqs(*J)
+        assert numpy.fabs(Or / Oz - 1.0) > 0.03
+    errs_far = max(aAL.invariance_error(*J)[-1] for J in far)
+    for J in near:
+        errs = aAL.invariance_error(*J)
+        assert errs[-1] < 1e-6 * errs[0]
+        assert errs[-1] < 3.0 * errs_far
+    return None
+
+
 def test_actionAngleLiftInverse_hessian():
     # The Hessian dOmega/dJ from the torus itself is symmetric and agrees
     # with differences of the frequencies of neighboring tori
