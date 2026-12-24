@@ -334,6 +334,14 @@ _UNDECORATED_MODULES = {
 # footprint auditable instead of historical, so adding to them should be a
 # deliberate, reviewed act.
 _UNDECORATED_BY_DESIGN = {
+    # Angles or positions, which may carry units: Lens._parse_angles coerces
+    # them together with the fields of the lens
+    ("Lens.py", "convergence"),
+    ("Lens.py", "magnification"),
+    ("Lens.py", "lensing_potential"),
+    ("Lens.py", "fermat_potential"),
+    ("Lens.py", "arrival_time"),
+    ("Lens.py", "time_delays"),
     # Numpy-only computation ON the coordinates: they consume a potential's
     # evaluator output and do their own numpy/scipy work, so coercing their
     # inputs would only force a round trip (the old coerce_backend=False opt-outs).

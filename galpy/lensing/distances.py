@@ -48,6 +48,15 @@ from ..util import conversion
 from . import projection
 
 
+def _check_distances(Dd, Ds, Dds):
+    # The only validation of the distances, kept apart from the computation
+    # (traced distances have no values to check)
+    if any(has_concrete_truth_value(D > 0.0) and not D > 0.0 for D in (Dd, Ds, Dds)):
+        raise ValueError(
+            "galpy.lensing: the angular-diameter distances Dd, Ds, and Dds must be positive"
+        )
+
+
 def _lensing_strength(Pot, Dd, Ds, Dds, ro=None, vo=None):
     """
     The combination D_d D_ds / (c^2 D_s) in internal units.
@@ -83,11 +92,7 @@ def _lensing_strength(Pot, Dd, Ds, Dds, ro=None, vo=None):
     Dd = conversion.parse_length(Dd, ro=ro, vo=vo)
     Ds = conversion.parse_length(Ds, ro=ro, vo=vo)
     Dds = conversion.parse_length(Dds, ro=ro, vo=vo)
-    # (traced distances have no values to check)
-    if any(has_concrete_truth_value(D > 0.0) and not D > 0.0 for D in (Dd, Ds, Dds)):
-        raise ValueError(
-            "galpy.lensing: the angular-diameter distances Dd, Ds, and Dds must be positive"
-        )
+    _check_distances(Dd, Ds, Dds)
     # Speed of light in internal units
     c = conversion._CIN10p5KMS * 1e5 / vo
     return Dd * Dds / Ds / c**2.0, Dd, ro, vo
