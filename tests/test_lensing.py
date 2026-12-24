@@ -3068,9 +3068,10 @@ def test_elliptical_nfw_closed_form():
         diff = numpy.sqrt(((out - ref) ** 2.0).sum(axis=0))
         assert numpy.all(diff < 1e-12 * numpy.sqrt((ref**2.0).sum(axis=0)))
     # Within 0.1 of a focus (at x = +- a sqrt[1-q^2]) the direct expressions
-    # lose digits and forms that are regular there are used, down to the
-    # focus itself; the integral is not used anywhere
-    for q, some in ((0.7, False), (0.3, True), (0.1, True)):
+    # lose digits and a form that is regular there is used, down to the
+    # focus itself; the integral over u is not used anywhere, so that there
+    # is nothing to warn about
+    for q in (0.7, 0.3, 0.1):
         pot = T(amp=1.3, a=2.0, b=q, c=q)
         foc = 2.0 * numpy.sqrt(1.0 - q**2.0)
         d = 2.0 * 10.0 ** rng.uniform(-10.0, -1.0, (4, 100))
@@ -3080,23 +3081,15 @@ def test_elliptical_nfw_closed_form():
         y = d * numpy.sin(phi)
         x[0, :2], y[0, :2] = [-foc, foc], 0.0
         for hess, func in ((False, lensing.deflection), (True, lensing.hessian)):
-            closed, integrate = ellipsoidal._elliptical_nfw(pot, x, y, hess)
-            assert not numpy.any(integrate)
             with warnings.catch_warnings():
                 warnings.simplefilter("error", galpyWarning)
-                out = func(pot, x, y)
+                out = func(pot, x, y, nu=2)
             ref = numpy.array(
                 ellipsoidal._deflection_and_hessian(pot, x, y, 512, 64, hess)[0]
             )
             diff = numpy.sqrt(((numpy.array(out) - ref) ** 2.0).sum(axis=0))
             assert numpy.all(diff < 5e-12 * numpy.sqrt((ref**2.0).sum(axis=0)))
-            integral = ellipsoidal._deflection_and_hessian(
-                pot, x, y, ellipsoidal._DEFAULT_NU, 64, hess
-            )[0]
-            for o, c, i in zip(out, closed, integral):
-                assert o.shape == x.shape
-                assert numpy.all(o[integrate] == i[integrate])
-                assert numpy.all(o[~integrate] == c[~integrate])
+            assert all(o.shape == x.shape for o in out)
     # Not used for a circular projection or for another profile
     assert ellipsoidal._elliptical_nfw(T(a=2.0, b=1.0, c=0.6), x, y, False) is None
     assert (
@@ -3153,11 +3146,10 @@ def test_elliptical_hernquist_closed_form():
         diff = numpy.sqrt(((out - ref) ** 2.0).sum(axis=0))
         assert numpy.all(diff < 3e-12 * numpy.sqrt((ref**2.0).sum(axis=0)))
     # Within 0.1 of a focus (at x = +- a sqrt[1-q^2]) the direct expressions
-    # lose digits and forms that are regular there are used, down to the
-    # focus itself; only for the Hessian of flattened lenses (axis ratios
-    # from 0.1 to 0.49), next to the scale ellipse near a focus, the
-    # integral is more accurate and is used
-    for q, some in ((0.7, False), (0.3, True), (0.1, True)):
+    # lose digits and a form that is regular there is used, down to the
+    # focus itself; the integral over u is not used anywhere, so that there
+    # is nothing to warn about
+    for q in (0.7, 0.3, 0.1):
         pot = T(amp=1.3, a=2.0, b=q, c=q)
         foc = 2.0 * numpy.sqrt(1.0 - q**2.0)
         d = 2.0 * 10.0 ** rng.uniform(-10.0, -1.0, (4, 100))
@@ -3167,27 +3159,15 @@ def test_elliptical_hernquist_closed_form():
         y = d * numpy.sin(phi)
         x[0, :2], y[0, :2] = [-foc, foc], 0.0
         for hess, func in ((False, lensing.deflection), (True, lensing.hessian)):
-            closed, integrate = ellipsoidal._elliptical_hernquist(pot, x, y, hess)
-            assert numpy.any(integrate) == (some and hess)
             with warnings.catch_warnings():
-                # (for q = 0.1 the integral's own check warns: its rule with
-                # half of the nodes is not converged, the full one is)
-                warnings.simplefilter(
-                    "ignore" if q == 0.1 and hess else "error", galpyWarning
-                )
-                out = func(pot, x, y)
+                warnings.simplefilter("error", galpyWarning)
+                out = func(pot, x, y, nu=2)
             ref = numpy.array(
                 ellipsoidal._deflection_and_hessian(pot, x, y, 512, 64, hess)[0]
             )
             diff = numpy.sqrt(((numpy.array(out) - ref) ** 2.0).sum(axis=0))
             assert numpy.all(diff < 5e-12 * numpy.sqrt((ref**2.0).sum(axis=0)))
-            integral = ellipsoidal._deflection_and_hessian(
-                pot, x, y, ellipsoidal._DEFAULT_NU, 64, hess
-            )[0]
-            for o, c, i in zip(out, closed, integral):
-                assert o.shape == x.shape
-                assert numpy.all(o[integrate] == i[integrate])
-                assert numpy.all(o[~integrate] == c[~integrate])
+            assert all(o.shape == x.shape for o in out)
     # Not used for a circular projection or for another profile
     assert (
         ellipsoidal._elliptical_hernquist(T(a=2.0, b=1.0, c=0.6), x, y, False) is None
@@ -3302,9 +3282,8 @@ def test_elliptical_nfw_hernquist_flat():
     x, y = ref[:, 0], ref[:, 1]
     q = 0.03
     for T, col, tola, tolh in (
-        # (measured: 2.5e-14 and 2.5e-14; 1.3e-12 and 1.0e-10)
         (potential.TriaxialNFWPotential, 2, 1e-12, 1e-12),
-        (potential.TriaxialHernquistPotential, 7, 2e-11, 1e-9),
+        (potential.TriaxialHernquistPotential, 7, 1e-12, 1e-12),
     ):
         # b = c = q seen along z: unit scale semi-major axis along x, and
         # kappa_s = kappa_h = q for amp = 1
@@ -3338,3 +3317,67 @@ def test_elliptical_closed_forms_non_finite_position():
                 good = numpy.atleast_2d(func(pot, x[[0, 3]], y[[0, 3]]))
             assert numpy.all(numpy.isnan(out[:, 1:3]))
             assert numpy.all(out[:, [0, 3]] == good)
+
+
+# Reference values as in _FLAT_NFW_HERNQUIST_REFERENCE for nearly round
+# lenses (axis ratios 0.985 and 1 - 1e-6), at radii from 1e-150 to 0.25:
+# the axis ratio, x, y, then alpha_x, alpha_y, psi_xx, psi_xy, psi_yy for
+# the NFW and for the Hernquist lens
+# fmt: off
+_ROUND_NFW_HERNQUIST_REFERENCE = numpy.array(
+    [
+        (0.985, 9.55336489125606e-151, 2.9552020666133954e-151, 6.55297662654367e-148, 2.057919941049397e-148, 684.1247406686367, -0.5681501961367905, 696.1935507872428, 6.543495453326655e-148, 2.0549424074810204e-148, 683.1322973436996, -0.5681501961367905, 695.1859941121799),
+        (0.985, -4.161468365471424e-101, 9.092974268256817e-101, -1.9034734578670912e-98, 4.2224334646690796e-98, 457.0648013737308, 0.7530316066735904, 462.69170943609106, -1.8993434363658423e-98, 4.2132717777489216e-98, 456.0723580487938, 0.7530316066735904, 461.6841527610281),
+        (0.985, -8.481000317104082e-51, -5.2983614090849296e-51, -1.941249448970917e-48, -1.2311909523063232e-48, 227.47231677469694, -0.9016308375065804, 231.800134058428, -1.9328325368174183e-48, -1.2258525529017037e-48, 226.4798734497599, -0.9016308375065804, 230.79257738336503),
+        (0.985, 6.346928759426339e-21, -7.727644875559876e-21, 5.825088870363501e-19, -7.199698843975327e-19, 90.98567446633805, 0.9794240307390238, 91.95740099801696, 5.762099199552067e-19, -7.121838442206462e-19, 89.99323114140103, 0.9794240307390238, 90.949844322954),
+        (0.985, 6.845466664428066e-13, 7.289690401258759e-13, 3.779799156851496e-11, 4.0858225769537864e-11, 54.29341203105959, -0.9974774600375464, 54.97090848762623, 3.7118617798795903e-11, 4.012374814724479e-11, 53.30096870612256, -0.9974774600375464, 53.96335181256326),
+        (0.985, -8.11093014061656e-09, 5.849171928917617e-09, -2.9959703926567306e-07, 2.1929915688492544e-07, 35.63840054734837, 0.9510431423377219, 36.79602165016591, -2.9154740078858765e-07, 2.1340578466435355e-07, 34.64595722241135, 0.9510431423377194, 35.78846497510295),
+        (0.985, -4.755369279959926e-06, -8.7969575997167e-06, -0.00011041911551856101, -0.00020730777865430767, 22.776236978636163, -0.8331483950724912, 22.00111096075679, -0.00010569968102706499, -0.00019844434531958595, 21.783793656100144, -0.8331483937204466, 20.993554289964173),
+        (0.985, 0.0009336336440746379, -0.00035822928223682706, 0.013153796055727791, -0.005121168680707522, 12.362039290558716, 0.6726376086021617, 14.033750303002403, 0.012227226679515464, -0.004760235938591021, 11.369621365342285, 0.6726314830555664, 13.026205969993827),
+        (0.985, 0.002349498185398231, 0.00972007501394976, 0.022336556123856904, 0.09374116832256911, 9.39899506660575, -0.45337598953175756, 7.739857998272169, 0.020006314674820825, 0.0839539812991928, 8.407252236335538, -0.4531183458168681, 6.734040648991554),
+        (0.985, -0.04970888125919076, 0.005387682614972203, -0.31501802464073664, 0.034622548216515746, 4.395061858757734, 0.21370053473476872, 6.402725909116238, -0.26617014102436115, 0.0292477943896686, 3.4280640341972988, 0.21196768609030572, 5.405317099421891),
+        (0.985, 0.002123880817364601, -0.09997744310730111, 0.010559732204076725, -0.503899377638856, 4.9710484130506085, 0.04089507989820338, 3.086014745297705, 0.008514530523427247, -0.40617219249471465, 4.0081131469202225, 0.03994763554542276, 2.153982247269104),
+        (0.985, 0.2471761545466673, 0.037469302415738086, 0.8102362167632234, 0.1244324782473041, 1.5450183595409155, -0.2665772182016162, 3.279907660001778, 0.5910697255863023, 0.09071839928539162, 0.7910488624112816, -0.24608574332558605, 2.3832931830319533),
+        (0.999999, 9.55336489125606e-151, 2.9552020666133954e-151, 6.602917782264027e-148, 2.0425238642925085e-148, 689.3361417980867, -0.5646427064048634, 690.9875023712513, 6.593364422149456e-148, 2.0395686607482932e-148, 688.336142298087, -0.5646427064048634, 689.987501871251),
+        (0.999999, -4.161468365471424e-101, 9.092974268256817e-101, -1.9180335929248026e-98, 4.190984046052969e-98, 460.55672551175235, 0.7568022479680985, 459.24989710081627, -1.9138721266400667e-98, 4.181891067238222e-98, 459.5567260117526, 0.7568022479680985, 458.24989660081604),
+        (0.999999, -8.481000317104082e-51, -5.2983614090849296e-51, -1.9560976704324105e-48, -1.2220401324797963e-48, 229.2061416028764, -0.8987082928744999, 230.08346459526584, -1.9476166743558087e-48, -1.2167417684215293e-48, 228.20614210287664, -0.8987082928744999, 229.08346409526558),
+        (0.999999, 6.346928759426339e-21, -7.727644875559876e-21, 5.870252258104024e-19, -7.147278883703319e-19, 91.68398177925296, 0.9809361347535059, 91.2954119938485, 5.806783002244421e-19, -7.070002396309478e-19, 90.68398227925321, 0.9809361347535059, 90.29541149384825),
+        (0.999999, 6.845466664428066e-13, 7.289690401258759e-13, 3.809386372595651e-11, 4.056593385965261e-11, 54.71110067695583, -0.9980266213821082, 54.58557038341264, 3.740931740178721e-11, 3.9836964455042027e-11, 53.71110117695608, -0.9980266213821082, 53.58556988341239),
+        (0.999999, -8.11093014061656e-09, 5.849171928917617e-09, -3.019507601121105e-07, 2.1775106205900327e-07, 35.91189399616515, 0.9488446477137739, 36.54341633337003, -2.938398340269611e-07, 2.1190188720549824e-07, 34.9118944961654, 0.9488446477137714, 35.54341583336979),
+        (0.999999, -4.755369279959926e-06, -8.7969575997167e-06, -0.00011133333596777714, -0.00020595573903169157, 22.95986239997115, -0.8366554080094726, 21.86442509351243, -0.00010657796907343697, -0.00019715877704817086, 21.959862902360463, -0.8366554066763352, 20.864424597646767),
+        (0.999999, 0.0009336336440746379, -0.00035822928223682706, 0.013259285723941241, -0.0050875083825957885, 12.458482542473265, 0.6689035294764124, 13.945167387857028, 0.012325661674230399, -0.004729282423430385, 11.458508554928725, 0.6688974916323158, 12.94517898092372),
+        (0.999999, 0.002349498185398231, 0.00972007501394976, 0.022548923626250352, 0.09328691473648269, 9.487003185817763, -0.45645694159258926, 7.708941834757955, 0.020200912341639184, 0.08357298144626064, 8.487697589467702, -0.45620232527626375, 6.71062706532107),
+        (0.999999, -0.04970888125919076, 0.005387682614972203, -0.31761118383639214, 0.034424227388397864, 4.432050174366735, 0.2121497449605247, 6.3664373873906825, -0.26839022209803465, 0.029089422469170685, 3.4576336783116006, 0.21044073660820883, 5.376437170847216),
+        (0.999999, 0.002123880817364601, -0.09997744310730111, 0.010678759758046464, -0.5026817188334127, 5.027070993343776, 0.04122686151410874, 3.087277334477078, 0.008616951603409967, -0.4056261259786126, 4.056317030128265, 0.040286371833346636, 2.1607741565918186),
+        (0.999999, 0.2471761545466673, 0.037469302415738086, 0.8173355250705685, 0.12389956621579505, 1.5595172200494878, -0.26485362574765314, 3.2665462407562122, 0.5964435569363331, 0.09041463721781744, 0.799384808114059, -0.24461190217664486, 2.375951682176571),
+    ]
+)
+# fmt: on
+
+
+def test_elliptical_closed_forms_nearly_round():
+    # For a nearly round lens the foci are next to the center, and the form
+    # that is regular at the foci is then used down to the center: closed
+    # forms, because the integral that is used for flatter lenses needs more
+    # nodes than it has at small radii (wrong by 1e-10 at 1e-10 scale
+    # lengths). Down to 1e-150, against 90 digits
+    for q in (0.985, 1.0 - 1e-6):
+        ref = _ROUND_NFW_HERNQUIST_REFERENCE
+        ref = ref[ref[:, 0] == q]
+        assert len(ref) == 12
+        x, y = ref[:, 1], ref[:, 2]
+        for T, col in (
+            (potential.TriaxialNFWPotential, 3),
+            (potential.TriaxialHernquistPotential, 8),
+        ):
+            pot = T(amp=1.0, a=1.0, b=q, c=q)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", galpyWarning)
+                alpha = numpy.array(lensing.deflection(pot, x, y)) / q
+                hess = numpy.array(lensing.hessian(pot, x, y)) / q
+            ra, rh = ref[:, col : col + 2].T, ref[:, col + 2 : col + 5].T
+            ea = numpy.sqrt(((alpha - ra) ** 2.0).sum(axis=0) / (ra**2.0).sum(axis=0))
+            eh = numpy.sqrt(((hess - rh) ** 2.0).sum(axis=0) / (rh**2.0).sum(axis=0))
+            assert numpy.all(ea < 1e-12) and numpy.all(eh < 1e-12), (
+                f"Closed forms of a nearly round {T.__name__} are not accurate"
+            )
