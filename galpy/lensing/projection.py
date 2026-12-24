@@ -111,10 +111,20 @@
 #   The difference of a function that is integrated (the radial force and
 #   the torque for the deflection; these and the three second derivatives
 #   for the Hessian) is relative to the integral of its own absolute value,
-#   but it only counts when it exceeds 1e-14 (1e-6 in single precision) of
-#   the largest such integral among the functions, after division by the
-#   power of R that gives them the same dimension: a function that is
-#   zero up to rounding has no converged digits. This is the case for the
+#   but it only counts when it exceeds 1e-14 (rounding noise is 1e-16; see
+#   _NOISE_FLOOR; 1e-6 in single precision) of the largest such integral among the functions, after
+#   division by the power of R that gives them the same dimension: a
+#   function that is zero up to rounding has no converged digits. The
+#   result of the first rule is compared with the rules of n/2 and of n/3
+#   nodes, because next to a symmetry axis of an inclined disk the torque
+#   is small without being noise and on the axis it is zero, so that only
+#   the radial force can show a failure, and its rules with n and n/2
+#   nodes can agree by accident. Measured for 900 inclined Miyamoto-Nagai
+#   disks (a=1, b=1e-3 to 0.5, R=2 to 100; by the galpy-backends session):
+#   deflection errors above 1e-6 without a warning at 7 positions on an
+#   axis (largest 1e-5; 4 and 1.7e-6 when rounding noise still triggered
+#   warnings, 56 of 442 of which were for results right to 1e-9), none
+#   from 1e-7 rad off the axis (largest 1e-7; 2 and 9e-6 before). This is the case for the
 #   derivatives with respect to the azimuth of a potential that is
 #   axisymmetric around the line of sight but computes them numerically (a
 #   TriaxialNFWPotential with b=1 seen face-on), for which the Hessian was
@@ -1280,8 +1290,9 @@ def _lensing_potential(
     # x and y come from the deflection there, added below
     x0, y0 = stop_gradient(x), stop_gradient(y)
     R, phi = xp.sqrt(x0**2.0 + y0**2.0), xp.arctan2(y0, x0)
-    xref, yref = ref
-    if xp is not numpy:
+    if xp is numpy:
+        xref, yref = map(numpy.asarray, ref)
+    else:
         # (in the precision of x and y)
         xref, yref = (xp.astype(v, R.dtype) for v in coerce_coords(xp, x, y, *ref)[2:])
     Rref, phiref = xp.sqrt(xref**2.0 + yref**2.0), xp.arctan2(yref, xref)
@@ -1289,6 +1300,31 @@ def _lensing_potential(
         raise ValueError(
             "galpy.lensing.lensing_potential: npath must be an even integer of at least 4"
         )
+    # Components with a lensing potential in closed form or as a
+    # one-dimensional integral; the path integral is for the others
+    closed = 0.0
+    # (also checks method, which the path integral may not get to see)
+    _split_components(Pot, method)
+    if method != "los":
+        from . import ellipsoidal
+
+        components, rest = list(flatten(Pot)), []
+        for component in components:
+            form = ellipsoidal._as_ellipsoidal(component)
+            value = (
+                None if form is None else ellipsoidal._fast_potential(form, x, y, nu)
+            )
+            if value is None:
+                rest.append(component)
+            else:
+                closed = (
+                    closed + value - ellipsoidal._fast_potential(form, xref, yref, nu)
+                )
+        if len(rest) == 0:
+            out = closed + xp.zeros_like(R)
+            return out[()] if scalar else out
+        if len(rest) < len(components):
+            Pot = rest[0] if len(rest) == 1 else functools.reduce(operator.add, rest)
     shape = R.shape
     R, phi = xp.reshape(R, (-1,)), xp.reshape(phi, (-1,))
     # Leg 1: along the circle R=Rref from phiref to phi, the short way around
@@ -1320,7 +1356,7 @@ def _lensing_potential(
             * stop_gradient(xp.abs(jac)),
         )
 
-    out = xp.reshape(_path_integrate(xp, integrand, R, npath), shape)
+    out = closed + xp.reshape(_path_integrate(xp, integrand, R, npath), shape)
     if name_of_namespace(xp) == "torch" or under_trace(x, y):
         # The integral along the line from (x0,y0) to (x,y), which is zero but
         # has the derivatives that the path to constants lacks (that path's

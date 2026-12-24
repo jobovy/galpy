@@ -867,6 +867,200 @@ def _hyp2f1(t, eps, w):
     return 1.0 + xp.sum(coeffs * powers, axis=-1)
 
 
+def _circular_mass(x, hernquist):
+    # Integral of S(x') x' dx' from 0 to x for the projected profiles S of
+    # _abel_nfw_hernquist with a = 1 (the projected mass within x, divided
+    # by 2 pi), in terms of F(x) (see _arcfunc) and e = x^2-1:
+    #   NFW:       2 [ln(x/2) + F]   (Bartelmann 1996, A&A 313, 697, eq. 11)
+    #   Hernquist: x^2 (1-F) / e     (Hernquist 1990, ApJ 356, 359, eq. 37)
+    # Near x = 1 from the series in e. For the NFW profile at x < 1, where
+    # the two terms cancel (to leading order both are ln x), written with
+    # s = sqrt(1-x^2) as
+    #   ln(x/2) + F = (log1p[-x^2 / (2 [1+s])] - x^2 ln(x/2) / [1+s]) / s
+    xp = get_namespace(x)
+    e = (x - 1.0) * (x + 1.0)
+    near = xp.abs(e) < _SERIES_EMAX
+    en = xp.where(near, e, 0.0)
+    xs = xp.where(near, 2.0, x)
+    es = xp.where(near, 3.0, e)
+    F = _arcfunc(xs)
+    if hernquist:
+        return x**2.0 * xp.where(near, _series(_NFW_COEFFS, en, False), (1.0 - F) / es)
+    inside = xs < 1.0
+    xi = xp.where(inside, xs, 0.5)
+    s = xp.sqrt((1.0 - xi) * (1.0 + xi))
+    return 2.0 * xp.where(
+        near,
+        xp.log(x / 2.0) + _series(_ARCFUNC_COEFFS, en, False),
+        xp.where(
+            inside,
+            (
+                xp.log1p(-(xi**2.0) / (2.0 * (1.0 + s)))
+                - xi**2.0 * xp.log(xi / 2.0) / (1.0 + s)
+            )
+            / s,
+            xp.log(xs / 2.0) + F,
+        ),
+    )
+
+
+def _is_circular(P):
+    # Whether the projected shape (see _projected_shape) is circular; not when
+    # it consists of backend arrays, for which the general expressions are
+    # used: the circular ones lack the derivatives with respect to the shape
+    return not any(map(is_backend_array, P)) and P[1] == 0.0 and P[0] == P[2]
+
+
+def _circular(pot, x, y, hess):
+    """
+    Deflection or Hessian in closed form of a component with an NFW or Hernquist profile whose projection is circular.
+
+    Parameters
+    ----------
+    pot : TriaxialNFWPotential, TriaxialHernquistPotential, or _SphericalProfile
+        Component with one of these two profiles.
+    x, y : array
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    list of array or None
+        [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy]; None if the projection of the component is not circular (it is for a spherical component, and for an axisymmetric one seen along its symmetry axis) or its profile is not one of the two.
+
+    Notes
+    -----
+    For a circular surface density the deflection is radial and equal to 4 M(<R) / R in terms of the projected mass within R, and the Hessian follows from it and the surface density, psi_RR = 8 pi Sigma - alpha / R; see _circular_mass for the projected masses.
+
+    - 2026-12-23 - Written - Bovy (UofT)
+
+    """
+    kind = _kind(pot)
+    if not issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
+        return None
+    P, _, _, prefac = _projected_shape(pot)
+    if not _is_circular(P):
+        return None
+    xp = get_namespace(x)
+    hernquist = issubclass(kind, TriaxialHernquistPotential)
+    norm = 4.0 * math.pi * pot._amp * prefac
+    R = xp.sqrt(x**2.0 + y**2.0)
+    xi = R / _sqrt(P[0])
+    # alpha / R
+    aR = 2.0 * norm * P[0] * pot.a**3.0 * _circular_mass(xi / pot.a, hernquist) / R**2.0
+    if not hess:
+        return [aR * x, aR * y]
+    # psi_RR - alpha / R
+    diff = 2.0 * (norm * _abel_nfw_hernquist(pot, xi, False, hernquist) - aR)
+    cx, sy = x / R, y / R
+    return [aR + diff * cx * cx, diff * cx * sy, aR + diff * sy * sy]
+
+
+def _circular_potential(x, hernquist):
+    # Integral of _circular_mass(x') / x' dx' from 0 to x: the lensing
+    # potential of a circular lens up to its normalization,
+    #   NFW:       ln^2(x/2) - arccosh^2(1/x)   for x < 1,
+    #              ln^2(x/2) + arccos^2(1/x)    for x > 1
+    #     (Golse & Kneib 2002, A&A 390, 821, eq. 9; the form for x < 1 is
+    #     also eq. 9 of Meneghetti, Bartelmann & Moscardini 2003, MNRAS 340,
+    #     105; its derivative is 2 [ln(x/2) + F] / x),
+    #   Hernquist: ln(x/2) + F
+    #     (derivative x [1-F] / [x^2-1], by parts with dF/dx),
+    # which is half of the projected mass of the NFW profile. In terms of
+    # F(x) (see _arcfunc) and e = x^2-1 both branches of the NFW form are
+    #   ln^2(x/2) + e F^2 ,
+    # which is smooth through x = 1 with the series of F in e there. For
+    # x < 1 away from the series it is written with s = sqrt(1-x^2) as the
+    # product
+    #   ln([1+s]/2) ln(x^2 / [2 (1+s)]) ,
+    # which does not cancel for x -> 0
+    xp = get_namespace(x)
+    if hernquist:
+        return 0.5 * _circular_mass(x, False)
+    e = (x - 1.0) * (x + 1.0)
+    near = xp.abs(e) < _SERIES_EMAX
+    F = xp.where(
+        near,
+        _series(_ARCFUNC_COEFFS, xp.where(near, e, 0.0), False),
+        _arcfunc(xp.where(near, 2.0, x)),
+    )
+    inside = (x < 1.0) & ~near
+    xi = xp.where(inside, x, 0.5)
+    s = xp.sqrt((1.0 - xi) * (1.0 + xi))
+    return xp.where(
+        inside,
+        xp.log1p(-(xi**2.0) / (2.0 * (1.0 + s))) * xp.log(xi**2.0 / (2.0 * (1.0 + s))),
+        xp.log(x / 2.0) ** 2.0 + e * F**2.0,
+    )
+
+
+def _fast_potential(pot, x, y, nu=None):
+    """
+    Lensing potential of a component that has it in closed form or as a one-dimensional integral, up to a constant.
+
+    Parameters
+    ----------
+    pot : EllipsoidalPotential or _SphericalProfile
+        Component in the form that _as_ellipsoidal returns.
+    x, y : array
+        Lens-plane positions.
+    nu : int, optional
+        Number of nodes of the one-dimensional integral (default: 64).
+
+    Returns
+    -------
+    array or None
+        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has neither: a power-law profile at any orientation and an NFW or Hernquist profile with a circular projection have a closed form, an NFW or Hernquist profile at any other orientation the integral.
+
+    Notes
+    -----
+    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. NFW and Hernquist otherwise: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass). A ``galpyWarning`` is issued when halving the number of nodes changes it by more than 1e-6.
+
+    - 2026-12-23 - Written - Bovy (UofT)
+
+    """
+    kind = _kind(pot)
+    if issubclass(kind, PowerTriaxialPotential):
+        ax, ay = _power_law(pot, x, y, False)
+        return (x * ax + y * ay) / (3.0 - pot.alpha)
+    if not issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
+        return None
+    P, detP, _, prefac = _projected_shape(pot)
+    xp = get_namespace(x)
+    hernquist = issubclass(kind, TriaxialHernquistPotential)
+    if not _is_circular(P):
+        nu = _DEFAULT_NU if nu is None else nu
+
+        def integral(nodes):
+            us, wu, _, _, xiu, _ = _u_integrand_geometry(P, detP, x, y, nodes)
+            integrand = (
+                4.0
+                * math.pi
+                * pot._amp
+                * prefac
+                * pot.a**3.0
+                * wu
+                / us
+                * _circular_mass(xiu / pot.a, hernquist)
+            )
+            return xp.sum(integrand, axis=-1), xp.sum(xp.abs(integrand), axis=-1)
+
+        out, norm = integral(nu)
+        if _has_values(out):
+            _warn_if_not_converged([out], [norm], {"nu": [integral(nu // 2)[0]]})
+        return out
+    return (
+        8.0
+        * math.pi
+        * pot._amp
+        * prefac
+        * P[0]
+        * pot.a**3.0
+        * _circular_potential(xp.sqrt((x**2.0 + y**2.0) / P[0]) / pot.a, hernquist)
+    )
+
+
 def _has_values(out):
     # False under a jax or torch trace, where there is nothing to check
     return has_concrete_truth_value(get_namespace(out).sum(out))
@@ -1285,6 +1479,10 @@ def _checked(pot, x, y, nu, n, hess):
     if issubclass(_kind(pot), PowerTriaxialPotential):
         # Closed form: nothing to check
         return _power_law(pot, x, y, hess)
+    out = _circular(pot, x, y, hess)
+    if out is not None:
+        # Closed form as well
+        return out
     out, norm = _deflection_and_hessian(pot, x, y, nu, n, hess)
     if not _has_values(out[0]):
         return out
