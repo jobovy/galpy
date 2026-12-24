@@ -108,8 +108,38 @@
 #   converging (measured: a difference of 1e-6 goes with an error < 1e-8,
 #   mostly < 1e-11), but of the same order when it is not (measured for
 #   the inclined disk above: between 0.25 and 2 times the difference).
-#   Under a jax or torch trace (jit, vmap) there are no values to compare:
-#   no warning is issued there.
+#
+#   The lensing potential. The difference of the projected potential between
+#   a position and the reference position is the integral of the deflection
+#   along a path in the lens plane: along the circle through the reference
+#   position to the azimuth of the position, then radially. Each of the two
+#   legs is integrated with a Clenshaw-Curtis rule of npath + 1 nodes
+#   (default 33), which contains the rule of npath / 2 + 1 nodes, so that
+#   the difference between the two costs no evaluations. A leg for which the
+#   difference exceeds 1e-6 of the integral of the size of the deflection
+#   along the path is bisected, and so on for each half, up to 8 times; a
+#   galpyWarning is issued for the positions that are then still above the
+#   tolerance. Without bisection, the deflection is evaluated 66 times for a
+#   position, and the error measured for an inclined thick disk and for a
+#   perfect ellipsoid (Miyamoto-Nagai a=0.5, b=0.3 at 63 degrees; axis
+#   ratios 1:0.3:0.2) is 2e-12 of the largest value (1e-7 for the rule with
+#   17 nodes, which is what the difference measures). A thin disk seen
+#   edge-on changes the deflection across its plane within its thickness,
+#   which one panel does not resolve: for a singular isothermal halo plus a
+#   Miyamoto-Nagai disk (a=0.4; 60% and 40% of the radial force at R=1)
+#   seen edge-on, the largest error at 48 positions at radii 0.2 to 3.2 is,
+#   with one panel for each leg, 3e-3 (b=0.04), 6e-3 (b=0.012), and 7e-3
+#   (b=0.004) of the largest value, above 1e-6 at 22 of the positions; with
+#   the bisections, 4e-8, 1e-7, and 4e-8, for 150, 201, and 242 evaluations
+#   for a position on average. The difference is the error of the rule with
+#   half the nodes: it overestimates the error by orders of magnitude for a
+#   smooth integrand, but only by about a factor of ten where the bisections
+#   were needed.
+#
+#   Under a jax or torch trace (jit, vmap) there are no values to compare in
+#   Python: the second line-of-sight rule and the bisections of the path are
+#   then chosen in the compiled function (up to 16 panels for each leg), but
+#   no warning is issued.
 ###############################################################################
 import functools
 import operator
@@ -125,12 +155,18 @@ from ..backend import (
     has_concrete_truth_value,
     is_backend_array,
 )
-from ..backend._coerce import lazy_cond
+from ..backend._coerce import lazy_cond, map_row_chunks
 from ..backend._namespaces import (
+    add_at,
     as_numpy_constant,
+    bucket_size,
+    name_of_namespace,
+    pad_edge,
     stop_gradient,
+    under_trace,
     untraceable_setup,
 )
+from ..backend.optimize import iterate_to_fixed_point
 from ..backend.quadrature import gauss_legendre_01
 from ..potential import (
     evaluateDensities,
@@ -149,6 +185,10 @@ _DEFAULT_RMIN = 1e-8
 # Warn when the rule with half the nodes differs by more than this
 _HALF_RULE_TOL = 1e-6
 _DEFAULT_NPATH = 32
+# Path integral of the lensing potential: a panel of the path is bisected
+# when its two rules differ by more than _HALF_RULE_TOL, at most this often
+_PATH_MAX_BISECTIONS = 8
+_PATH_TRACED_PANELS = 16  # for each leg, under a jax or torch trace
 # Second rule of the line-of-sight integral, for positions at which the
 # first is not converged: nodes out to |z| = R sinh(_LOG_RULE_RANGE), and the
 # part of the rule (in u) whose share of the integral of the absolute value
@@ -307,7 +347,11 @@ def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
     R, phi = xp.sqrt(x**2.0 + y**2.0), xp.arctan2(y, x)
 
     def integrate(pot, R, phi, nodes, weights):
-        nodes, weights = (as_backend_constant(xp, v, R) for v in (nodes, weights))
+        # (copies, because the stored nodes are read-only)
+        nodes, weights = (
+            v if xp is numpy else as_backend_constant(xp, numpy.array(v), R)
+            for v in (nodes, weights)
+        )
         # Positions along the leading axes, nodes along the last axis
         Rn = R[..., None] + 0.0 * nodes
         phin = phi[..., None] + 0.0 * nodes
@@ -870,6 +914,210 @@ def _hessian(
     return (hxx[()], hxy[()], hyy[()]) if scalar else (hxx, hxy, hyy)
 
 
+def _clenshaw_curtis(npath):
+    # Nodes on [0,1] and weights of the Clenshaw-Curtis rule with npath
+    # intervals (npath + 1 nodes, the extrema of the Chebyshev polynomial of
+    # degree npath), and the weights of the rule with npath / 2 intervals,
+    # whose nodes are every other one of these. Nodes and weights:
+    # Waldvogel (2006, BIT Numerical Mathematics, 46, 195), Eqs. (2.1),
+    # (2.4), and (2.5), mapped from [-1,1] to [0,1]
+    def weights(N):
+        j = numpy.arange(N + 1)
+        k = numpy.arange(1, N // 2 + 1)
+        b = numpy.where(2 * k == N, 1.0, 2.0)
+        c = numpy.where((j == 0) | (j == N), 1.0, 2.0)
+        return (
+            c
+            / N
+            * (
+                1.0
+                - numpy.sum(
+                    b
+                    / (4.0 * k**2.0 - 1.0)
+                    * numpy.cos(2.0 * numpy.outer(j, k) * numpy.pi / N),
+                    axis=1,
+                )
+            )
+        )
+
+    nodes = 0.5 * (1.0 - numpy.cos(numpy.arange(npath + 1) * numpy.pi / npath))
+    return nodes, 0.5 * weights(npath), 0.5 * weights(npath // 2)
+
+
+def _path_integrate_traced(xp, panels, leg, index, R):
+    # _path_integrate where values cannot be tested, with arrays of fixed
+    # shapes: up to _PATH_TRACED_PANELS panels for each leg, of which the one
+    # with the largest difference is bisected until all are converged. This
+    # choice carries no derivative; the integrals over the panels do. Without a
+    # warning. When no leg fails (jax.jit), only the first rule is evaluated
+    npanel, nleg = _PATH_TRACED_PANELS, len(leg)
+    legs = as_backend_constant(xp, leg, R)
+    zero = xp.zeros_like(xp.concatenate([R, R]))
+    one = zero + 1.0
+    first, diff, size = panels(legs, index, zero, one)
+    scale = xp.sum(xp.reshape(size, (2, -1)), axis=0)
+    # The differences relative to the tolerance: a panel fails above one
+    tol = _HALF_RULE_TOL * scale[index]
+    slots = as_backend_constant(xp, numpy.arange(npanel), R)[:, None]
+
+    def failure(lo, hi, diff):
+        # Of the panels that can still be bisected
+        can = hi - lo > 1.5 * 2.0**-_PATH_MAX_BISECTIONS
+        return xp.where(can & (diff > tol), diff, xp.zeros_like(diff))
+
+    def failed(state):
+        lo, hi, diff = state[0], state[1], state[2]
+        full = xp.sum(1.0 * (hi > lo), axis=0) >= npanel
+        return xp.any((xp.amax(failure(lo, hi, diff), axis=0) > 0.0) & ~full)
+
+    def bisect(state):
+        lo, hi, diff = state[0], state[1], state[2]
+        fail = failure(lo, hi, diff)
+        used = xp.sum(1.0 * (hi > lo), axis=0)
+        bad = (xp.amax(fail, axis=0) > 0.0) & (used < npanel)
+        old = (slots == xp.argmax(fail, axis=0)) & bad
+        new = (slots == used) & bad
+        a = xp.sum(xp.where(old, lo, xp.zeros_like(lo)), axis=0)
+        b = xp.sum(xp.where(old, hi, xp.zeros_like(hi)), axis=0)
+        mid = 0.5 * (a + b)
+        _, halves, _ = panels(
+            xp.concatenate([legs, legs]),
+            numpy.tile(index, 2),
+            xp.concatenate([a, mid]),
+            xp.concatenate([mid, b]),
+        )
+        left, right = halves[:nleg], halves[nleg:]
+        return stop_gradient(
+            xp.stack(
+                [
+                    xp.where(new, mid, lo),
+                    xp.where(new, b, xp.where(old, mid, hi)),
+                    xp.where(new, right, xp.where(old, left, diff)),
+                ]
+            )
+        )
+
+    unused = xp.zeros_like(xp.broadcast_to(zero, (npanel - 1, nleg)))
+    state = stop_gradient(
+        xp.stack([xp.concatenate([v[None], unused]) for v in (zero, one, diff)])
+    )
+    state = iterate_to_fixed_point(
+        bisect, state, npanel - 1, done=lambda s: ~failed(s), done_first=True
+    )
+
+    def refined():
+        def rows(lo, hi):
+            k = lo.shape[0]
+            out, _, _ = panels(
+                xp.reshape(xp.broadcast_to(legs, (k, nleg)), (-1,)),
+                numpy.tile(index, k),
+                xp.reshape(lo, (-1,)),
+                xp.reshape(hi, (-1,)),
+            )
+            return (xp.reshape(out, (k, nleg)),)
+
+        return xp.sum(
+            map_row_chunks(xp, rows, (state[0], state[1]), 4, recompute=True)[0], axis=0
+        )
+
+    out = lazy_cond(xp, xp.any(state[1][1] > 0.0), refined, lambda: first)
+    return xp.sum(xp.reshape(out, (2, -1)), axis=0)
+
+
+def _path_integrate(xp, integrand, R, npath):
+    """
+    Integrate along the two legs of a path in the lens plane for each of a set of positions, bisecting the panels that are not converged.
+
+    Parameters
+    ----------
+    xp : module
+        Array namespace of the positions.
+    integrand : callable
+        integrand(leg, index, u): for leg number leg (0 or 1; array of shape (m,)) of the positions with indices index (shape (m,)) at the fractions u of that leg (shape (m,k), between 0 and 1), two arrays of shape (m,k): the integrand, and the size of the vector of which the integrand is the component along the path (times the same Jacobian); the integral of a leg is that over u from 0 to 1.
+    R : array
+        Radii of the positions, shape (npos,).
+    npath : int
+        Number of intervals of the Clenshaw-Curtis rule on each panel (even).
+
+    Returns
+    -------
+    array
+        Sum of the integrals of the two legs, shape (npos,).
+
+    Notes
+    -----
+    See the header of this file ("The lensing potential") for the scheme and the warning.
+
+    - 2026-12-23 - Written - Bovy (UofT)
+
+    """
+    npos = R.shape[0]
+    leg = numpy.repeat([0, 1], npos)
+    index = numpy.tile(numpy.arange(npos), 2)
+    nodes, weights, half_weights = (
+        v if xp is numpy else as_backend_constant(xp, v, R)
+        for v in _clenshaw_curtis(npath)
+    )
+
+    def panels(leg, index, lo, hi):
+        # Integrals over panels [lo,hi] of the legs, their differences with
+        # the rule of half the intervals, and the integrals of the size
+        width = hi - lo
+        f, size = integrand(leg, index, lo[:, None] + width[:, None] * nodes)
+        out = width * xp.sum(weights * f, axis=-1)
+        values = stop_gradient(f)
+        diff = xp.abs(
+            stop_gradient(out) - width * xp.sum(half_weights * values[:, ::2], axis=-1)
+        )
+        diff = xp.where(xp.isfinite(diff), diff, xp.inf * xp.ones_like(diff))
+        return out, diff, xp.sum(weights * size, axis=-1)
+
+    if not has_concrete_truth_value(xp.any(R > 0.0)):
+        return _path_integrate_traced(xp, panels, leg, index, R)
+    lo, hi = numpy.zeros(2 * npos), numpy.ones(2 * npos)
+    out, diff = xp.zeros_like(R), numpy.zeros(npos)
+    for bisections in range(_PATH_MAX_BISECTIONS + 1):
+        m = len(index)
+        args = (leg, index, lo, hi)
+        if xp is not numpy:
+            # (a few lengths only, because jax compiles for each)
+            if name_of_namespace(xp) == "jax":
+                args = pad_edge(numpy, bucket_size(m), *args)
+            args = (*args[:2], *(as_backend_constant(xp, v, R) for v in args[2:]))
+            args = (as_backend_constant(xp, args[0], R), *args[1:])
+        panel, panel_diff, size = (v[:m] for v in panels(*args))
+        panel_diff = as_numpy(panel_diff)
+        if bisections == 0:
+            # Scale of the differences: the integral of the size of the
+            # deflection along the whole path, rather than that of its
+            # component along the path, which is zero up to rounding along
+            # the circle for a circular lens
+            scale = numpy.bincount(index, weights=as_numpy(size), minlength=npos)
+        split = panel_diff > _HALF_RULE_TOL * scale[index]
+        if bisections == _PATH_MAX_BISECTIONS:
+            split[:] = False
+        keep = numpy.flatnonzero(~split)
+        out = add_at(xp, out, index[keep], panel[keep])
+        numpy.maximum.at(diff, index[~split], panel_diff[~split])
+        if not numpy.any(split):
+            break
+        mid = 0.5 * (lo[split] + hi[split])
+        lo, hi = (
+            numpy.concatenate([lo[split], mid]),
+            numpy.concatenate([mid, hi[split]]),
+        )
+        leg, index = numpy.tile(leg[split], 2), numpy.tile(index[split], 2)
+    with numpy.errstate(divide="ignore", invalid="ignore"):
+        diff = numpy.where(diff > 0.0, diff / scale, 0.0)
+    bad = ~(diff <= _HALF_RULE_TOL)
+    if numpy.any(bad):
+        warnings.warn(
+            f"galpy.lensing: path integral of the lensing potential not converged at {numpy.sum(bad)} position(s) after {_PATH_MAX_BISECTIONS} bisections of the path: largest difference between the rules with {npath + 1} and {npath // 2 + 1} nodes on a panel is {numpy.nanmax(diff[bad]):.1e} (relative to the integral of the size of the deflection along the path; tolerance {_HALF_RULE_TOL:g}); increase npath",
+            galpyWarning,
+        )
+    return out
+
+
 def _lensing_potential(
     Pot,
     x,
@@ -903,7 +1151,7 @@ def _lensing_potential(
     rmin : float or Quantity, optional
         The position exactly at the center, x = y = 0, is evaluated at (rmin, 0) instead (default: 1e-8), so that the result there is finite for a singular model (for which the direction of the deflection at the center is then arbitrary); every other position is used as given, however close to the center.
     npath : int, optional
-        Order of the two Gauss-Legendre quadratures along the lens-plane path from the reference position (default: 32); there is no convergence check on this quadrature, see the Notes for its measured accuracy.
+        Number of intervals of the Clenshaw-Curtis rule (npath + 1 nodes) on each panel of the lens-plane path from the reference position (default: 32; even and at least 4); a panel is bisected, at most eight times, where the rule with half the intervals differs by more than 1e-6, and a warning is issued where that is not enough, see the Notes.
     method : str, optional
         None (default): components that are ellipsoidal potentials (EllipsoidalPotential instances such as TriaxialNFWPotential, not wrapped) or spherical potentials with the density of one that has a closed-form projection (NFWPotential, HernquistPotential, JaffePotential, and PowerSphericalPotential with 1 < alpha < 3) are computed with the fast and exact-to-quadrature expressions of ``galpy.lensing.ellipsoidal`` and all other components with the line-of-sight projection; "los": the line-of-sight projection for all components; "ellipsoidal": ``galpy.lensing.ellipsoidal`` for all components, raising a TypeError when a component is not one of these. The choice only depends on the class of each component. Convergence of the quadratures is checked for each component separately, whichever of the two it uses, relative to its own integral, so the relative error of a sum of components of opposite sign that nearly cancel can be larger than that of its parts. The components are those of the sum that is given: a sum inside a wrapper is one component.
     nu : int, optional
@@ -934,7 +1182,7 @@ def _lensing_potential(
 
     The difference is computed as the line integral of the deflection returned by :func:`deflection`, of which :math:`\Psi` is the potential, along a path in the lens plane from the reference position that does not cross the center: first along the circle through the reference position to the azimuth of (x,y), then radially. The radial leg is integrated in :math:`\ln R`, in which the integrand is smooth for cusps and power-law tails. This also holds for potentials that do not go to zero at infinity (e.g., LogarithmicHaloPotential), for which subtracting the potential at the two positions along the line of sight loses all precision at large distances.
 
-    The path quadrature has a fixed order and, unlike the line-of-sight quadrature, no error estimate. Measured (with the exp-sinh line-of-sight rule used before the Gauss-Legendre rule; not repeated since) error relative to the largest value, against ``npath=96``, with ``ref=(1,0)`` and positions at radii 0.03 to 2.5: for a Miyamoto-Nagai disk (a=0.5, b=0.3) at an inclination of 63 degrees and for a perfect ellipsoid with axis ratios 1:0.3:0.2, 2e-5 (``npath=8``), 7e-10 (16), and < 1e-14 (32); for a thin Miyamoto-Nagai disk (a=0.5, b=0.05) seen edge-on, 2e-3 (8), 4e-5 (16), 3e-8 (32), and 1e-11 (48). Increase ``npath`` for strongly flattened lenses seen close to edge-on; the line-of-sight quadrature of each deflection along the path still issues its own warning.
+    Each of the two legs of the path is integrated with a Clenshaw-Curtis rule of ``npath`` + 1 nodes, and compared with the rule of ``npath``/2 + 1 nodes that these contain. Where the two differ by more than 1e-6 of the integral of the size of the deflection along the path, the leg is bisected, and so on for each half, at most eight times; this is needed for strongly flattened lenses seen close to edge-on, for which the deflection changes across the plane of the disk within its thickness. A ``galpyWarning`` that gives the largest remaining difference is issued for positions that are not converged after eight bisections: increase ``npath`` then. The difference is the error of the rule with half the intervals: measured, a difference of 1e-7 goes with an error of 2e-12 for a smooth lens, and the error that remains for a thin disk seen edge-on in a halo, where the bisections are needed, is at most 1e-7 of the largest value. The line-of-sight quadrature of each deflection along the path issues its own warning. See the header of ``galpy/lensing/projection.py`` for measured errors.
 
     - 2026-12-21 - Written - Bovy (UofT)
 
@@ -942,46 +1190,70 @@ def _lensing_potential(
     x, y, rmin, *ref = _parse_lengths(Pot, x, y, rmin, *ref, ro=ro, vo=vo)
     xp, x, y, scalar = _parse_xy(Pot, x, y, t, *ref)
     x, y = _replace_center(xp, x, y, rmin)
-    R, phi = xp.sqrt(x**2.0 + y**2.0), xp.arctan2(y, x)
-    xref, yref = ref if xp is numpy else coerce_coords(xp, x, y, *ref)[2:]
-    Rref, phiref = xp.sqrt(xref**2.0 + yref**2.0), xp.arctan2(yref, xref)
-    # Gauss-Legendre nodes on [0,1] along the trailing axis
-    glx, glw = gauss_legendre_01(npath)
+    # On a backend the path ends at constants: the derivatives with respect to
+    # x and y come from the deflection there, added below
+    x0, y0 = stop_gradient(x), stop_gradient(y)
+    R, phi = xp.sqrt(x0**2.0 + y0**2.0), xp.arctan2(y0, x0)
+    xref, yref = ref
     if xp is not numpy:
-        glx, glw = (as_backend_constant(xp, v, R) for v in (glx, glw))
+        # (in the precision of x and y)
+        xref, yref = (xp.astype(v, R.dtype) for v in coerce_coords(xp, x, y, *ref)[2:])
+    Rref, phiref = xp.sqrt(xref**2.0 + yref**2.0), xp.arctan2(yref, xref)
+    if npath < 4 or npath % 2:
+        raise ValueError(
+            "galpy.lensing.lensing_potential: npath must be an even integer of at least 4"
+        )
+    shape = R.shape
+    R, phi = xp.reshape(R, (-1,)), xp.reshape(phi, (-1,))
     # Leg 1: along the circle R=Rref from phiref to phi, the short way around
     dphi = xp.arctan2(xp.sin(phi - phiref), xp.cos(phi - phiref))
-    phis = phiref + dphi[..., None] * glx
-    ax, ay = _deflection(
-        Pot,
-        Rref * xp.cos(phis),
-        Rref * xp.sin(phis),
-        t=t,
-        n=n,
-        rmin=rmin,
-        method=method,
-        nu=nu,
-        n_ellipsoidal=n_ellipsoidal,
-    )
-    out = xp.sum(glw * (-ax * xp.sin(phis) + ay * xp.cos(phis)), axis=-1) * (
-        Rref * dphi
-    )
     # Leg 2: radially from Rref to R at fixed phi, in ln R
     dlnR = xp.log(R / Rref)
-    Rs = Rref * xp.exp(dlnR[..., None] * glx)
-    cp, sp = xp.cos(phi)[..., None], xp.sin(phi)[..., None]
-    ax, ay = _deflection(
-        Pot,
-        Rs * cp,
-        Rs * sp,
-        t=t,
-        n=n,
-        rmin=rmin,
-        method=method,
-        nu=nu,
-        n_ellipsoidal=n_ellipsoidal,
-    )
-    out = out + xp.sum(glw * (ax * cp + ay * sp) * Rs, axis=-1) * dlnR
+
+    def integrand(leg, index, u):
+        circle = (leg == 0)[:, None]
+        thisdphi, thisdlnR = dphi[index][:, None], dlnR[index][:, None]
+        phis = xp.where(circle, phiref + thisdphi * u, phi[index][:, None])
+        Rs = xp.where(circle, Rref, Rref * xp.exp(thisdlnR * u))
+        cp, sp = xp.cos(phis), xp.sin(phis)
+        ax, ay = _deflection(
+            Pot,
+            Rs * cp,
+            Rs * sp,
+            t=t,
+            n=n,
+            rmin=rmin,
+            method=method,
+            nu=nu,
+            n_ellipsoidal=n_ellipsoidal,
+        )
+        jac = xp.where(circle, Rref * thisdphi, Rs * thisdlnR)
+        return (
+            xp.where(circle, -ax * sp + ay * cp, ax * cp + ay * sp) * jac,
+            xp.sqrt(stop_gradient(ax) ** 2.0 + stop_gradient(ay) ** 2.0)
+            * stop_gradient(xp.abs(jac)),
+        )
+
+    out = xp.reshape(_path_integrate(xp, integrand, R, npath), shape)
+    if name_of_namespace(xp) == "torch" or under_trace(x, y):
+        # The integral along the line from (x0,y0) to (x,y), which is zero but
+        # has the derivatives that the path to constants lacks (that path's
+        # own are its quadrature error divided by R, large near the center);
+        # exact up to the sixth derivative with three nodes
+        u, w = (as_backend_constant(xp, v, R) for v in gauss_legendre_01(3))
+        dx, dy = (x - x0)[..., None], (y - y0)[..., None]
+        ax, ay = _deflection(
+            Pot,
+            x0[..., None] + dx * u,
+            y0[..., None] + dy * u,
+            t=t,
+            n=n,
+            rmin=rmin,
+            method=method,
+            nu=nu,
+            n_ellipsoidal=n_ellipsoidal,
+        )
+        out = out + xp.sum(w * (ax * dx + ay * dy), axis=-1)
     return out[()] if scalar else out
 
 

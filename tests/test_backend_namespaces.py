@@ -464,6 +464,25 @@ def test_eager_value_memo_under_jax_transforms():
 
 
 @pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_eager_value_memo_under_torch_vmap():
+    # Batched tensors have no values to key on, nor may one be kept
+    import galpy.backend._namespaces as _ns
+
+    owner = _MemoOwner()
+    x = torch.tensor([1.5, 2.0])
+
+    def f(p):
+        return _ns.eager_value_memo(owner, "v", (p,), lambda: p**2.0)
+
+    def g(p):
+        return _ns.eager_value_memo(owner, "w", (x,), lambda: p * x)
+
+    assert torch.func.vmap(f)(x).tolist() == [2.25, 4.0]
+    assert torch.func.vmap(g)(x).tolist() == [[2.25, 3.0], [3.0, 4.0]]
+    assert not _ns._EAGER_MEMOS or owner not in _ns._EAGER_MEMOS
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
 def test_eager_value_memo_bypassed_for_a_differentiated_argument():
     # A graph-free result cached at a point must not answer a later call at the
     # same VALUE whose argument requires grad: that would drop the gradient.
