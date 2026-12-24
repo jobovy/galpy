@@ -483,9 +483,17 @@ def _leaves(out):
 def eager_memo_applies(owner, *args):
     """Whether :func:`eager_value_memo` would reuse results for these arguments:
     eager, concrete, nothing differentiated (an argument or a parameter of
-    ``owner``) -- a cached graph-free result would silently drop the gradient."""
+    ``owner``) -- a cached graph-free result would silently drop the gradient --
+    and outside torch.func transforms (a tensor batched by vmap has no values)."""
+    import sys
+
     from ._tracectx import is_compiling
 
+    if "torch" in sys.modules:
+        from ._torch.optimize import _in_functorch
+
+        if _in_functorch():
+            return False
     return not (
         is_compiling()
         or under_trace(*args)
@@ -516,10 +524,7 @@ def eager_value_memo(owner, slot, args, compute):
         import weakref
 
         _EAGER_MEMOS = weakref.WeakKeyDictionary()
-    try:
-        key = (_object_key(owner), tuple(_value_key(a) for a in args))
-    except RuntimeError:  # torch.func.vmap over a parameter: it has no value
-        return compute()
+    key = (_object_key(owner), tuple(_value_key(a) for a in args))
     memos = _EAGER_MEMOS.setdefault(owner, {})
     hit = memos.get(slot)
     if hit is not None and hit[0] == key:
@@ -915,7 +920,15 @@ def default_device(xp):
     key = getattr(xp, "__name__", None) or repr(xp)
     if key not in _DEFAULT_DEVICE:
         try:
-            _DEFAULT_DEVICE[key] = getattr(xp.asarray(0.0), "device", None)
+            if "jax" in key:
+                import jax
+
+                # Also when the first call is under a trace, where the array
+                # would be a tracer, without a device, and None be cached
+                with jax.ensure_compile_time_eval():
+                    _DEFAULT_DEVICE[key] = xp.asarray(0.0).device
+            else:
+                _DEFAULT_DEVICE[key] = getattr(xp.asarray(0.0), "device", None)
         except Exception:  # pragma: no cover - namespace without asarray/device
             _DEFAULT_DEVICE[key] = None
     return _DEFAULT_DEVICE[key]

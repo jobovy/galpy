@@ -476,3 +476,45 @@ def test_eager_value_memo_bypassed_for_a_differentiated_argument():
     out = eager_value_memo(owner, "a", (xg,), lambda: 2.0 * xg)
     (g,) = torch.autograd.grad(out, xg)
     assert float(g) == 2.0
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_eager_value_memo_under_torch_vmap():
+    # Batched tensors have no values to key on, nor may one be kept
+    import galpy.backend._namespaces as _ns
+
+    owner = _MemoOwner()
+    x = torch.tensor([1.5, 2.0])
+
+    def f(p):
+        return _ns.eager_value_memo(owner, "v", (p,), lambda: p**2.0)
+
+    def g(p):
+        return _ns.eager_value_memo(owner, "w", (x,), lambda: p * x)
+
+    assert torch.func.vmap(f)(x).tolist() == [2.25, 4.0]
+    assert torch.func.vmap(g)(x).tolist() == [[2.25, 3.0], [3.0, 4.0]]
+    assert not _ns._EAGER_MEMOS or owner not in _ns._EAGER_MEMOS
+
+
+@pytest.mark.skipif("jax" not in BACKENDS, reason="needs jax")
+def test_default_device_first_asked_under_jit(monkeypatch):
+    # The default device is cached when it is first asked for; under a trace
+    # that used to be None, after which each coercion named the device, and
+    # jax cannot batch (jacfwd) that in a jitted function
+    from galpy.backend import _namespaces
+    from galpy.backend._coerce import coerce_coords
+
+    monkeypatch.setattr(_namespaces, "_DEFAULT_DEVICE", {})
+    x, y = jnp.asarray(_SRC), jnp.asarray(_SRC)
+
+    @jax.jit
+    def f(q):
+        q, r = coerce_coords(jnp, q, y)
+        return q**2.0 * r
+
+    f(x)
+    assert _namespaces.default_device(jnp) == x.device
+    numpy.testing.assert_allclose(
+        as_numpy(jax.jacfwd(f)(x)), numpy.diag(2.0 * numpy.array(_SRC) ** 2.0)
+    )
