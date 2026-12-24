@@ -2561,6 +2561,18 @@ def test_lensing_potential_closed_forms():
         assert numpy.all(
             numpy.fabs(ellipsoidal._circular_potential(xs, hern) / expect - 1.0) < 1e-13
         ), "Lensing potential of a circular NFW or Hernquist lens is not accurate"
+    # At the scale radius itself, where the expressions are 0/0
+    one = numpy.array([1.0])
+    assert (
+        numpy.fabs(
+            ellipsoidal._circular_potential(one, False)[0] - numpy.log(2.0) ** 2.0
+        )
+        < 1e-15
+    )
+    assert (
+        numpy.fabs(ellipsoidal._circular_potential(one, True)[0] - 1.0 + numpy.log(2.0))
+        < 1e-15
+    )
     # Against the integral of the deflection along the path, which is what
     # was done before and is still done without the closed forms; the path
     # is not used otherwise

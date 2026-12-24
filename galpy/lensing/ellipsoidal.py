@@ -894,8 +894,7 @@ def _circular(pot, x, y, hess):
 
 def _circular_potential(x, hernquist):
     # Integral of _circular_mass(x') / x' dx' from 0 to x: the lensing
-    # potential of a circular lens up to its normalization, in terms of
-    # s = sqrt(|1-x^2|),
+    # potential of a circular lens up to its normalization,
     #   NFW:       ln^2(x/2) - arccosh^2(1/x)   for x < 1,
     #              ln^2(x/2) + arccos^2(1/x)    for x > 1
     #     (Golse & Kneib 2002, A&A 390, 821, eq. 9; the form for x < 1 is
@@ -903,22 +902,31 @@ def _circular_potential(x, hernquist):
     #     105; its derivative is 2 [ln(x/2) + F] / x),
     #   Hernquist: ln(x/2) + F
     #     (derivative x [1-F] / [x^2-1], by parts with dF/dx),
-    # which is half of the projected mass of the NFW profile. For x < 1 the
-    # difference of squares is written as the product
+    # which is half of the projected mass of the NFW profile. In terms of
+    # F(x) (see _arcfunc) and e = x^2-1 both branches of the NFW form are
+    #   ln^2(x/2) + e F^2 ,
+    # which is smooth through x = 1 with the series of F in e there. For
+    # x < 1 away from the series it is written with s = sqrt(1-x^2) as the
+    # product
     #   ln([1+s]/2) ln(x^2 / [2 (1+s)]) ,
     # which does not cancel for x -> 0
     if hernquist:
         return 0.5 * _circular_mass(x, False)
-    inside = x < 1.0
+    e = (x - 1.0) * (x + 1.0)
+    near = numpy.fabs(e) < _SERIES_EMAX
+    F = numpy.where(
+        near,
+        _series(_ARCFUNC_COEFFS, numpy.where(near, e, 0.0), False),
+        _arcfunc(numpy.where(near, 2.0, x)),
+    )
+    inside = (x < 1.0) & ~near
     xi = numpy.where(inside, x, 0.5)
-    xo = numpy.where(inside, 2.0, x)
     s = numpy.sqrt((1.0 - xi) * (1.0 + xi))
     return numpy.where(
         inside,
         numpy.log1p(-(xi**2.0) / (2.0 * (1.0 + s)))
         * numpy.log(xi**2.0 / (2.0 * (1.0 + s))),
-        numpy.log(xo / 2.0) ** 2.0
-        + numpy.arctan(numpy.sqrt((xo - 1.0) * (xo + 1.0))) ** 2.0,
+        numpy.log(x / 2.0) ** 2.0 + e * F**2.0,
     )
 
 
