@@ -9,7 +9,12 @@ import numpy
 
 from ..util import conversion
 from ._smallr import radial_limits
-from .Potential import Potential, _surfdens_at_infinite_height
+from .Potential import Potential
+
+# Gauss-Legendre rule on [0,1] for the surface density
+_SURFDENS_NODES, _SURFDENS_WEIGHTS = numpy.polynomial.legendre.leggauss(16)
+_SURFDENS_NODES = 0.5 * (_SURFDENS_NODES + 1.0)
+_SURFDENS_WEIGHTS = 0.5 * _SURFDENS_WEIGHTS
 
 
 class IsochronePotential(Potential):
@@ -108,10 +113,13 @@ class IsochronePotential(Potential):
     def _dens(self, R, z, phi=0.0, t=0.0):
         def dens(r2):
             rb = numpy.sqrt(r2 + self.b2)
+            # = [3 (b + rb) rb^2 - r^2 (b + 3 rb)] / [4 pi rb^3 (b + rb)^3],
+            # in which the numerator cancels at r >> b
             return (
-                (3.0 * (self.b + rb) * rb**2.0 - r2 * (self.b + 3.0 * rb))
+                self.b
+                * (2.0 * rb + self.b)
                 / rb**3.0
-                / (self.b + rb) ** 3.0
+                / (self.b + rb) ** 2.0
                 / 4.0
                 / numpy.pi
             )
@@ -119,27 +127,50 @@ class IsochronePotential(Potential):
         # inf - inf at r = inf, where the density is 0
         return radial_limits(R**2.0 + z**2.0, dens, atinf=0.0)
 
-    def _surfdens_infinite(self, R):
-        # The limit z -> +infinity of _surfdens: the projection along the
-        # entire line of sight
-        return (
-            self.b
-            * (
-                numpy.pi / 2.0
-                - numpy.arctan(self.b / R)
-                - self.b * R / (self.b**2 + R**2)
-            )
-            / R**3
-            / 2.0
-            / numpy.pi
-        )
-
     def _surfdens(self, R, z, phi=0.0, t=0.0):
-        if numpy.any(numpy.isinf(z)):
-            return _surfdens_at_infinite_height(self, R, z, phi, t)
+        # The closed form has a factor R^-3 in front of terms that cancel at
+        # R << b (relative error 1e-12 at R = 0.1 b, 3e-7 at 1e-3 b, order
+        # one at 1e-6 b), so it is used for R >= b, where it is at
+        # round-off, and the integral is done numerically for R < b
+        if numpy.ndim(R) == 0 and numpy.ndim(z) == 0:
+            if R >= self.b:
+                return self._surfdens_closed(R, z)
+            return self._surfdens_quadrature(R, z)
+        R, z = numpy.broadcast_arrays(
+            numpy.asarray(R, dtype="float"), numpy.asarray(z, dtype="float")
+        )
+        outer = R >= self.b
+        inner = ~outer
+        out = numpy.empty(R.shape)
+        if numpy.any(outer):
+            out[outer] = self._surfdens_closed(R[outer], z[outer])
+        if numpy.any(inner):
+            out[inner] = self._surfdens_quadrature(R[inner], z[inner])
+        return out
+
+    def _surfdens_closed(self, R, z):
+        # Sigma(R,z) in closed form; for an infinite z its limit, with the
+        # sign of z
+        infinite = numpy.isinf(z)
+        anyinfinite = numpy.any(infinite)
+        if anyinfinite:
+            limit = numpy.sign(z) * (
+                self.b
+                * (
+                    numpy.pi / 2.0
+                    - numpy.arctan(self.b / R)
+                    - self.b * R / (self.b**2 + R**2)
+                )
+                / R**3
+                / 2.0
+                / numpy.pi
+            )
+            if numpy.ndim(z) == 0:
+                return limit
+            z = numpy.where(infinite, 1.0, z)
         r2 = R**2.0 + z**2.0
         rb = numpy.sqrt(r2 + self.b2)
-        return (
+        out = (
             self.b
             * (
                 (R * z) / r2
@@ -151,4 +182,65 @@ class IsochronePotential(Potential):
             / R**3
             / 2.0
             / numpy.pi
+        )
+        return numpy.where(infinite, limit, out) if anyinfinite else out
+
+    def _surfdens_quadrature(self, R, z):
+        # With beta^2 = b^2 + R^2, rho = b (2 s + b) / [4 pi (b + s)^2 s^3]
+        # depends on z through s = sqrt(beta^2 + z^2). With z = beta sinh(u)
+        # and t = tanh(u/2), A = beta + b, B = beta - b, T = z / (s + beta):
+        #
+        #   Sigma = b / (pi beta^2) int_0^T dt (1 - t^2)^2
+        #           [(2 beta + b) + (2 beta - b) t^2] / [(A + B t^2) (1 + t^2)]^2
+        #
+        # The integrand has its poles at +/- i and +/- i sqrt(A/B), at
+        # least at distance one from [0, T] for all R and z (B >= 0), so the
+        # error of an n-point Gauss-Legendre rule decreases at least as
+        # 4.6^(-2n): the 16 nodes used give round-off everywhere. An infinite
+        # z is T = +/- 1
+        scalar = numpy.ndim(R) == 0 and numpy.ndim(z) == 0
+        if scalar:
+            # Plain floats: much less overhead than arrays of one element
+            R, z = float(R), float(z)
+            beta = numpy.sqrt(self.b2 + R * R)
+            if numpy.isinf(z):
+                T = numpy.sign(z)
+            else:
+                T = z / (numpy.sqrt(beta * beta + z * z) + beta)
+            Tn = T
+        else:
+            R, z = numpy.broadcast_arrays(
+                numpy.asarray(R, dtype="float"), numpy.asarray(z, dtype="float")
+            )
+            beta = numpy.sqrt(self.b2 + R * R)
+            infinite = numpy.isinf(z)
+            if numpy.any(infinite):
+                zf = numpy.where(infinite, 1.0, z)
+                T = numpy.where(
+                    infinite,
+                    numpy.sign(z),
+                    zf / (numpy.sqrt(beta * beta + zf * zf) + beta),
+                )
+            else:
+                T = z / (numpy.sqrt(beta * beta + z * z) + beta)
+            R, beta, Tn = R[..., None], beta[..., None], T[..., None]
+        A = beta + self.b
+        # beta - b without cancellation
+        B = R * R / A
+        t2 = Tn * _SURFDENS_NODES
+        t2 = t2 * t2
+        # (factor by factor: no overflow at large R)
+        f = (1.0 - t2) / (A + B * t2) / (1.0 + t2)
+        return (
+            self.b
+            / numpy.pi
+            * T
+            * numpy.sum(
+                _SURFDENS_WEIGHTS
+                * f
+                * f
+                * ((2.0 + self.b / beta) + (2.0 - self.b / beta) * t2)
+                / beta,
+                axis=-1,
+            )
         )
