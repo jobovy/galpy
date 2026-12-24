@@ -1639,9 +1639,10 @@ def _checked_sum(pots, x, y, nu, n, hess):
     return out
 
 
-# Closed form of the elliptical NFW lens (see _elliptical_nfw): not used
-# within this distance of a focus of the ellipse through the scale radius,
-# in units of the projected scale semi-major axis
+# Closed forms of the elliptical NFW and Hernquist lenses (_elliptical_nfw,
+# _elliptical_hernquist): within this distance of a focus of the scale
+# ellipse, in units of its semi-major axis, the forms that are regular at
+# the foci are used instead of the direct ones
 _NFW_FOCUS = 0.1
 
 
@@ -1672,7 +1673,7 @@ def _elliptical_nfw(pot, x, y, hess):
     as their eqs. 30 and 31 (deflection) and 35 and 36 (shear), with positions in units of the projected scale semi-major axis and the major axis along x1. They are implemented as printed, except that
 
     - F and kappa near a = 1 come from their series in a^2-1, and the function f0 of the shear (eq. 37), which is 0/0 at a = 1 as printed, is written as f0 = 1 - sqrt(1-e^2)/2 + (1 - e^2 x1^2) kappa / (4 sqrt[1-e^2] kappa_s), which is the same function (found by the sub-agent that transcribed and checked the equations).
-    - Near the foci (+-e, 0) the expressions are differences of terms that are larger by (focus distance)^-2 for the deflection and ^-3 for the shear (measured: 2e-16 / d^2 and 3e-15 / d^3), so positions within _NFW_FOCUS of a focus are returned as not accurate. The paper gives the values at the foci (its App. B) but not near them.
+    - Near the foci (+-e, 0) the expressions are differences of terms that are larger by (focus distance)^-2 for the deflection and ^-3 for the shear (measured: 2e-16 / d^2 and 3e-15 / d^3), so within _NFW_FOCUS of a focus the forms that are regular there are used instead (_elliptical_regular); the few positions at which neither is accurate (near a focus and next to the scale ellipse, which only happens for axis ratios < 0.49) are returned as such. The paper gives the values at the foci (its App. B) but not near them.
 
     Measured against the integral over u with 256 nodes, from 1e-6 to 1e4 scale lengths: deflection 2e-14 to 2e-13, Hessian 3e-13 to 2e-12, for axis ratios 0.95 to 0.3. For 10,000 positions the deflection takes 2 ms and the Hessian 3 ms, against 0.17 s and 0.32 s for the integral with its convergence check.
 
@@ -1732,7 +1733,9 @@ def _elliptical_nfw(pot, x, y, hess):
             )
             * rot
         )
-        return [alpha.real, alpha.imag], focus
+        return _regular_at_foci(
+            [alpha.real, alpha.imag], focus, z, u, q, kappas * major, rot, False, False
+        )
     f0 = 1.0 - 0.5 * q + (1.0 - e2 * x12) * kappa / (4.0 * q)
     w, s = x12 - x22 - e2, r2 + e2
     B = w * (r2**2.0 - e2**2.0) - 8.0 * e2 * x12 * x22
@@ -1774,7 +1777,17 @@ def _elliptical_nfw(pot, x, y, hess):
         * rot**2.0
     )
     kappa = kappas * kappa
-    return [kappa + gamma.real, gamma.imag, kappa - gamma.real], focus
+    return _regular_at_foci(
+        [kappa + gamma.real, gamma.imag, kappa - gamma.real],
+        focus,
+        z,
+        u,
+        q,
+        kappas,
+        rot,
+        True,
+        False,
+    )
 
 
 # E = (1 - a^2 F) / (a^2-1) = sum_k _HERNQUIST_E_COEFFS[k] e^k with e = a^2-1,
@@ -1817,7 +1830,7 @@ def _elliptical_hernquist(pot, x, y, hess):
 
     gamma_1 - i gamma_2 = 2 q kappa_h { -(z^2+e^2) (1 + S E) / w^2 + z / w (S_z E + S E' a_z) + 2 e^2 (3 z^2+e^2) B / w^3 - 2 e^2 z B_z / w^2 } ,
 
-    with a_z = (x1 - i x2 / q^2) / (2 a), S_z = ([q + 1/q] / 2 - S) / z, E' = -a (2 F + 3 E) / (a^2-1) and B_z = S_z F + (S E + 1) a_z / a - S_z / (1+S). (Derivation by a sub-agent of the lensdyn session, 2026-12-24, which checked it against the one-dimensional integrals of Keeton 2001 at 30 digits; checked again against galpy's integral, see below.) F, E and E' / a come from their series in a^2-1 near a = 1. As for the NFW lens, the expressions lose digits near the foci (+-e, 0), and positions within _NFW_FOCUS of a focus are returned as not accurate.
+    with a_z = (x1 - i x2 / q^2) / (2 a), S_z = ([q + 1/q] / 2 - S) / z, E' = -a (2 F + 3 E) / (a^2-1) and B_z = S_z F + (S E + 1) a_z / a - S_z / (1+S). (Derivation by a sub-agent of the lensdyn session, 2026-12-24, which checked it against the one-dimensional integrals of Keeton 2001 at 30 digits; checked again against galpy's integral, see below.) F, E and E' / a come from their series in a^2-1 near a = 1. As for the NFW lens, the expressions lose digits near the foci (+-e, 0); within _NFW_FOCUS of a focus the forms that are regular there are used (_elliptical_regular), and the few positions at which neither is accurate are returned as such.
 
     Measured against the integral over u with 512 nodes, from 1e-4 to 1e4 scale lengths for axis ratios 0.9 to 0.2: deflection 1e-14 to 5e-14, Hessian 1e-13 to 4e-13.
 
@@ -1848,7 +1861,7 @@ def _elliptical_hernquist(pot, x, y, hess):
     e = numpy.sqrt(e2)
     D1, D2 = (x1 - e) ** 2.0 + x2**2.0, (x1 + e) ** 2.0 + x2**2.0
     focus = numpy.minimum(D1, D2) < _NFW_FOCUS**2.0
-    z = numpy.where(focus, 2.0, z)
+    zall, z = z, numpy.where(focus, 2.0, z)
     S = (q * z.real + 1j * z.imag / q) / z
     w = z**2.0 - e2
     B = S * F + numpy.log(a / (1.0 + S))
@@ -1861,7 +1874,17 @@ def _elliptical_hernquist(pot, x, y, hess):
             * numpy.conj(z / w * (1.0 + S * E - 2.0 * e2 * B / w))
             * rot
         )
-        return [alpha.real, alpha.imag], focus
+        return _regular_at_foci(
+            [alpha.real, alpha.imag],
+            focus,
+            zall,
+            u,
+            q,
+            kappah * major,
+            rot,
+            False,
+            True,
+        )
     # E' / a
     dE = -numpy.where(
         near,
@@ -1889,7 +1912,156 @@ def _elliptical_hernquist(pot, x, y, hess):
         )
         * rot**2.0
     )
-    return [kappa + gamma.real, gamma.imag, kappa - gamma.real], focus
+    return _regular_at_foci(
+        [kappa + gamma.real, gamma.imag, kappa - gamma.real],
+        focus,
+        zall,
+        u,
+        q,
+        kappah,
+        rot,
+        True,
+        True,
+    )
+
+
+# Series of ln(1+d)/d, (d - ln[1+d])/d^2 and of their derivatives, and of
+# (F-1)/(1-a^2) and ([2+a^2] F - 3)/(a^2-1)^2 in a^2-1, for the forms that are
+# regular at the foci (see _elliptical_regular); these are not used within
+# _REGULAR_UMIN of a^2 = 1
+_KL = numpy.arange(20)
+_LOG1P_M_COEFFS = (-1.0) ** _KL / (_KL + 2.0)
+_LOG1P_DL_COEFFS = -((-1.0) ** _KL) * (_KL + 1.0) / (_KL + 2.0)
+_LOG1P_DM_COEFFS = -((-1.0) ** _KL) * (_KL + 1.0) / (_KL + 3.0)
+_REGULAR_UMIN = 0.05
+
+
+def _elliptical_regular(z, q, hess, hernquist):
+    """
+    Deflection or shear of an elliptical NFW or Hernquist lens from expressions that are regular at the foci.
+
+    Parameters
+    ----------
+    z : numpy.ndarray
+        Complex positions x1 + i x2 in units of the projected scale semi-major axis, with the major axis along x1.
+    q : float
+        Projected axis ratio.
+    hess : bool
+        If True, return the convergence and the shear instead of the deflection.
+    hernquist : bool
+        Hernquist instead of NFW profile.
+
+    Returns
+    -------
+    numpy.ndarray or tuple
+        alpha_1 - i alpha_2, or (kappa, gamma_1 - i gamma_2), for kappa_s = 1 (NFW: kappa = 2 [1-F] / [a^2-1]) or kappa_h = 1 (Hernquist: kappa = ([2+a^2] F - 3) / [a^2-1]^2).
+
+    Notes
+    -----
+    Not from a paper. The deflection of the elliptical NFW lens, alpha_1 - i alpha_2 = 4 q kappa_s z B / (z^2 - e^2) with B = S F(a) + ln(a / [1+S]) and S = (q x1 + i x2 / q) / z (Heyrovsky & Karamazov 2024, eq. 25), is 0/0 at the foci z = +-e, where B = 0. With g = sqrt(1 - a^2) (i sqrt[a^2-1] for a > 1), T = S + g and d = (S - g) / (1 + g), for which z^2 - e^2 = z^2 T (S - g) / a^2 and d = 0 at the foci, it is the same as
+
+    alpha_1 - i alpha_2 = 4 q kappa_s a^2 G / (z T) ,  G = F(a) - L(d) / (1+g) ,  L(d) = ln(1+d) / d ,
+
+    in which nothing cancels at the foci once L comes from its series for small |d|. Applying (1 + x.grad) / 2 (see _elliptical_hernquist) gives the Hernquist lens,
+
+    alpha_1 - i alpha_2 = 2 q kappa_h a^2 N / (z T) ,  N = h (1 + 2 g S + g^2) / T + Phi - F - 2 (1 - S^2) M(d) / (T [1+g]^2) ,
+
+    with Phi = (F-1) / (1-a^2), h = g Phi + 1 / (1+g) and M(d) = (d - ln[1+d]) / d^2. The shear is the derivative with respect to z at fixed conj(z), by the chain rule through a, g, S, d (a_z = [x1 - i x2/q^2] / [2 a], g_z = -a a_z / g, S_z = ([q + 1/q]/2 - S) / z). Because of g_z these lose digits as 1/|g| next to the scale ellipse a = 1 (which the direct expressions do not), and they lose digits far out. (Derived by a sub-agent of the lensdyn session, 2026-12-24, which checked them at 60 digits; measured in float64 against the integral over u with 512 nodes at 1e-9 to 0.1 from a focus, for axis ratios 0.95 to 0.1 and |a^2-1| > _REGULAR_UMIN: see the test.)
+
+    - 2026-12-24 - Written - Bovy (UofT)
+
+    """
+    a = numpy.sqrt(z.real**2.0 + (z.imag / q) ** 2.0)
+    u = (a - 1.0) * (a + 1.0)
+    S = (q * z.real + 1j * z.imag / q) / z
+    g = numpy.sqrt(-u + 0.0j)
+    near = numpy.fabs(u) < _SERIES_EMAX
+    un, uf = numpy.where(near, u, 0.0), numpy.where(near, 1.0, u)
+    Ff = _arcfunc(numpy.where(near, 2.0, a))
+    F = numpy.where(near, _series(_ARCFUNC_COEFFS, un, False), Ff)
+    Phi = numpy.where(near, _series(_NFW_COEFFS, un, False), (1.0 - Ff) / uf)
+    d = (S - g) / (1.0 + g)
+    small = numpy.absolute(d) < _LOG1P_SERIES_MAX
+    ds, df = numpy.where(small, d, 0.0), numpy.where(small, 1.0, d)
+    log = numpy.log(1.0 + df)
+    L = numpy.where(small, _series(_LOG1P_COEFFS, ds, False), log / df)
+    T = S + g
+    G = F - L / (1.0 + g)
+    if hernquist:
+        M = numpy.where(
+            small, _series(_LOG1P_M_COEFFS, ds, False), (df - log) / df**2.0
+        )
+        W = 1.0 + 2.0 * g * S + g**2.0
+        h = g * Phi + 1.0 / (1.0 + g)
+        om = (1.0 - q**2.0) * (a / z) ** 2.0
+        N = h * W / T + Phi - F - 2.0 * om * M / (T * (1.0 + g) ** 2.0)
+        alpha = 2.0 * q * a**2.0 * N / (z * T)
+    else:
+        alpha = 4.0 * q * a**2.0 * G / (z * T)
+    if not hess:
+        return alpha
+    az = (z.real - 1j * z.imag / q**2.0) / (2.0 * a)
+    gz = -a * az / g
+    Sz = (0.5 * (q + 1.0 / q) - S) / z
+    Fz = (Phi - F) / a * az
+    dz = (Sz - gz) / (1.0 + g) - d * gz / (1.0 + g)
+    Tz = Sz + gz
+    Lp = numpy.where(
+        small,
+        _series(_LOG1P_DL_COEFFS, ds, False),
+        (1.0 / (1.0 + df) - log / df) / df,
+    )
+    if not hernquist:
+        Gz = Fz - Lp * dz / (1.0 + g) + L * gz / (1.0 + g) ** 2.0
+        gamma = (
+            alpha * (2.0 * az / a - 1.0 / z - Tz / T) + 4.0 * q * a**2.0 / (z * T) * Gz
+        )
+        return 2.0 * Phi, gamma
+    kappa = numpy.where(
+        near, _series(_HERNQUIST_COEFFS, un, False), ((3.0 + uf) * Ff - 3.0) / uf**2.0
+    )
+    Mp = numpy.where(
+        small,
+        _series(_LOG1P_DM_COEFFS, ds, False),
+        1.0 / (df * (1.0 + df)) - 2.0 * (df - log) / df**3.0,
+    )
+    Phiz = (kappa - 2.0 * Phi) * az / a
+    hz = gz * Phi + g * Phiz - gz / (1.0 + g) ** 2.0
+    Wz = 2.0 * (gz * S + g * Sz + g * gz)
+    omz = -2.0 * S * Sz
+    Nz = (
+        hz * W / T
+        + h * Wz / T
+        - h * W * Tz / T**2.0
+        + Phiz
+        - Fz
+        - 2.0
+        / (T * (1.0 + g) ** 2.0)
+        * (omz * M + om * Mp * dz - om * M * Tz / T - 2.0 * om * M * gz / (1.0 + g))
+    )
+    gamma = alpha * (2.0 * az / a - 1.0 / z - Tz / T) + 2.0 * q * a**2.0 / (z * T) * Nz
+    return kappa, gamma
+
+
+def _regular_at_foci(out, focus, z, u, q, scale, rot, hess, hernquist):
+    # Replace the results of the direct closed forms at the positions near
+    # the foci by those of the regular forms, and return them with the
+    # positions at which neither is accurate: near a focus and next to the
+    # scale ellipse (only possible for axis ratios < 0.49; for axis ratios
+    # < 0.22 the foci themselves are that close to the scale ellipse)
+    if not numpy.any(focus):
+        return out, focus
+    out = [numpy.array(o) for o in out]
+    if hess:
+        kappa, gamma = _elliptical_regular(z[focus], q, True, hernquist)
+        gamma = numpy.conj(gamma) * rot**2.0
+        new = [kappa + gamma.real, gamma.imag, kappa - gamma.real]
+    else:
+        alpha = numpy.conj(_elliptical_regular(z[focus], q, False, hernquist)) * rot
+        new = [alpha.real, alpha.imag]
+    for o, v in zip(out, new):
+        o[focus] = scale * v
+    return out, focus & (numpy.fabs(u) < _REGULAR_UMIN)
 
 
 def _checked(pot, x, y, nu, n, hess):
