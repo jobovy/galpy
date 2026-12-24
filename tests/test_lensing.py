@@ -677,6 +677,27 @@ def test_line_of_sight_check_ignores_functions_that_are_rounding_noise():
     for func in (lensing.deflection, lensing.hessian):
         with pytest.warns(galpyWarning, match="line-of-sight quadrature is not"):
             func(disk, 0.8, 0.3, method="los")
+    # A case for which only the smaller function gives the error away: the
+    # deflection is not converged (it changes by 3e-5 from n = 400 to 800,
+    # and by more beyond), in the radial force and in the torque, but the
+    # two rules only disagree by more than the tolerance for the torque,
+    # whose integral is 20 times smaller. Measuring the torque against the
+    # integral of the radial force instead loses this warning
+    disk = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(
+            a=1.0, b=0.0001001446752665518, normalize=1.0
+        ),
+        inclination=1.3368341382966755,
+        galaxy_pa=0.31028412944652695,
+    )
+    r, phi = 10.06516641727172, 2.5037319225550925
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    with pytest.warns(galpyWarning, match="line-of-sight quadrature is not"):
+        ax, ay = lensing.deflection(disk, x, y, method="los")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", galpyWarning)
+        rx, ry = lensing.deflection(disk, x, y, method="los", n=800)
+    assert numpy.hypot(ax - rx, ay - ry) > 1e-5 * numpy.hypot(rx, ry)
     return None
 
 
