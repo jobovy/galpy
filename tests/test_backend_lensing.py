@@ -530,7 +530,9 @@ def test_nfw_and_hernquist_closed_forms(name, cls):
             )
 
         def f(q, y=by):
-            return lensing.lensing_potential(pot, q, y).sum()
+            # (nu for the potential of the elliptical NFW lens, whose
+            # derivative at R = 1e6 is good to 4e-8 with the default 64)
+            return lensing.lensing_potential(pot, q, y, nu=128).sum()
 
         ax, _ = lensing.deflection(pot, x, y)
         for grad in _jacobians(name, jit(f), bx):
@@ -934,3 +936,102 @@ def test_center(name):
         with pytest.warns(galpyWarning, match="1 position.s. exactly at the center"):
             ref = func(pot, x, y)
         numpy.testing.assert_allclose(_np(out), _np(ref), rtol=1e-11, atol=1e-13)
+
+
+@pytest.mark.parametrize(
+    "cls", (TriaxialNFWPotential, TriaxialHernquistPotential, PowerTriaxialPotential)
+)
+@pytest.mark.parametrize("name", BACKENDS)
+def test_elliptical_closed_forms(name, cls):
+    # Positions far from and next to a focus, at the focus itself, and on the
+    # scale ellipse next to one; the derivative of the deflection is the
+    # Hessian, and the derivatives with respect to the parameters are those of
+    # finite differences
+    def lens(amp, a, b, c):
+        if cls is PowerTriaxialPotential:
+            return cls(amp=amp * a, alpha=2.0, b=b, c=c)
+        return cls(amp=amp, a=a, b=b, c=c)
+
+    def g(p, pos, func):
+        return _stacked(name, func(lens(*(p[i] for i in range(4))), pos[0], pos[1]))
+
+    def gnp(p, pos, func):
+        return _np(func(lens(*p), *pos))
+
+    def close(got, want, tol):
+        # relative to the largest component at each position
+        got, scale = as_numpy(got), numpy.amax(numpy.fabs(want), axis=0)
+        return numpy.all(numpy.fabs(got - want) < tol * scale)
+
+    # (eager jax compiles each operation on its own)
+    jit = jax.jit if name == "jax" else lambda f: f
+    jacs = (
+        (jax.jacfwd, jax.jacrev)
+        if name == "jax"
+        else (torch.func.jacfwd, torch.func.jacrev)
+    )
+    funcs = (lensing.deflection, lensing.hessian)
+    values = [jit(functools.partial(g, func=func)) for func in funcs]
+    grads = [
+        [jit(jac(functools.partial(g, func=func))) for jac in jacs] for func in funcs
+    ]
+    for q in (0.3, 0.99):
+        e = numpy.sqrt(1.0 - q**2.0)
+        pos = numpy.array(
+            [
+                [1e-3, 0.4, 30.0, e, e + 0.03, -e, 1.0],
+                [2e-3, -0.7, 4.0, 0.0, 0.02, 0.05, 0.0],
+            ]
+        )
+        pot, bpos = lens(1.3, 1.0, q, q), _arr(name, pos)
+        for func in _FUNCS[1:]:
+            got = jit(lambda p: _stacked(name, func(pot, p[0], p[1])))(bpos)
+            assert close(got, _np(func(pot, *pos)), 1e-12)
+        hess = _np(lensing.hessian(pot, *pos))
+        for jac in jacs:
+            got = jit(
+                jac(lambda p: _stacked(name, lensing.deflection(pot, p[0], p[1])))
+            )
+            got = numpy.einsum("aibi->abi", as_numpy(got(bpos)))
+            assert close(numpy.stack((got[0, 0], got[0, 1], got[1, 1])), hess, 1e-10)
+        # (amp, a, b, c) as arrays: for q = 0.99 through the integral
+        p0 = numpy.array([1.3, 1.0, q, q])
+        bp0 = _arr(name, p0)
+        for func, value, grad in zip(funcs, values, grads):
+            assert close(value(bp0, bpos), gnp(p0, pos, func), 1e-12)
+            fd = numpy.stack(
+                [
+                    (
+                        8.0 * (gnp(p0 + d, pos, func) - gnp(p0 - d, pos, func))
+                        - (gnp(p0 + 2 * d, pos, func) - gnp(p0 - 2 * d, pos, func))
+                    )
+                    / 12e-3
+                    for d in 1e-3 * numpy.eye(4)
+                ],
+                axis=-1,
+            )
+            scale = numpy.amax(numpy.fabs(fd), axis=(0, 2))[None, :, None]
+            for jac in grad:
+                diff = numpy.fabs(as_numpy(jac(bp0, bpos)) - fd)
+                assert numpy.all(diff < 1e-6 * scale)
+
+
+@pytest.mark.parametrize("func", (lensing.deflection, lensing.hessian))
+@pytest.mark.parametrize("name", BACKENDS)
+def test_single_precision_closed_forms(name, func):
+    # Single-precision positions give single-precision results
+    x, y = numpy.array([0.3, 0.95, -4.0]), numpy.array([0.2, 0.03, 1.0])
+    f32 = jnp.float32 if name == "jax" else torch.float32
+    xp = jnp if name == "jax" else torch
+    kwargs = {"amp": 1.3, "b": 0.3, "c": 0.3}
+    for pot in (
+        TriaxialNFWPotential(a=1.0, **kwargs),
+        TriaxialHernquistPotential(a=1.0, **kwargs),
+        PowerTriaxialPotential(alpha=2.0, **kwargs),
+        TriaxialGaussianPotential(sigma=1.0, **kwargs),
+    ):
+        ref = _np(func(pot, x, y))
+        out = func(pot, xp.asarray(x, dtype=f32), xp.asarray(y, dtype=f32))
+        assert all(o.dtype == f32 for o in out)
+        scale = numpy.amax(numpy.fabs(ref), axis=0)
+        assert numpy.all(numpy.fabs(_np(out) - ref) < 1e-4 * scale)
