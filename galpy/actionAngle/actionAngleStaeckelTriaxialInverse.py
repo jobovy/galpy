@@ -54,12 +54,14 @@ from ..potential.Potential import (
 from ..potential.TriaxialStaeckelWrapperPotential import (
     TriaxialStaeckelWrapperPotential,
 )
-from ..util import conversion, galpyWarning
+from ..util import conversion, coords, galpyWarning
 from ..util._hermite import quintic_hermite_coeffs
 from .actionAngleInverse import actionAngleInverse
 from .actionAngleStaeckelTriaxial import (
     _MIN_DELTA,
+    _parse_rotation,
     _reference,
+    _rotate,
     actionAngleStaeckelTriaxial,
 )
 
@@ -108,11 +110,13 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         Parameters
         ----------
         pot : potential or a combined potential formed using addition (pot1+pot2+…) (3D)
-            The potential; must be static and symmetric about the planes x=0, y=0, and z=0.
+            The potential; must be static and symmetric about the planes x=0, y=0, and z=0, or about those of the axes given by rotation.
         delta1 : float or Quantity
             Focal length of the ellipsoidal coordinate system in the (x,y) plane, as for actionAngleStaeckelTriaxial.
         delta2 : float or Quantity
             Focal length of the ellipsoidal coordinate system in the (y,z) plane, as for actionAngleStaeckelTriaxial.
+        rotation : numpy.ndarray or str, optional
+            Directions of the axes of the potential, for one with axes that are not (x,y,z), as for actionAngleStaeckelTriaxial.
         orbit_class : str
             Class of the orbits: 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube' (see actionAngleStaeckelTriaxial.orbit_class).
         jrs : float, array-like, or Quantity
@@ -164,9 +168,19 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         if self._class not in _MOTIONS:
             raise ValueError(f"orbit_class has to be one of {', '.join(_MOTIONS)}")
         self._maxiter = kwargs.get("maxiter", 100)
-        # also checks the symmetry of the potential and the units
+        self._rotation = _parse_rotation(kwargs.get("rotation", None), self._pot)
+        # The tori are those of the potential along its axes. This also checks the
+        # symmetry of the potential, with a warning only if there is a rotation, and
+        # the units
         self._aA = actionAngleStaeckelTriaxial(
-            pot=self._pot,
+            **(
+                {"pot": self._pot}
+                if self._rotation is None
+                else {
+                    "pot": _rotate(self._pot, self._rotation),
+                    "rotation": numpy.eye(3),
+                }
+            ),
             **{k: kwargs[k] for k in ("delta1", "delta2", "ro", "vo") if k in kwargs},
         )
         self._check_consistent_units()
@@ -246,6 +260,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         args = numpy.array([a.ravel() for a in args])
         if self._interp:
             out = self._family(args[:3], args[3:], self._maxiter)
+            out[:6] = self._rotate_back(out[:6])
             if scalar:
                 return (*(o.reshape(shape) for o in out[:6]), *out[6:, 0])
             return tuple(o.reshape(shape) for o in out)
@@ -256,12 +271,26 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
             torus = self._torus(j)
             out[:6, indx] = torus(args[3:, indx], self._maxiter)
             out[6:, indx] = torus.Omega[:, None]
+        out[:6] = self._rotate_back(out[:6])
         if scalar:
             return (
                 *(o.reshape(shape) for o in out[:6]),
                 *self._torus(tori[:, 0]).Omega,
             )
         return tuple(o.reshape(shape) for o in out)
+
+    def _rotate_back(self, xv):
+        """(R,vR,vT,z,vz,phi) from that along the axes of the potential"""
+        if self._rotation is None:
+            return xv
+        R, vR, vT, z, vz, phi = xv
+        x = coords.cyl_to_rect(R, phi, z)
+        v = coords.cyl_to_rect_vec(vR, vT, vz, phi)
+        R, phi, z = coords.rect_to_cyl(*numpy.dot(self._rotation.T, x))
+        vR, vT, vz = coords.rect_to_cyl_vec(
+            *numpy.dot(self._rotation.T, v), R, phi, z, cyl=True
+        )
+        return R, vR, vT, z, vz, phi
 
     def _Freqs(self, jr, jphi, jz, **kwargs):
         """(Omegar,Omegaphi,Omegaz)"""

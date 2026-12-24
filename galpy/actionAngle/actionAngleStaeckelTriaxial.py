@@ -176,7 +176,9 @@ class actionAngleStaeckelTriaxial(actionAngle):
         if not "pot" in kwargs:
             raise OSError("Must specify pot= for actionAngleStaeckelTriaxial")
         self._pot = _check_potential_list_and_deprecate(kwargs["pot"])
-        self._setup_rotation(kwargs.get("rotation", None))
+        # (as given, for Orbit)
+        self._rotation_arg = kwargs.get("rotation", None)
+        self._rotation = _parse_rotation(self._rotation_arg, self._pot)
         self._delta1, self._delta2 = (
             conversion.parse_length(kwargs.get(name, own), ro=self._ro)
             for name, own in zip(("delta1", "delta2"), _focal_lengths_of(self._pot))
@@ -247,11 +249,15 @@ class actionAngleStaeckelTriaxial(actionAngle):
             kwargs.setdefault("vo", aAI._vo)
         kwargs.setdefault("order", 50)
         kwargs.update(
-            pot=aAI._pot, delta1=aAI._aA._delta1, delta2=aAI._aA._delta2, c=False
+            pot=aAI._pot,
+            delta1=aAI._aA._delta1,
+            delta2=aAI._aA._delta2,
+            rotation=aAI._rotation,
+            c=False,
         )
         out = cls(**kwargs)
         out._model = TriaxialStaeckelWrapperPotential(
-            pot=out._pot,
+            pot=aAI._aA._pot,
             delta1=max(out._delta1, _MIN_DELTA),
             delta2=max(out._delta2, _MIN_DELTA),
         )
@@ -259,20 +265,6 @@ class actionAngleStaeckelTriaxial(actionAngle):
         if aAI._interp:
             out._family = aAI._family
         return out
-
-    def _setup_rotation(self, rotation):
-        """The rotation to the frame of the axes of the potential"""
-        # as given, for Orbit
-        self._rotation_arg = rotation
-        self._rotation = None
-        if rotation is None:
-            return None
-        if isinstance(rotation, str):
-            if rotation != "auto":
-                raise ValueError("rotation= must be 'auto' or a rotation matrix")
-            rotation = estimateRotationStaeckelTriaxial(self._pot)
-        self._rotation = _parse_rotation(rotation)
-        return None
 
     def _check_symmetry(self):
         """Raise an error for a potential without the required symmetry, or give a
@@ -1160,8 +1152,15 @@ def _find_zero(func, a, fa, b, fb, solve):
     return numpy.where(numpy.fabs(fa) < numpy.fabs(fb), a, b)
 
 
-def _parse_rotation(rotation):
-    """rotation as an array, checking that it is a rotation matrix"""
+def _parse_rotation(rotation, pot=None):
+    """rotation= as an array, checking that it is a rotation matrix, or None; that of
+    pot for 'auto'"""
+    if rotation is None:
+        return None
+    if isinstance(rotation, str) and rotation == "auto" and pot is not None:
+        return estimateRotationStaeckelTriaxial(pot)
+    if isinstance(rotation, str):
+        raise ValueError("rotation= must be 'auto' or a rotation matrix")
     rotation = numpy.array(rotation, dtype="float64")
     if (
         rotation.shape != (3, 3)

@@ -18729,6 +18729,51 @@ def test_actionAngleStaeckelTriaxial_rotation_asymmetric():
     return None
 
 
+@pytest.mark.parametrize("setup_interp", [False, True])
+def test_actionAngleStaeckelTriaxialInverse_rotation(setup_interp):
+    # The inverse for a rotated potential gives the rotated points of that for the
+    # potential along its axes, and from_inverse returns the actions and angles
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.util import coords
+
+    pot, aligned, rotation, _, _ = _rotated_triaxial_setup()
+    kwargs = dict(delta1=0.3, delta2=0.4, orbit_class="short-axis tube")
+    if setup_interp:
+        kwargs.update(setup_interp=True, nR=3, nshape=5, shape_max=0.6)
+    else:
+        kwargs.update(jrs=0.05, jphis=0.6, jzs=0.05)
+    angles = numpy.array([[0.3, 2.0, 5.0], [1.0, 4.0, 0.2], [0.5, 3.0, 6.0]])
+    with warnings.catch_warnings():
+        # (that of the coarse grid of the family)
+        warnings.filterwarnings("ignore", message=".*frequencies.*")
+        aAI = actionAngleStaeckelTriaxialInverse(pot=pot, rotation="auto", **kwargs)
+        aAIa = actionAngleStaeckelTriaxialInverse(pot=aligned, **kwargs)
+    out, expected = (
+        numpy.array(a.xvFreqs(0.05, 0.6, 0.05, *angles)[:6]) for a in (aAI, aAIa)
+    )
+    cart = [
+        numpy.array(
+            [
+                *coords.cyl_to_rect(o[0], o[5], o[3]),
+                *coords.cyl_to_rect_vec(o[1], o[2], o[4], o[5]),
+            ]
+        )
+        for o in (out, expected)
+    ]
+    for k in (0, 3):
+        assert numpy.all(
+            numpy.fabs(rotation @ cart[0][k : k + 3] - cart[1][k : k + 3]) < 1e-7
+        )
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    back = numpy.array(aA.actionsFreqsAngles(*out))
+    assert numpy.all(numpy.fabs(back[:3].T - [0.05, 0.6, 0.05]) < 1e-7)
+    assert numpy.all(numpy.fabs(back[6:] - angles) < 1e-6)
+    return None
+
+
 def test_actionAngleStaeckelTriaxial_rotation_errors():
     from galpy.actionAngle import (
         actionAngleStaeckelTriaxial,

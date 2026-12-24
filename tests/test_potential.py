@@ -18186,3 +18186,28 @@ def test_TriaxialStaeckelWrapperPotential_errors():
     with pytest.raises(ValueError, match="p0 has to be between 0 and pi/2"):
         TriaxialStaeckelWrapperPotential(pot=pot, p0=0.0)
     return None
+
+
+def test_RotateAndTiltWrapperPotential_evaluate_arrays():
+    # The potential, unlike the forces, takes arrays of positions, but not of times
+    from galpy.potential import RotateAndTiltWrapperPotential, TriaxialNFWPotential
+
+    pot = RotateAndTiltWrapperPotential(
+        pot=TriaxialNFWPotential(normalize=1.0, a=2.0, b=0.8, c=0.6),
+        inclination=0.3,
+        galaxy_pa=0.4,
+        offset=[0.1, 0.0, -0.1],
+        center=[0.0, 0.2, 0.1],
+    )
+    R = numpy.array([[0.5, 1.0, numpy.inf], [1.5, 0.0, 0.3]])
+    z = numpy.array([[0.1, -0.3, 0.2], [0.0, 0.2, 0.4]])
+    phi = numpy.array([[0.2, 3.0, 1.0], [5.0, 0.0, 0.1]])
+    out = pot(R, z, phi=phi)
+    assert out.shape == R.shape
+    for o, tR, tz, tphi in zip(out.flat, R.flat, z.flat, phi.flat):
+        single = pot(tR, tz, phi=tphi)
+        assert numpy.ndim(single) == 0
+        assert numpy.fabs(o - single) < 1e-12
+    with pytest.raises(TypeError, match="arrays of times"):
+        pot(1.0, 0.1, phi=0.2, t=numpy.array([0.0, 1.0]))
+    return None
