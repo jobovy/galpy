@@ -1545,6 +1545,18 @@ for _c in (False, True):
         diff_coords=["R", "vz"],
     )
 add_aa(
+    "actionAngleStaeckelTriaxial",
+    lambda P: aa.actionAngleStaeckelTriaxial(
+        pot=gp.PerfectEllipsoidPotential(amp=4.0, a=1.0, b=P["b"], c=P["c"]),
+        delta1=P["delta1"],
+        delta2=P["delta2"],
+        c=False,
+    ),
+    {"b": 0.8, "c": 0.6, "delta1": 0.55, "delta2": 0.5},
+    act,
+    diff_coords=["R", "vz"],
+)
+add_aa(
     "actionAngleIsochrone",
     lambda P: aa.actionAngleIsochrone(b=P["b"]),
     {"b": 1.2},

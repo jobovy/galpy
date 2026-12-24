@@ -16,4 +16,8 @@ def cotangent_cut(x):
 def _cotangent_cut_jvp(primals, tangents):
     (x,), (t,) = primals, tangents
     flat = jnp.reshape(t, (-1,))
-    return x, jnp.reshape(jnp.take(flat, jnp.arange(flat.shape[0]), axis=0), t.shape)
+    n = flat.shape[0]
+    if n == 1:  # (XLA removes the gather of a single element)
+        flat = jnp.concatenate([flat, jnp.zeros_like(flat)])
+    out = jnp.take(flat, jnp.arange(flat.shape[0]), axis=0)[:n]
+    return x, jnp.reshape(out, t.shape)
