@@ -45,6 +45,15 @@ def _shear(g, tau, deriv=False):
     return g[0] * numpy.sin(tau) + g[1] * numpy.sin(2.0 * tau)
 
 
+def _window(x):
+    """A smooth step in |x|: zero at 0, exactly one from 1 on, and
+    infinitely differentiable"""
+    x = numpy.clip(numpy.abs(x), 0.0, 1.0)
+    with numpy.errstate(divide="ignore"):
+        up, down = numpy.exp(-1.0 / x), numpy.exp(-1.0 / (1.0 - x))
+    return up / (up + down)
+
+
 class _TorusGrid:
     """The grid of a torus, uniform in (tau, zeta) with the angles
     theta_R = tau - e sin(tau) and theta_z = zeta + g(tau). The Kepler-like
@@ -155,20 +164,41 @@ class _TorusGrid:
             f = f - 2.0 * (self.mean(f * numpy.conj(ph))[..., None, None] * ph).real
         return f
 
-    def solve(self, v, Om, cut, drop=()):
+    def solve(self, v, Om, cut, drop=(), band=None, tied=None):
         """u with Omega . du/dtheta = v - <v> and <u> = 0; modes of the
         angles whose divisor is below cut |Omega| and the modes in drop are
-        left out"""
+        left out. With band, no mode is left out for its divisor d: a mode
+        with |d| < band |Omega| instead obeys the equation with the weight
+        w = _window(d / band / |Omega|) and, with the weight 1 - w, is tied
+        to the value that leaves u + tied without it (tied=None: to zero),
+        w (i d u - v) + (1 - w) |Omega| (u + tied) = 0; the modes outside
+        the band obey the equation itself"""
         W = numpy.fft.fft2(self.c * self.without(v - self.mean(v), drop))[
             self._ir[:, None], self._iz[None, :]
         ]
         lam, X, Xinv = self._radial_modes(Om)
         div = Om[0] * lam[:, None] + Om[1] * self.nz[:, self._iz]
-        ok = numpy.abs(div) > cut * numpy.hypot(*Om)
+        size = numpy.hypot(*Om)
+        if band is None:
+            ok = numpy.abs(div) > cut * size
+            a = numpy.where(ok, (Xinv @ W) / numpy.where(ok, 1j * div, 1.0), 0.0)
+        else:
+            w = _window(div / band / size)
+            a = w * (Xinv @ W)
+            if tied is not None:
+                a -= (
+                    (1.0 - w)
+                    * size
+                    * numpy.linalg.solve(
+                        X,
+                        numpy.fft.fft2(tied - self.mean(tied))[
+                            self._ir[:, None], self._iz[None, :]
+                        ],
+                    )
+                )
+            a /= w * 1j * div + (1.0 - w) * size
         U = numpy.zeros((self.Nr, self.Nz), dtype="complex")
-        U[self._ir[:, None], self._iz[None, :]] = X @ numpy.where(
-            ok, (Xinv @ W) / numpy.where(ok, 1j * div, 1.0), 0.0
-        )
+        U[self._ir[:, None], self._iz[None, :]] = X @ a
         u = numpy.fft.ifft2(U).real
         return self.without(u - self.mean(u), drop)
 
@@ -403,10 +433,12 @@ class _LiftedTorus:
         )
         return D, N, T
 
-    def step(self, K, Om, J, cut, drop=(), detect=False):
+    def step(self, K, Om, J, cut, drop=(), detect=False, band=None, ref=None):
         """One Newton step at the actions J -> the corrections of K and of
         the frequencies, and the terms left out: those in drop and, with
-        detect, the resonances that are active at K"""
+        detect, the resonances that are active at K. With band, the modes
+        with a divisor within the band are tied to those of the torus ref
+        (see _TorusGrid.solve)"""
         G = self.G
         D, N, T = self.torsion(K, Om)
         E = self.flow(K) - Om[0] * D[:, 0] - Om[1] * D[:, 1]
@@ -416,11 +448,22 @@ class _LiftedTorus:
             drop = sorted(set(drop) | set(self.resonances(K, Om, G.mean(T))))
         # the normal part moves the torus: its mean is the change of the
         # actions; the tangential part moves the points along it
-        eta = numpy.array([G.solve(EN[i], Om, cut, drop) for i in range(2)])
+        tied = [[None, None], [None, None]]
+        if band is not None:
+            # the torus relative to ref, in the torus's frame
+            tied = [
+                [_symp(D[:, i], K - ref) for i in range(2)],
+                [-_symp(N[:, i], K - ref) for i in range(2)],
+            ]
+        eta = numpy.array(
+            [G.solve(EN[i], Om, cut, drop, band, tied[0][i]) for i in range(2)]
+        )
         eta += (J - self.actions(K))[:, None, None]
         rhs = numpy.einsum("ij...,j...->i...", T, eta) + ED
         dOm = G.mean(rhs)
-        xi = numpy.array([G.solve(rhs[i], Om, cut, drop) for i in range(2)])
+        xi = numpy.array(
+            [G.solve(rhs[i], Om, cut, drop, band, tied[1][i]) for i in range(2)]
+        )
         dK = numpy.einsum("ci...,i...->c...", D, xi) + numpy.einsum(
             "ci...,i...->c...", N, eta
         )
@@ -458,7 +501,43 @@ class _LiftedTorus:
             errs.append(en)
         return K, Om, numpy.array(errs), list(out)
 
-    def derivatives(self, K, Om, cut, drop=()):
+    def lift_tied(self, K0, ref, J, tol, maxiter, band, depth=8):
+        """The iteration of lift from K0 with the modes whose divisor lies
+        within band |Omega| of zero tied to those of the torus ref (see
+        _TorusGrid.solve) -> K, the frequencies, the invariance errors of
+        the iterates, and the sizes of the steps (rms over the torus
+        relative to the rms of ref). Near a resonance the invariance error
+        does not go to zero, and the iteration is that of a fixed point,
+        accelerated with the last depth steps while these shrink slowly
+        (Anderson, 1965); it stops
+        when a step is smaller than tol or after maxiter steps"""
+        G = self.G
+        K, ref = G.trunc(K0), G.trunc(ref)
+        Om = self.frequencies(K)
+        scale = numpy.sqrt(G.mean((ref**2).sum(axis=0)))
+        errs, steps, xs, fs = [self.error(K, Om)], [], [], []
+        for _ in range(maxiter):
+            dK, dOm, _ = self.step(K, Om, J, 0.0, band=band, ref=ref)
+            dK = G.trunc(dK)
+            steps.append(numpy.sqrt(G.mean((dK**2).sum(axis=0))) / scale)
+            if len(steps) > 1 and steps[-1] < 0.1 * steps[-2]:
+                # (steps that shrink this fast are Newton's own)
+                xs, fs = [], []
+            xs.append(numpy.concatenate([K.ravel(), Om]))
+            fs.append(numpy.concatenate([dK.ravel(), dOm]))
+            del xs[: -depth - 1], fs[: -depth - 1]
+            x = xs[-1] + fs[-1]
+            if len(xs) > 1:
+                # the combination of the last steps with the smallest step
+                dX, dF = numpy.diff(xs, axis=0).T, numpy.diff(fs, axis=0).T
+                x -= (dX + dF) @ numpy.linalg.lstsq(dF, fs[-1], rcond=1e-10)[0]
+            K, Om = x[:-2].reshape(K.shape), x[-2:]
+            errs.append(self.error(K, Om))
+            if not steps[-1] > tol:
+                break
+        return K, Om, numpy.array(errs), numpy.array(steps)
+
+    def derivatives(self, K, Om, cut, drop=(), band=None):
         """The derivatives of the torus K and of its frequencies with
         respect to (J_R, L_z, J_z): dK as [3, 4, Nr, Nz] and the Hessian
         dOmega_i / dJ_j of the Hamiltonian in the actions in the order
@@ -474,7 +553,7 @@ class _LiftedTorus:
                     [0.0 * K[0], 0.0 * K[0], 2.0 * self.Lz / K[0] ** 3, 0.0 * K[0]]
                 )
                 eta = numpy.array(
-                    [G.solve(_symp(D[:, j], dX), Om, cut, drop) for j in range(2)]
+                    [G.solve(_symp(D[:, j], dX), Om, cut, drop, band) for j in range(2)]
                 )
                 src = -numpy.array([_symp(N[:, j], dX) for j in range(2)])
             else:
@@ -482,7 +561,7 @@ class _LiftedTorus:
                 eta[i] = 1.0
                 src = 0.0
             rhs = numpy.einsum("ij...,j...->i...", T, eta) + src
-            xi = numpy.array([G.solve(rhs[j], Om, cut, drop) for j in range(2)])
+            xi = numpy.array([G.solve(rhs[j], Om, cut, drop, band) for j in range(2)])
             dK.append(
                 numpy.einsum("ci...,i...->c...", D, xi)
                 + numpy.einsum("ci...,i...->c...", N, eta)
@@ -494,10 +573,10 @@ class _LiftedTorus:
             )
         return numpy.array(dK), hess
 
-    def azimuth(self, K, Om, cut):
+    def azimuth(self, K, Om, cut, band=None):
         """Omega_phi = <L_z / R^2> and the periodic part of phi - theta_phi"""
         rate = self.Lz / K[0] ** 2
-        return self.G.mean(rate), self.G.solve(rate, Om, cut)
+        return self.G.mean(rate), self.G.solve(rate, Om, cut, band=band)
 
 
 class actionAngleLiftInverse(actionAngleInverse):
@@ -522,6 +601,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         tol=1e-10,
         maxiter=20,
         cut=1e-3,
+        resonance_band=None,
         ro=None,
         vo=None,
     ):
@@ -560,6 +640,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             Maximum number of Newton steps.
         cut : float, optional
             Fourier modes whose divisor n . Omega is smaller than cut times the size of the frequencies are left out of a Newton step.
+        resonance_band : float, optional
+            If set, a torus is set up at any actions, also at a resonance: a Fourier mode whose divisor d = n . Omega is within resonance_band times the size of the frequencies of zero is tied to that mode of the torus of the Staeckel approximation, smoothly and fully at d = 0, and no mode is left out (cut is not used). The modes outside the band obey the invariance equation itself, so that away from resonances the torus is that of the potential to within the modes inside the band that it holds; near a resonance it is a torus close to the orbits, and invariance_error tells how far it is from one of the potential; the iteration stops when a step changes the torus by less than ten times tol. For tori from start="staeckel" without resonant_terms.
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -568,6 +650,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         Notes
         -----
         - 2026-12-06 - Written - Bovy (UofT)
+        - 2026-12-22 - Added resonance_band - Bovy (UofT)
         """
         actionAngleInverse.__init__(self, ro=ro, vo=vo)
         if pot is None:
@@ -624,6 +707,14 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._nmodes, self._oversample, self._shear = nmodes, oversample, shear
         self._maxmodes, self._mode_tol = maxmodes, mode_tol
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
+        self._band = resonance_band
+        if resonance_band is not None and (
+            setup_interp or start != "staeckel" or resonant_terms
+        ):
+            raise ValueError(
+                'resonance_band= is for tori from start="staeckel" without '
+                "resonant_terms= and without setup_interp=True"
+            )
         self._terms = tuple(
             sorted(
                 (int(n), int(m))
@@ -1023,6 +1114,13 @@ class actionAngleLiftInverse(actionAngleInverse):
                 for m, mx, t in zip(modes, self._maxmodes, tails)
             )
 
+        def start(G):
+            # the torus of the Staeckel approximation, cut to the modes that
+            # the torus holds: three points per mode keep the modes up to
+            # twice those out of them
+            Gs = _TorusGrid((G.Mr, G.Mz), [min(o, 3) for o in self._oversample], *e)
+            return Gs.resample(self._staeckel_torus(jr, Lz, jz, delta, Gs), G)
+
         efam = e
         if prev is None:
             delta, *e = self._start_parameters(jr, Lz, jz, delta)
@@ -1031,10 +1129,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             # the start, with modes that hold it: a Newton step needs them
             while True:
                 G0 = _TorusGrid(modes, self._oversample, *e)
-                # the start is cut to the modes that the torus holds: three
-                # points per mode keep the modes up to twice those out of them
-                Gs = _TorusGrid(modes, [min(o, 3) for o in self._oversample], *e)
-                K0 = Gs.resample(self._staeckel_torus(jr, Lz, jz, delta, Gs), G0)
+                K0 = start(G0)
                 new = more(G0.tails(K0), 100.0 * self._mode_tol)
                 if new == modes:
                     break
@@ -1056,12 +1151,29 @@ class actionAngleLiftInverse(actionAngleInverse):
             modes = (G0.Mr, G0.Mz)
             while True:
                 torus = _LiftedTorus(self._pot, Lz, G)
-                K, Om, err, drop = torus.lift(
-                    K, J, self._tol, self._maxiter, self._cut, drop, detect
-                )
+                if self._band is None:
+                    K, Om, err, drop = torus.lift(
+                        K, J, self._tol, self._maxiter, self._cut, drop, detect
+                    )
+                else:
+                    K, Om, err, steps = torus.lift_tied(
+                        K,
+                        K0 if G is G0 else start(G),
+                        J,
+                        # (a step is the error of the iterate before it)
+                        10.0 * self._tol,
+                        self._maxiter,
+                        self._band,
+                    )
                 errs = numpy.append(errs, err[len(errs) > 0 :])
                 new = more(G.tails(K), self._mode_tol)
                 if new == modes:
+                    if self._band is not None and not steps[-1] <= 10.0 * self._tol:
+                        warnings.warn(
+                            f"The torus (J_R, L_z, J_z) = ({jr}, {Lz}, {jz}) did "
+                            f"not converge: its last step is {steps[-1]:.1e}",
+                            galpyWarning,
+                        )
                     return torus, K, Om, errs, drop
                 modes, coarse = new, G
                 G = _TorusGrid(modes, self._oversample, *e)
@@ -1080,7 +1192,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             other = self._setup_torus(jr, Lz, jz, delta, e=efam, nmodes=nmodes)
             if not errs[-1] < other[0]["errors"][-1]:
                 return other
-        if prev is None and failed(errs):
+        if prev is None and self._band is None and failed(errs):
             # near a resonance there may be no torus to converge to: again
             # without the terms of the resonances that are active
             again = lift(True)
@@ -1103,11 +1215,11 @@ class actionAngleLiftInverse(actionAngleInverse):
                     galpyWarning,
                 )
         G = torus.G
-        Omphi, dphi = torus.azimuth(K, Om, self._cut)
+        Omphi, dphi = torus.azimuth(K, Om, self._cut, self._band)
         # (a ten times larger cut on the divisors: a mode just above the
         # cut would otherwise put the torus's truncation error, amplified,
         # into the derivatives that a next torus starts from)
-        dK, hess = torus.derivatives(K, Om, 10.0 * self._cut, resonances)
+        dK, hess = torus.derivatives(K, Om, 10.0 * self._cut, resonances, self._band)
         coeffs, nr, nz = G.coefficients(numpy.concatenate([K, dphi[None]]))
         return dict(
             coeffs=coeffs,

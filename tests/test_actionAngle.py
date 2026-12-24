@@ -18308,6 +18308,96 @@ def test_actionAngleLiftInverse_resonance():
     return None
 
 
+def test_actionAngleLiftInverse_resonance_band():
+    # With resonance_band= the modes with a small divisor are tied to those
+    # of the Staeckel approximation instead of left out: away from
+    # resonances the torus is that of the potential
+    import warnings
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    jr, lz, jz = 0.038, 0.8, 0.02
+    kw = dict(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz)
+    aAL = actionAngleLiftInverse(nmodes=(32, 32), **kw)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAB = actionAngleLiftInverse(nmodes=(32, 32), resonance_band=0.02, **kw)
+    assert (
+        aAB.invariance_error(jr, lz, jz)[-1]
+        < 2.0 * aAL.invariance_error(jr, lz, jz)[-1]
+    )
+    assert aAB.resonances(jr, lz, jz) == []
+    th = numpy.random.default_rng(1).uniform(0.0, 2.0 * numpy.pi, (3, 20))
+    xv, xvB = numpy.array(aAL(jr, lz, jz, *th)), numpy.array(aAB(jr, lz, jz, *th))
+    assert numpy.fabs(xvB - xv).max() < 1e-9
+    Om, OmB = (numpy.array(a.Freqs(jr, lz, jz)) for a in (aAL, aAB))
+    assert numpy.fabs(OmB / Om - 1.0).max() < 1e-10
+    hess, hessB = (a.hessianFreqs(jr, lz, jz)[0] for a in (aAL, aAB))
+    assert numpy.fabs(hessB - hess).max() < 1e-6 * numpy.fabs(hess).max()
+    # also when the number of modes is found along the way
+    aAL = actionAngleLiftInverse(mode_tol=1e-9, **kw)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAB = actionAngleLiftInverse(mode_tol=1e-9, resonance_band=0.02, **kw)
+    xv, xvB = numpy.array(aAL(jr, lz, jz, *th)), numpy.array(aAB(jr, lz, jz, *th))
+    assert numpy.fabs(xvB - xv).max() < 1e-9
+    assert len(aAB.invariance_error(jr, lz, jz)) > 6
+    # too few steps
+    with pytest.warns(galpyWarning, match="did not converge: its last step"):
+        actionAngleLiftInverse(nmodes=(32, 32), resonance_band=0.02, maxiter=1, **kw)
+    # only for tori from the Staeckel approximation, with all terms
+    for extra in (
+        dict(start="previous"),
+        dict(resonant_terms=[(2, -2)]),
+        dict(setup_interp=True, jrs=[0.03, 0.04], Lzs=[0.8, 0.9], jzs=[0.02, 0.03]),
+    ):
+        with pytest.raises(ValueError, match="resonance_band= is for tori"):
+            actionAngleLiftInverse(**{**kw, **extra}, resonance_band=0.02)
+    return None
+
+
+def test_actionAngleLiftInverse_resonance_band_resonance():
+    # Inside the island of the 1:1 resonance, where the iteration with all
+    # terms has no torus to converge to, resonance_band= gives a torus with
+    # these actions without a warning: its resonant modes are those of the
+    # Staeckel approximation, and the trapped orbit librates around it
+    import warnings
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    jr, lz, jz = 0.097, 0.983, 0.0475
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014,
+            jrs=jr,
+            Lzs=lz,
+            jzs=jz,
+            delta=0.45,
+            nmodes=(32, 32),
+            resonance_band=0.02,
+        )
+    errs = aAL.invariance_error(jr, lz, jz)
+    assert len(errs) < 20
+    assert 1e-6 < errs[-1] < 0.05 * errs[0]
+    Or, _, Oz = aAL.Freqs(jr, lz, jz)
+    assert numpy.fabs(Or / Oz - 1.0) < 0.01
+    ts = numpy.linspace(0.0, 40.0 * numpy.pi / Or, 2001)
+    o = Orbit(list(aAL(jr, lz, jz, 0.3, 0.0, 1.0)))
+    o.integrate(ts, MWPotential2014, method="dop853_c")
+    R, vR, _, z, vz, _ = aAL(jr, lz, jz, 0.3 + Or * ts, 0.0, 1.0 + Oz * ts)
+    dev = numpy.sqrt((o.R(ts) - R) ** 2 + (o.z(ts) - z) ** 2)
+    assert dev.max() > 1e-3
+    assert numpy.fabs(o.R(ts).max() / R.max() - 1.0) < 0.02
+    assert numpy.fabs(numpy.fabs(o.z(ts)).max() / numpy.fabs(z).max() - 1.0) < 0.02
+    return None
+
+
 def test_actionAngleLiftInverse_hessian():
     # The Hessian dOmega/dJ from the torus itself is symmetric and agrees
     # with differences of the frequencies of neighboring tori

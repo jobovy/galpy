@@ -756,7 +756,10 @@ at release.]
   (actionAngleStaeckelInverse, with a focal length that is estimated,
   given, a rule delta(E, Lz, f), or fitted for a family with delta='fit');
   explicit tori from their actions and
-  families of tori interpolated over a box of actions. Added
+  families of tori interpolated over a box of actions; with
+  resonance_band= a torus is set up at any actions, also at a resonance,
+  by tying the Fourier modes with small divisors smoothly to those of the
+  Staeckel approximation. Added
   actionAngleLift, the forward transformation through such a family.
 
 - Added the methods SOS and plotSOS to the inverse action-angle classes
