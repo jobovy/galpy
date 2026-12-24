@@ -1314,16 +1314,30 @@ def test_ellipsoidal_convergence_warning():
         match=r"one-dimensional integral over the surface density \(nu\) is not converged at 1 of 1",
     ):
         lensing.ellipsoidal.deflection(pot, 10.0, 3.0, nu=8)
-    # A Gaussian (which is compared with three quarters of the nodes) with
-    # too few nodes; positions far outside it use a series and do not count
-    pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=0.8, c=0.6)
+    # A Gaussian that goes through the integral (one whose projection is
+    # nearly, but not exactly, round; it is compared with three quarters of
+    # the nodes) with too few nodes: the errors at the five positions are
+    # 2e-9, 2e-6, 5e-3, 3e-2, and none for the position far outside it,
+    # which uses a series and does not count
+    pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=0.998, c=0.998)
     with pytest.warns(
         galpyWarning,
-        match=r"not converged at 4 of 5 positions: using three quarters",
+        match=r"not converged at 3 of 5 positions: using three quarters",
     ):
         lensing.ellipsoidal.deflection(
             pot, numpy.array([0.1, 1.0, 5.0, 8.0, 3e4]), 0.2, nu=8
         )
+    # A Gaussian with a closed form does not use nu and never warns
+    pot = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, b=0.8, c=0.6)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        few = lensing.ellipsoidal.deflection(
+            pot, numpy.array([0.1, 1.0, 5.0, 8.0, 3e4]), 0.2, nu=8
+        )
+    default = lensing.ellipsoidal.deflection(
+        pot, numpy.array([0.1, 1.0, 5.0, 8.0, 3e4]), 0.2
+    )
+    assert numpy.all(few[0] == default[0]) and numpy.all(few[1] == default[1])
     # and none when converged, also for a component that is zero by symmetry
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
@@ -1977,14 +1991,14 @@ def test_gaussian_kernel_vs_generic_ellipsoidal_code():
         for pot in pots:
             generic, _ = ellipsoidal._deflection_and_hessian(pot, x, y, 64, 64, hess)
             generic = numpy.array(generic)
-            single = numpy.array(func(pot, x, y, nu=64))
+            single = numpy.array(ellipsoidal._gaussian_kernel([pot], x, y, 64, hess)[0])
             size = numpy.sqrt(numpy.sum(generic**2.0, axis=0))
             assert numpy.all(numpy.fabs(single - generic) < 1e-13 * size), (
                 "Gaussian kernel for one component differs from the generic "
                 "ellipsoidal integral"
             )
             total = generic if total is None else total + generic
-        batch = numpy.array(func(sum(pots[1:], pots[0]), x, y, nu=64))
+        batch = numpy.array(ellipsoidal._gaussian_kernel(pots, x, y, 64, hess)[0])
         size = numpy.sqrt(numpy.sum(total**2.0, axis=0))
         assert numpy.all(numpy.fabs(batch - total) < 1e-13 * size), (
             "Gaussian kernel for several components differs from the sum of "
@@ -2858,4 +2872,121 @@ def test_isothermal_power_law_closed_form():
             assert numpy.all(
                 numpy.fabs(one - two) < 1e-11 * numpy.amax(numpy.fabs(two), axis=0)
             ), "Isothermal closed form does not agree with the general power law"
+    return None
+
+
+def test_gaussian_closed_form():
+    # Deflection and Hessian of Gaussian components in closed form (Shajib
+    # 2019, MNRAS 488, 1387, eqs. 4.11-4.14), against a 40-digit evaluation
+    # of the same expressions for a Gaussian along the axes, component by
+    # component and each relative to itself: at any angle from 1e-9 to 8
+    # widths, within 1e-10 to 1e-2 rad of the major axis (where alpha_y is
+    # small and the two terms of the expression nearly cancel), and of the
+    # minor axis. Measured: deflection up to 3e-12, Hessian up to 5e-11
+    # (both for q = 0.95; an order of magnitude better for q <= 0.5)
+    import mpmath
+
+    from galpy.lensing import ellipsoidal
+
+    mpmath.mp.dps = 40
+
+    def reference(x, y, kappa0, sig, q):
+        x, ya, sig, q = (mpmath.mpf(float(v)) for v in (x, abs(y), sig, q))
+
+        def w(z):
+            return mpmath.exp(-z * z) * mpmath.erfc(-1j * z)
+
+        Z = q * mpmath.mpc(x, ya) / (sig * mpmath.sqrt(2 * (1 - q * q)))
+        E = mpmath.exp(-(q * q * x * x + ya * ya) / (2 * sig * sig))
+        vs = -1j * (w(Z) - E * w(mpmath.mpc(q * Z.real, Z.imag / q)))
+        alpha = kappa0 * sig * mpmath.sqrt(2 * mpmath.pi / (1 - q * q)) * vs
+        kappa = kappa0 * E
+        gamma = -(
+            (1 + q * q) * kappa
+            - 2 * q * kappa0
+            + mpmath.sqrt(2 * mpmath.pi)
+            * q
+            * q
+            * kappa0
+            * mpmath.mpc(x, ya)
+            / (sig * mpmath.sqrt(1 - q * q))
+            * vs
+        ) / (1 - q * q)
+        sign = 1.0 if y >= 0.0 else -1.0
+        return [
+            float(alpha.real),
+            -sign * float(alpha.imag),
+            float(kappa + gamma.real),
+            -sign * float(gamma.imag),
+            float(kappa - gamma.real),
+        ]
+
+    rng = numpy.random.default_rng(3)
+    n, sigma = 40, 0.7
+    for q in (0.2, 0.5, 0.95):
+        # b = c = q seen along z: widths sigma along x and q sigma along y
+        pot = potential.TriaxialGaussianPotential(amp=1.3, sigma=sigma, b=q, c=q)
+        kappa0 = 4.0 * numpy.pi * lensing.surface_density(pot, 1e-200, 0.0)
+        r = sigma * numpy.concatenate(
+            [
+                10.0 ** rng.uniform(-9.0, 0.9, n),
+                10.0 ** rng.uniform(-2.0, 0.9, n),
+                10.0 ** rng.uniform(-2.0, 0.9, n),
+            ]
+        )
+        phi = numpy.concatenate(
+            [
+                rng.uniform(0.0, 2.0 * numpy.pi, n),
+                10.0 ** rng.uniform(-10.0, -2.0, n) * rng.choice([-1.0, 1.0], n),
+                numpy.pi / 2.0 + 10.0 ** rng.uniform(-10.0, -2.0, n),
+            ]
+        )
+        x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+        expect = numpy.array(
+            [reference(xx, yy, kappa0, q * sigma, q) for xx, yy in zip(x, y)]
+        ).T
+        out = list(lensing.deflection(pot, x, y)) + list(lensing.hessian(pot, x, y))
+        for o, e in zip(out, expect):
+            assert numpy.all(numpy.fabs(o / e - 1.0) < 1e-10), (
+                "Closed form of a Gaussian component is not accurate"
+            )
+    # Any orientation, from 1e-6 to 300, against the integral over u of the
+    # other profiles with many nodes (measured: 2e-13 to 7e-13); beyond ten
+    # widths the Hessian is the far-field series, the deflection is not
+    r = 10.0 ** rng.uniform(-6.0, 2.5, 60)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 60)
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    for pot in _inclined_gaussians():
+        for hess, func in [(False, lensing.deflection), (True, lensing.hessian)]:
+            generic = numpy.array(
+                ellipsoidal._deflection_and_hessian(pot, x, y, 1024, 64, hess)[0]
+            )
+            out = numpy.array(func(pot, x, y))
+            assert numpy.all(
+                numpy.sqrt(numpy.sum((out - generic) ** 2.0, axis=0))
+                < 1e-11 * numpy.sqrt(numpy.sum(generic**2.0, axis=0))
+            ), "Closed form of an inclined Gaussian component is not accurate"
+    # A round projection: alpha = 4 M(<R) / R with the mass of a circular
+    # Gaussian, also at the center and far out (the function itself: the
+    # top-level ones replace the center)
+    pot = potential.TriaxialGaussianPotential(amp=1.3, sigma=sigma)
+    kappa0 = 4.0 * numpy.pi * lensing.surface_density(pot, 1e-200, 0.0)
+    x = numpy.array([0.0, 1e-9, 0.3, 2.0, 50.0])
+    y = numpy.array([0.0, 2e-9, -0.4, 1.0, -20.0])
+    R2 = x**2.0 + y**2.0
+    g = numpy.array(
+        [
+            float(-mpmath.expm1(-mpmath.mpf(float(t))) / mpmath.mpf(float(t)))
+            if t > 0.0
+            else 1.0
+            for t in R2 / (2.0 * sigma**2.0)
+        ]
+    )
+    ax, ay = ellipsoidal._gaussian_closed_form(pot, x, y, False)
+    assert numpy.all(numpy.fabs(ax - kappa0 * g * x) <= 1e-14 * kappa0 * numpy.fabs(x))
+    assert numpy.all(numpy.fabs(ay - kappa0 * g * y) <= 1e-14 * kappa0 * numpy.fabs(y))
+    hxx, hxy, hyy = ellipsoidal._gaussian_closed_form(pot, x, y, True)
+    kappa = kappa0 * numpy.exp(-R2 / (2.0 * sigma**2.0))
+    assert numpy.all(numpy.fabs(0.5 * (hxx + hyy) - kappa) < 1e-14 * kappa0)
+    assert numpy.fabs(hxx[0] - kappa0) < 1e-14 * kappa0 and hxy[0] == 0.0
     return None

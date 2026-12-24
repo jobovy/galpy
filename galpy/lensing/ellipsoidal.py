@@ -1437,10 +1437,7 @@ def _gaussian_closed_form_near(pot, x, y, hess):
     vs = numpy.where(z.imag < 0.0, numpy.conj(vs), vs)
     if not hess:
         alpha = (
-            kappa0
-            * numpy.sqrt(2.0 * numpy.pi * s2 / (1.0 - q2))
-            * numpy.conj(vs)
-            * rot
+            kappa0 * numpy.sqrt(2.0 * numpy.pi * s2 / (1.0 - q2)) * numpy.conj(vs) * rot
         )
         return [alpha.real, alpha.imag]
     kappa = kappa0 * E
