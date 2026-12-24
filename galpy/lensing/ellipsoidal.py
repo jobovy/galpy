@@ -1362,22 +1362,71 @@ def _gaussian_far_field(pots, x, y, hess):
     return outs[:-1], outs[-1], numpy.concatenate(nears, axis=-1)
 
 
-# Closed form of Gaussian components: for a projected axis ratio q with
-# 1-q^2 above _GAUSSIAN_CLOSED_MIN; rounder ones go through the integral
-# over u, except those round to _GAUSSIAN_ROUND, which have their own form
+# Closed form of Gaussian components (see _gaussian_closed_form): used for a
+# projected axis ratio q with 1-q^2 of at least _GAUSSIAN_CLOSED_MIN (its
+# error is about 2e-13 / [1-q^2]); rounder ones go through the integral over
+# u, except those round to _GAUSSIAN_ROUND, which have the closed form of a
+# circular Gaussian. The form with the Dawson function is used where the
+# larger of the two imaginary parts is below _GAUSSIAN_DAWSON_YMAX
 _GAUSSIAN_CLOSED_MIN = 1e-2
 _GAUSSIAN_ROUND = 1e-13
 _GAUSSIAN_DAWSON_YMAX = 0.5
 
 
-def _gaussian_closed_form(pot, x, y, hess):
-    # PROTOTYPE: for the Hessian the closed form up to _GAUSSIAN_FAR widths and
-    # the far-field series beyond (the closed form of the shear cancels far
-    # out; that of the deflection does not)
+def _gaussian_shape(pot):
+    # Mean and half-difference of the eigenvalues of the projected shape
+    # matrix (the squared major and minor widths are sigma^2 times their
+    # sum and difference) and q^2, the square of the projected axis ratio
     P, _ = _projected_shape(pot)
     mean = 0.5 * (P[0, 0] + P[1, 1])
     diff = numpy.sqrt(0.25 * (P[0, 0] - P[1, 1]) ** 2.0 + P[0, 1] ** 2.0)
-    q2 = (mean - diff) / (mean + diff)
+    return P, mean, diff, (mean - diff) / (mean + diff)
+
+
+def _gaussian_closed_form(pot, x, y, hess):
+    """
+    Deflection or Hessian of a Gaussian component in closed form.
+
+    Parameters
+    ----------
+    pot : TriaxialGaussianPotential
+        Gaussian component.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    list of numpy.ndarray or None
+        [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy]; None for a component whose projection is nearly, but not exactly, round, which has to go through the integral over u.
+
+    Notes
+    -----
+    In the frame of its principal axes the projection is kappa = kappa_0 exp(-[q^2 x^2 + y^2] / [2 s^2]) with s the width along the minor axis and q the axis ratio, for which Shajib (2019; MNRAS 488, 1387) gives, with z = x + i y,
+
+    alpha_x - i alpha_y = kappa_0 s sqrt(2 pi / [1-q^2]) varsigma(z; q)    (eq. 4.11),
+
+    varsigma = -i [w(Z) - E w(Z')] ,  Z = q z / (s sqrt[2 (1-q^2)]) ,  Z' = q Re Z + i Im Z / q ,  E = exp(-[q^2 x^2 + y^2] / [2 s^2])
+
+    (eqs. 4.12 and 4.14 written with the Faddeeva function w), and for the shear gamma_1 - i gamma_2
+
+    -([1+q^2] kappa - 2 q kappa_0 + sqrt(2 pi) q^2 kappa_0 z varsigma / [s sqrt(1-q^2)]) / (1-q^2)    (eq. 4.13).
+
+    Three things are done differently from the expressions as printed:
+
+    - w grows exponentially in the lower half plane, so varsigma is evaluated at |y| and conjugated for y < 0.
+    - With w(z) = exp(-z^2) + 2i D(z) / sqrt(pi), D the Dawson function, the exponentials of the two terms are equal, E exp(-Z'^2) = exp(-Z^2), and drop out: varsigma = 2 [D(Z) - E D(Z')] / sqrt(pi). In the form with w they cancel numerically instead: near the major axis the component of the deflection along the minor axis loses up to all but three digits, and the whole deflection loses digits in proportion to s / r at small radii. The form with D has neither problem, but D grows as exp([Im Z]^2), so it is used for Im Z' < _GAUSSIAN_DAWSON_YMAX and the form with w elsewhere. (The Dawson form and the switch on the larger imaginary part were worked out with the galpy-backends session.)
+    - The terms of the shear cancel as 1/|z|^2 far out (to 1e-11 at 10 to 30 widths, 1e-9 to 5e-7 out to 1000), so the Hessian uses the far-field series beyond _GAUSSIAN_FAR major-axis widths, as the integral over u does. The deflection does not cancel and agrees with the series to 1e-14 from 11 to 1e8 widths, so it uses the closed form everywhere.
+
+    Measured against a 50-digit evaluation: deflection 1e-13 to 5e-13 for q <= 0.8 and 1e-12 to 9e-12 for q = 0.99, from 1e-9 to 30 widths including the neighborhoods of both axes and of the switch between the two forms; each component of the deflection and the Hessian relative to itself to 3e-12 and 5e-11 for q <= 0.95. The error grows as about 2e-13 / (1-q^2) (1e-9 at q = 0.9999), hence _GAUSSIAN_CLOSED_MIN. A component whose projection is round has alpha = kappa_0 (1 - exp[-t]) / t (x, y) with t = R^2 / (2 s^2).
+
+    For ten components at 10,000 positions this takes 0.07 s for the deflection and 0.08 s for the Hessian, against 0.5 to 0.6 s for the integral over u with its convergence check.
+
+    - 2026-12-24 - Written - Bovy (UofT)
+
+    """
+    P, mean, diff, q2 = _gaussian_shape(pot)
     if _GAUSSIAN_ROUND <= 1.0 - q2 < _GAUSSIAN_CLOSED_MIN:
         return None
     if not hess:
@@ -1396,13 +1445,11 @@ def _gaussian_closed_form(pot, x, y, hess):
 
 
 def _gaussian_closed_form_near(pot, x, y, hess):
-    # PROTOTYPE: deflection or Hessian of one Gaussian component in closed
-    # form; returns None when the component has to go through the integral
-    P, prefac = _projected_shape(pot)
+    # The closed form itself (see _gaussian_closed_form), without the far
+    # field of the Hessian
+    P, mean, diff, q2 = _gaussian_shape(pot)
+    _, prefac = _projected_shape(pot)
     kappa0 = 4.0 * numpy.pi * pot._amp * prefac * numpy.sqrt(numpy.pi * pot._twosigma2)
-    mean = 0.5 * (P[0, 0] + P[1, 1])
-    diff = numpy.sqrt(0.25 * (P[0, 0] - P[1, 1]) ** 2.0 + P[0, 1] ** 2.0)
-    q2 = (mean - diff) / (mean + diff)
     s2 = 0.5 * pot._twosigma2 * (mean - diff)
     if 1.0 - q2 < _GAUSSIAN_ROUND:
         R2 = x**2.0 + y**2.0
@@ -1414,8 +1461,6 @@ def _gaussian_closed_form_near(pot, x, y, hess):
         kappa = kappa0 * numpy.exp(-R2 / (2.0 * s2))
         dg = numpy.where(center, 0.0, (kappa - g) / numpy.where(center, 1.0, R2))
         return [g + 2.0 * x**2.0 * dg, 2.0 * x * y * dg, g + 2.0 * y**2.0 * dg]
-    if 1.0 - q2 < _GAUSSIAN_CLOSED_MIN:
-        return None
     q = numpy.sqrt(q2)
     rot = numpy.exp(0.5j * numpy.arctan2(2.0 * P[0, 1], P[0, 0] - P[1, 1]))
     z = (x + 1j * y) * numpy.conj(rot)
