@@ -171,7 +171,7 @@ from ..util import conversion, galpyWarning
 
 _DEFAULT_N = 400
 _DEFAULT_RMIN = 1e-8
-# Warn when the rule with half the nodes differs by more than this
+# Warn when a rule with fewer nodes (see _CHECK_DIVISORS) differs by more than this
 _HALF_RULE_TOL = 1e-6
 _DEFAULT_NPATH = 32
 # Path integral of the lensing potential: a panel of the path is bisected
@@ -188,6 +188,14 @@ _R_POWERS = {
     evaluatephi2derivs: 2,
     evaluateRphiderivs: 1,
 }
+# A difference between two rules does not count when it is below this
+# fraction of the largest integral of the absolute value among the functions
+# integrated together (measured rounding noise of such differences: 1e-16)
+_NOISE_FLOOR = 1e-14
+# The result of the first rule with n nodes is compared with those of the
+# rules with n divided by each of these: with half the nodes alone, two
+# rules that are both wrong can agree by accident
+_CHECK_DIVISORS = (2, 3)
 # Second rule of the line-of-sight integral, for positions at which the
 # first is not converged: nodes out to |z| = R sinh(_LOG_RULE_RANGE), and the
 # part of the rule (in u) whose share of the integral of the absolute value
@@ -329,7 +337,7 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
     """
     if n < 2:
         raise ValueError(
-            "galpy.lensing: n must be at least 2 (the convergence check uses n//2 nodes)"
+            "galpy.lensing: n must be at least 2 (the convergence check uses n//2 and n//3 nodes)"
         )
     x, y = _replace_center(x, y, rmin)
     # (arrays also for a single position, to index below)
@@ -355,13 +363,16 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
         # For each function, whether a quantity of its integrand matters:
         # relative to the largest integral of |f| among the functions,
         # after division by the power of R that makes them commensurate
-        # (see _R_POWERS), it has to exceed the square of the tolerance. A
-        # function that is zero up to rounding (a derivative with respect
-        # to phi of a potential that is axisymmetric around the line of
-        # sight but computes it numerically) has no converged digits
-        # relative to itself and does not need any
+        # (see _R_POWERS), it has to exceed _NOISE_FLOOR. A function that
+        # is zero up to rounding (a derivative with respect to phi of a
+        # potential that is axisymmetric around the line of sight but
+        # computes it numerically) has no converged digits relative to
+        # itself and does not need any. The floor is that of rounding
+        # noise and no higher: a function that is small because of a
+        # symmetry (the torque next to a symmetry axis of an inclined
+        # disk) can be the only one that shows that the rule has failed
         factors = [R[index] ** -float(_R_POWERS.get(func, 0)) for func in funcs]
-        floor = _HALF_RULE_TOL**2.0 * functools.reduce(
+        floor = _NOISE_FLOOR * functools.reduce(
             numpy.maximum,
             [
                 factor * numpy.sum(numpy.fabs(full), axis=-1)
@@ -370,31 +381,39 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
         )
         return [lambda q, factor=factor: ~(factor * q <= floor) for factor in factors]
 
-    def estimate(integrands, coarse, index):
-        # Largest difference with the rule of half the nodes among the
+    def estimate(integrands, coarser, index):
+        # Largest difference with the rules of fewer nodes among the
         # functions, relative to the integral of |f|; zero when the
         # integrand is zero or the difference does not matter
         diff = 0.0
-        for matters, full, half in zip(
-            significant(integrands, index), integrands, coarse
-        ):
-            norm = numpy.sum(numpy.fabs(full), axis=-1)
-            change = numpy.fabs(numpy.sum(full, axis=-1) - numpy.sum(half, axis=-1))
-            diff = numpy.maximum(
-                diff,
-                numpy.where(matters(change), change, 0.0)
-                / numpy.where(norm > 0.0, norm, 1.0),
-            )
+        for coarse in coarser:
+            for matters, full, fewer in zip(
+                significant(integrands, index), integrands, coarse
+            ):
+                norm = numpy.sum(numpy.fabs(full), axis=-1)
+                change = numpy.fabs(
+                    numpy.sum(full, axis=-1) - numpy.sum(fewer, axis=-1)
+                )
+                diff = numpy.maximum(
+                    diff,
+                    numpy.where(matters(change), change, 0.0)
+                    / numpy.where(norm > 0.0, norm, 1.0),
+                )
         return diff
 
     def first_rule(pot, index=Ellipsis):
         # Nodes on the scale of R (see _whole_line_rule); the estimate is
-        # the difference with half the nodes
+        # the difference with fewer nodes (see _CHECK_DIVISORS)
         integrands = integrate(pot, *_whole_line_rule(n), index)
         return (
             [numpy.sum(integrand, axis=-1) for integrand in integrands],
             estimate(
-                integrands, integrate(pot, *_whole_line_rule(n // 2), index), index
+                integrands,
+                [
+                    integrate(pot, *_whole_line_rule(max(n // divisor, 1)), index)
+                    for divisor in _CHECK_DIVISORS
+                ],
+                index,
             ),
         )
 
@@ -405,8 +424,11 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
         # integrand next to the cut is added
         nodes, weights, tail = _log_line_rule(2 * n)
         integrands = integrate(pot, nodes, weights, index)
+        # (compared with half the nodes only: a third of them is too few
+        # for this rule where it is accurate, e.g., 2e-6 far inside the
+        # core of a Plummer sphere whose result is good to 1e-10)
         diff = estimate(
-            integrands, integrate(pot, *_log_line_rule(n)[:2], index), index
+            integrands, [integrate(pot, *_log_line_rule(n)[:2], index)], index
         )
         for matters, full in zip(significant(integrands, index), integrands):
             norm = numpy.sum(numpy.fabs(full), axis=-1)
@@ -460,7 +482,7 @@ def _los_integrate(funcs, Pot, x, y, t, n, rmin):
     maxdiff = numpy.amax(diff, initial=0.0)
     if nbad > 0:
         warnings.warn(
-            f"galpy.lensing: the line-of-sight quadrature is not converged at {nbad} of {R.size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (for each component of the potential, relative to the integral of the absolute value of its integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase n",
+            f"galpy.lensing: the line-of-sight quadrature is not converged at {nbad} of {R.size} positions: using a half or a third of the nodes changes the result by up to {maxdiff:.1e} (for each component of the potential, relative to the integral of the absolute value of its integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase n",
             galpyWarning,
         )
     return out, R, phi

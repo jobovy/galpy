@@ -698,6 +698,30 @@ def test_line_of_sight_check_ignores_functions_that_are_rounding_noise():
         warnings.simplefilter("ignore", galpyWarning)
         rx, ry = lensing.deflection(disk, x, y, method="los", n=800)
     assert numpy.hypot(ax - rx, ay - ry) > 1e-5 * numpy.hypot(rx, ry)
+    # On a symmetry axis of an inclined disk, and next to it, the torque is
+    # zero or small because of the symmetry, not because it is noise. The
+    # deflection here changes by 7.7e-6 from n = 400 to 800. At 1e-7 rad
+    # from the axis the torque is the only function whose rules disagree
+    # (so the floor below which a difference is ignored has to be that of
+    # rounding noise); on the axis itself the rules with n and n/2 nodes
+    # agree by accident for the radial force, and only the rule with n/3
+    # nodes shows that it is not converged
+    disk = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(
+            a=1.0, b=0.0012356648178602578, normalize=1.0
+        ),
+        inclination=1.2468524929545328,
+        galaxy_pa=0.0,
+    )
+    r = 70.76890677425934
+    for dphi in (0.0, 1e-7):
+        x, y = r * numpy.cos(dphi), r * numpy.sin(dphi)
+        with pytest.warns(galpyWarning, match="line-of-sight quadrature is not"):
+            ax, ay = lensing.deflection(disk, x, y, method="los")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", galpyWarning)
+            rx, ry = lensing.deflection(disk, x, y, method="los", n=800)
+        assert numpy.hypot(ax - rx, ay - ry) > 5e-6 * numpy.hypot(rx, ry)
     return None
 
 
