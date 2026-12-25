@@ -417,6 +417,49 @@ def test_spherical_power_law_slope_range(name):
         )
 
 
+@pytest.mark.parametrize("name", BACKENDS)
+def test_second_line_of_sight_rule(name):
+    # Far inside of the scales of the potential, the first line-of-sight rule
+    # is not converged and the second one is used, for each component and
+    # position: values, derivatives, and compilation
+    x = numpy.array([1e-12, 1e-9, 0.4, 3.0])
+    y = numpy.array([2e-12, 0.0, 0.7, -1.0])
+
+    def f(q, x, y, xp=numpy):
+        pot = PlummerPotential(amp=1.0, b=q) + MiyamotoNagaiPotential(a=1.0, b=0.1)
+        return xp.stack(lensing.deflection(pot, x, y, method="los"))
+
+    xp = jnp if name == "jax" else torch
+    ref, h = f(0.8, x, y), 1e-3
+    fd = (
+        8.0 * (f(0.8 + h, x, y) - f(0.8 - h, x, y))
+        - f(0.8 + 2.0 * h, x, y)
+        + f(0.8 - 2.0 * h, x, y)
+    ) / (12.0 * h)
+    q, bx, by = (_arr(name, v) for v in (0.8, x, y))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        numpy.testing.assert_allclose(_np(f(q, bx, by, xp)), ref, rtol=1e-12)
+    for jac in _jacobians(name, lambda q: f(q, bx, by, xp), q):
+        numpy.testing.assert_allclose(_np(jac), fd, rtol=1e-8)
+    # Traced: the choice is made in the compiled function
+    if name == "jax":
+        g = lambda q, x, y: f(q, x, y, xp)
+        assert_jit_matches_eager(g, q, bx, by, rtol=1e-12)
+        jac = jax.jit(jax.jacrev(g))(q, bx, by)
+        numpy.testing.assert_allclose(_np(jac), fd, rtol=1e-8)
+        batched = jax.vmap(lambda x, y: f(q, x, y, xp))(bx, by)
+    else:
+        batched = torch.func.vmap(lambda x, y: f(q, x, y, xp))(bx, by)
+    numpy.testing.assert_allclose(_np(batched).T, ref, rtol=1e-12)
+    # Single precision
+    f32 = jnp.float32 if name == "jax" else torch.float32
+    q, bx, by = (xp.asarray(v, dtype=f32) for v in (0.8, x, y))
+    out = f(q, bx, by, xp)
+    assert out.dtype == f32
+    numpy.testing.assert_allclose(_np(out), ref, rtol=1e-5)
+
+
 def _halo_and_disk(p):
     # an ellipsoidal component and one that is integrated along the line of sight
     return TriaxialNFWPotential(
