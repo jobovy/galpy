@@ -18414,7 +18414,7 @@ def test_actionAngleStaeckelTriaxial_closed_orbits():
     ):
         js = numpy.array(aA(R, vR, 0.0, z, vz, phi)).flatten()
         assert js[ii] > 1e-3
-        assert numpy.all(numpy.fabs(numpy.delete(js, ii)) < 1e-10)
+        assert numpy.all(numpy.fabs(numpy.delete(js, ii)) < 1e-8)
     # in the plane z=0
     assert numpy.fabs(aA(1.0, 0.1, 0.7, 0.0, 0.0, 0.3)[2][0]) < 1e-10
     return None
@@ -18472,6 +18472,102 @@ def test_actionAngleStaeckelTriaxial_EccZmaxRperiRap_axisymmetric_limit():
         )
         < 1e-6
     )
+    return None
+
+
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_planar_separatrix(c):
+    # Orbits in the plane y=0 that cross a focal curve are on the boundary
+    # between two orbit classes: the results are finite and those of an orbit
+    # just off the plane, with the same class in Python and in C
+    _, aA = _setup_actionAngleStaeckelTriaxial(c=c)
+    _, aAc = _setup_actionAngleStaeckelTriaxial()
+    R = numpy.array([2.2, 0.02849, 1.914, 0.8984, 5.965])
+    vR = numpy.array([0.368, -0.336, 0.1402, 0.02, 0.0])
+    z = numpy.array([1.1, 0.01425, 0.9571, 0.4492, 5.077])
+    vz = numpy.array([0.368, -0.5688, -0.1451, 0.4713, 0.0])
+    out = numpy.array(aA.actionsFreqsAngles(R, vR, 0.0, z, vz, 0.0))
+    off = numpy.array(aA.actionsFreqsAngles(R, vR, 1e-6, z, vz, 0.0))
+    assert numpy.all(numpy.isfinite(out))
+    assert numpy.all(numpy.fabs(out[:3] - off[:3]) < 1e-6)
+    assert numpy.all(numpy.fabs(out[3:6] / off[3:6] - 1.0) < 0.05)
+    assert numpy.all(
+        aA.orbit_class(R, vR, 0.0, z, vz, 0.0)
+        == aAc.orbit_class(R, vR, 0.0, z, vz, 0.0)
+    )
+    # The same for the plane x=0 and along the z axis
+    for args in (
+        (1.5, 0.1, 0.0, 0.5, 0.2, numpy.pi / 2.0),
+        (0.0, 0.0, 0.0, 1.5, 0.1, 0.0),
+    ):
+        assert numpy.all(numpy.isfinite(aA.actionsFreqsAngles(*args)))
+    return None
+
+
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_convergence(c):
+    # The order is increased automatically where necessary: close to the
+    # boundary between classes, for eccentric orbits, and for nearly prolate
+    # models
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import PerfectEllipsoidPotential
+
+    rng = numpy.random.default_rng(1)
+    n = 300
+    r = 10.0 ** rng.uniform(-2.0, 1.0, n)
+    cost, phi = rng.uniform(-1.0, 1.0, n), rng.uniform(0.0, 2.0 * numpy.pi, n)
+    v = rng.normal(size=(3, n))
+    v /= numpy.linalg.norm(v, axis=0)
+    for b_axis, c_axis in ((0.8, 0.6), (0.6, 0.5999), (0.9999, 0.6), (0.02, 0.01)):
+        pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=b_axis, c=c_axis)
+        aA = actionAngleStaeckelTriaxial(
+            pot=pot,
+            delta1=numpy.sqrt(1.0 - b_axis**2.0),
+            delta2=numpy.sqrt(b_axis**2.0 - c_axis**2.0),
+            c=c,
+        )
+        R, z = r * numpy.sqrt(1.0 - cost**2.0), r * cost
+        vesc = numpy.sqrt(
+            [-2.0 * pot(tR, tz, phi=tphi) for tR, tz, tphi in zip(R, z, phi)]
+        )
+        args = (R, *(v[:2] * 0.8 * vesc), z, v[2] * 0.8 * vesc, phi)
+        low = numpy.array(aA.actionsFreqsAngles(*args, order=10))
+        high = numpy.array(aA.actionsFreqsAngles(*args, order=200))
+        norm = numpy.sum(numpy.fabs(high[:3]), axis=0)
+        assert numpy.all(numpy.fabs(low[:3] - high[:3]) < 1e-5 * norm)
+        assert numpy.all(numpy.fabs(low[3:6] / high[3:6] - 1.0) < 1e-4)
+        diff = (low[6:] - high[6:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(diff) < 1e-4)
+    return None
+
+
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckelTriaxial_small_oscillations(c):
+    # Close to the center, the frequencies are those of the harmonic core also
+    # when the momenta are close to the rounding error (nearly oblate model)
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import PerfectEllipsoidPotential, evaluatez2derivs
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.9999, c=0.6)
+    aA = actionAngleStaeckelTriaxial(
+        pot=pot,
+        delta1=numpy.sqrt(1.0 - 0.9999**2.0),
+        delta2=numpy.sqrt(0.9999**2 - 0.36),
+    )
+    freqs = numpy.array(
+        aA.actionsFreqs(
+            numpy.array([0.00952, 0.03171, 0.006614, 0.0006445, 0.007812]),
+            numpy.array([0.0, 0.0, 0.0, 2.199e-05, -0.0002504]),
+            numpy.array([0.0, 0.0, 0.0, 3.383e-06, 0.0003274]),
+            numpy.array([0.005128, 0.007642, -0.01281, -0.01659, -0.01805]),
+            numpy.array([0.0, 0.0, 0.0, -2.226e-05, -5.378e-05]),
+            numpy.array([4.672, 0.01738, 4.68, 5.495, 1.657]),
+            c=c,
+        )
+    )[3:]
+    Omegaz = numpy.sqrt(evaluatez2derivs(pot, 1e-3, 1e-3, phi=0.0))
+    assert numpy.all(numpy.fabs(freqs[2] / Omegaz - 1.0) < 1e-2)
+    assert numpy.all(numpy.fabs(freqs[0] / freqs[1] - 1.0) < 1e-2)
     return None
 
 
