@@ -46,6 +46,8 @@ _MOTIONS = {
 _FLAMBDA, _FMU = 0.02, 0.3
 # numbers of samples of a period, doubled until the Fourier series is resolved
 _NMIN, _NMAX = 128, 4096
+# number of starting points tried in the search for a torus with given actions
+_NSTART = 4
 
 
 class _NoTorus(Exception):
@@ -209,18 +211,20 @@ class _Torus:
     def _turning_points(self, labels):
         """The limits of (u,p,q) at the labels: the logarithm of the largest
         sinh(u) and, as ln[x/(1-x)], two numbers x between 0 and 1, which are
-        ratios of sinh^2(u) or sin^2(p) at the two turning points of a radial
-        libration, or sin^2 of the amplitude of another libration"""
+        e^2 for a radial libration, with (1-e)/(1+e) the ratio of sinh^2(u) or
+        sin^2(p) at its two turning points, or sin^2 of the amplitude of another
+        libration. An action that vanishes is proportional to its x"""
         x = 1.0 / (1.0 + numpy.exp(-labels[1:]))
+        ratio = 1.0 / (1.0 + numpy.exp(labels[1])) / (1.0 + numpy.sqrt(x[0])) ** 2.0
         angle = lambda s2: numpy.arcsin(numpy.sqrt(s2))
         su = numpy.exp(labels[0])
         limits = [[0.0, numpy.arcsinh(su)], [0.0, _HALFPI], [0.0, _HALFPI]]
         if self._motions[0] == "radial":
-            limits[0][0] = numpy.arcsinh(su * numpy.sqrt(x[0]))
+            limits[0][0] = numpy.arcsinh(su * numpy.sqrt(ratio))
         if self._motions[1] == "plane":
             limits[1][1] = angle(x[0])
         elif self._motions[1] == "radial":
-            limits[1] = [angle(x[0] * x[1]), angle(x[1])]
+            limits[1] = [angle(ratio * x[1]), angle(x[1])]
         elif self._motions[1] == "mirror":
             limits[1][0] = _HALFPI - angle(x[1])
         if self._motions[2] == "plane":
@@ -318,6 +322,11 @@ class _Torus:
         kinetic = numpy.tensordot(self._I, self._basis(k, y), axes=1)
         return 2.0 * (kinetic - self._w(k, self._tau(k, y)[0]) * self._F(k, y))
 
+    def _rounding(self, k, y):
+        """The round-off in p_k^2: that in the terms that it is the sum of"""
+        terms = numpy.fabs(self._I[:, None] * self._basis(k, y))
+        return 64.0 * numpy.finfo(float).eps * numpy.max(terms)
+
     def _coord(self, k, psi):
         """y_k at the phase psi"""
         c, a = self._ca[k]
@@ -335,12 +344,16 @@ class _Torus:
             N, tail = _NMIN, numpy.inf
             while True:
                 psi = 2.0 * numpy.pi * (numpy.arange(N) + 0.5) / N
-                cos = 1.0 if rot else numpy.cos(psi)
                 y = self._coord(k, psi)
                 p2 = self._p2(k, y)
                 if not numpy.all(p2 > 0.0):
+                    # (for an oscillation of very small amplitude, only because of
+                    # the round-off close to the turning points)
+                    if N > _NMIN and numpy.min(p2) > -self._rounding(k, y):
+                        break
                     raise _NoTorus()
                 # p_k = P cos(psi) (P for a rotation) and dp_k/dI dy_k/dpsi
+                cos = 1.0 if rot else numpy.cos(psi)
                 P = numpy.sqrt(p2) / numpy.fabs(cos)
                 g = self._ca[k][1] / P * self._basis(k, y)
                 n = numpy.arange(N // 2 + 1)
@@ -355,7 +368,7 @@ class _Torus:
             sign = self._sign[k]
             J.append(sign * self._ca[k][1] * numpy.mean(P * cos**2.0))
             dJdI.append(sign * co[:3, 0].real)
-            self._series.append(co[:, : N // 2])
+            self._series.append(co[:, :-1])
         self.J, self._dJdI = numpy.array(J), numpy.array(dJdI)
         self._dIdJ = numpy.linalg.inv(self._dJdI)
         self.Omega = self._dIdJ[0]
@@ -372,36 +385,61 @@ class _Torus:
             except _FAILURES:
                 return numpy.full(3, numpy.inf)
 
-        # The round-off in the logarithm of an action, which is that in the largest: it
-        # does not count for the progress, which that in a small action could hide
-        noise = 1e-12 * scale / numpy.fabs(j)
+        # the round-off in the logarithm of an action: that in the largest
+        noise = 1e-13 * scale / numpy.fabs(j)
         misfit = lambda res: numpy.sum((res * (numpy.fabs(res) > noise)) ** 2.0)
-        # start from the size of the orbit that gives the closest actions
-        starts = [numpy.array([x, 0.0, 0.0]) for x in numpy.linspace(-6.0, 6.0, 13)]
-        res = numpy.array([residual(x) for x in starts])
-        ii = numpy.argmin(numpy.sum(res**2.0, axis=1))
-        labels, res = starts[ii], res[ii]
+        # start from the shape that the relative sizes of the actions suggest
+        # and the sizes of the orbit that give the closest actions
+        frac = numpy.fabs(j) / scale
+        shape = {
+            "box": frac[1:],
+            "short-axis tube": frac[[0, 2]],
+            "inner long-axis tube": numpy.array([frac[1], 0.5]),
+            "outer long-axis tube": frac[:2],
+        }[self._class]
+        shape = numpy.log(shape / (1.0 - shape))
+        starts = [numpy.append(x, shape) for x in numpy.linspace(-6.0, 6.0, 13)]
+        starts = sorted(((x, residual(x)) for x in starts), key=lambda s: misfit(s[1]))
+        for labels, res in starts[:_NSTART]:
+            if numpy.all(numpy.isfinite(res)) and self._newton(
+                residual, labels, res, noise, maxiter
+            ):
+                self._tabulate()
+                return self
+        raise _NoTorus()
+
+    def _newton(self, residual, labels, res, noise, maxiter):
+        """Newton's method for the labels at which residual vanishes, from labels
+        with the residual res; returns whether it converged"""
         for _ in range(maxiter):
             if numpy.all(numpy.fabs(res) < 10.0 * noise):
-                break
-            dist = misfit(res)
-            eps = 1e-6
+                residual(labels)
+                return True
+            # (the round-off is then at most 1e-9/|J_k| times the largest action)
+            eps = 1e-4
             jac = [(residual(labels + eps * e) - res) / eps for e in numpy.eye(3)]
-            step = numpy.linalg.solve(numpy.array(jac).T, -res)
+            if not numpy.all(numpy.isfinite(jac)):
+                return False
+            inverse = numpy.linalg.pinv(numpy.array(jac).T)
+            step = -inverse @ res
             frac = 1.0 / max(1.0, numpy.max(numpy.fabs(step)) / 2.0)
-            while True:
-                new = residual(labels + frac * step)
-                if misfit(new) < dist:
-                    break
+            # Progress is that in the labels, through the matrix of this step: the
+            # logarithm of a small action can vary much faster than the others
+            clean = lambda res: numpy.where(numpy.fabs(res) > noise, res, 0.0)
+            misfit = lambda res: (
+                numpy.sum((inverse @ clean(res)) ** 2.0)
+                if numpy.all(numpy.isfinite(res))
+                else numpy.inf
+            )
+            dist = misfit(res)
+            new = residual(labels + frac * step)
+            while not misfit(new) < dist:
                 frac /= 2.0
-                if not frac > 1e-6:
-                    raise _NoTorus()
+                if frac < 1e-6:
+                    return False
+                new = residual(labels + frac * step)
             labels, res = labels + frac * step, new
-        else:
-            raise _NoTorus()
-        self._set_labels(labels)
-        self._tabulate()
-        return self
+        return False
 
     def _tabulate(self):
         """Tables of int_0^psi dpsi dp_k/dI dy_k/dpsi, less its secular part,
