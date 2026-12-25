@@ -12,16 +12,16 @@
 #
 #   p_k^2 = 2 w_k [E (tau-Dx) (tau-Dy) + I2 (tau-Dy) + I3 - F_k(tau)]
 #
-# for tau = (lambda,mu,nu) and w = (1/lambda,-1/mu,1/(Dx-nu)). It equals the
-# potential along three lines: that of varying lambda at (mu,nu) = (Dy,0), the
-# x axis, or, for the long-axis tubes, at (Dx,Dy), the z axis; that of varying
-# mu at (lambda0,nu); and that of varying nu at (lambda0,mu0). Each coordinate
+# for tau = (lambda,mu,nu) and w = (1/lambda,-1/mu,1/(Dx-nu)): that of
+# TriaxialStaeckelWrapperPotential, which equals the potential along three lines
+# through a reference point, up to small corrections, for a reference point that
+# follows the torus (see _FLAMBDA and _FMU). Each coordinate
 # librates, y = c + a sin(psi), or rotates, psi = y, and
 #
 #   theta_j = sum_kI dI_I/dJ_j int dpsi_k dp_k/dI_I dy_k/dpsi_k.
 #
 # A torus is specified by its three turning points: that p_k = 0 at each is a
-# linear system for (E,I2,I3), lambda0 and mu0 are functions of them, and they
+# linear system for (E,I2,I3), the reference point is a function of them, and they
 # can be chosen independently of each other in every orbit class.
 #
 # An interpolated family generates the transformation with sum_k S_k(y_k,J),
@@ -42,6 +42,9 @@ from ..potential.Potential import (
     _check_potential_list_and_deprecate,
     _evaluatePotentials,
 )
+from ..potential.TriaxialStaeckelWrapperPotential import (
+    TriaxialStaeckelWrapperPotential,
+)
 from ..util import conversion, galpyWarning
 from ..util._hermite import quintic_hermite_coeffs
 from .actionAngleInverse import actionAngleInverse
@@ -56,9 +59,10 @@ _MOTIONS = {
     "inner long-axis tube": ("plane", "radial", "rotation"),
     "outer long-axis tube": ("radial", "mirror", "rotation"),
 }
-# lambda0 and mu0 as fractions of the torus's extent in lambda and mu. For a box,
-# lambda0 is then close to Dx, where F_lambda and F_mu have to agree
-_FLAMBDA, _FMU = 0.02, 0.3
+# The reference values of lambda and mu, as fractions of the torus's extent in each
+# from its lower end; that of nu is zero (in the plane z = 0), or for long-axis
+# tubes, which rotate in q, that at the z axis
+_FLAMBDA, _FMU = 0.05, 0.3
 # numbers of samples of a period, doubled until the Fourier series is resolved
 _NMIN, _NMAX = 128, 4096
 # number of starting points tried in the search for a torus with given actions
@@ -118,7 +122,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
 
         Notes
         -----
-        - The actions and angles are those of actionAngleStaeckelTriaxial. In a Staeckel potential, for which delta1 and delta2 are its focal lengths, the transformation is exact. In other potentials, every torus is that of a Staeckel potential that approximates the potential along three lines.
+        - The actions and angles are those of actionAngleStaeckelTriaxial. In a Staeckel potential, for which delta1 and delta2 are its focal lengths, the transformation is exact. In other potentials, every torus is that of a TriaxialStaeckelWrapperPotential of the potential, with a reference point that follows the torus.
         - Tori with given actions reproduce actionAngleStaeckelTriaxial point by point, each in its own approximation of the potential. Outside Staeckel potentials, the transformation is therefore not canonical across tori. That of a family (setup_interp=True) is canonical in any potential, with the frequencies the derivatives of the mean energy of its tori, but its angles and frequencies then differ from those of actionAngleStaeckelTriaxial.
         - Points for which the solution for the phases does not converge in maxiter iterations are NaN, with a warning.
         - All actions have to be non-zero.
@@ -270,10 +274,14 @@ class _Torus:
     """A torus of the Staeckel model of a potential"""
 
     def __init__(self, aA, orbit_class, sign):
-        self._potential, self._motions = aA._potential, _MOTIONS[orbit_class]
+        self._motions = _MOTIONS[orbit_class]
         self._class, self._sign = orbit_class, sign
         self.Dx, self.Dy, self.d1 = _foci(aA)
-        self._xaxis = "long-axis" not in orbit_class
+        self._model = TriaxialStaeckelWrapperPotential(
+            pot=aA._pot, delta1=numpy.sqrt(self.d1), delta2=numpy.sqrt(self.Dy)
+        )
+        # (not exactly at the z axis, where the line of varying mu is a point)
+        self._q0 = 0.0 if "long-axis" not in orbit_class else _HALFPI - 3e-5
 
     def _turning_points(self, labels):
         """The limits of (u,p,q) at the labels: the logarithm of the largest
@@ -302,11 +310,10 @@ class _Torus:
         """Set up the torus with these labels (see _turning_points)"""
         limits = self._turning_points(labels)
         s2 = numpy.sinh(limits[0]) ** 2.0
-        self._u0 = numpy.arcsinh(numpy.sqrt(s2[0] + _FLAMBDA * (s2[1] - s2[0])))
+        u0 = numpy.arcsinh(numpy.sqrt(s2[0] + _FLAMBDA * (s2[1] - s2[0])))
         s2 = numpy.sin(limits[1]) ** 2.0
-        self._p0 = numpy.arcsin(numpy.sqrt(s2[0] + _FMU * (s2[1] - s2[0])))
-        self._Fu0 = self._F(0, self._u0)
-        self._Fp0 = self._F(1, self._p0)
+        p0 = numpy.arcsin(numpy.sqrt(s2[0] + _FMU * (s2[1] - s2[0])))
+        self._model._set_reference(u0, p0, self._q0)
         self._ca, rows, rhs = [], [], []
         for k, (motion, (lo, hi)) in enumerate(zip(self._motions, limits)):
             # center and amplitude of y_k, or of pi/2-y_k for "mirror"
@@ -351,30 +358,10 @@ class _Torus:
         )
 
     def _F(self, k, y):
-        """F_k in the gauge F_mu(M) = F_nu(N) = 0 for the lambda line at (M,N)"""
+        """F_k of the Staeckel model"""
         y = numpy.asarray(y, dtype="float64")
-        one = numpy.ones_like(y)
-        t, tx, ty = self._tau(k, y)
-        pM, tN = (0.0, t) if self._xaxis else (_HALFPI, ty)
-        if k == 0:
-            return (ty if self._xaxis else tx) * tN * self._Phi(y, pM * one, pM * one)
-        lam0 = self._tau(0, self._u0)[0]
-        N = 0.0 if self._xaxis else self.Dy
-        if k == 1:
-            phi = self._Phi(self._u0 * one, y, pM * one)
-            return (t - lam0) * tN * phi + tN * self._Fu0 / (lam0 - N)
-        mu0 = self._tau(1, self._p0)[0]
-        phi = self._Phi(self._u0 * one, self._p0 * one, y)
-        return (
-            (t - lam0) * (t - mu0) * phi
-            + (t - mu0) * self._Fu0 / (lam0 - mu0)
-            - (t - lam0) * self._Fp0 / (lam0 - mu0)
-        )
-
-    def _Phi(self, u, p, q):
-        """The potential at (u,p,q)"""
-        x = self._x(u, p, q)
-        return self._potential(*(a.ravel() for a in x)).reshape(x[0].shape)
+        tau = numpy.atleast_1d(self._tau(k, y)[0])
+        return self._model._F(k, tau, deriv=False)[0].reshape(y.shape)
 
     def _w(self, k, t):
         return 1.0 / t if k == 0 else -1.0 / t if k == 1 else 1.0 / (self.Dx - t)
@@ -485,9 +472,9 @@ class _Torus:
             # (the round-off is then at most 1e-9/|J_k| times the largest action)
             eps = 1e-4
             jac = [(residual(labels + eps * e) - res) / eps for e in numpy.eye(3)]
-            if not numpy.all(numpy.isfinite(jac)):
-                return False
-            inverse = numpy.linalg.pinv(numpy.array(jac).T)
+            # (no step in a direction in which there is no torus)
+            jac = numpy.where(numpy.isfinite(jac), jac, 0.0)
+            inverse = numpy.linalg.pinv(jac.T)
             step = -inverse @ res
             frac = 1.0 / max(1.0, numpy.max(numpy.fabs(step)) / 2.0)
             # Progress is that in the labels, through the matrix of this step: the
