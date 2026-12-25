@@ -117,7 +117,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         order : int, optional
             Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20.
         c : bool, optional
-            If True (default), use C for the actions and the orbit class where the potential has an implementation in C of its value.
+            If True (default), use C where the potential has an implementation in C of its value.
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -195,7 +195,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             root(lam * mu * nu / (Dx * Dy)),
         )
 
-    def _setup(self, args, kwargs, use_c=True):
+    def _setup(self, args, kwargs):
         """The ellipsoidal coordinates, their momenta, and the functions
         G(tau) of every phase-space point"""
         if len(args) == 5 or (len(args) < 3 and args[0].phasedim() in (3, 5)):
@@ -270,7 +270,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         s["momenta"] = (pu, pp, pq)
         v2 = numpy.sum(v**2.0, axis=0)
         vLv = numpy.sum(x * v, axis=0) ** 2.0 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
-        if not (use_c and self._c and kwargs.get("c", True)):
+        if not self._c or not kwargs.get("c", True):
             E = v2 / 2.0 + self._potential(*x)
             s["G"] = self._separate(E, (lam, mu, nu), v2, vLv, s)
         else:
@@ -280,7 +280,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         return s
 
     def _evaluate_c(self, s, mode, order):
-        """The actions and orbit class using C"""
+        """The orbit class, actions, frequencies, and angles using C"""
         out, err = actionAngleStaeckelTriaxial_c(self._pot, s["points"], mode, order)
         if err > 0:
             raise UnboundError("Orbit seems to be unbound")
@@ -395,7 +395,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 1) floats: phase-space value for single object (each can be a Quantity)
                 2) numpy.ndarray: [N] phase-space values for N objects (each can be a Quantity)
             b) Orbit instance: initial condition used if that's it, orbit(t) if there is a time given as well as the second argument
-        delta1, delta2, order: optional
+        delta1, delta2, order, c: optional
             override the object-wide values, as for __call__
 
         Returns
@@ -422,7 +422,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 1) floats: phase-space value for single object (each can be a Quantity)
                 2) numpy.ndarray: [N] phase-space values for N objects (each can be a Quantity)
             b) Orbit instance: initial condition used if that's it, orbit(t) if there is a time given as well as the second argument
-        delta1, delta2, order: optional
+        delta1, delta2, order, c: optional
             override the object-wide values, as for __call__
 
         Returns
@@ -439,10 +439,11 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _integrate(self, args, kwargs, freqs=False, angles=False):
         """The actions and, optionally, the frequencies and angles"""
-        s = self._setup(args, kwargs, use_c=not freqs)
+        s = self._setup(args, kwargs)
         order = kwargs.get("order", self._order)
         if "points" in s:
-            return tuple(self._evaluate_c(s, 1, order)[:3])
+            mode = 1 + freqs + angles
+            return tuple(self._evaluate_c(s, mode, order)[: 3 * mode])
         glx, glw = numpy.polynomial.legendre.leggauss(order)
         sx, sy, sz = s["signs"]
         # M = d(J_lambda,J_mu,J_nu)/dI, W = d(int p dq)/dI from zero phase, for
@@ -569,7 +570,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """
         s = self._setup(args, kwargs)
         if "points" in s:
-            oclass = self._evaluate_c(s, 0, 1)[3].astype(int)
+            oclass = self._evaluate_c(s, 0, 1)[9].astype(int)
             return _CLASSES[oclass % 2, oclass // 2]
         limits = self._limits(s)
         return _CLASSES[limits[0][2].astype(int), limits[2][3].astype(int)]
