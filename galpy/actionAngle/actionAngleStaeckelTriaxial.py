@@ -319,6 +319,11 @@ class actionAngleStaeckelTriaxial(actionAngle):
             )
             for name, default in (("delta1", self._delta1), ("delta2", self._delta2))
         )
+        # points that are not finite have output NaN; any orbit instead of these
+        values = numpy.array([R, vR, vT, z, vz, phi, d1, Dy])
+        bad = ~numpy.all(numpy.isfinite(values), axis=0)
+        values[:, bad] = numpy.array([1.0, 0.0, 0.0, 0.5, 0.0, 0.5, 0.1, 0.1])[:, None]
+        R, vR, vT, z, vz, phi, d1, Dy = values
         Dx = d1 + Dy
         c, s = numpy.cos(phi), numpy.sin(phi)
         x = numpy.array([R * c, R * s, z])
@@ -347,6 +352,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         p = numpy.arctan2(numpy.sqrt(muy), numpy.sqrt(mux))
         q = numpy.arctan2(x[2] * numpy.sqrt(Dx * Dy / (lam * mu)), numpy.sqrt(nuy))
         s = {"Dx": Dx, "Dy": Dy, "d1": d1, "signs": signs, "coords": (u, p, q)}
+        s["bad"] = bad
         lam, mu, nu = (_tau(k, s["coords"][k], s) for k in range(3))
         # momenta v . dx/d(u,p,q)
         su, cu, sp, cp = numpy.sinh(u), numpy.cosh(u), numpy.sin(p), numpy.cos(p)
@@ -394,10 +400,11 @@ class actionAngleStaeckelTriaxial(actionAngle):
         s["model"] = self._with_reference(ref)
         self._separate_model(s)
         # (the turning points of a very small libration are less precise)
-        s["bad"] = change > 1e-7
-        if numpy.any(s["bad"]):
+        lost = (change > 1e-7) & ~s["bad"]
+        s["bad"] = s["bad"] | lost
+        if numpy.any(lost):
             warnings.warn(
-                f"No torus of the inverse was found through {numpy.sum(s['bad'])} of "
+                f"No torus of the inverse was found through {numpy.sum(lost)} of "
                 f"the {len(change)} points, for which the output is NaN",
                 galpyWarning,
             )
@@ -749,7 +756,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         order = min(kwargs.get("order", self._order), _ORDERS[-1])
         if "points" in s:
             mode = 1 + freqs + angles
-            return tuple(self._evaluate_c(s, mode, order)[: 3 * mode])
+            return _mask_bad(s, self._evaluate_c(s, mode, order)[: 3 * mode])
         sx, sy, sz = s["signs"]
         # M = d(J_lambda,J_mu,J_nu)/dI, W = d(int p dq)/dI from zero phase, for
         # G = E (tau-Dx) (tau-Dy) + I_2 (tau-Dy) + I_3
@@ -962,7 +969,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         Returns
         -------
         numpy.ndarray
-            array of 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube'
+            array of 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube' ('none' for points that are not finite)
 
         Notes
         -----
@@ -972,8 +979,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
         s = self._setup(args, kwargs)
         if "points" in s:
             oclass = self._evaluate_c(s, 0, 1)[9].astype(int)
-            return _CLASSES[oclass % 2, oclass // 2]
-        return self._classes(self._limits(s))
+            out = _CLASSES[oclass % 2, oclass // 2]
+        else:
+            out = self._classes(self._limits(s))
+        return numpy.where(s["bad"], "none", out)
 
     def _classes(self, limits):
         """The orbit classes from the ranges of the coordinates"""
@@ -1019,10 +1028,9 @@ def _take(s, indx):
 
 
 def _mask_bad(s, out):
-    """Set the output for points without a torus of the inverse to NaN"""
-    if "bad" in s:
-        out = tuple(numpy.where(s["bad"], numpy.nan, o) for o in out)
-    return out
+    """Set the output to NaN for points that are not finite or that have no torus of
+    the inverse"""
+    return tuple(numpy.where(s["bad"], numpy.nan, o) for o in out)
 
 
 def _vectorizes(pot):
