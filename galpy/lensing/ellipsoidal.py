@@ -787,9 +787,7 @@ def _power_law(pot, x, y, hess):
         * g**t
         * absw ** (1.0 - t)
         * (w / absw)
-        * special.hyp2f1(
-            1.0, 0.5 * t, 2.0 - 0.5 * t, -numpy.conj(eps) * w / numpy.conj(w)
-        )
+        * _power_law_hyp2f1(t, numpy.conj(eps) * w / numpy.conj(w))
     )
     if not hess:
         return [alpha.real, alpha.imag]
@@ -800,6 +798,27 @@ def _power_law(pot, x, y, hess):
     eitheta = z / r
     gamma = -kappa * eitheta**2.0 + (1.0 - t) * eitheta * alpha / r
     return [kappa + gamma.real, gamma.imag, kappa - gamma.real]
+
+
+def _power_law_hyp2f1(t, u):
+    # 2F1(1, t/2; 2-t/2; -u) for complex u with |u| < 1, the angular function
+    # of the power-law deflection (see _power_law). For the isothermal slope
+    # t = 1 this is
+    #   2F1(1, 1/2; 3/2; -u) = arctan(sqrt[u]) / sqrt(u)
+    # (Abramowitz & Stegun 1972, eq. 15.1.5), which is even in sqrt(u) and
+    # so does not depend on the branch of the root; for |u| < 0.01 from its
+    # series sum_k (-u)^k / (2k+1) to u^7 (next term < 1e-17). This is the
+    # same function to rounding (< 1e-14) and several times faster than the
+    # general one
+    if t != 1.0:
+        return special.hyp2f1(1.0, 0.5 * t, 2.0 - 0.5 * t, -u)
+    small = numpy.absolute(u) < 0.01
+    us = numpy.where(small, u, 0.0)
+    root = numpy.sqrt(numpy.where(small, 1.0, u))
+    series = 1.0 / 15.0
+    for k in range(6, -1, -1):
+        series = 1.0 / (2.0 * k + 1.0) - us * series
+    return numpy.where(small, series, numpy.arctan(root) / root)
 
 
 def _circular_mass(x, hernquist):
