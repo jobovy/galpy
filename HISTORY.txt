@@ -905,8 +905,8 @@ at release.]
   finds its axes. Implemented in Python and in C
   and available in ``Orbit`` methods with ``type='staeckelTriaxial'``.
   ``actionAngleStaeckelTriaxialInverse`` is the inverse transformation, for
-  tori of each of the orbit classes or for an interpolated family of tori, of
-  which the focal lengths can be fitted to each torus with ``delta1='fit'`` and
+  tori with given actions, of which the orbit class is found if it is not given,
+  or for an interpolated family of tori of one orbit class, of which the focal lengths can be fitted to each torus with ``delta1='fit'`` and
   ``delta2='fit'``.
   ``TriaxialStaeckelWrapperPotential`` turns a triaxial potential into a
   potential of Staeckel form, like ``OblateStaeckelWrapperPotential``.
