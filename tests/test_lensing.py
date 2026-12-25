@@ -3864,3 +3864,53 @@ def test_generator_bracket():
         assert numpy.all(numpy.abs(out - ref) < 3e-15 * numpy.abs(ref)), (
             f"Closed-form deflection of the lens with density 1 / [m (m+1)] does not agree with the reference at q = {q}"
         )
+
+
+def test_elliptical_closed_forms_nan_outside_range():
+    # The closed forms of the elliptical NFW, Hernquist and Jaffe lenses are
+    # returned from 1e-150 to 1e30 scale radii and are nan outside (they
+    # under- or overflow there, in places without a sign of it)
+    from galpy.lensing import ellipsoidal
+
+    a = 1.7
+    scale = numpy.array([1e-250, 1e-151, 1e-149, 1.0, 1e29, 1e31, 1e200])
+    inside = numpy.array([False, False, True, True, True, False, False])
+    x, y = 0.6 * a * scale, 0.8 * a * scale
+    for T in (
+        potential.TriaxialNFWPotential,
+        potential.TriaxialHernquistPotential,
+        potential.TriaxialJaffePotential,
+    ):
+        pot = T(amp=1.3, a=a, b=0.7, c=0.5)
+        ep = ellipsoidal._as_ellipsoidal(pot)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            outs = list(lensing.deflection(pot, x, y)) + list(
+                lensing.hessian(pot, x, y)
+            )
+            if T is not potential.TriaxialNFWPotential:
+                # (the potential of the NFW lens is an integral with its own
+                # convergence warning)
+                outs = outs + [ellipsoidal._fast_potential(ep, x, y)]
+        for out in outs:
+            assert numpy.all(numpy.isfinite(out[inside])), (
+                f"Closed form of an elliptical {T.__name__} is not finite inside its range"
+            )
+            assert numpy.all(numpy.isnan(out[~inside])), (
+                f"Closed form of an elliptical {T.__name__} is not nan outside its range"
+            )
+        # values inside are those of the closed form itself, scalars stay
+        # scalars, and the center is not treated as outside the range
+        direct = [
+            f(ep, x[inside], y[inside], hess)
+            for f, hess in (
+                (ellipsoidal._elliptical_nfw, False),
+                (ellipsoidal._elliptical_hernquist, False),
+                (ellipsoidal._elliptical_jaffe, False),
+            )
+        ]
+        direct = [d for d in direct if d is not None][0]
+        assert numpy.all(outs[0][inside] == direct[0])
+        assert numpy.all(numpy.isnan(lensing.deflection(pot, x[0], y[0])))
+        assert numpy.ndim(lensing.deflection(pot, x[0], y[0])[0]) == 0
+        assert ellipsoidal._within_range(ep, numpy.zeros(2), numpy.zeros(2))[2] is None
