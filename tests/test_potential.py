@@ -2215,7 +2215,7 @@ def test_surfdens_infinite_height():
             ref = _explicit_surfdens(p, R, Z)
             if isinstance(p, potential.PowerSphericalPotential):
                 dens = as_numpy(p.dens(Z, 0.0, use_physical=False))
-                ref += 2.0 * dens * Z / (p.alpha - 1.0)
+                ref = ref + 2.0 * dens * Z / (p.alpha - 1.0)
             got = _explicit_surfdens(p, R, numpy.inf)
             assert numpy.fabs(got / ref - 1.0) < 1e-8, (
                 f"surfdens(R={R}, inf) of {type(p).__name__} = {got:e} differs from that at a large height plus the remainder {ref:e}"
