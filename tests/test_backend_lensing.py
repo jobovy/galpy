@@ -2,6 +2,7 @@
 # Backend tests for galpy.lensing: values, derivatives, and compilation with
 # jax and torch
 ###############################################################################
+import functools
 import warnings
 
 import numpy
@@ -505,6 +506,69 @@ def test_lensing_potential_edge_on_thin_disk(name):
     )
     assert out.dtype == f32
     numpy.testing.assert_allclose(_np(out), ref, rtol=1e-5)
+
+
+@pytest.mark.parametrize("cls", (TriaxialNFWPotential, TriaxialHernquistPotential))
+@pytest.mark.parametrize("name", BACKENDS)
+def test_nfw_and_hernquist_closed_forms(name, cls):
+    # Circular projection: closed forms, through the scale radius and over many
+    # decades; otherwise a one-dimensional integral for the lensing potential.
+    # The derivatives of the potential are the deflection, and those with
+    # respect to the shape at a circular one are not lost
+    r = numpy.array([1e-7, 1e-3, 0.3, 1.3, 1.3 * (1.0 + 1e-9), 1.6, 40.0, 1e6])
+    x, y = r * numpy.cos(0.7), r * numpy.sin(0.7)
+    bx, by = _arr(name, x), _arr(name, y)
+    # (eager jax compiles each operation on its own)
+    jit = jax.jit if name == "jax" else lambda f: f
+    pots = (cls(amp=2.0, a=1.3, b=1.0, c=0.6), cls(amp=2.0, a=1.3, b=0.7, c=0.6))
+    for pot in pots:
+        for func in (lensing.deflection, lensing.hessian, lensing.lensing_potential):
+            numpy.testing.assert_allclose(
+                _np(jit(functools.partial(func, pot))(bx, by)),
+                _np(func(pot, x, y)),
+                rtol=1e-11,
+            )
+
+        def f(q, y=by):
+            return lensing.lensing_potential(pot, q, y).sum()
+
+        ax, _ = lensing.deflection(pot, x, y)
+        for grad in _jacobians(name, jit(f), bx):
+            numpy.testing.assert_allclose(_np(grad), ax, rtol=1e-9)
+    f32 = jnp.float32 if name == "jax" else torch.float32
+    xp = jnp if name == "jax" else torch
+    s = slice(1, 6)
+    psi = lensing.lensing_potential(
+        pots[0], xp.asarray(x[s], dtype=f32), xp.asarray(y[s], dtype=f32)
+    )
+    assert psi.dtype == f32
+    numpy.testing.assert_allclose(
+        _np(psi), lensing.lensing_potential(pots[0], x[s], y[s]), rtol=1e-4
+    )
+
+    def g(p):
+        pot = cls(amp=p[0], a=p[1], b=p[2], c=0.6)
+        return lensing.lensing_potential(pot, bx[2:6], by[2:6])
+
+    p, h = numpy.array([2.0, 1.3, 1.0]), 1e-3
+    x, y = x[2:6], y[2:6]
+
+    def ref(p):
+        # (Hernquist and NFW with b != 1 also at p[2] = 1 +/- h)
+        return lensing.lensing_potential(cls(amp=p[0], a=p[1], b=p[2], c=0.6), x, y)
+
+    fd = numpy.stack(
+        [
+            (8.0 * (ref(p + d) - ref(p - d)) - ref(p + 2.0 * d) + ref(p - 2.0 * d))
+            / (12.0 * h)
+            for d in h * numpy.eye(3)
+        ],
+        axis=-1,
+    )
+    for jac in _jacobians(name, jit(g), _arr(name, p)):
+        numpy.testing.assert_allclose(_np(jac), fd, rtol=1e-7, atol=1e-10)
+    if name == "jax":
+        assert_jit_matches_eager(g, _arr(name, p), rtol=1e-12)
 
 
 def _halo_and_disk(p):

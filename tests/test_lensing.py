@@ -59,6 +59,13 @@ class lensing:
         hessian = staticmethod(_numpy_output(galpy_lensing.ellipsoidal.hessian))
 
 
+def _circular_profile(name, x, hernquist):
+    # ellipsoidal._circular_mass or ._circular_potential in the namespace that
+    # is being tested
+    x = get_namespace(x).asarray(x)
+    return as_numpy(getattr(galpy_lensing.ellipsoidal, name)(x, hernquist))
+
+
 def _abel(pot, xi, *args, **kwargs):
     # galpy.lensing.ellipsoidal._abel in the namespace that is being tested
     xi = get_namespace(xi).asarray(xi)
@@ -2406,4 +2413,400 @@ def test_Lens_float_output_can_be_given_as_input():
     assert numpy.all(
         numpy.hypot(images[0] - ax - bx, images[1] - ay - by) < 1e-10 * extent
     ), "Lens equation does not hold for the deflection returned as floats"
+    return None
+
+
+# Reference values for the projected NFW and Hernquist profiles with unit
+# scale radius, computed once with mpmath at 70 digits (mpmath is not a
+# dependency of the tests): x, the projected mass within x over 2 pi,
+#   NFW 2 [ln(x/2) + F] and Hernquist x^2 (1-F) / (x^2-1),
+# and the surface densities
+#   NFW 2 (1-F) / (x^2-1) and Hernquist ([2+x^2] F - 3) / (x^2-1)^2,
+# with F = arccosh(1/x) / sqrt(1-x^2) for x < 1 and arccos(1/x) /
+# sqrt(x^2-1) for x > 1; at every decade from 1e-14 to 1e14, at 1 +- 10^-k
+# for k = 1 to 14, and on both sides of |x^2-1| = 0.25, where the code
+# switches to a series
+# fmt: off
+_NFW_HERNQUIST_REFERENCE = numpy.array(
+    [
+        (1e-14, 3.2429338482476586e-27, 3.1929338482476583e-27, 63.85867696495317, 62.85867696495317),
+        (1e-13, 3.0126753389482542e-25, 2.962675338948254e-25, 59.253506778965075, 58.253506778965075),
+        (1e-12, 2.782416829648849e-23, 2.7324168296488495e-23, 54.64833659297699, 53.64833659297699),
+        (1e-11, 2.5521583203494446e-21, 2.5021583203494444e-21, 50.043166406988895, 49.043166406988895),
+        (1e-10, 2.3218998110500405e-19, 2.2718998110500403e-19, 45.4379962210008, 44.4379962210008),
+        (1e-09, 2.091641301750636e-17, 2.0416413017506358e-17, 40.832826035012715, 39.832826035012715),
+        (1e-08, 1.8613827924512312e-15, 1.8113827924512316e-15, 36.22765584902463, 35.227655849024636),
+        (1e-07, 1.6311242831518385e-13, 1.5811242831518503e-13, 31.62248566303701, 30.622485663037473),
+        (1e-06, 1.4008657738534662e-11, 1.350865773854473e-11, 27.017315477089465, 26.017315477128992),
+        (1e-05, 1.170607264640188e-09, 1.1206072647236086e-09, 22.412145294472168, 21.41214529773399),
+        (0.0001, 9.403487622437286e-08, 8.903487688588443e-08, 17.806975377176887, 16.806975634281518),
+        (0.001, 7.100907722723292e-06, 6.600912610908555e-06, 13.20182522181711, 12.201844024573745),
+        (0.01, 0.0004798671019613396, 0.00042989871988188995, 8.597974397637799, 7.599164212778958),
+        (0.1, 0.02513975260165517, 0.020285880301563825, 4.057176060312765, 3.108547414761948),
+        (0.8651593783806542, 0.5226564284260345, 0.2955825816181451, 0.7897990259011635, 0.33949050551565674),
+        (0.8668914291882229, 0.5238397758404333, 0.29609099270013656, 0.7879991941462112, 0.3383921152532562),
+        (0.9, 0.5463942812184476, 0.3056890412098225, 0.7547877560736358, 0.318298933070833),
+        (0.99, 0.6070323248663871, 0.33065711746694254, 0.6747415926271656, 0.2712919645280475),
+        (0.999, 0.6130389055658507, 0.3330665714031752, 0.6674674101592587, 0.26712434338865665),
+        (0.9999, 0.6136389715467951, 0.3333066657142603, 0.6667466740958731, 0.26671238628624533),
+        (0.99999, 0.613698972206776, 0.33333066665714284, 0.666674666740953, 0.26667123814857197),
+        (0.999999, 0.613704972213376, 0.3333330666665714, 0.6666674666674095, 0.26666712381005714),
+        (0.9999999, 0.6137055722134421, 0.3333333066666657, 0.666666746666674, 0.2666667123809577),
+        (0.99999999, 0.6137056322134427, 0.33333333066666665, 0.6666666746666667, 0.2666666712380953),
+        (0.999999999, 0.6137056382134427, 0.3333333330666667, 0.6666666674666667, 0.2666666671238095),
+        (0.9999999999, 0.6137056388134428, 0.33333333330666665, 0.6666666667466666, 0.26666666671238093),
+        (0.99999999999, 0.6137056388734428, 0.33333333333066667, 0.6666666666746667, 0.2666666666712381),
+        (0.999999999999, 0.6137056388794427, 0.3333333333330667, 0.6666666666674667, 0.2666666666671238),
+        (0.9999999999999, 0.6137056388800427, 0.33333333333330667, 0.6666666666667467, 0.2666666666667124),
+        (0.99999999999999, 0.6137056388801028, 0.33333333333333065, 0.6666666666666746, 0.2666666666666712),
+        (1.00000000000001, 0.6137056388801161, 0.333333333333336, 0.6666666666666586, 0.2666666666666621),
+        (1.0000000000001, 0.613705638880176, 0.33333333333335996, 0.6666666666665867, 0.266666666666621),
+        (1.000000000001, 0.6137056388807761, 0.33333333333360005, 0.6666666666658666, 0.2666666666662095),
+        (1.00000000001, 0.6137056388867761, 0.333333333336, 0.6666666666586667, 0.26666666666209526),
+        (1.0000000001, 0.6137056389467761, 0.33333333336, 0.6666666665866666, 0.2666666666209524),
+        (1.000000001, 0.6137056395467761, 0.3333333336, 0.6666666658666666, 0.2666666662095238),
+        (1.00000001, 0.613705645546776, 0.333333336, 0.6666666586666667, 0.26666666209523815),
+        (1.0000001, 0.6137057055467754, 0.3333333599999991, 0.666666586666674, 0.26666662095238625),
+        (1.000001, 0.6137063055467094, 0.33333359999990475, 0.6666658666674096, 0.2666662095243429),
+        (1.00001, 0.6137123055401094, 0.33333599999047625, 0.6666586667409516, 0.26666209529142804),
+        (1.0001, 0.6137723048800904, 0.33335999904764446, 0.6665866740946033, 0.26662095771375477),
+        (1.001, 0.6143722388610886, 0.3335999047873021, 0.6658674088894166, 0.26621005661232106),
+        (1.01, 0.6203656201002109, 0.3359905015922393, 0.6587403226982439, 0.26214804524959495),
+        (1.1, 0.6796890901422417, 0.3590729978554432, 0.5935090873643689, 0.2257995941913707),
+        (1.116915954761145, 0.6907124890552163, 0.3632496128976428, 0.5823635253233499, 0.2197437862596953),
+        (1.1191520227386447, 0.6921665846704442, 0.3637979913070436, 0.5809143764240453, 0.218959835917292),
+        (10.0, 3.5144833573431558, 0.8608042765278006, 0.01721608553055601, 0.0012321175549660957),
+        (100.0, 7.855263494971936, 0.9844897069128692, 0.00019689794138257383, 1.5314926638412069e-06),
+        (1000.0, 12.432355791067437, 0.9984312013196743, 1.9968624026393486e-06, 1.5668033847264076e-09),
+        (10000.0, 17.034700522099403, 0.9998429403649646, 1.999685880729929e-08, 1.570396397470066e-12),
+        (100000.0, 21.639587984547102, 0.9999842922367297, 1.9999685844734593e-10, 1.5707563275017443e-15),
+        (1000000.0, 26.24472989639931, 0.9999984292056732, 1.9999968584113466e-12, 1.5707923268019652e-18),
+        (10000000.0, 30.849897254955994, 0.9999998429203873, 1.9999996858407748e-14, 1.5707959267949673e-21),
+        (100000000.0, 35.45506715820077, 0.999999984292037, 1.999999968584074e-16, 1.5707962867948973e-24),
+        (1000000000.0, 40.06023731591453, 0.9999999984292037, 1.9999999968584074e-18, 1.5707963227948965e-27),
+        (10000000000.0, 44.66540749907518, 0.9999999998429203, 1.9999999996858407e-20, 1.5707963263948966e-30),
+        (100000000000.0, 49.270577684780534, 0.999999999984292, 1.999999999968584e-22, 1.5707963267548967e-33),
+        (1000000000000.0, 53.87574787074035, 0.9999999999984293, 1.9999999999968583e-24, 1.5707963267908968e-36),
+        (10000000000000.0, 58.48091805672561, 0.9999999999998429, 1.9999999999996858e-26, 1.5707963267944966e-39),
+        (100000000000000.0, 63.08608824271342, 0.9999999999999843, 1.9999999999999686e-28, 1.5707963267948566e-42),
+    ]
+)
+# fmt: on
+
+
+def test_circular_nfw_hernquist_closed_form():
+    # Components with an NFW or Hernquist profile and a circular projection
+    # (spherical, or axisymmetric and seen along the symmetry axis) have
+    # the deflection 4 M(<R) / R and its Hessian in closed form
+    from galpy.lensing import ellipsoidal
+
+    # The projected mass within x, over 28 decades and close to x = 1,
+    # where the expressions are 0/0, against 70 digits
+    rng = numpy.random.default_rng(4)
+    xs = _NFW_HERNQUIST_REFERENCE[:, 0]
+    for hern in (False, True):
+        expect = _NFW_HERNQUIST_REFERENCE[:, 2 if hern else 1]
+        assert numpy.all(
+            numpy.fabs(_circular_profile("_circular_mass", xs, hern) / expect - 1.0)
+            < 1e-13
+        ), "Projected mass of a circular NFW or Hernquist lens is not accurate"
+    assert (
+        numpy.fabs(
+            _circular_profile("_circular_mass", numpy.array([1.0]), False)[0]
+            - 2.0 * (1.0 - numpy.log(2.0))
+        )
+        < 1e-15
+    )
+    assert (
+        numpy.fabs(
+            _circular_profile("_circular_mass", numpy.array([1.0]), True)[0] - 1.0 / 3.0
+        )
+        < 1e-15
+    )
+    # Deflection and Hessian against the one-dimensional integral that was
+    # used before, and against the line-of-sight path
+    x, y = rng.uniform(-3.0, 3.0, (2, 200))
+    for pot in (
+        potential.NFWPotential(a=2.0, normalize=1.0),
+        potential.HernquistPotential(a=1.3, amp=2.0),
+        # (glorder: the forces of these, which the line-of-sight projection
+        # integrates, are themselves quadratures)
+        potential.TriaxialNFWPotential(a=2.0, b=1.0, c=0.6, normalize=1.0, glorder=400),
+        potential.TriaxialHernquistPotential(a=0.7, b=1.0, c=1.4, amp=3.0, glorder=400),
+    ):
+        ell = ellipsoidal._as_ellipsoidal(pot)
+        for hess, func in ((False, lensing.deflection), (True, lensing.hessian)):
+            closed = func(pot, x, y)
+            quad = _deflection_and_hessian(ell, x, y, 256, 64, hess)
+            # (at a few positions: slow for the potentials with glorder)
+            los = func(pot, x[:6], y[:6], method="los")
+            scale = numpy.sqrt(sum(q**2.0 for q in quad))
+            for c, q, l in zip(closed, quad, los):
+                assert numpy.all(numpy.fabs(c - q) < 1e-12 * scale), (
+                    f"Closed-form {func.__name__} of a circular {type(pot).__name__} does not agree with the one-dimensional integral"
+                )
+                assert numpy.all(numpy.fabs(c[:6] - l) < 1e-8 * scale[:6]), (
+                    f"Closed-form {func.__name__} of a circular {type(pot).__name__} does not agree with the line-of-sight projection"
+                )
+    # The deflection and the Hessian themselves over 20 decades and next to
+    # the scale radius (x = 1 +- 1e-14 to 0.1), against 70 digits:
+    # NFWPotential has rho = amp / (4 pi a^3) / (x [1+x]^2), HernquistPotential
+    # rho = amp / (4 pi a^3) / (x [1+x]^3); at (R, 0), psi_yy = alpha / R and
+    # psi_xx = 8 pi Sigma - alpha / R
+    amp, a = 1.7, 2.0
+    table = _NFW_HERNQUIST_REFERENCE[
+        (_NFW_HERNQUIST_REFERENCE[:, 0] > 1e-11)
+        & (_NFW_HERNQUIST_REFERENCE[:, 0] < 1e11)
+    ]
+    xs = table[:, 0]
+    for hern, pot in (
+        (False, potential.NFWPotential(amp=amp, a=a)),
+        (True, potential.HernquistPotential(amp=amp, a=a)),
+    ):
+        mass, sigma = table[:, 2 if hern else 1], table[:, 4 if hern else 3]
+        alphaR = 2.0 * amp * mass / (a * xs) ** 2.0
+        expect = [alphaR * a * xs, alphaR, 2.0 * amp * sigma / a**2.0 - alphaR]
+        ax, ay = lensing.deflection(pot, xs * a, 0.0 * xs)
+        pxx, pxy, pyy = lensing.hessian(pot, xs * a, 0.0 * xs)
+        assert numpy.all(ay == 0.0) and numpy.all(pxy == 0.0)
+        for name, out, ref in zip(
+            ("alpha_x", "psi_yy", "psi_xx"), (ax, pyy, pxx), expect
+        ):
+            assert numpy.all(numpy.fabs(out / ref - 1.0) < 1e-12), (
+                f"Closed-form {name} of a circular {type(pot).__name__} is not accurate"
+            )
+    # Not used when the projection is not circular, or for another profile
+    assert (
+        ellipsoidal._circular(
+            potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6), x, y, False
+        )
+        is None
+    )
+    assert (
+        ellipsoidal._circular(
+            ellipsoidal._as_ellipsoidal(potential.JaffePotential(a=1.0)), x, y, False
+        )
+        is None
+    )
+    return None
+
+
+# Reference values for the lensing potential of a circular NFW lens with
+# unit scale radius, ln^2(x/2) - arccosh^2(1/x) for x < 1 and ln^2(x/2) +
+# arccos^2(1/x) for x > 1, computed once with mpmath at 70 digits at the
+# values of x of _NFW_HERNQUIST_REFERENCE: x and the potential
+# fmt: off
+_NFW_POTENTIAL_REFERENCE = numpy.array(
+    [
+        (1e-14, 1.6464669241238292e-27),
+        (1e-13, 1.531337669474127e-25),
+        (1e-12, 1.4162084148244247e-23),
+        (1e-11, 1.3010791601747222e-21),
+        (1e-10, 1.18594990552502e-19),
+        (1e-09, 1.070820650875318e-17),
+        (1e-08, 9.556913962256156e-16),
+        (1e-07, 8.405621415759162e-14),
+        (1e-06, 7.254328869264767e-12),
+        (1e-05, 6.103036322987702e-10),
+        (0.0001, 4.9517437942121034e-08),
+        (0.001, 3.8004525924409974e-06),
+        (0.01, 0.0002649251781775299),
+        (0.1, 0.015028848240051828),
+        (0.8651593783806542, 0.3982888209409242),
+        (0.8668914291882229, 0.39933531715508197),
+        (0.9, 0.4193898020361214),
+        (0.99, 0.4743186457096187),
+        (0.999, 0.4798393347997363),
+        (0.9999, 0.4803916436191584),
+        (0.99999, 0.48044687686446075),
+        (0.999999, 0.480452400212589),
+        (0.9999999, 0.4804529525476378),
+        (0.99999999, 0.480453007781145),
+        (0.999999999, 0.4804530133044958),
+        (0.9999999999, 0.48045301385683087),
+        (0.99999999999, 0.48045301391206435),
+        (0.999999999999, 0.4804530139175877),
+        (0.9999999999999, 0.48045301391814005),
+        (0.99999999999999, 0.4804530139181953),
+        (1.00000000000001, 0.48045301391820755),
+        (1.0000000000001, 0.48045301391826273),
+        (1.000000000001, 0.4804530139188152),
+        (1.00000000001, 0.4804530139243385),
+        (1.0000000001, 0.480453013979572),
+        (1.000000001, 0.48045301453190714),
+        (1.00000001, 0.48045302005525775),
+        (1.0000001, 0.48045307528876563),
+        (1.000001, 0.48045362762386673),
+        (1.00001, 0.4804591509772383),
+        (1.0001, 0.4805143847468547),
+        (1.001, 0.48106674599774457),
+        (1.01, 0.48659267873248063),
+        (1.1, 0.5420508825631215),
+        (1.116915954761145, 0.5525076351396423),
+        (1.1191520227386447, 0.553890514308742),
+        (10.0, 4.7530397720645405),
+        (100.0, 17.74000864844668),
+        (1000.0, 41.08561432407017),
+        (10000.0, 75.00966681091357),
+        (100000.0, 119.53497180824213),
+        (1000000.0, 174.66381856732303),
+        (10000000.0, 240.39643610055825),
+        (100000000.0, 316.7328473100612),
+        (1000000000.0, 403.6730544860519),
+        (10000000000.0, 501.21705785755256),
+        (100000000000.0, 609.3648574474653),
+        (1000000000000.0, 728.1164532580804),
+        (10000000000000.0, 857.4718452896268),
+        (100000000000000.0, 997.4310335421275),
+    ]
+)
+# fmt: on
+
+
+def test_lensing_potential_closed_forms():
+    # Power laws at any orientation and NFW and Hernquist profiles with a
+    # circular projection have the lensing potential in closed form
+    from galpy.lensing import ellipsoidal, projection
+
+    # The functions against 70 digits over 28 decades and next to x = 1; the
+    # potential of the Hernquist profile, ln(x/2) + F, is half of the
+    # projected mass of the NFW profile
+    rng = numpy.random.default_rng(5)
+    xs = _NFW_POTENTIAL_REFERENCE[:, 0]
+    assert numpy.all(xs == _NFW_HERNQUIST_REFERENCE[:, 0])
+    for hern, expect in (
+        (False, _NFW_POTENTIAL_REFERENCE[:, 1]),
+        (True, 0.5 * _NFW_HERNQUIST_REFERENCE[:, 1]),
+    ):
+        assert numpy.all(
+            numpy.fabs(
+                _circular_profile("_circular_potential", xs, hern) / expect - 1.0
+            )
+            < 1e-13
+        ), "Lensing potential of a circular NFW or Hernquist lens is not accurate"
+    # At the scale radius itself, where the expressions are 0/0
+    one = numpy.array([1.0])
+    assert (
+        numpy.fabs(
+            _circular_profile("_circular_potential", one, False)[0]
+            - numpy.log(2.0) ** 2.0
+        )
+        < 1e-15
+    )
+    assert (
+        numpy.fabs(
+            _circular_profile("_circular_potential", one, True)[0]
+            - 1.0
+            + numpy.log(2.0)
+        )
+        < 1e-15
+    )
+    # Against the integral of the deflection along the path, which is what
+    # was done before and is still done without the closed forms; the path
+    # is not used otherwise
+    x, y = rng.uniform(-3.0, 3.0, (2, 12))
+    ref = (0.8, -0.5)
+    disk = potential.MiyamotoNagaiPotential(a=0.5, b=0.3, normalize=0.4)
+    for pot in (
+        potential.NFWPotential(a=2.0, normalize=1.0),
+        potential.HernquistPotential(a=1.3, amp=2.0),
+        potential.TriaxialHernquistPotential(a=0.7, b=1.0, c=1.4, amp=3.0),
+        potential.PowerSphericalPotential(alpha=1.6, amp=1.3),
+        potential.PowerTriaxialPotential(
+            alpha=2.3, b=0.7, c=0.5, normalize=1.0, zvec=[0.3, 0.2, 1.0], pa=0.4
+        ),
+        potential.NFWPotential(a=2.0, normalize=0.6)
+        + potential.PowerTriaxialPotential(alpha=2.0, b=0.7, c=0.7, normalize=0.4),
+    ):
+        psi = lensing.lensing_potential(pot, x, y, ref=ref)
+        assert psi.shape == x.shape
+        assert numpy.ndim(lensing.lensing_potential(pot, x[0], y[0], ref=ref)) == 0
+        assert numpy.fabs(lensing.lensing_potential(pot, *ref, ref=ref)) < 1e-14
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            # no deflection is evaluated
+            monkeypatch.setattr(projection, "_path_integrate", None)
+            assert numpy.all(lensing.lensing_potential(pot, x, y, ref=ref) == psi)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(ellipsoidal, "_fast_potential", lambda *args: None)
+            path = lensing.lensing_potential(pot, x, y, ref=ref)
+        assert numpy.all(
+            numpy.fabs(psi - path) < 1e-12 * numpy.amax(numpy.fabs(path))
+        ), "Closed-form lensing potential does not agree with the path integral"
+    # and against the line-of-sight projection for the spherical ones
+    for pot in (
+        potential.NFWPotential(a=2.0, normalize=1.0),
+        potential.HernquistPotential(a=1.3, amp=2.0),
+    ):
+        assert numpy.all(
+            numpy.fabs(
+                lensing.lensing_potential(pot, x, y, ref=ref)
+                - lensing.lensing_potential(pot, x, y, ref=ref, method="los")
+            )
+            < 1e-8
+        ), (
+            "Closed-form lensing potential does not agree with the line-of-sight projection"
+        )
+    # In a sum with a component without a closed form, the path integral
+    # is for that component only
+    pot = potential.NFWPotential(a=2.0, normalize=0.6) + disk
+    psi = lensing.lensing_potential(pot, x, y, ref=ref)
+    parts = lensing.lensing_potential(
+        pot[0], x, y, ref=ref
+    ) + lensing.lensing_potential(disk, x, y, ref=ref)
+    assert numpy.all(numpy.fabs(psi - parts) < 1e-13 * numpy.amax(numpy.fabs(psi)))
+    # method is still checked when no path integral is done
+    with pytest.raises(ValueError, match="method must be None"):
+        lensing.lensing_potential(pot[0], x, y, method="closed")
+    # Another profile: neither a closed form nor the integral
+    assert (
+        ellipsoidal._fast_potential(
+            ellipsoidal._as_ellipsoidal(potential.JaffePotential(a=1.0)), x, y
+        )
+        is None
+    )
+    return None
+
+
+def test_lensing_potential_elliptical_nfw_hernquist_integral():
+    # NFW and Hernquist profiles at any orientation: the lensing potential
+    # from one integral over u of the projected mass of the circular
+    # profile, against the integral of the deflection along the path
+    from galpy.lensing import ellipsoidal, projection
+
+    rng = numpy.random.default_rng(8)
+    r = 10.0 ** rng.uniform(-3.0, 2.0, 30)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 30)
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    ref = (0.8, -0.5)
+    for pot in (
+        potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6, normalize=1.0),
+        potential.TriaxialHernquistPotential(
+            a=1.3, b=0.5, c=0.3, amp=2.0, zvec=[0.3, 0.2, 1.0], pa=0.4
+        ),
+        potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6, normalize=0.5)
+        + potential.HernquistPotential(a=0.4, normalize=0.5),
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", galpyWarning)
+            psi = lensing.lensing_potential(pot, x, y, ref=ref)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            # no deflection is evaluated
+            monkeypatch.setattr(projection, "_path_integrate", None)
+            assert numpy.all(lensing.lensing_potential(pot, x, y, ref=ref) == psi)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(ellipsoidal, "_fast_potential", lambda *args: None)
+            path = lensing.lensing_potential(pot, x, y, ref=ref, npath=64)
+        assert numpy.all(
+            numpy.fabs(psi - path) < 1e-12 * numpy.amax(numpy.fabs(path))
+        ), (
+            "Lensing potential from the one-dimensional integral does not agree with the path integral"
+        )
+        assert numpy.fabs(lensing.lensing_potential(pot, *ref, ref=ref)) < 1e-14
+    # nu is that of this integral, and too few nodes are flagged
+    pot = potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6, normalize=1.0)
+    psi = lensing.lensing_potential(pot, x, y, ref=ref)
+    more = lensing.lensing_potential(pot, x, y, ref=ref, nu=128)
+    assert numpy.all(numpy.fabs(more - psi) < 1e-12 * numpy.amax(numpy.fabs(psi)))
+    with pytest.warns(galpyWarning, match="one-dimensional integral over the surface"):
+        lensing.lensing_potential(pot, x, y, ref=ref, nu=4)
     return None
