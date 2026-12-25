@@ -3182,3 +3182,54 @@ def test_elliptical_hernquist_closed_form():
         )
         is None
     )
+
+
+def test_elliptical_hernquist_potential_closed_form():
+    # The lensing potential of a Hernquist component with an elliptical
+    # projection in closed form, against the integral over u, over fourteen
+    # decades of radius, next to the foci and next to the scale ellipse
+    from galpy.lensing import ellipsoidal
+
+    T = potential.TriaxialHernquistPotential
+    rng = numpy.random.default_rng(14)
+    r = 10.0 ** rng.uniform(-8.0, 6.0, 1500)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 1500)
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    x[:500], y[:500] = rng.uniform(-4.0, 4.0, (2, 500))
+    for pot in (
+        T(amp=1.3, a=2.0, b=0.7, c=0.7),
+        T(amp=0.8, a=1.5, b=1.0, c=0.6, zvec=[0.3, -0.5, 0.81], pa=0.7),
+        T(amp=0.8, a=0.7, b=0.8, c=0.3, zvec=[-0.7, 0.1, 0.2], pa=-1.2),
+        T(amp=0.8, a=1.0, b=1.0, c=0.1, zvec=[1.0, 0.0, 0.05], pa=0.2),
+        T(amp=1.0, a=1.0, b=0.999, c=0.999),
+    ):
+        ref = ellipsoidal._potential_integral(pot, x, y, 512)[0]
+        out = ellipsoidal._fast_potential(pot, x, y)
+        assert numpy.all(numpy.fabs(out / ref - 1.0) < 1e-12), (
+            "Closed-form lensing potential of an elliptical Hernquist component does not agree with the one-dimensional integral"
+        )
+    pot = T(amp=1.3, a=2.0, b=0.7, c=0.7)
+    foc = 2.0 * numpy.sqrt(1.0 - 0.7**2.0)
+    d = 2.0 * 10.0 ** rng.uniform(-12.0, -1.0, 300)
+    m = 1.0 + 10.0 ** rng.uniform(-14.0, -0.5, 300) * rng.choice([-1.0, 1.0], 300)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 300)
+    for x, y in (
+        (rng.choice([-1.0, 1.0], 300) * foc + d * numpy.cos(phi), d * numpy.sin(phi)),
+        (2.0 * m * numpy.cos(phi), 2.0 * 0.7 * m * numpy.sin(phi)),
+        # both sides of the hand-over between the two forms
+        (2.0 * 2.0 * m * numpy.cos(phi), 2.0 * 2.0 * 0.7 * m * numpy.sin(phi)),
+    ):
+        ref = ellipsoidal._potential_integral(pot, x, y, 512)[0]
+        out = ellipsoidal._fast_potential(pot, x, y)
+        assert numpy.all(numpy.fabs(out / ref - 1.0) < 1e-12)
+    # Zero at the center, and at the foci themselves
+    assert ellipsoidal._fast_potential(pot, numpy.zeros(1), numpy.zeros(1))[0] == 0.0
+    x, y = numpy.array([-foc, foc]), numpy.zeros(2)
+    ref = ellipsoidal._potential_integral(pot, x, y, 512)[0]
+    assert numpy.all(
+        numpy.fabs(ellipsoidal._fast_potential(pot, x, y) / ref - 1.0) < 1e-12
+    )
+    # No quadrature, so nothing to warn about, whatever nu
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ellipsoidal._fast_potential(pot, x, y, nu=2)

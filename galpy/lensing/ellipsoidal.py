@@ -949,6 +949,110 @@ def _circular_potential(x, hernquist):
     )
 
 
+# Elliptical Hernquist potential: where the form that is regular at the foci
+# hands over to the direct one (in units of the scale ellipse), and the
+# series of ln(1+d) / d
+_HERNQUIST_REGULAR_AMAX = 2.0
+_LOG1P_SERIES_MAX = 0.1
+_LOG1P_COEFFS = (-1.0) ** numpy.arange(20) / (numpy.arange(20) + 1.0)
+
+
+def _elliptical_hernquist_potential(pot, x, y):
+    """
+    Lensing potential in closed form of a component with a Hernquist profile whose projection is not circular.
+
+    Parameters
+    ----------
+    pot : TriaxialHernquistPotential
+        Component with a Hernquist profile and a projection that is not circular.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+
+    Returns
+    -------
+    numpy.ndarray
+        Lensing potential, zero at the center.
+
+    Notes
+    -----
+    Not from a paper; in the notation of _elliptical_hernquist, the density of the Hernquist profile is -1/2 times the derivative with respect to the scale of that of the NFW profile, the lensing potential of the latter in units of the scale is a function psi_N(x / s) times s^2 up to a term that does not depend on the scale derivative used here, and so psi_H = x.alpha_N / 2 with alpha_N the deflection of the elliptical NFW lens (Heyrovsky & Karamazov 2024, eq. 25):
+
+    psi_H = 2 q kappa_h Re[z^2 B / (z^2 - e^2)] ,  B = S F(a) + ln(a / [1+S]) ,  S = (q x1 + i x2 / q) / z .
+
+    This is 0/0 at the foci z = +-e, where B vanishes. With g = sqrt(1-a^2) (i sqrt[a^2-1] outside of the scale ellipse) and d = (S-g) / (1+g), which vanishes at the foci, the same function is
+
+    psi_H = 2 q kappa_h Re[a^2 G / (S+g)] ,  G = F(a) - ln(1+d) / (d [1+g]) ,
+
+    which is used within _HERNQUIST_REGULAR_AMAX of the center (it loses digits far out: 1e-11 at 1e6 scale lengths); ln(1+d) / d comes from its series for small |d|. (Both forms derived by a sub-agent of the lensdyn session, 2026-12-24, and checked against the one-dimensional integral at 30 digits; measured in galpy against the integral over u with 256 to 1024 nodes: 1e-15 to 2e-14 from 1e-8 to 1e6 scale lengths, at 1e-9 to 0.1 from a focus and at 1e-14 to 0.1 from the scale ellipse, for axis ratios 0.9 to 0.2, which is the accuracy of the integral.)
+
+    - 2026-12-24 - Written - Bovy (UofT)
+
+    """
+    P, mean, diff, q2 = _gaussian_shape(pot)
+    _, prefac = _projected_shape(pot)
+    q, e2 = numpy.sqrt(q2), 1.0 - q2
+    major = pot.a * numpy.sqrt(mean + diff)
+    rot = numpy.exp(0.5j * numpy.arctan2(2.0 * P[0, 1], P[0, 0] - P[1, 1]))
+    z = (x + 1j * y) * numpy.conj(rot) / major
+    center = z == 0.0
+    z = numpy.where(center, 1.0, z)
+    a = numpy.sqrt(z.real**2.0 + z.imag**2.0 / q2)
+    u = (a - 1.0) * (a + 1.0)
+    near = numpy.fabs(u) < _SERIES_EMAX
+    F = numpy.where(
+        near,
+        _series(_ARCFUNC_COEFFS, numpy.where(near, u, 0.0), False),
+        _arcfunc(numpy.where(near, 2.0, a)),
+    )
+    S = (q * z.real + 1j * z.imag / q) / z
+    inner = a < _HERNQUIST_REGULAR_AMAX
+    # Regular at the foci
+    g = numpy.sqrt(numpy.where(inner, -u, 0.0) + 0.0j)
+    d = (S - g) / (1.0 + g)
+    small = numpy.absolute(d) < _LOG1P_SERIES_MAX
+    L = numpy.where(
+        small,
+        _series(_LOG1P_COEFFS, numpy.where(small, d, 0.0), False),
+        numpy.log(1.0 + d) / numpy.where(small, 1.0, d),
+    )
+    regular = a**2.0 * (F - L / (1.0 + g)) / (S + g)
+    # Direct
+    zf = numpy.where(inner, 2.0, z)
+    direct = zf**2.0 * (S * F + numpy.log(a / (1.0 + S))) / (zf**2.0 - e2)
+    out = (
+        8.0
+        * numpy.pi
+        * pot._amp
+        * prefac
+        * pot.a
+        * q
+        * major**2.0
+        * numpy.where(inner, regular.real, direct.real)
+    )
+    return numpy.where(center, 0.0, out)
+
+
+def _potential_integral(pot, x, y, nu):
+    # Lensing potential of a component with an NFW or Hernquist profile as
+    # the integral over u of M(<xi[u]) / u (see _fast_potential), and the
+    # integral of the absolute value of its integrand
+    P, prefac = _projected_shape(pot)
+    us, wu, _, _, xiu, _ = _u_integrand_geometry(P, x, y, nu)
+    integrand = (
+        4.0
+        * numpy.pi
+        * pot._amp
+        * prefac
+        * pot.a**3.0
+        * wu
+        / us
+        * _circular_mass(
+            xiu / pot.a, issubclass(_kind(pot), TriaxialHernquistPotential)
+        )
+    )
+    return numpy.sum(integrand, axis=-1), numpy.sum(numpy.fabs(integrand), axis=-1)
+
+
 def _fast_potential(pot, x, y, nu=None):
     """
     Lensing potential of a component that has it in closed form or as a one-dimensional integral, up to a constant.
@@ -983,26 +1087,13 @@ def _fast_potential(pot, x, y, nu=None):
     P, prefac = _projected_shape(pot)
     hernquist = issubclass(kind, TriaxialHernquistPotential)
     if P[0, 1] != 0.0 or P[0, 0] != P[1, 1]:
+        if hernquist:
+            return _elliptical_hernquist_potential(pot, x, y)
         nu = _DEFAULT_NU if nu is None else nu
-
-        def integral(nodes):
-            us, wu, _, _, xiu, _ = _u_integrand_geometry(P, x, y, nodes)
-            integrand = (
-                4.0
-                * numpy.pi
-                * pot._amp
-                * prefac
-                * pot.a**3.0
-                * wu
-                / us
-                * _circular_mass(xiu / pot.a, hernquist)
-            )
-            return numpy.sum(integrand, axis=-1), numpy.sum(
-                numpy.fabs(integrand), axis=-1
-            )
-
-        out, norm = integral(nu)
-        _warn_if_not_converged([out], [norm], {"nu": [integral(nu // 2)[0]]})
+        out, norm = _potential_integral(pot, x, y, nu)
+        _warn_if_not_converged(
+            [out], [norm], {"nu": [_potential_integral(pot, x, y, nu // 2)[0]]}
+        )
         return out
     return (
         8.0
