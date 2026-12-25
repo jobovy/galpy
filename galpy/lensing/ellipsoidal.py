@@ -114,11 +114,8 @@
 #   Only 1 < alpha < 3 has a finite projected and central mass; other
 #   values raise a ValueError.
 #
-#   The defaults are NOT sufficient in the following case, which issues
-#   the warning described below:
-#
-#     * positions far outside a truncated profile:
-#       TriaxialGaussianPotential with sigma=1 at R = 300: 1e-7.
+#   Gaussians have the closed form of Shajib (2019), except where their
+#   projection is nearly, but not exactly, round; see _gaussian_closed_form.
 #
 #   Error estimate. Every result is also computed with n/2 line-of-sight
 #   nodes and, for the deflection and the Hessian, with nu/2 nodes (twice
@@ -158,6 +155,7 @@ from ..backend import (
     is_backend_array,
 )
 from ..backend import special as _bspecial
+from ..backend._coerce import lazy_cond
 from ..backend._namespaces import concretely_true, stop_gradient
 from ..backend.quadrature import gauss_legendre_01
 from ..potential.EllipsoidalPotential import EllipsoidalPotential
@@ -841,6 +839,9 @@ def _hyp2f1(t, eps, w):
         if not is_backend_array(eps)
         else (-xp.conj(eps) * w / xp.conj(w))
     )
+    if not is_backend_array(t) and t == 1.0:
+        # (not for an array, for the derivative with respect to t)
+        return _isothermal_hyp2f1(-arg)
     if xp is numpy:
         return special.hyp2f1(1.0, 0.5 * t, 2.0 - 0.5 * t, arg)
     # Its power series, whose terms fall as |eps|^k: the number of terms (a
@@ -865,6 +866,21 @@ def _hyp2f1(t, eps, w):
     for _ in range(nlog2):
         powers = xp.concatenate((powers, powers * powers[..., -1:]), -1)
     return 1.0 + xp.sum(coeffs * powers, axis=-1)
+
+
+def _isothermal_hyp2f1(u):
+    # 2F1(1, 1/2; 3/2; -u) = arctan(sqrt[u]) / sqrt(u) for complex u with
+    # |u| < 1 (Abramowitz & Stegun 1972, eq. 15.1.5), which is even in sqrt(u)
+    # and so does not depend on the branch of the root; for |u| < 0.01 from
+    # its series sum_k (-u)^k / (2k+1) to u^7 (next term < 1e-17)
+    xp = get_namespace(u)
+    small = xp.abs(u) < 0.01
+    us = xp.where(small, u, 0.0 * u)
+    root = xp.sqrt(xp.where(small, 1.0 + 0.0 * u, u))
+    series = 1.0 / 15.0 + 0.0 * us
+    for k in range(6, -1, -1):
+        series = 1.0 / (2.0 * k + 1.0) - us * series
+    return xp.where(small, series, xp.arctan(root) / root)
 
 
 def _circular_mass(x, hernquist):
@@ -1327,7 +1343,7 @@ def _gaussian_far_field(pots, x, y, hess):
     Returns
     -------
     tuple
-        (list of the components of the deflection or of the Hessian summed over the components that each position is far from, norm of that sum for the convergence check, array of shape (components, positions) that is one for the pairs that a_re not far and zero for those that a_re).
+        (list of the components of the deflection or of the Hessian summed over the components that each position is far from, norm of that sum for the convergence check, array of shape (components, positions) that is one for the pairs that are not far and zero for those that are).
 
     Notes
     -----
@@ -1335,11 +1351,11 @@ def _gaussian_far_field(pots, x, y, hess):
 
         alpha_x - i alpha_y = (4 M / z) sum_k (2k-1)!! (D / z^2)^k ,
 
-    and the derivative with respect to z gives the Hessian, (psi_xx - psi_yy)/2 - i psi_xy = -(4 M / z^2) sum_k (2k+1)!! (D / z^2)^k, with psi_xx + psi_yy = 0 because the surface density at the position is neglected. These moments a_re those of a line of rms sqrt(D) along the major axis: the series is the large-argument expansion of the closed form in terms of the complex error function (e.g., Shajib 2019, MNRAS, 488, 1387), and it is asymptotic: because a Gaussian has no edge, the terms decrease until k ~ |z|^2 / (2 |D|) and grow afterwards, and what is left out is of order exp(-R^2 / [2 sigma_major^2]). Derived for this module; no code was consulted.
+    and the derivative with respect to z gives the Hessian, (psi_xx - psi_yy)/2 - i psi_xy = -(4 M / z^2) sum_k (2k+1)!! (D / z^2)^k, with psi_xx + psi_yy = 0 because the surface density at the position is neglected. These moments are those of a line of rms sqrt(D) along the major axis: the series is the large-argument expansion of the closed form in terms of the complex error function (e.g., Shajib 2019, MNRAS, 488, 1387), and it is asymptotic: because a Gaussian has no edge, the terms decrease until k ~ |z|^2 / (2 |D|) and grow afterwards, and what is left out is of order exp(-R^2 / [2 sigma_major^2]). Derived for this module; no code was consulted.
 
     The series is used where R is at least _GAUSSIAN_FAR = 10 times the projected major-axis width, with terms up to k = _GAUSSIAN_FAR_TERMS = 20 (there the terms still decrease, the last being below 2e-17, and exp(-50) is left out). Measured against the integral over u with 1024 nodes for projected axis ratios 0.81 to 0.066: 1e-14 for the deflection and the Hessian at 10, 12, 16 and 24 widths; at 8 widths 2e-13 and 5e-12, at 6 widths 3e-8 and 1e-6, and more terms make it worse there, so the radius and the number of terms have to be changed together.
 
-    The series is evaluated in real arithmetic by Horner's rule, for all (component, position) pairs; for the pairs that a_re not far, a position on the unit circle and D = 0 a_re substituted before the evaluation, so that every intermediate value is finite.
+    The series is evaluated in real arithmetic by Horner's rule, for all (component, position) pairs; for the pairs that are not far, a position on the unit circle and D = 0 are substituted before the evaluation, so that every intermediate value is finite.
 
     - 2026-12-22 - Written - Bovy (UofT)
 
@@ -1382,7 +1398,7 @@ def _gaussian_far_field(pots, x, y, hess):
         far = (xb**2.0 + yb**2.0) >= far2
         xf, yf = xp.where(far, xb, 1.0), xp.where(far, yb, 0.0)
         r2 = xf**2.0 + yf**2.0
-        # 1/z and t = D / z^2, zero for the pairs that a_re not far
+        # 1/z and t = D / z^2, zero for the pairs that are not far
         zinv_re, zinv_im = xf / r2, -yf / r2
         zinv2_re, zinv2_im = zinv_re**2.0 - zinv_im**2.0, 2.0 * zinv_re * zinv_im
         D_re, D_im = xp.where(far, Dre, 0.0), xp.where(far, Dim, 0.0)
@@ -1429,7 +1445,228 @@ def _gaussian_far_field(pots, x, y, hess):
     return outs[:-1], outs[-1], xp.concatenate(nears, axis=-1)
 
 
+# Closed form of Gaussian components (see _gaussian_closed_form): used for a
+# projected axis ratio q with 1-q^2 of at least _GAUSSIAN_CLOSED_MIN (its
+# error is about 2e-13 / [1-q^2]); rounder ones go through the integral over
+# u, except those round to _GAUSSIAN_ROUND, which have the closed form of a
+# circular Gaussian. The form with the Dawson function is used where the
+# larger of the two imaginary parts is below _GAUSSIAN_DAWSON_YMAX
+_GAUSSIAN_CLOSED_MIN = 1e-2
+_GAUSSIAN_ROUND = 1e-13
+_GAUSSIAN_DAWSON_YMAX = 0.5
+
+
+def _gaussian_shape(P):
+    # Mean and half-difference of the eigenvalues of the projected shape
+    # matrix (the squared major and minor widths are sigma^2 times their
+    # sum and difference) and q^2, the square of the projected axis ratio
+    mean = 0.5 * (P[0] + P[2])
+    diff = _sqrt(0.25 * (P[0] - P[2]) ** 2.0 + P[1] ** 2.0)
+    return mean, diff, (mean - diff) / (mean + diff)
+
+
+def _gaussian_varsigma(Z, Zp, E):
+    # See _gaussian_closed_form
+    xp = get_namespace(Z)
+    low = Zp.imag < _GAUSSIAN_DAWSON_YMAX
+
+    def dawson(Z, Zp, E):
+        return (
+            2.0
+            / math.sqrt(math.pi)
+            * (_bspecial.dawsn_strip(Z) - E * _bspecial.dawsn_strip(Zp))
+        )
+
+    def faddeeva(Z, Zp, E):
+        return -1.0j * (_bspecial.wofz_upper(Z) - E * _bspecial.wofz_upper(Zp))
+
+    if xp is numpy:
+        out = numpy.empty(Z.shape, dtype=complex)
+        for func, sel in ((dawson, low), (faddeeva, ~low)):
+            out[sel] = func(Z[sel], Zp[sel], E[sel])
+        return out
+    # Safe arguments for each of the two where the other one is used
+    one = 1.0 + 0.0 * Z
+    return xp.where(
+        low,
+        dawson(xp.where(low, Z, one), xp.where(low, Zp, one), E),
+        faddeeva(xp.where(low, 1.0j * one, Z), xp.where(low, 1.0j * one, Zp), E),
+    )
+
+
+def _gaussian_closed_form(pots, x, y, hess):
+    """
+    Deflection or Hessian of a sum of Gaussian components in closed form.
+
+    Parameters
+    ----------
+    pots : list of TriaxialGaussianPotential
+        Gaussian components, with 1-q^2 of at least _GAUSSIAN_CLOSED_MIN for the axis ratio q of their projection.
+    x, y : array
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    list of array
+        [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy].
+
+    Notes
+    -----
+    In the frame of its principal axes the projection is kappa = kappa_0 exp(-[q^2 x^2 + y^2] / [2 s^2]) with s the width along the minor axis and q the axis ratio, for which Shajib (2019; MNRAS 488, 1387) gives, with z = x + i y,
+
+    alpha_x - i alpha_y = kappa_0 s sqrt(2 pi / [1-q^2]) varsigma(z; q)    (eq. 4.11),
+
+    varsigma = -i [w(Z) - E w(Z')] ,  Z = q z / (s sqrt[2 (1-q^2)]) ,  Z' = q Re Z + i Im Z / q ,  E = exp(-[q^2 x^2 + y^2] / [2 s^2])
+
+    (eqs. 4.12 and 4.14 written with the Faddeeva function w), and for the shear gamma_1 - i gamma_2
+
+    -([1+q^2] kappa - 2 q kappa_0 + sqrt(2 pi) q^2 kappa_0 z varsigma / [s sqrt(1-q^2)]) / (1-q^2)    (eq. 4.13).
+
+    Three things are done differently from the expressions as printed:
+
+    - w grows exponentially in the lower half plane, so varsigma is evaluated at |y| and conjugated for y < 0.
+    - With w(z) = exp(-z^2) + 2i D(z) / sqrt(pi), D the Dawson function, the exponentials of the two terms are equal, E exp(-Z'^2) = exp(-Z^2), and drop out: varsigma = 2 [D(Z) - E D(Z')] / sqrt(pi). In the form with w they cancel numerically instead: near the major axis the component of the deflection along the minor axis loses up to all but three digits, and the whole deflection loses digits in proportion to s / r at small radii. The form with D has neither problem, but D grows as exp([Im Z]^2), so it is used for Im Z' < _GAUSSIAN_DAWSON_YMAX and the form with w elsewhere.
+    - The terms of the shear cancel as 1/|z|^2 far out (to 1e-11 at 10 to 30 widths, 1e-9 to 5e-7 out to 1000), so the Hessian uses the far-field series beyond _GAUSSIAN_FAR major-axis widths, as the integral over u does. The deflection does not cancel and agrees with the series to 1e-14 from 11 to 1e8 widths, so it uses the closed form everywhere.
+
+    Measured against a 60-digit evaluation: deflection 6e-14 to 7e-13 and Hessian 3e-13 to 1e-12 for q = 0.01 to 0.95, 6e-12 and 2e-12 for q = 0.994, from 1e-8 to 1e5 widths including the neighborhoods of both axes. The error grows as about 2e-13 / (1-q^2) (1e-9 at q = 0.9999), hence _GAUSSIAN_CLOSED_MIN.
+
+    - 2026-12-24 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(x)
+    shape = x.shape
+    x, y = xp.reshape(x, (-1,)), xp.reshape(y, (-1,))
+    if hess:
+        far, _, near = _gaussian_far_field(pots, x, y, hess)
+    rows = []
+    for pot in pots:
+        P, _, _, prefac = _projected_shape(pot)
+        mean, diff, q2 = _gaussian_shape(P)
+        rows.append(
+            (
+                4.0 * math.pi * pot._amp * prefac * _sqrt(math.pi * pot._twosigma2),
+                0.5 * pot._twosigma2 * (mean - diff),
+                q2,
+                # cosine and sine of twice the position angle
+                0.5 * (P[0] - P[2]) / diff,
+                P[1] / diff,
+            )
+        )
+    kappa0, s2, q2, cos2, sin2 = (
+        xp.stack([as_backend_constant(xp, v, x) for v in col])[:, None]
+        for col in zip(*rows)
+    )
+    q, e2 = xp.sqrt(q2), 1.0 - q2
+    rot2 = cos2 + 1.0j * sin2
+    # (either root: the lens is symmetric under a rotation by 180 degrees)
+    rot = xp.sqrt(rot2)
+    scale = q / xp.sqrt(2.0 * s2 * e2)
+    block = max(_GAUSSIAN_BLOCK // (8 * len(pots)), 1)
+    parts = []
+    for start in range(0, x.shape[0], block):
+        z = (x[start : start + block] + 1j * y[start : start + block]) * xp.conj(rot)
+        below = z.imag < 0.0
+        xr, ya = z.real, xp.where(below, -z.imag, z.imag)
+        Z = scale * (xr + 1j * ya)
+        Zp = scale * (q * xr + 1j * ya / q)
+        E = xp.exp(-(q2 * xr**2.0 + ya**2.0) / (2.0 * s2))
+        vs = _gaussian_varsigma(Z, Zp, E)
+        # varsigma at the position itself rather than at |y|
+        vs = xp.where(below, xp.conj(vs), vs)
+        if not hess:
+            alpha = kappa0 * xp.sqrt(2.0 * math.pi * s2 / e2) * xp.conj(vs) * rot
+            out = xp.stack((alpha.real, alpha.imag))
+        else:
+            kappa = kappa0 * E
+            gamma = (
+                -xp.conj(
+                    (1.0 + q2) * kappa
+                    - 2.0 * q * kappa0
+                    + 2.0 * math.sqrt(math.pi) * q * kappa0 * scale * z * vs
+                )
+                / e2
+                * rot2
+            )
+            out = near[:, start : start + block] * xp.stack(
+                (kappa + gamma.real, gamma.imag, kappa - gamma.real)
+            )
+        parts.append(xp.sum(out, axis=1))
+    if len(parts) == 0:  # no positions
+        return [xp.reshape(x, shape) for _ in range(3 if hess else 2)]
+    out = xp.concatenate(parts, axis=-1)
+    if hess:
+        out = [o + f for o, f in zip(out, far)]
+    return [xp.reshape(o, shape) for o in out]
+
+
+def _round_gaussian(pot, x, y, hess):
+    # Deflection or Hessian of a Gaussian component with a round projection:
+    # alpha = kappa_0 (1 - exp[-t]) / t (x, y) with t = R^2 / (2 s^2); the
+    # Hessian far out from the series, as in _gaussian_closed_form
+    xp = get_namespace(x)
+    P, _, _, prefac = _projected_shape(pot)
+    kappa0 = 4.0 * math.pi * pot._amp * prefac * _sqrt(math.pi * pot._twosigma2)
+    R2 = x**2.0 + y**2.0
+    t = R2 / (pot._twosigma2 * P[0])
+    g = -kappa0 * xp.expm1(-t) / t
+    if not hess:
+        return [g * x, g * y]
+    dg = (kappa0 * xp.exp(-t) - g) / R2
+    far, _, near = _gaussian_far_field([pot], x, y, hess)
+    near = xp.reshape(near, x.shape)
+    return [
+        f + near * o
+        for f, o in zip(
+            far, (g + 2.0 * x**2.0 * dg, 2.0 * x * y * dg, g + 2.0 * y**2.0 * dg)
+        )
+    ]
+
+
 def _checked_gaussians(pots, x, y, nu, hess):
+    # The closed forms for the components that have one, the far-field series
+    # and the integral over u for the others
+    xp = get_namespace(x)
+    total = [xp.zeros_like(x) for _ in range(3 if hess else 2)]
+
+    def add(new):
+        return [t + n for t, n in zip(total, new)]
+
+    closed, traced, rest = [], [], []
+    for pot in pots:
+        P = _projected_shape(pot)[0]
+        e2 = 1.0 - _gaussian_shape([stop_gradient(p) for p in P])[2]
+        if not has_concrete_truth_value(e2 > 0.0):
+            traced.append((pot, e2))
+        elif e2 >= _GAUSSIAN_CLOSED_MIN:
+            closed.append(pot)
+        elif e2 < _GAUSSIAN_ROUND and not any(map(is_backend_array, P)):
+            # (not for a shape that consists of backend arrays, for the
+            # derivatives with respect to it)
+            total = add(_round_gaussian(pot, x, y, hess))
+        else:
+            rest.append(pot)
+    if len(closed) > 0:
+        total = add(_gaussian_closed_form(closed, x, y, hess))
+    if len(traced) > 0:
+        # The closed form if all of these are flat enough for it
+        pots = [pot for pot, _ in traced]
+        flat = xp.all(xp.stack([e2 >= _GAUSSIAN_CLOSED_MIN for _, e2 in traced]))
+        total = add(
+            lazy_cond(
+                xp,
+                flat,
+                lambda: tuple(_gaussian_closed_form(pots, x, y, hess)),
+                lambda: tuple(_integrated_gaussians(pots, x, y, nu, hess)),
+            )
+        )
+    if len(rest) > 0:
+        total = add(_integrated_gaussians(rest, x, y, nu, hess))
+    return total
+
+
+def _integrated_gaussians(pots, x, y, nu, hess):
     # The series far outside each component, the integral over u for the
     # other (component, position) pairs
     far, farnorm, near = _gaussian_far_field(pots, x, y, hess)

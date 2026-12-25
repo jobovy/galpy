@@ -14,6 +14,7 @@
 ###############################################################################
 from ._router import (
     assoc_legendre,
+    dawsn_strip,
     ellipe,
     ellipk,
     ellipkm1,
@@ -36,6 +37,7 @@ from ._router import (
     kn,
     logsumexp,
     sici,
+    wofz_upper,
     xlogy,
 )
 
@@ -62,6 +64,8 @@ __all__ = [
     "kn",
     "sici",
     "exp1",
+    "wofz_upper",
+    "dawsn_strip",
     "assoc_legendre",
     "gegenbauer",
 ]

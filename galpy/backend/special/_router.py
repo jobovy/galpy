@@ -229,6 +229,27 @@ def ellipe(m):
     return _dispatch("ellipe", (m,), "elliptic.ellipe_fallback")
 
 
+def wofz_upper(z):
+    # Faddeeva function w(z) for complex z with Im z >= 0. Not jax's own (from
+    # jax 0.11, only of the whole plane).
+    xp = get_namespace(z)
+    if xp is numpy:
+        return _scipy_special.wofz(z)
+    from ._fallback.faddeeva import wofz_upper as fallback
+
+    return fallback(xp, z)
+
+
+def dawsn_strip(z):
+    # Dawson's function of complex z with |Im z| <~ 0.5 (see the fallback).
+    xp = get_namespace(z)
+    if xp is numpy:
+        return _scipy_special.dawsn(z)
+    from ._fallback.faddeeva import dawsn_strip as fallback
+
+    return fallback(xp, z)
+
+
 # --- Tier 3: modified Bessel functions of the second kind (disk force paths) --
 def k0(x):
     return _dispatch("k0", (x,), "bessel_k.k0_fallback")

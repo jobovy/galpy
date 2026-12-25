@@ -2042,3 +2042,33 @@ def test_gammainc_float_order_cuda_argument(requires_grad):
         evaluateRforces(MWPotential2014, numpy.array([0.5, 1.0, 2.0]), 0.0),
         rtol=1e-12,
     )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_wofz_upper_and_dawsn_strip(backend):
+    # The Faddeeva function in the upper half plane and Dawson's function near
+    # the real axis, and their derivatives,
+    # w' = -2 z w + 2 i / sqrt(pi) and D' = 1 - 2 z D
+    x = numpy.array([-40.0, -3.0, -0.2, 1e-7, 0.01, 0.65, 0.75, 1.9, 6.0, 300.0])
+    for func, sp_func, y, one in (
+        (gsp.wofz_upper, scipy_special.wofz, 0.5, None),
+        (gsp.wofz_upper, scipy_special.wofz, 7.0, None),
+        (gsp.dawsn_strip, scipy_special.dawsn, 0.0, 1.0),
+        (gsp.dawsn_strip, scipy_special.dawsn, 0.4, 1.0),
+    ):
+        z = x + 1.0j * y
+        ref = sp_func(z)
+        arr = _asarray(backend, x)
+        got = as_numpy(func(arr + 1.0j * y))
+        assert numpy.all(numpy.absolute(got - ref) < 3e-14 * numpy.absolute(ref))
+        if backend == "numpy":
+            continue
+        deriv = (2.0j / numpy.sqrt(numpy.pi) if one is None else one) - 2.0 * z * ref
+        if backend == "jax":
+            ad = jax.grad(lambda v: func(v + 1.0j * y).real.sum())(arr)
+        else:
+            arr = _asarray(backend, x, requires_grad=True)
+            (ad,) = torch.autograd.grad(func(arr + 1.0j * y).real.sum(), arr)
+        ad = as_numpy(ad)
+        sel = numpy.fabs(x) < 10.0
+        assert numpy.all(numpy.fabs(ad - deriv.real)[sel] < 1e-12)
