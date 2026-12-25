@@ -1016,10 +1016,17 @@ def test_elliptical_closed_forms(name, cls):
                 assert numpy.all(diff < 1e-6 * scale)
 
 
+@pytest.mark.parametrize("default", ("float32", "float64"))
 @pytest.mark.parametrize("func", (lensing.deflection, lensing.hessian))
 @pytest.mark.parametrize("name", BACKENDS)
-def test_single_precision_closed_forms(name, func):
-    # Single-precision positions give single-precision results
+def test_single_precision_closed_forms(name, func, default, request):
+    # Single-precision positions give single-precision results, whatever
+    # torch's default precision is
+    if name == "torch":
+        request.getfixturevalue("torch_default_float32")  # restores the default
+        torch.set_default_dtype(getattr(torch, default))
+    elif default == "float32":
+        pytest.skip("JAX has no default precision to set")
     x, y = numpy.array([0.3, 0.95, -4.0]), numpy.array([0.2, 0.03, 1.0])
     f32 = jnp.float32 if name == "jax" else torch.float32
     xp = jnp if name == "jax" else torch

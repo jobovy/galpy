@@ -1715,7 +1715,9 @@ def _gaussian_far_field(pots, x, y, hess):
             outs[1].append(-xp.sum(fmass * d_im, axis=0))
             outs[2].append(-xp.sum(fmass * d_re, axis=0))
             outs[3].append(xp.sum(xp.abs(fmass) * 4.0 / r2, axis=0))
-        nears.append(xp.where(far, 0.0, 1.0))
+        # (zeros_like for the precision of the input: torch gives two Python
+        # floats its default dtype)
+        nears.append(xp.where(far, xp.zeros_like(r2), 1.0))
     if len(nears) == 0:
         zero = xp.reshape(x, shape)  # empty
         return [zero for _ in outs[:-1]], zero, mass * x
