@@ -23,7 +23,7 @@ from ..backend import (
 from ..backend import special as _bspecial
 from ..backend._coerce import fill_where, where
 from ..util import conversion
-from .Potential import Potential, _normalize_requested
+from .Potential import Potential, _normalize_requested, _surfdens_all_heights
 
 
 class PowerSphericalPotential(Potential):
@@ -413,6 +413,33 @@ class PowerSphericalPotential(Potential):
             / r ** (self.alpha + 1.0 - 2.0 * beta)
         )
 
+    def _surfdens_infinite(self, R):
+        # The limit z -> +infinity of _surfdens: the projection along the
+        # entire line of sight, which diverges for alpha <= 1
+        xp = get_namespace(R, self.alpha)
+        diverges = self.alpha <= 1.0
+        if concretely_true(diverges):
+            return math.inf + 0.0 * R
+        gamma = _bspecial.gamma if is_backend_array(self.alpha) else special.gamma
+        alpha = (
+            self.alpha
+            if has_concrete_truth_value(diverges)
+            else where(xp, diverges, 2.0, self.alpha)
+        )
+        out = (
+            (3.0 - alpha)
+            / 4.0
+            / math.sqrt(math.pi)
+            * R ** (1.0 - alpha)
+            * gamma(0.5 * (alpha - 1.0))
+            / gamma(0.5 * alpha)
+        )
+        return (
+            out
+            if has_concrete_truth_value(diverges)
+            else where(xp, diverges, math.inf, out)
+        )
+
     def _surfdens(self, R, z, phi=0.0, t=0.0):
         """
         Evaluate the surface density for this potential.
@@ -437,6 +464,9 @@ class PowerSphericalPotential(Potential):
         -----
         - 2018-08-19: Written by Bovy (UofT)
         """
+        return _surfdens_all_heights(self, R, z)
+
+    def _surfdens_finite(self, R, z):
         return (
             (3.0 - self.alpha)
             / 2.0

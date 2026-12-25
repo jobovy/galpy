@@ -25,6 +25,7 @@ from ..backend import (
 )
 from ..backend import special as _bspecial
 from ..backend._coerce import (
+    as_backend_constant,
     exprel,
     fill_where,
     mask_where,
@@ -347,6 +348,177 @@ if _APY_LOADED:
     from astropy import units
 if _JAX_LOADED:
     import jax.numpy as jnp
+
+
+# Explicit surface densities of the Hernquist, Jaffe, and NFW profiles
+# Sigma(R,z) = int_{-z}^{z} dz' rho(sqrt(R^2+z'^2)). With z' = R sinh(u) and
+# t = tanh(u/2), R cosh(u) + a = [A + B t^2] / (1 - t^2) with A = a + R and
+# B = R - a, so each is int_0^T dt of a rational function of t^2, with
+# T = tanh(u_z/2) = z / (r + R) in [-1, 1] (and T = +/-1 for an infinite z):
+#
+#   Hernquist: a / pi   int_0^T dt (1-t^2)^2 / (A + B t^2)^3
+#   NFW:       1 / pi   int_0^T dt (1-t^2)   / (A + B t^2)^2
+#   Jaffe:     a/(pi R) int_0^T dt (1-t^2)^2 / [(1+t^2) (A + B t^2)^2]
+#
+# The integrand is regular at R = a (B = 0) and on the sphere r = a, where the
+# expressions in terms of arctan[z/sqrt(R^2-a^2)] used before lost all digits
+# to cancellation. It is evaluated in one of two ways:
+#
+#   * R < a and x = T sqrt(-B/A) > 1/2: in closed form, from
+#     K_k = int_0^T dt / (A + B t^2)^k with K_1 = arctanh(x) / sqrt(-A B),
+#     K_2 = [T / s + K_1] / (2A), K_3 = [T / s^2 + 3 K_2] / (4A), and
+#     s = A + B T^2. For R -> 0 and z >> R, x -> 1 and s -> 0: s is computed
+#     as 2 R (a + r) / (r + R), which is exact, and
+#     arctanh(x) = ln[(1 + x) / sqrt(s / A)]. The combinations of the K_k
+#     lose at most a factor (A/B)^2 <= 16 of round-off;
+#   * otherwise: by Gauss-Legendre quadrature in t on [0, T]. The poles of the
+#     integrand are at t = +/- i sqrt(A/B) (R > a; modulus >= 1) or
+#     +/- sqrt(-A/B) (R < a; at least 2 T away from zero), and at +/- i for
+#     Jaffe, so the error of an n-point rule decreases at least as 4.6^(-2n):
+#     the 16 nodes used give round-off for all R and z in this branch (12
+#     nodes leave 4e-14).
+# Each is evaluated only at the positions where it is used.
+_SURFDENS_NODES, _SURFDENS_WEIGHTS = numpy.polynomial.legendre.leggauss(16)
+_SURFDENS_NODES = 0.5 * (_SURFDENS_NODES + 1.0)
+_SURFDENS_WEIGHTS = 0.5 * _SURFDENS_WEIGHTS
+_SURFDENS_CLOSED_XMIN = 0.5
+
+
+def _surfdens_rational(R, z, a, closed_form, integrand):
+    """
+    Evaluate int_0^T dt of the rational integrand of the surface density of a profile with scale radius a, with the substitution t = tanh(u/2), z = R sinh(u).
+
+    Parameters
+    ----------
+    R : float or numpy.ndarray
+        Cylindrical Galactocentric radius.
+    z : float or numpy.ndarray
+        Vertical height; can be infinite.
+    a : float
+        Scale radius.
+    closed_form : callable
+        closed_form(T, A, B, q, R, K1): the integral in closed form, for R < a, with T = z / (r + R), A = a + R, B = R - a, q = (A + B T^2) / (2R), and K1 = int_0^T dt / (A + B t^2).
+    integrand : callable
+        integrand(t2, A, B, R): the integrand as a function of t^2, for the Gauss-Legendre rule.
+
+    Returns
+    -------
+    float or numpy.ndarray
+        The integral; +/- infinity for R = 0 (zero for z = 0). A scalar for scalar R and z.
+
+    Notes
+    -----
+    - 2026-12-23 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(R, z)
+    if xp is not numpy:
+        R, z = coerce_coords(xp, R, z)
+        return _surfdens_rational_backend(xp, R, z, a, closed_form, integrand)
+    scalar = numpy.ndim(R) == 0 and numpy.ndim(z) == 0
+    if scalar:
+        # Plain floats: much less overhead than arrays of one element
+        R, z = float(R), float(z)
+        if R == 0.0:
+            return 0.0 if z == 0.0 else numpy.copysign(numpy.inf, z)
+        anyorigin = False
+        if numpy.isinf(z):
+            T, q = numpy.sign(z), 1.0
+        else:
+            rpR = numpy.sqrt(R * R + z * z) + R
+            T, q = z / rpR, (a + rpR - R) / rpR
+    else:
+        R, z = numpy.broadcast_arrays(
+            numpy.asarray(R, dtype="float"), numpy.asarray(z, dtype="float")
+        )
+        origin = R == 0.0
+        anyorigin = numpy.any(origin)
+        if anyorigin:
+            R = numpy.where(origin, 1.0, R)
+        infinite = numpy.isinf(z)
+        zf = numpy.where(infinite, 1.0, z) if numpy.any(infinite) else z
+        rpR = numpy.sqrt(R * R + zf * zf) + R
+        # q = (A + B T^2) / (2R) = (a + r) / (r + R), without cancellation
+        T, q = zf / rpR, (a + rpR - R) / rpR
+        if zf is not z:
+            T, q = (
+                numpy.where(infinite, numpy.sign(z), T),
+                numpy.where(infinite, 1.0, q),
+            )
+    A, B = a + R, R - a
+    closed = (B < 0.0) & (T * T * -B > _SURFDENS_CLOSED_XMIN**2.0 * A)
+    nclosed = numpy.count_nonzero(closed)
+
+    def closed_branch(T, A, B, q, R):
+        x = numpy.fabs(T) * numpy.sqrt(-B / A)
+        # arctanh(x) = ln[(1 + x) / sqrt(1 - x^2)], 1 - x^2 = 2 R q / A
+        K1 = (
+            numpy.sign(T)
+            * numpy.log((1.0 + x) / numpy.sqrt(2.0 * R * q / A))
+            / numpy.sqrt(-A * B)
+        )
+        return closed_form(T, A, B, q, R, K1)
+
+    def quadrature_branch(T, A, B, R):
+        if not scalar:
+            T, A, B, R = T[..., None], A[..., None], B[..., None], R[..., None]
+        t = T * _SURFDENS_NODES
+        out = numpy.sum(_SURFDENS_WEIGHTS * integrand(t * t, A, B, R), axis=-1)
+        return T * out if scalar else T[..., 0] * out
+
+    if nclosed == numpy.size(closed):
+        out = closed_branch(T, A, B, q, R)
+    elif nclosed == 0:
+        out = quadrature_branch(T, A, B, R)
+    else:
+        # Each only where it is used
+        out = numpy.empty(closed.shape)
+        rest = ~closed
+        out[closed] = closed_branch(
+            T[closed], A[closed], B[closed], q[closed], R[closed]
+        )
+        out[rest] = quadrature_branch(T[rest], A[rest], B[rest], R[rest])
+    if anyorigin:
+        # The surface density on the axis is infinite for these profiles
+        out = numpy.where(
+            origin, numpy.where(T == 0.0, 0.0, numpy.copysign(numpy.inf, T)), out
+        )
+    return out
+
+
+def _surfdens_rational_backend(xp, R, z, a, closed_form, integrand):
+    # _surfdens_rational for jax and torch: both ways at every position, with
+    # stand-ins where one is not used that keep its derivatives finite
+    origin = R == 0.0
+    R = xp.where(origin, 1.0, R)
+    infinite = xp.isinf(z)
+    zf = xp.where(infinite, 1.0, z)
+    rpR = xp.sqrt(R * R + zf * zf) + R
+    T = xp.where(infinite, xp.sign(z), zf / rpR)
+    q = xp.where(infinite, 1.0, (a + rpR - R) / rpR)
+    A, B = a + R, R - a
+    closed = (B < 0.0) & (T * T * -B > _SURFDENS_CLOSED_XMIN**2.0 * A)
+    # Gauss-Legendre
+    nodes, weights = (
+        as_backend_constant(xp, v, T) for v in (_SURFDENS_NODES, _SURFDENS_WEIGHTS)
+    )
+    t2 = (T[..., None] * nodes) ** 2.0
+    out = T * xp.sum(
+        weights * integrand(t2, A[..., None], B[..., None], R[..., None]), axis=-1
+    )
+    # Closed form
+    Tc, Rc = xp.where(closed, T, 0.9), xp.where(closed, R, 0.1 * a)
+    qc, Ac, Bc = xp.where(closed, q, 1.0), a + Rc, Rc - a
+    x = xp.abs(Tc) * xp.sqrt(-Bc / Ac)
+    K1 = (
+        xp.sign(Tc)
+        * xp.log((1.0 + x) / xp.sqrt(2.0 * Rc * qc / Ac))
+        / xp.sqrt(-Ac * Bc)
+    )
+    out = xp.where(closed, closed_form(Tc, Ac, Bc, qc, Rc, K1), out)
+    # The surface density on the axis is infinite for these profiles
+    axis = xp.where(z > 0.0, math.inf, xp.where(z < 0.0, -math.inf, 0.0 * T))
+    return xp.where(origin, axis, out)
 
 
 class TwoPowerSphericalPotential(Potential):
@@ -1014,59 +1186,18 @@ class HernquistPotential(DehnenSphericalPotential):
         )
 
     def _surfdens(self, R, z, phi=0.0, t=0.0):
-        xp = get_namespace(R, z)
-        R, z = coerce_coords(xp, R, z)
-        r = xp.sqrt(R**2.0 + z**2.0)
-        # R == a is a removable singularity of the generic branch (Rma -> 0,
-        # (a^2-R^2) -> 0, (r^2-a^2) -> 0): use the closed-form limit there. Both
-        # xp.where branches are evaluated, so guard the generic branch's zero
-        # denominators with a safe R^2-a^2 that is never zero at the edge.
-        at_edge = R == self.a
-        d2 = R**2.0 - self.a**2.0
-        safe_d2 = xp.where(at_edge, xp.ones_like(d2 * 1.0), d2)
-        Rma = xp.sqrt(xp.astype(safe_d2, xp.complex128))
-        # also guard (r^2 - a^2), which vanishes at the edge when z == 0
-        d2r = r**2.0 - self.a**2.0
-        safe_d2r = xp.where(at_edge, xp.ones_like(d2r * 1.0), d2r)
-        # The edge branch carries a z**-5 that is singular at z == 0; under the
-        # eager xp.where it is evaluated everywhere, so in its DEAD region
-        # (generic, R != a) it must use a finite z or it NaN-poisons reverse-mode
-        # gradients at z == 0 (a valid, finite input where surfdens == 0). Use the
-        # real z on the edge (live) and 1 in the generic region (dead). At the
-        # genuine edge point R == a, z == 0 the limb singularity is real (kept).
-        z_edge = xp.where(at_edge, z, xp.ones_like(z * 1.0))
-        edge = (
-            (
-                -12.0 * self.a**3
-                - 5.0 * self.a * z_edge**2
-                + xp.sqrt(1.0 + z_edge**2 / self.a**2)
-                * (12.0 * self.a**3 - self.a * z_edge**2 + 2 / self.a * z_edge**4)
-            )
-            / 30.0
-            / math.pi
-            * z_edge**-5.0
+        def closed_form(T, A, B, q, R, K1):
+            # c^2 K_3 - 2 c K_2 + K_1, c = 2R, over B^2
+            cK2 = T / (2.0 * A * q) + R * K1 / A
+            return (T / (4.0 * A * q * q) + (1.5 * R / A - 2.0) * cK2 + K1) / (B * B)
+
+        def integrand(t2, A, B, R):
+            d = A + B * t2
+            return (1.0 - t2) * (1.0 - t2) / (d * d * d)
+
+        return (
+            self.a / math.pi * _surfdens_rational(R, z, self.a, closed_form, integrand)
         )
-        generic = (
-            self.a
-            * xp.real(
-                (2.0 * self.a**2.0 + R**2.0)
-                * Rma**-5
-                * (xp.arctan(z / Rma) - xp.arctan(self.a * z / r / Rma))
-                + z
-                * (
-                    5.0 * self.a**3.0 * r
-                    - 4.0 * self.a**4
-                    + self.a**2 * (2.0 * r**2.0 + R**2)
-                    - self.a * r * (5.0 * R**2.0 + 3.0 * z**2.0)
-                    + R**2.0 * r**2.0
-                )
-                / safe_d2**2.0
-                / safe_d2r**2.0
-            )
-            / 4.0
-            / math.pi
-        )
-        return xp.where(at_edge, edge, generic)
 
     def _mass(self, R, z=None, t=0.0):
         if z is not None:
@@ -1188,50 +1319,21 @@ class JaffePotential(DehnenSphericalPotential):
         )
 
     def _surfdens(self, R, z, phi=0.0, t=0.0):
-        xp = get_namespace(R, z)
-        R, z = coerce_coords(xp, R, z)
-        r = xp.sqrt(R**2.0 + z**2.0)
-        # R == a is a removable singularity of the generic branch (Rma -> 0,
-        # R^2-a^2 -> 0): use the closed-form limit there. Both xp.where branches
-        # are evaluated, so guard the generic branch's zero denominators.
-        at_edge = R == self.a
-        d2 = R**2.0 - self.a**2.0
-        safe_d2 = xp.where(at_edge, xp.ones_like(d2 * 1.0), d2)
-        Rma = xp.sqrt(xp.astype(safe_d2, xp.complex128))
-        # The edge branch carries a z**-3 that is singular at z == 0; under the
-        # eager xp.where it is evaluated everywhere, so in its DEAD region
-        # (generic, R != a) it must use a finite z or it NaN-poisons reverse-mode
-        # gradients at z == 0 (a valid, finite input where surfdens == 0). Use the
-        # real z on the edge (live) and 1 in the generic region (dead). At the
-        # genuine edge point R == a, z == 0 the limb singularity is real (kept).
-        z_edge = xp.where(at_edge, z, xp.ones_like(z * 1.0))
-        edge = (
-            (
-                3.0 * z_edge**2.0
-                - 2.0 * self.a**2.0
-                + 2.0
-                * xp.sqrt(1.0 + (z_edge / self.a) ** 2.0)
-                * (self.a**2.0 - 2.0 * z_edge**2.0)
-                + 3.0 * z_edge**3.0 / self.a * xp.arctan(z_edge / self.a)
-            )
-            / self.a
-            / z_edge**3.0
-            / 6.0
-            / math.pi
+        def closed_form(T, A, B, q, R, K1):
+            cK2 = T / (2.0 * A * q) + R * K1 / A
+            return (
+                get_namespace(T).arctan(T) / self.a / R
+                + (2.0 * self.a - R) * K1 / self.a / B
+                - cK2 / B
+            ) / self.a
+
+        def integrand(t2, A, B, R):
+            d = A + B * t2
+            return (1.0 - t2) * (1.0 - t2) / ((1.0 + t2) * d * d * R)
+
+        return (
+            self.a / math.pi * _surfdens_rational(R, z, self.a, closed_form, integrand)
         )
-        generic = (
-            xp.real(
-                (2.0 * self.a**2.0 - R**2.0)
-                * Rma**-3
-                * (xp.arctan(z / Rma) - xp.arctan(self.a * z / r / Rma))
-                + xp.arctan(z / R) / R
-                - self.a * z / safe_d2 / (r + self.a)
-            )
-            / self.a
-            / 2.0
-            / math.pi
-        )
-        return xp.where(at_edge, edge, generic)
 
     def _mass(self, R, z=None, t=0.0):
         if z is not None:
@@ -1487,42 +1589,15 @@ class NFWPotential(TwoPowerSphericalPotential):
         )
 
     def _surfdens(self, R, z, phi=0.0, t=0.0):
-        xp = get_namespace(R, z)
-        R, z = coerce_coords(xp, R, z)
-        r = xp.sqrt(R**2.0 + z**2.0)
-        # R == a is a removable singularity of the generic branch (Rma -> 0,
-        # R^2-a^2 -> 0): use the closed-form limit there. Both xp.where branches
-        # are evaluated, so guard the generic branch's zero denominators.
-        at_edge = R == self.a
-        d2 = R**2.0 - self.a**2.0
-        safe_d2 = xp.where(at_edge, xp.ones_like(d2 * 1.0), d2)
-        Rma = xp.sqrt(xp.astype(safe_d2, xp.complex128))
-        # The edge branch carries a z**-3 that is singular at z == 0; under the
-        # eager xp.where it is evaluated everywhere, so in its DEAD region
-        # (generic, R != a) it must use a finite z or it NaN-poisons reverse-mode
-        # gradients at z == 0 (a valid, finite input where surfdens == 0). Use the
-        # real z on the edge (live) and 1 in the generic region (dead). At the
-        # genuine edge point R == a, z == 0 the limb singularity is real (kept).
-        z_edge = xp.where(at_edge, z, xp.ones_like(z * 1.0))
-        za2 = (z_edge / self.a) ** 2
-        edge = (
-            self.a
-            * (2.0 + xp.sqrt(za2 + 1.0) * (za2 - 2.0))
-            / 6.0
-            / math.pi
-            / z_edge**3
-        )
-        generic = (
-            xp.real(
-                self.a
-                * Rma**-3
-                * (xp.arctan(self.a * z / r / Rma) - xp.arctan(z / Rma))
-                + z / (r + self.a) / safe_d2
-            )
-            / 2.0
-            / math.pi
-        )
-        return xp.where(at_edge, edge, generic)
+        def closed_form(T, A, B, q, R, K1):
+            # (c K_2 - K_1) / B, c = 2R
+            return (T / (2.0 * A * q) + (R / A - 1.0) * K1) / B
+
+        def integrand(t2, A, B, R):
+            d = A + B * t2
+            return (1.0 - t2) / (d * d)
+
+        return _surfdens_rational(R, z, self.a, closed_form, integrand) / math.pi
 
     def _mass(self, R, z=None, t=0.0):
         if z is not None:

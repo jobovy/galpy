@@ -2172,6 +2172,316 @@ def test_poisson_potential(potname):
     return None
 
 
+def _explicit_surfdens(pot, R, z):
+    return as_numpy(pot.surfdens(R, z, use_physical=False))
+
+
+def _surfdens_direct(pot, R, z, edges):
+    # 2 int_0^z dz' rho(R,z') by Gauss-Legendre quadrature between the edges,
+    # and for an infinite z the remainder, with z' = edges[-1] / s
+    x, w = numpy.polynomial.legendre.leggauss(40)
+    x, w = 0.5 * x + 0.5, 0.5 * w
+    ends = numpy.concatenate(([0.0], edges[edges < z], [min(z, edges[-1])]))
+    widths = numpy.diff(ends)[:, None]
+    zs, ws = (ends[:-1, None] + widths * x).ravel(), (widths * w).ravel()
+    if numpy.isinf(z):
+        zs = numpy.append(zs, edges[-1] / x)
+        ws = numpy.append(ws, edges[-1] * w / x**2.0)
+    dens = as_numpy(pot.dens(R * numpy.ones_like(zs), zs, use_physical=False))
+    return 2.0 * numpy.sum(ws * dens)
+
+
+# Test that the explicit surface densities of spherical potentials give the
+# projection along the entire line of sight for an infinite height (they
+# returned nan)
+def test_surfdens_infinite_height():
+    a = 1.3
+    pots = [
+        potential.HernquistPotential(amp=2.0, a=a),
+        potential.JaffePotential(amp=2.0, a=a),
+        potential.NFWPotential(amp=2.0, a=a),
+        potential.PlummerPotential(amp=2.0, b=a),
+        potential.IsochronePotential(amp=2.0, b=a),
+        potential.BurkertPotential(amp=2.0, a=a),
+        potential.PowerSphericalPotential(amp=2.0, alpha=2.2),
+        potential.PowerSphericalPotential(amp=2.0, alpha=1.4),
+    ]
+    # Compare with a large finite height, plus the remainder beyond it for
+    # the power laws, whose density falls off slowly (int_Z^inf dz z^-alpha
+    # to relative order (R/Z)^2). R = a is a separate branch for some
+    Z = 1e6
+    for p in pots:
+        for R in [0.01, 0.3, a, 2.0, 40.0]:
+            ref = _explicit_surfdens(p, R, Z)
+            if isinstance(p, potential.PowerSphericalPotential):
+                dens = as_numpy(p.dens(Z, 0.0, use_physical=False))
+                ref = ref + 2.0 * dens * Z / (p.alpha - 1.0)
+            got = _explicit_surfdens(p, R, numpy.inf)
+            assert numpy.fabs(got / ref - 1.0) < 1e-8, (
+                f"surfdens(R={R}, inf) of {type(p).__name__} = {got:e} differs from that at a large height plus the remainder {ref:e}"
+            )
+    # A power law with alpha <= 1 has an infinite projection, and a point
+    # mass none away from the center
+    for alpha in [1.0, 0.4]:
+        p = potential.PowerSphericalPotential(amp=2.0, alpha=alpha)
+        assert _explicit_surfdens(p, 0.7, numpy.inf) == numpy.inf
+    assert potential.KeplerPotential(amp=2.0).surfdens(0.7, numpy.inf) == 0.0
+    # A negative infinite height: the explicit surface densities are odd in z
+    for p in pots:
+        assert _explicit_surfdens(p, 0.3, -numpy.inf) == -_explicit_surfdens(
+            p, 0.3, numpy.inf
+        )
+        # (odd up to rounding at a finite height)
+        assert (
+            numpy.fabs(
+                _explicit_surfdens(p, 0.3, -2.0) / _explicit_surfdens(p, 0.3, 2.0) + 1.0
+            )
+            < 1e-14
+        )
+
+    # Arrays of heights: each height separately (to 1e-14: vectorized
+    # functions can differ from the scalar ones in the last bit), and a
+    # scalar for a scalar
+    def same(got, each):
+        return numpy.all(
+            numpy.fabs(got - each) <= 1e-14 * numpy.fabs(each)
+        ) and numpy.array_equal(numpy.isinf(got), numpy.isinf(each))
+
+    pots.append(potential.KeplerPotential(amp=2.0))
+    for p in pots:
+        for R in [0.3, a]:
+            assert numpy.ndim(_explicit_surfdens(p, R, numpy.inf)) == 0
+            finite = numpy.array([0.5, -2.0, 7.0])
+            mixed = numpy.array([0.5, numpy.inf, -2.0, -numpy.inf, 7.0])
+            each = numpy.array([_explicit_surfdens(p, R, z) for z in mixed])
+            assert numpy.all(numpy.isfinite(each))
+            assert same(_explicit_surfdens(p, R, mixed), each), (
+                f"surfdens of {type(p).__name__} for an array of heights with infinite ones is not that of each height"
+            )
+            assert same(_explicit_surfdens(p, R, finite), each[::2]), (
+                f"surfdens of {type(p).__name__} for an array of finite heights is not that of each height"
+            )
+    # Arrays of radii and heights, for the potentials that accept them
+    Rs = numpy.array([0.3, a, 2.0, 0.7])
+    for p in pots:
+        if isinstance(
+            p,
+            (
+                potential.HernquistPotential,
+                potential.JaffePotential,
+                potential.NFWPotential,
+                potential.BurkertPotential,
+            ),
+        ):
+            continue
+        for zs in [
+            numpy.array([0.5, 2.0, 7.0, 1.0]),
+            numpy.array([0.5, numpy.inf, -numpy.inf, 1.0]),
+            numpy.inf,
+        ]:
+            each = numpy.array(
+                [_explicit_surfdens(p, R, z) for R, z in zip(Rs, zs * numpy.ones(4))]
+            )
+            assert same(_explicit_surfdens(p, Rs, zs), each), (
+                f"surfdens of {type(p).__name__} for arrays of radii and heights is not that of each pair"
+            )
+    # Also through the function for combined potentials
+    assert (
+        numpy.fabs(
+            potential.evaluateSurfaceDensities(
+                pots[0] + pots[3], 0.3, numpy.inf, use_physical=False
+            )
+            / (
+                pots[0].surfdens(0.3, Z, use_physical=False)
+                + pots[3].surfdens(0.3, Z, use_physical=False)
+            )
+            - 1.0
+        )
+        < 1e-8
+    )
+    return None
+
+
+# Test that the explicit surface densities of the Hernquist, Jaffe, and NFW
+# profiles are accurate where the expressions used before canceled: close to
+# R = a, close to the sphere r = a, at small R, and for |z| << R
+def test_surfdens_hernquist_jaffe_nfw_no_cancellation():
+    a = 1.3
+    pots = [
+        potential.HernquistPotential(amp=2.0, a=a),
+        potential.JaffePotential(amp=2.0, a=a),
+        potential.NFWPotential(amp=2.0, a=a),
+    ]
+
+    def direct(p, R, z):
+        # in pieces that resolve R and a
+        edges = numpy.geomspace(1e-3 * min(R, a), 1e6 * max(R, a), 55)
+        return _surfdens_direct(p, R, z, edges)
+
+    for p in pots:
+        name = type(p).__name__
+        # Close to and at R = a, on both sides
+        for delta in [0.0, 1e-13, -1e-13, 1e-9, -1e-9, 1e-6, -1e-6, 1e-3, -1e-3]:
+            for z in [0.1, 1.0, 30.0, numpy.inf]:
+                R = a * (1.0 + delta)
+                assert (
+                    numpy.fabs(_explicit_surfdens(p, R, z) / direct(p, R, z) - 1.0)
+                    < 1e-11
+                ), (
+                    f"surfdens of {name} close to R = a (R/a-1 = {delta}, z = {z}) differs from the integral of the density"
+                )
+        # Close to the sphere r = a
+        for Rfrac in [0.1, 0.5, 0.9]:
+            for delta in [0.0, 1e-12, -1e-12, 1e-8, -1e-8, 1e-4, -1e-4]:
+                R = Rfrac * a
+                z = numpy.sqrt(a**2.0 - R**2.0) * (1.0 + delta)
+                assert (
+                    numpy.fabs(_explicit_surfdens(p, R, z) / direct(p, R, z) - 1.0)
+                    < 1e-11
+                ), (
+                    f"surfdens of {name} close to r = a (R = {R}, z = {z}) differs from the integral of the density"
+                )
+        # Small and large R, across the switch between the closed form and
+        # the quadrature (R < a and z large enough)
+        for R in [1e-10, 1e-6, 1e-3, 0.05, 0.3, 0.74, 0.76, 5.0, 300.0, 1e6]:
+            for z in [1e-4 * R, R, 0.1, 1.0, 30.0, numpy.inf]:
+                assert (
+                    numpy.fabs(_explicit_surfdens(p, R, z) / direct(p, R, z) - 1.0)
+                    < 1e-11
+                ), (
+                    f"surfdens of {name} at R = {R}, z = {z} differs from the integral of the density"
+                )
+        # Heights far below R: 2 z rho(R,0), over many decades of R
+        for R in [1e-20, 1e-8, 0.1, a, 7.0, 1e10]:
+            z = 1e-12 * R
+            assert (
+                numpy.fabs(
+                    _explicit_surfdens(p, R, z)
+                    / (2.0 * z * p.dens(R, 0.0, use_physical=False))
+                    - 1.0
+                )
+                < 1e-13
+            ), f"surfdens of {name} at |z| << R = {R} is not 2 z rho(R,0)"
+        # Far out: the projection of the outer power law, int dz r^-4 =
+        # pi / (2 R^3) (Hernquist, Jaffe) and int dz r^-3 = 2 / R^2 (NFW)
+        for R in [1e8, 1e30, 1e80]:
+            if isinstance(p, potential.NFWPotential):
+                far = 2.0 / 4.0 / numpy.pi * 2.0 / R**2.0
+            else:
+                far = 2.0 * a / 4.0 / numpy.pi * numpy.pi / 2.0 / R**3.0
+            assert (
+                numpy.fabs(_explicit_surfdens(p, R, numpy.inf) / far - 1.0)
+                < 10.0 * a / R + 1e-14
+            ), f"surfdens of {name} at R = {R} is not that of its outer power law"
+        # Odd in z, zero at z = 0 (also at R = a, which raised an error),
+        # infinite on the axis
+        assert _explicit_surfdens(p, a, 0.0) == 0.0
+        assert _explicit_surfdens(p, 0.4, 0.0) == 0.0
+        assert _explicit_surfdens(p, 0.4, -2.0) == -_explicit_surfdens(p, 0.4, 2.0)
+        assert _explicit_surfdens(p, 0.0, 2.0) == numpy.inf
+        assert _explicit_surfdens(p, 0.0, -numpy.inf) == -numpy.inf
+        assert _explicit_surfdens(p, 0.0, 0.0) == 0.0
+        # No warnings, also at z = 0, on the axis, and for arrays in which
+        # both ways of evaluating are used
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for R in [0.4, a, 3.0, 0.0]:
+                assert _explicit_surfdens(p, R, 0.0) == 0.0
+                assert numpy.all(
+                    numpy.isfinite(
+                        _explicit_surfdens(
+                            p, R + 0.1, numpy.array([0.0, -2.0, 1e-9, numpy.inf])
+                        )
+                    )
+                )
+            _explicit_surfdens(p, numpy.array([0.0, 0.4, 2.0]), 0.0)
+            _explicit_surfdens(p, 0.0, numpy.array([0.0, 1.0, -numpy.inf]))
+        # Arrays of R and z (R = a among them), and a scalar for scalars
+        assert numpy.ndim(_explicit_surfdens(p, 0.4, 2.0)) == 0
+        Rs = numpy.array([1e-6, 0.4, a, a * (1.0 + 1e-10), 3.0, 0.2])
+        zs = numpy.array([2.0, numpy.inf, 0.3, -1.0, -numpy.inf, 1e-7])
+        each = numpy.array([_explicit_surfdens(p, R, z) for R, z in zip(Rs, zs)])
+        got = _explicit_surfdens(p, Rs, zs)
+        assert numpy.all(numpy.fabs(got - each) <= 1e-14 * numpy.fabs(each)), (
+            f"surfdens of {name} for arrays of radii and heights is not that of each pair"
+        )
+        got = _explicit_surfdens(p, Rs[:, None], zs[:3])
+        assert got.shape == (6, 3)
+        assert numpy.fabs(got[2, 1] / _explicit_surfdens(p, a, numpy.inf) - 1.0) < 1e-14
+    return None
+
+
+# Test that the explicit surface density of the isochrone potential is
+# accurate at R << b, where the closed form used before (with a factor R^-3)
+# canceled, and everywhere else
+def test_surfdens_isochrone_no_cancellation():
+    b = 1.3
+    p = potential.IsochronePotential(amp=2.0, b=b)
+
+    def direct(R, z):
+        # in pieces that resolve b
+        return _surfdens_direct(p, R, z, numpy.geomspace(1e-3 * b, 1e6 * b, 37))
+
+    for R in [0.0, 1e-20, 1e-10, 1e-6, 1e-4, 1e-2, 0.3, b, 5.0, 300.0, 1e6]:
+        for z in [1e-5, 0.1, 1.0, 30.0, numpy.inf]:
+            assert (
+                numpy.fabs(_explicit_surfdens(p, R, z) / direct(R, z) - 1.0) < 1e-11
+            ), (
+                f"surfdens of IsochronePotential at R = {R}, z = {z} differs from the integral of the density"
+            )
+    # Heights far below b: 2 z rho(R,0)
+    for R in [0.0, 1e-20, 1e-8, 0.1, b, 7.0, 1e10]:
+        z = 1e-12 * max(R, b)
+        assert (
+            numpy.fabs(
+                _explicit_surfdens(p, R, z)
+                / (2.0 * z * p.dens(R, 0.0, use_physical=False))
+                - 1.0
+            )
+            < 1e-13
+        ), f"surfdens of IsochronePotential at |z| << b, R = {R} is not 2 z rho(R,0)"
+    # Far out: rho -> amp b / (2 pi r^4), so Sigma -> amp b / (4 R^3)
+    for R in [1e8, 1e30, 1e80]:
+        assert (
+            numpy.fabs(
+                _explicit_surfdens(p, R, numpy.inf) / (2.0 * b / 4.0 / R**3.0) - 1.0
+            )
+            < 10.0 * b / R + 1e-14
+        )
+    # The density itself far out, where its expression canceled before:
+    # rho = amp b (2 s + b) / [4 pi (b + s)^2 s^3] -> amp b / (2 pi r^4)
+    for r in [1e6, 1e9, 1e12, 1e30]:
+        for R, z in [(r, 0.0), (0.0, r), (0.6 * r, 0.8 * r)]:
+            assert (
+                numpy.fabs(
+                    p.dens(R, z, use_physical=False)
+                    / (2.0 * b / 2.0 / numpy.pi / r**4.0)
+                    - 1.0
+                )
+                < 3.0 * b / r + 1e-14
+            ), (
+                f"Density of IsochronePotential at r = {r} is not that of its outer power law"
+            )
+    assert p.dens(numpy.inf, 0.0, use_physical=False) == 0.0
+    # No warnings, also at z = 0 and R = 0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _explicit_surfdens(p, 0.0, 0.0) == 0.0
+        _explicit_surfdens(p, numpy.array([0.0, 0.4, 2.0]), 0.0)
+        _explicit_surfdens(p, 0.0, numpy.array([0.0, 1.0, -numpy.inf]))
+    # Odd in z, zero at z = 0, arrays of R and z, and a scalar for scalars
+    assert _explicit_surfdens(p, 0.4, 0.0) == 0.0
+    assert _explicit_surfdens(p, 0.4, -2.0) == -_explicit_surfdens(p, 0.4, 2.0)
+    assert numpy.ndim(_explicit_surfdens(p, 0.4, 2.0)) == 0
+    Rs = numpy.array([0.0, 1e-9, 0.4, b, 3.0])
+    zs = numpy.array([2.0, numpy.inf, 0.3, -1.0, -numpy.inf])
+    each = numpy.array([_explicit_surfdens(p, R, z) for R, z in zip(Rs, zs)])
+    got = _explicit_surfdens(p, Rs, zs)
+    assert numpy.all(numpy.fabs(got - each) <= 1e-14 * numpy.fabs(each))
+    assert _explicit_surfdens(p, Rs[:, None], zs[:3]).shape == (5, 3)
+    return None
+
+
 # Test that the generic vertical surfdens quadrature stays accurate when the
 # integral itself is tiny. scipy.integrate.quad's default epsabs=1.49e-8 is an
 # ABSOLUTE criterion, so an integral of order 1e-8 or below is satisfied by the

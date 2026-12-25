@@ -7,9 +7,17 @@
 ###############################################################################
 import math
 
+import numpy
+
 from ..backend import coerce_coords, get_namespace, radial_limits
+from ..backend._coerce import as_backend_constant
 from ..util import conversion
 from .Potential import Potential, _normalize_requested
+
+# Gauss-Legendre rule on [0,1] for the surface density
+_SURFDENS_NODES, _SURFDENS_WEIGHTS = numpy.polynomial.legendre.leggauss(16)
+_SURFDENS_NODES = 0.5 * (_SURFDENS_NODES + 1.0)
+_SURFDENS_WEIGHTS = 0.5 * _SURFDENS_WEIGHTS
 
 
 class IsochronePotential(Potential):
@@ -123,10 +131,13 @@ class IsochronePotential(Potential):
 
         def dens(r2):
             rb = xp.sqrt(r2 + self.b2)
+            # = [3 (b + rb) rb^2 - r^2 (b + 3 rb)] / [4 pi rb^3 (b + rb)^3],
+            # in which the numerator cancels at r >> b
             return (
-                (3.0 * (self.b + rb) * rb**2.0 - r2 * (self.b + 3.0 * rb))
+                self.b
+                * (2.0 * rb + self.b)
                 / rb**3.0
-                / (self.b + rb) ** 3.0
+                / (self.b + rb) ** 2.0
                 / 4.0
                 / math.pi
             )
@@ -138,19 +149,139 @@ class IsochronePotential(Potential):
 
     def _surfdens(self, R, z, phi=0.0, t=0.0):
         xp = get_namespace(R, z)
-        R, z = coerce_coords(xp, R, z)
+        if xp is not numpy:
+            return self._surfdens_quadrature_backend(xp, *coerce_coords(xp, R, z))
+        # The closed form has a factor R^-3 in front of terms that cancel at
+        # R << b (relative error 1e-12 at R = 0.1 b, 3e-7 at 1e-3 b, order
+        # one at 1e-6 b), so it is used for R >= b, where it is at
+        # round-off, and the integral is done numerically for R < b
+        if numpy.ndim(R) == 0 and numpy.ndim(z) == 0:
+            if R >= self.b:
+                return self._surfdens_closed(R, z)
+            return self._surfdens_quadrature(R, z)
+        R, z = numpy.broadcast_arrays(
+            numpy.asarray(R, dtype="float"), numpy.asarray(z, dtype="float")
+        )
+        outer = R >= self.b
+        inner = ~outer
+        out = numpy.empty(R.shape)
+        if numpy.any(outer):
+            out[outer] = self._surfdens_closed(R[outer], z[outer])
+        if numpy.any(inner):
+            out[inner] = self._surfdens_quadrature(R[inner], z[inner])
+        return out
+
+    def _surfdens_closed(self, R, z):
+        # Sigma(R,z) in closed form; for an infinite z its limit, with the
+        # sign of z
+        infinite = numpy.isinf(z)
+        anyinfinite = numpy.any(infinite)
+        if anyinfinite:
+            limit = numpy.sign(z) * (
+                self.b
+                * (
+                    numpy.pi / 2.0
+                    - numpy.arctan(self.b / R)
+                    - self.b * R / (self.b**2 + R**2)
+                )
+                / R**3
+                / 2.0
+                / numpy.pi
+            )
+            if numpy.ndim(z) == 0:
+                return limit
+            z = numpy.where(infinite, 1.0, z)
         r2 = R**2.0 + z**2.0
-        rb = xp.sqrt(r2 + self.b2)
-        return (
+        rb = numpy.sqrt(r2 + self.b2)
+        out = (
             self.b
             * (
                 (R * z) / r2
                 - (self.b * R * z * (self.b**2 + 2.0 * R**2 + z**2))
                 / ((self.b**2 + R**2) * r2 * rb)
-                + xp.arctan(z / R)
-                - xp.arctan(self.b * z / R / rb)
+                + numpy.arctan(z / R)
+                - numpy.arctan(self.b * z / R / rb)
             )
             / R**3
             / 2.0
-            / math.pi
+            / numpy.pi
         )
+        return numpy.where(infinite, limit, out) if anyinfinite else out
+
+    def _surfdens_quadrature(self, R, z):
+        # With beta^2 = b^2 + R^2, rho = b (2 s + b) / [4 pi (b + s)^2 s^3]
+        # depends on z through s = sqrt(beta^2 + z^2). With z = beta sinh(u)
+        # and t = tanh(u/2), A = beta + b, B = beta - b, T = z / (s + beta):
+        #
+        #   Sigma = b / (pi beta^2) int_0^T dt (1 - t^2)^2
+        #           [(2 beta + b) + (2 beta - b) t^2] / [(A + B t^2) (1 + t^2)]^2
+        #
+        # The integrand has its poles at +/- i and +/- i sqrt(A/B), at
+        # least at distance one from [0, T] for all R and z (B >= 0), so the
+        # error of an n-point Gauss-Legendre rule decreases at least as
+        # 4.6^(-2n): the 16 nodes used give round-off everywhere. An infinite
+        # z is T = +/- 1
+        scalar = numpy.ndim(R) == 0 and numpy.ndim(z) == 0
+        if scalar:
+            # Plain floats: much less overhead than arrays of one element
+            R, z = float(R), float(z)
+            beta = numpy.sqrt(self.b2 + R * R)
+            if numpy.isinf(z):
+                T = numpy.sign(z)
+            else:
+                T = z / (numpy.sqrt(beta * beta + z * z) + beta)
+            Tn = T
+        else:
+            R, z = numpy.broadcast_arrays(
+                numpy.asarray(R, dtype="float"), numpy.asarray(z, dtype="float")
+            )
+            beta = numpy.sqrt(self.b2 + R * R)
+            infinite = numpy.isinf(z)
+            if numpy.any(infinite):
+                zf = numpy.where(infinite, 1.0, z)
+                T = numpy.where(
+                    infinite,
+                    numpy.sign(z),
+                    zf / (numpy.sqrt(beta * beta + zf * zf) + beta),
+                )
+            else:
+                T = z / (numpy.sqrt(beta * beta + z * z) + beta)
+            R, beta, Tn = R[..., None], beta[..., None], T[..., None]
+        A = beta + self.b
+        # beta - b without cancellation
+        B = R * R / A
+        t2 = Tn * _SURFDENS_NODES
+        t2 = t2 * t2
+        # (factor by factor: no overflow at large R)
+        f = (1.0 - t2) / (A + B * t2) / (1.0 + t2)
+        return (
+            self.b
+            / numpy.pi
+            * T
+            * numpy.sum(
+                _SURFDENS_WEIGHTS
+                * f
+                * f
+                * ((2.0 + self.b / beta) + (2.0 - self.b / beta) * t2)
+                / beta,
+                axis=-1,
+            )
+        )
+
+    def _surfdens_quadrature_backend(self, xp, R, z):
+        # _surfdens_quadrature for jax and torch, used at any R: it is at
+        # round-off for R >= b as well
+        beta = xp.sqrt(self.b2 + R * R)
+        infinite = xp.isinf(z)
+        zf = xp.where(infinite, 1.0, z)
+        T = xp.where(infinite, xp.sign(z), zf / (xp.sqrt(beta * beta + zf * zf) + beta))
+        nodes, weights = (
+            as_backend_constant(xp, v, T) for v in (_SURFDENS_NODES, _SURFDENS_WEIGHTS)
+        )
+        A = (beta + self.b)[..., None]
+        B = (R * R)[..., None] / A
+        t2 = (T[..., None] * nodes) ** 2.0
+        f = (1.0 - t2) / (A + B * t2) / (1.0 + t2)
+        bb = (self.b / beta)[..., None]
+        out = xp.sum(weights * f * f * ((2.0 + bb) + (2.0 - bb) * t2), axis=-1)
+        return self.b / math.pi * T * out / beta
