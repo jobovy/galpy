@@ -90,7 +90,7 @@
 #   agree on the rest: a thin disk (thickness 1e-6 to 0.3 scale lengths)
 #   in a halo was missed without a warning in about 5% of random cases,
 #   with errors up to 100%, and in none when integrated per component
-#   (surface density; measured by the galpy-backends session, 12000 cases,
+#   (surface density; measured, 12000 cases,
 #   R = 1e-8 to 100). For the deflection and the Hessian a few such cases
 #   remain, nearly edge-on disks thinner than 1e-4 scale lengths: of 3500
 #   cases (R = 1e-5 to 100), 12 deflections are wrong by more than 1e-6
@@ -120,7 +120,7 @@
 #   is small without being noise and on the axis it is zero, so that only
 #   the radial force can show a failure, and its rules with n and n/2
 #   nodes can agree by accident. Measured for 900 inclined Miyamoto-Nagai
-#   disks (a=1, b=1e-3 to 0.5, R=2 to 100; by the galpy-backends session):
+#   disks (a=1, b=1e-3 to 0.5, R=2 to 100):
 #   deflection errors above 1e-6 without a warning at 7 positions on an
 #   axis (largest 1e-5; 4 and 1.7e-6 when rounding noise still triggered
 #   warnings, 56 of 442 of which were for results right to 1e-9), none

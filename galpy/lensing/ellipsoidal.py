@@ -534,7 +534,6 @@ def _abel_jaffe(pot, xi, deriv):
     #
     #   S = a (pi/x - 2 F - 2 G)
     #
-    # (decomposition and the form below due to the galpy-backends session).
     # Used for e < 0.25, with the series in e for F and G for |e| < 0.25. The
     # terms cancel as 1/x^2 at large x, so for e >= 0.25, with s = sqrt(e),
     #
@@ -848,7 +847,7 @@ def _power_law(pot, x, y, hess):
 
     alpha_x + i alpha_y = 2K/(2-t) g^t |w|^(1-t) (w/|w|) 2F1(1, t/2; 2-t/2; -conj(eps) w / conj(w)) ,  g = 2 Delta / sqrt(P_00 + P_11 + 2 Delta) .
 
-    This form, suggested in review by the galpy-backends session, needs no eigenvectors and is smooth through a round projection (eps = 0).
+    This form, needs no eigenvectors and is smooth through a round projection (eps = 0).
 
     - 2026-12-21 - Written - Bovy (UofT)
 
@@ -1083,7 +1082,7 @@ def _elliptical_hernquist_potential(pot, x, y):
 
     psi_H = x.alpha_N / 2
 
-    with alpha_N the deflection of the NFW lens with the same amplitude, scale and shape (_elliptical_nfw; derived by a sub-agent of the lensdyn session, 2026-12-24, which checked it against the one-dimensional integral at 30 digits; its gradient is the Hernquist deflection to 1e-34 at 50 digits, galpy-backends session).
+    with alpha_N the deflection of the NFW lens with the same amplitude, scale and shape (_elliptical_nfw; derived for this module and checked against the one-dimensional integral at 30 digits; its gradient is the Hernquist deflection to 1e-34 at 50 digits).
 
     - 2026-12-24 - Written - Bovy (UofT)
 
@@ -1333,7 +1332,7 @@ def _gaussian_kernel(pots, x, y, nu, hess, near=None):
     -----
     With E the (rows, positions) array of exp(-expo . [x^2, x y, y^2]) (see _gaussian_rows), every output is a polynomial in x and y whose coefficients are products of a (rows,) weight vector with E, so that the sums over components and nodes are matrix products.
 
-    The norm of the convergence check is not the integral of the absolute value of the integrand, which is not such a product. For the deflection it is the length of the deflection computed with the absolute values of the amplitudes: every row then contributes a vector with r . (B^-1 r) > 0, so rows cannot cancel along r. For the Hessian it is the sum, with the absolute values of the amplitudes, of the traces of its two terms, B^-1 and f (B^-1 r)(B^-1 r)^T, which are each positive semi-definite but of opposite sign. The length is divided by sqrt(2) and the sum of traces by 2: the largest component of a vector in the plane is at least its length over sqrt(2) and the largest entry of a positive semi-definite 2x2 matrix at least half its trace, so that the norm is comparable to that of the other profiles, the largest component of the integral of the absolute value of the integrand; for the Hessian it can still be larger than that, by up to 2.8 in the cases tried, because of the cancellation between the two terms (form suggested by the galpy-backends session).
+    The norm of the convergence check is not the integral of the absolute value of the integrand, which is not such a product. For the deflection it is the length of the deflection computed with the absolute values of the amplitudes: every row then contributes a vector with r . (B^-1 r) > 0, so rows cannot cancel along r. For the Hessian it is the sum, with the absolute values of the amplitudes, of the traces of its two terms, B^-1 and f (B^-1 r)(B^-1 r)^T, which are each positive semi-definite but of opposite sign. The length is divided by sqrt(2) and the sum of traces by 2: the largest component of a vector in the plane is at least its length over sqrt(2) and the largest entry of a positive semi-definite 2x2 matrix at least half its trace, so that the norm is comparable to that of the other profiles, the largest component of the integral of the absolute value of the integrand; for the Hessian it can still be larger than that, by up to 2.8 in the cases tried, because of the cancellation between the two terms.
 
     Accuracy of the default number of nodes (128), measured against 2048 nodes for axis ratios 0.9 to 0.02 and inclinations 0.3 to 1.5: out to 1000 sigma the deflection is good to 4e-12 for axis ratios of 0.5 or more and to 1e-10 for all, and the Hessian to 3e-11 and 8e-9; at 1e4 sigma the deflection is good to 1e-8 (4e-7 for flat, nearly edge-on Gaussians) and the Hessian to 7e-7 (7e-6). Farther out the convergence check warns and nu must be increased.
 
@@ -1575,7 +1574,7 @@ def _gaussian_closed_form(pot, x, y, hess):
     Three things are done differently from the expressions as printed:
 
     - w grows exponentially in the lower half plane, so varsigma is evaluated at |y| and conjugated for y < 0.
-    - With w(z) = exp(-z^2) + 2i D(z) / sqrt(pi), D the Dawson function, the exponentials of the two terms are equal, E exp(-Z'^2) = exp(-Z^2), and drop out: varsigma = 2 [D(Z) - E D(Z')] / sqrt(pi). In the form with w they cancel numerically instead: near the major axis the component of the deflection along the minor axis loses up to all but three digits, and the whole deflection loses digits in proportion to s / r at small radii. The form with D has neither problem, but D grows as exp([Im Z]^2), so it is used for Im Z' < _GAUSSIAN_DAWSON_YMAX and the form with w elsewhere. (The Dawson form and the switch on the larger imaginary part were worked out with the galpy-backends session.)
+    - With w(z) = exp(-z^2) + 2i D(z) / sqrt(pi), D the Dawson function, the exponentials of the two terms are equal, E exp(-Z'^2) = exp(-Z^2), and drop out: varsigma = 2 [D(Z) - E D(Z')] / sqrt(pi). In the form with w they cancel numerically instead: near the major axis the component of the deflection along the minor axis loses up to all but three digits, and the whole deflection loses digits in proportion to s / r at small radii. The form with D has neither problem, but D grows as exp([Im Z]^2), so it is used for Im Z' < _GAUSSIAN_DAWSON_YMAX and the form with w elsewhere.
     - The terms of the shear cancel as 1/|z|^2 far out (to 1e-11 at 10 to 30 widths, 1e-9 to 5e-7 out to 1000), so the Hessian uses the far-field series beyond _GAUSSIAN_FAR major-axis widths, as the integral over u does. The deflection does not cancel and agrees with the series to 1e-14 from 11 to 1e8 widths, so it uses the closed form everywhere.
 
     Measured against a 50-digit evaluation: deflection 1e-13 to 5e-13 for q <= 0.8 and 1e-12 to 9e-12 for q = 0.99, from 1e-9 to 30 widths including the neighborhoods of both axes and of the switch between the two forms; each component of the deflection and the Hessian relative to itself to 3e-12 and 5e-11 for q <= 0.95. The error grows as about 2e-13 / (1-q^2) (1e-9 at q = 0.9999), hence _GAUSSIAN_CLOSED_MIN. A component whose projection is round has alpha = kappa_0 (1 - exp[-t]) / t (x, y) with t = R^2 / (2 s^2).
@@ -1742,7 +1741,7 @@ def _elliptical_nfw(pot, x, y, hess, any_profile=False):
 
     as their eqs. 30 and 31 (deflection) and 35 and 36 (shear), with positions in units of the projected scale semi-major axis and the major axis along x1. They are implemented as printed, except that
 
-    - F and kappa near a = 1 come from their series in a^2-1, and the function f0 of the shear (eq. 37), which is 0/0 at a = 1 as printed, is written as f0 = 1 - sqrt(1-e^2)/2 + (1 - e^2 x1^2) kappa / (4 sqrt[1-e^2] kappa_s), which is the same function (found by the sub-agent that transcribed and checked the equations).
+    - F and kappa near a = 1 come from their series in a^2-1, and the function f0 of the shear (eq. 37), which is 0/0 at a = 1 as printed, is written as f0 = 1 - sqrt(1-e^2)/2 + (1 - e^2 x1^2) kappa / (4 sqrt[1-e^2] kappa_s), which is the same function (not in the paper).
     - Near the foci (+-e, 0) the expressions are differences of terms that are larger by (focus distance)^-2 for the deflection and ^-3 for the shear (measured: 2e-16 / d^2 and 3e-15 / d^3), so within _NFW_FOCUS of a focus a form that is regular there is used instead (_elliptical_regular). The paper gives the values at the foci (its App. B) but not near them.
 
     Measured against the integral over u with 256 nodes, from 1e-6 to 1e4 scale lengths: deflection 2e-14 to 2e-13, Hessian 3e-13 to 2e-12, for axis ratios 0.95 to 0.3. For 10,000 positions the deflection takes 2 ms and the Hessian 3 ms, against 0.17 s and 0.32 s for the integral with its convergence check.
@@ -1899,7 +1898,7 @@ def _elliptical_hernquist(pot, x, y, hess):
 
     gamma_1 - i gamma_2 = 2 q kappa_h { -(z^2+e^2) (1 + S E) / w^2 + z / w (S_z E + S E' a_z) + 2 e^2 (3 z^2+e^2) B / w^3 - 2 e^2 z B_z / w^2 } ,
 
-    with a_z = (x1 - i x2 / q^2) / (2 a), S_z = ([q + 1/q] / 2 - S) / z, E' = -a (2 F + 3 E) / (a^2-1) and B_z = S_z F + (S E + 1) a_z / a - S_z / (1+S). (Derivation by a sub-agent of the lensdyn session, 2026-12-24, which checked it against the one-dimensional integrals of Keeton 2001 at 30 digits; checked again against galpy's integral, see below.) F, E and E' / a come from their series in a^2-1 near a = 1. As for the NFW lens, the expressions lose digits near the foci (+-e, 0); within _NFW_FOCUS of a focus a form that is regular there is used (_elliptical_regular).
+    with a_z = (x1 - i x2 / q^2) / (2 a), S_z = ([q + 1/q] / 2 - S) / z, E' = -a (2 F + 3 E) / (a^2-1) and B_z = S_z F + (S E + 1) a_z / a - S_z / (1+S). (Derived for this module and checked against the one-dimensional integrals of Keeton 2001 at 30 digits; checked again against galpy's integral, see below.) F, E and E' / a come from their series in a^2-1 near a = 1. As for the NFW lens, the expressions lose digits near the foci (+-e, 0); within _NFW_FOCUS of a focus a form that is regular there is used (_elliptical_regular).
 
     Measured against the integral over u with 512 nodes, from 1e-4 to 1e4 scale lengths for axis ratios 0.9 to 0.2: deflection 1e-14 to 5e-14, Hessian 1e-13 to 4e-13.
 
@@ -2031,13 +2030,13 @@ def _elliptical_regular(z, q, hess, hernquist):
 
     B / (S^2 - c) = C(S, c) = int_0^1 dt t / ([1 + S t] [1 - c t^2])
 
-    (both sides are sum_ik (-S)^i c^k / (i + 2k + 2); found by the galpy-backends session, 2026-12-24), in which nothing is 0/0 at the foci or on the scale ellipse and which is differentiable there. Then
+    (both sides are sum_ik (-S)^i c^k / (i + 2k + 2); derived for this module), in which nothing is 0/0 at the foci or on the scale ellipse and which is differentiable there. Then
 
     alpha_1 - i alpha_2 = 4 q kappa_s a^2 C / z   (NFW) ,   4 q kappa_h a^2 (C - a^2 C_c) / z   (Hernquist; (1 + x.grad) / 2 of the NFW one, see _elliptical_hernquist),
 
     and the shear is the derivative with respect to z at fixed conj(z), with S_z = ([q + 1/q]/2 - S) / z, c_z = -2 a a_z, a a_z = (x1 - i x2/q^2) / 2 and the derivatives of C with respect to S and c, which are the same integral with further powers of t, 1 / (1 + S t) and 1 / (1 - c t^2).
 
-    The integral: 1 / (1 - c t^2) is peaked at t = 1 for small a, so 1 - t = (a^2/2) (e^s - 1) with Gauss-Legendre nodes in s on [0, ln(1 + 2/a^2)], and 1 - c t^2 = a^2 + c (1-t) (1+t). With 48 nodes, measured against 90 digits at 1e-10 to 0.1 from a focus and within 1e-14 to 0.1 of the scale ellipse next to a focus: 5e-15 (deflection) and 1e-14 to 4e-14 (Hessian) for axis ratios from 0.01 up (galpy-backends session). The range of s grows as ln(1/a^2) and the 48 nodes are not enough for small a (1e-13 at a = 1e-5, 1e-10 at 1e-10, 6e-5 at 1e-150), which is within reach of the foci only for nearly round lenses: those use _elliptical_regular_closed.
+    The integral: 1 / (1 - c t^2) is peaked at t = 1 for small a, so 1 - t = (a^2/2) (e^s - 1) with Gauss-Legendre nodes in s on [0, ln(1 + 2/a^2)], and 1 - c t^2 = a^2 + c (1-t) (1+t). With 48 nodes, measured against 90 digits at 1e-10 to 0.1 from a focus and within 1e-14 to 0.1 of the scale ellipse next to a focus: 5e-15 (deflection) and 1e-14 to 4e-14 (Hessian) for axis ratios from 0.01 up. The range of s grows as ln(1/a^2) and the 48 nodes are not enough for small a (1e-13 at a = 1e-5, 1e-10 at 1e-10, 6e-5 at 1e-150), which is within reach of the foci only for nearly round lenses: those use _elliptical_regular_closed.
 
     - 2026-12-24 - Written - Bovy (UofT)
 
@@ -2137,7 +2136,7 @@ def _elliptical_regular_closed(z, q, hess, hernquist):
 
     alpha_1 - i alpha_2 = 2 q kappa_h a^2 N / (z T) ,  N = h W / T + Phi - F - 2 (1 - S^2) M(d) / (T [1+g]^2) ,
 
-    with Phi = (F-1) / (1-a^2), h = g Phi + 1 / (1+g), W = 1 + 2 g S + g^2 and M(d) = (d - ln[1+d]) / d^2. (Derived by a sub-agent of the lensdyn session, 2026-12-24, which checked these at 60 digits; checked independently at 50 digits by the galpy-backends session: d[alpha_1 - i alpha_2]/d conj(z) = kappa.) M comes from M = 1/2 + d R(d) with the series of R for small |d|, and F - 1 = g^2 Phi, so that G = g^2 Phi + (g + d M) / (1+g).
+    with Phi = (F-1) / (1-a^2), h = g Phi + 1 / (1+g), W = 1 + 2 g S + g^2 and M(d) = (d - ln[1+d]) / d^2. (Derived for this module and checked at 60 digits; checked independently at 50 digits: d[alpha_1 - i alpha_2]/d conj(z) = kappa.) M comes from M = 1/2 + d R(d) with the series of R for small |d|, and F - 1 = g^2 Phi, so that G = g^2 Phi + (g + d M) / (1+g).
 
     The shear is the derivative with respect to z at fixed conj(z), by the chain rule through a, S, g and d, with a_z = (x1 - i x2/q^2) / (2 a), S_z = ([q + 1/q]/2 - S) / z and g_z = -a a_z / g. The last one is infinite on the scale ellipse, where g = 0, but the terms that multiply it add up to g times a regular function, which is used in that form (the algebra for the Hernquist lens with sympy): for the NFW lens
 
@@ -2353,7 +2352,7 @@ def _generator_bracket(z, q, isothermal=False):
 
     Notes
     -----
-    The form of B was found by a sub-agent of this project from the deflection integral of a lens with a convergence that is constant on similar ellipses (Bourassa & Kantowski 1975, ApJ 195, 13; Bray 1984, MNRAS 208, 511), alpha* = 2 q int_0^m kappa(m') m' dm' / sqrt(z^2 - S^2 m'^2), and checked against that integral to 30 digits. As written it cannot be used in double precision: at the centre and for a nearly round lens the four terms are +-pi^2/8 and cancel, to a relative 1/r and 1/(1-q^2). Here
+    The form of B follows from the deflection integral of a lens with a convergence that is constant on similar ellipses (Bourassa & Kantowski 1975, ApJ 195, 13; Bray 1984, MNRAS 208, 511), alpha* = 2 q int_0^m kappa(m') m' dm' / sqrt(z^2 - S^2 m'^2), and checked against that integral to 30 digits. As written it cannot be used in double precision: at the centre and for a nearly round lens the four terms are +-pi^2/8 and cancel, to a relative 1/r and 1/(1-q^2). Here
 
     - each chi2(x) with x near +-1 is written as n pi^2/8 plus a remainder (_chi2_reduced) with 1-x and 1+x formed without a cancellation, and the integers n are summed exactly;
     - the arguments obey a = b+ b- exactly (because zeta^2 + S^2 m^2 = z^2), so that ln(a) = ln(b+) + ln(b-), and for the reduced arguments t = (1-x)/(1+x) that artanh(t_a) = artanh(t_b) + artanh(t_c). Where b+ is near 1 (the centre, a nearly round lens, and large radii) two of the three chi2 are therefore nearly equal: their difference is computed as a short step (_chi2_step) and the large logarithms are combined before they are multiplied.
@@ -2589,7 +2588,7 @@ def _elliptical_jaffe(pot, x, y, hess, without_nfw=False):
 
     and that of the NFW part is subtracted. kappa' / kappa_s = pi / m - 2 F(m) is written beyond the scale ellipse as (2 m arcsin[1/m] - pi / [sqrt(m^2-1) + m]) / (m sqrt[m^2-1]), which does not cancel.
 
-    Checked (lensdyn session, 2026-12-25) against quadrature of the one-dimensional deflection integral at 40 digits for axis ratios from 0.1 to 0.9999 and radii from 1e-8 to 1e7 scales: deflection, Hessian and potential agree to about 1e-14 or better (tests: test_elliptical_jaffe_closed_form).
+    Checked against quadrature of the one-dimensional deflection integral at 40 digits for axis ratios from 0.1 to 0.9999 and radii from 1e-8 to 1e7 scales: deflection, Hessian and potential agree to about 1e-14 or better (tests: test_elliptical_jaffe_closed_form). Range: squares of the position are formed here and in the NFW part, so the results are finite and vary smoothly only for radii between about 1e-150 and 1e48 scale lengths (Hessian; the deflection to 1e100, the potential from 1e-300 to 1e150), measured for one shape; outside that range they are nan or wrong, although _generator_bracket itself holds from 1e-200 to 1e200.
 
     - 2026-12-25 - Written - Bovy (UofT)
 
