@@ -860,32 +860,32 @@ def _circular_mass(x, hernquist):
     # the two terms cancel (to leading order both are ln x), written with
     # s = sqrt(1-x^2) as
     #   ln(x/2) + F = (log1p[-x^2 / (2 [1+s])] - x^2 ln(x/2) / [1+s]) / s
+    x = numpy.asarray(x)
     e = (x - 1.0) * (x + 1.0)
     near = numpy.fabs(e) < _SERIES_EMAX
-    en = numpy.where(near, e, 0.0)
-    xs = numpy.where(near, 2.0, x)
-    es = numpy.where(near, 3.0, e)
-    F = _arcfunc(xs)
     if hernquist:
+        en = numpy.where(near, e, 0.0)
+        xs = numpy.where(near, 2.0, x)
+        es = numpy.where(near, 3.0, e)
         return x**2.0 * numpy.where(
-            near, _series(_NFW_COEFFS, en, False), (1.0 - F) / es
+            near, _series(_NFW_COEFFS, en, False), (1.0 - _arcfunc(xs)) / es
         )
-    inside = xs < 1.0
-    xi = numpy.where(inside, xs, 0.5)
+    # Each of the three forms only where it is used (the logarithms and
+    # the arctangent are most of the cost of a circular NFW lens)
+    inside = ~near & (x < 1.0)
+    outside = ~(near | inside)
+    out = numpy.empty(x.shape)
+    out[near] = numpy.log(x[near] / 2.0) + _series(_ARCFUNC_COEFFS, e[near], False)
+    xi = x[inside]
     s = numpy.sqrt((1.0 - xi) * (1.0 + xi))
-    return 2.0 * numpy.where(
-        near,
-        numpy.log(x / 2.0) + _series(_ARCFUNC_COEFFS, en, False),
-        numpy.where(
-            inside,
-            (
-                numpy.log1p(-(xi**2.0) / (2.0 * (1.0 + s)))
-                - xi**2.0 * numpy.log(xi / 2.0) / (1.0 + s)
-            )
-            / s,
-            numpy.log(xs / 2.0) + F,
-        ),
-    )
+    out[inside] = (
+        numpy.log1p(-(xi**2.0) / (2.0 * (1.0 + s)))
+        - xi**2.0 * numpy.log(xi / 2.0) / (1.0 + s)
+    ) / s
+    xo = x[outside]
+    s = numpy.sqrt((xo - 1.0) * (xo + 1.0))
+    out[outside] = numpy.log(xo / 2.0) + numpy.arctan(s) / s
+    return 2.0 * out[()]
 
 
 def _circular(pot, x, y, hess):
