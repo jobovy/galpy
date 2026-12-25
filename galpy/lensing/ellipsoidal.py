@@ -401,10 +401,24 @@ def _arcfunc(x):
 
 
 def _series(coeffs, e, deriv):
-    # sum_k coeffs[k] e^k or its derivative with respect to e (Horner)
+    # sum_k coeffs[k] e^k or its derivative with respect to e (Horner). The
+    # callers set e to zero where the series is not used, which is most
+    # positions: with NumPy the sum is only computed where e is not zero
+    # (elsewhere it is coeffs[0], as Horner gives exactly)
     if deriv:
         coeffs = coeffs[1:] * numpy.arange(1, len(coeffs))
     coeffs = coeffs.tolist()
+    if not is_backend_array(e):
+        e = numpy.asarray(e)
+        used = e != 0.0
+        eu = e[used]
+        sub = numpy.zeros_like(eu) + coeffs[-1]
+        for coeff in coeffs[-2::-1]:
+            sub = sub * eu + coeff
+        out = numpy.full(e.shape, coeffs[0], dtype=sub.dtype)
+        out[used] = sub
+        # (a scalar for a scalar)
+        return out[()]
     out = 0.0 * e + coeffs[-1]
     for coeff in coeffs[-2::-1]:
         out = out * e + coeff
@@ -809,6 +823,26 @@ def _power_law(pot, x, y, hess):
     g = 2.0 * Delta / _sqrt(trace)
     # kappa = knorm xi^-t
     knorm = _power_law_norm(pot.alpha, 4.0 * numpy.pi * pot._amp * prefac)
+    if _is_circular(P):
+        # Circular projection: the angular function is one and the deflection
+        # is radial, so that no complex arithmetic is needed (three to four
+        # times faster); alpha = 2 kappa r / (2-t), gamma = -t kappa / (2-t)
+        # e^(2 i theta). In terms of r^(1-t) and r^-t and of the direction
+        # (x, y) / r, without squares of the coordinates or kappa / r^2, so
+        # that nothing overflows or underflows at very small or large r
+        # that does not do so in the result
+        r = xp.hypot(x, y)
+        cx, cy = x / r, y / r
+        if not hess:
+            alpha = 2.0 * knorm / (2.0 - t) * P[0] ** (0.5 * t) * r ** (1.0 - t)
+            return [alpha * cx, alpha * cy]
+        kappa = knorm * (r / math.sqrt(P[0])) ** (-t)
+        gamma = -t / (2.0 - t) * kappa
+        return [
+            kappa + gamma * (cx - cy) * (cx + cy),
+            2.0 * gamma * cx * cy,
+            kappa - gamma * (cx - cy) * (cx + cy),
+        ]
     z = x + 1j * y
     w = z - eps * xp.conj(z)
     absw = xp.abs(w)
@@ -817,7 +851,7 @@ def _power_law(pot, x, y, hess):
         * knorm
         / (2.0 - t)
         * g**t
-        * absw ** (1.0 - t)
+        * (1.0 if not is_backend_array(t) and t == 1.0 else absw ** (1.0 - t))
         * (w / absw)
         * _hyp2f1(t, eps, w)
     )
@@ -884,6 +918,14 @@ def _isothermal_hyp2f1(u):
     return xp.where(small, series, xp.arctan(root) / root)
 
 
+def _nfw_mass_inside(x, xp):
+    # ln(x/2) + F(x) for x < 1 (see _circular_mass)
+    s = xp.sqrt((1.0 - x) * (1.0 + x))
+    return (
+        xp.log1p(-(x**2.0) / (2.0 * (1.0 + s))) - x**2.0 * xp.log(x / 2.0) / (1.0 + s)
+    ) / s
+
+
 def _circular_mass(x, hernquist):
     # Integral of S(x') x' dx' from 0 to x for the projected profiles S of
     # _abel_nfw_hernquist with a = 1 (the projected mass within x, divided
@@ -895,6 +937,19 @@ def _circular_mass(x, hernquist):
     # s = sqrt(1-x^2) as
     #   ln(x/2) + F = (log1p[-x^2 / (2 [1+s])] - x^2 ln(x/2) / [1+s]) / s
     xp = get_namespace(x)
+    if not hernquist and not is_backend_array(x):
+        # Each of the three forms only where it is used (the logarithms and
+        # the arctangent are most of the cost of a circular NFW lens)
+        x = numpy.asarray(x)
+        e = (x - 1.0) * (x + 1.0)
+        near = numpy.fabs(e) < _SERIES_EMAX
+        inside = ~near & (x < 1.0)
+        outside = ~(near | inside)
+        out = numpy.empty(x.shape)
+        out[near] = numpy.log(x[near] / 2.0) + _series(_ARCFUNC_COEFFS, e[near], False)
+        out[inside] = _nfw_mass_inside(x[inside], numpy)
+        out[outside] = numpy.log(x[outside] / 2.0) + _arcfunc(x[outside])
+        return 2.0 * out[()]
     e = (x - 1.0) * (x + 1.0)
     near = xp.abs(e) < _SERIES_EMAX
     en = xp.where(near, e, 0.0)
@@ -905,19 +960,10 @@ def _circular_mass(x, hernquist):
         return x**2.0 * xp.where(near, _series(_NFW_COEFFS, en, False), (1.0 - F) / es)
     inside = xs < 1.0
     xi = xp.where(inside, xs, 0.5)
-    s = xp.sqrt((1.0 - xi) * (1.0 + xi))
     return 2.0 * xp.where(
         near,
         xp.log(x / 2.0) + _series(_ARCFUNC_COEFFS, en, False),
-        xp.where(
-            inside,
-            (
-                xp.log1p(-(xi**2.0) / (2.0 * (1.0 + s)))
-                - xi**2.0 * xp.log(xi / 2.0) / (1.0 + s)
-            )
-            / s,
-            xp.log(xs / 2.0) + F,
-        ),
+        xp.where(inside, _nfw_mass_inside(xi, xp), xp.log(xs / 2.0) + F),
     )
 
 
