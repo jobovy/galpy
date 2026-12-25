@@ -303,7 +303,7 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             d1 = self._foci[0] - self._foci[1]
             x = (tau - self._foci[1]) / d1
             c0, c1 = self._curv_mu
-            L = min(d1, self._foci[1])
+            L = numpy.minimum(d1, self._foci[1])
             # x^2 (1-x)^3 / 2 has a second derivative of 1 at x=0
             x0, x1 = (numpy.minimum(y * d1 / L, 1.0) for y in (x, 1.0 - x))
             h = lambda x: x**2.0 * (1.0 - x) ** 3.0 / 2.0

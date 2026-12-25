@@ -62,6 +62,7 @@ from .actionAngleStaeckelTriaxial import (
     _reference,
     _rotate,
     actionAngleStaeckelTriaxial,
+    estimateDeltaStaeckelTriaxial,
 )
 
 _HALFPI = numpy.pi / 2.0
@@ -86,6 +87,14 @@ _MAXKEEP = 5000
 # of the energy, and of points in the elliptic phase, doubled until the series converge
 _NTAU, _NENERGY = 16, 5
 _NPHASE, _NPHASEMAX = 32, 256
+# number of orders of the polynomials for the focal lengths of a family in each label,
+# number of fits, and strength of the preference for the polynomials of the previous fit
+_NFOCI, _NFIT, _FITPRIOR = 3, 2, 0.3
+# fractions of the dependence of the fit on the shapes that are tried if some tori do
+# not exist or cross
+_FITFRACTIONS = (0.8, 0.6, 0.4, 0.2, 0.0)
+# largest fraction of points at which tori may cross
+_MAXCROSS = 1e-4
 # number of starting points tried in the search for a torus with given actions
 _NSTART = 4
 # changes of the starting phases when Newton's method fails from the angles
@@ -114,10 +123,10 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         ----------
         pot : potential or a combined potential formed using addition (pot1+pot2+…) (3D)
             The potential; must be static and symmetric about the planes x=0, y=0, and z=0, or about those of the axes given by rotation.
-        delta1 : float or Quantity
-            Focal length of the ellipsoidal coordinate system in the (x,y) plane, as for actionAngleStaeckelTriaxial.
-        delta2 : float or Quantity
-            Focal length of the ellipsoidal coordinate system in the (y,z) plane, as for actionAngleStaeckelTriaxial.
+        delta1 : float, Quantity, or 'fit'
+            Focal length of the ellipsoidal coordinate system in the (x,y) plane, as for actionAngleStaeckelTriaxial. If delta1 and delta2 are both 'fit', which requires setup_interp=True, the focal lengths are smooth functions of the torus that are fitted to minimize the variation of the Hamiltonian over each torus.
+        delta2 : float, Quantity, or 'fit'
+            Focal length of the ellipsoidal coordinate system in the (y,z) plane, as for actionAngleStaeckelTriaxial, or 'fit' (see delta1).
         rotation : numpy.ndarray or str, optional
             Directions of the axes of the potential, for one with axes that are not (x,y,z), as for actionAngleStaeckelTriaxial.
         orbit_class : str
@@ -149,6 +158,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         -----
         - The actions and angles are those of actionAngleStaeckelTriaxial. In a Staeckel potential, for which delta1 and delta2 are its focal lengths, the transformation is exact. In other potentials, every torus is that of a TriaxialStaeckelWrapperPotential of the potential, with a reference point that follows the torus. The actions are then not exactly those that actionAngleStaeckelTriaxial(pot=...) gives, because its approximation is that at each phase-space point: there can be no torus with such actions, especially for inner long-axis tubes, for which the range of possible actions is small. Actions for which there is a torus are those of actionAngleStaeckelTriaxial.from_inverse, which are exactly those of this class.
         - Tori with given actions reproduce actionAngleStaeckelTriaxial point by point, each in its own approximation of the potential. Outside Staeckel potentials, the transformation is therefore not canonical across tori. That of a family (setup_interp=True) is canonical in any potential, with the frequencies the derivatives of the mean energy of its tori, but its angles and frequencies then differ from those of actionAngleStaeckelTriaxial.
+        - A family with delta1='fit' and delta2='fit' is also canonical. Neighboring tori cross if the focal lengths vary too fast from torus to torus, so their dependence on the shape of the torus is reduced until fewer than 1 in 10,000 points are on tori that cross, or until they only depend on the size. The latter is often so for inner long-axis tubes, for which the fit improves little; some tori very close to a boundary can then still cross. In a logarithmic halo and in an NFW halo with a disk, the variation of the Hamiltonian over tori of the other classes was typically 1.5 to 2.5 times smaller than for constant focal lengths, but larger for up to about 10% of the tori. The set-up takes about a minute or more.
         - The frequencies of tori with given actions are those of each torus's own fixed Staeckel potential, like those of actionAngleStaeckelTriaxial, so outside Staeckel potentials they have the error of this approximation: a few percent for the vertical frequency in a disk and a halo. Those of a family are much closer to the frequencies of orbits, so use a family to follow orbits with the angles.
         - Points for which the solution for the phases does not converge in maxiter iterations are NaN, with a warning.
         - Points on tori of a family that are very close to the boundary with another class can be on orbits of that class because of the error of the interpolation. In a test in a Staeckel potential with the default grid, this was so for 2% to 6% of the points for labels of the shape within 0.001 of a boundary and for none farther away, except for inner long-axis tubes: 14% within 0.001 and 6% between 0.001 and 0.01. This does not happen for tori with given actions, except for those that are so close to a boundary (typically within a relative distance of 1e-6 to 1e-7) that their Fourier series do not converge, for which there is a warning.
@@ -173,6 +183,21 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
             raise ValueError(f"orbit_class has to be one of {', '.join(_MOTIONS)}")
         self._maxiter = kwargs.get("maxiter", 100)
         self._rotation = _parse_rotation(kwargs.get("rotation", None), self._pot)
+        deltas = [kwargs.get(name) for name in ("delta1", "delta2")]
+        fits = [isinstance(d, str) for d in deltas]
+        fit = any(fits)
+        if fit and (deltas != ["fit", "fit"] or not self._interp):
+            raise ValueError(
+                "delta1 and delta2 can only be strings if both are 'fit' and "
+                "setup_interp=True"
+            )
+        size = [
+            conversion.parse_length(kwargs.get(name, R), ro=self._ro)
+            for name, R in (("Rmin", 0.5), ("Rmax", 2.0))
+        ]
+        if fit:
+            # (starting values for the focal lengths)
+            deltas = _estimate_foci(self._pot, self._rotation, *size)
         # The tori are those of the potential along its axes. This also checks the
         # symmetry of the potential, with a warning only if there is a rotation, and
         # the units
@@ -185,20 +210,23 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
                     "rotation": numpy.eye(3),
                 }
             ),
-            **{k: kwargs[k] for k in ("delta1", "delta2", "ro", "vo") if k in kwargs},
+            **{
+                k: kwargs[k]
+                for k in ("delta1", "delta2", "ro", "vo")
+                if k in kwargs and not (fit and "delta" in k)
+            },
+            **({"delta1": deltas[0], "delta2": deltas[1]} if fit else {}),
         )
         self._check_consistent_units()
         if self._interp:
             self._family = _Family(
                 self._aA,
                 self._class,
-                *(
-                    conversion.parse_length(kwargs.get(name, R), ro=self._ro)
-                    for name, R in (("Rmin", 0.5), ("Rmax", 2.0))
-                ),
+                *size,
                 kwargs.get("nR", 6),
                 kwargs.get("nshape", 9),
                 kwargs.get("shape_max", 1.0),
+                fit=fit,
             )
             return None
         self._js = numpy.array(
@@ -396,27 +424,7 @@ class _Torus:
     # are accurate close to these
     def _tau(self, k, y):
         """tau, tau-Dx, and tau-Dy"""
-        d1, Dx, Dy = self.d1, self.Dx, self.Dy
-        if k == 0:
-            tx = d1 * numpy.sinh(y) ** 2.0
-            return Dx + tx, tx, d1 * numpy.cosh(y) ** 2.0
-        elif k == 1:
-            ty = d1 * numpy.sin(y) ** 2.0
-            return Dy + ty, -d1 * numpy.cos(y) ** 2.0, ty
-        t = Dy * numpy.sin(y) ** 2.0
-        return t, t - Dx, -Dy * numpy.cos(y) ** 2.0
-
-    def _x(self, u, p, q):
-        """The Cartesian position"""
-        su, cu = numpy.sinh(u), numpy.cosh(u)
-        lam, mu, nu = (self._tau(k, y)[0] for k, y in enumerate((u, p, q)))
-        return numpy.array(
-            [
-                numpy.sqrt(self.d1 * (self.Dx - nu) / self.Dx) * su * numpy.cos(p),
-                numpy.sqrt(self.d1) * cu * numpy.sin(p) * numpy.cos(q),
-                numpy.sqrt(lam * mu / self.Dx) * numpy.sin(q),
-            ]
-        )
+        return _tau(k, y, self.d1, self.Dy)
 
     def _F(self, k, y):
         """F_k of the Staeckel model"""
@@ -704,28 +712,7 @@ class _Torus:
 
     def _xv(self, y, p):
         """(R,vR,vT,z,vz,phi) at the coordinates y = (u,p,q) with momenta p"""
-        x = self._x(*y)
-        (su, sp, sq), (cu, cp, cq) = (
-            (numpy.sinh(y[0]), numpy.sin(y[1]), numpy.sin(y[2])),
-            (numpy.cosh(y[0]), numpy.cos(y[1]), numpy.cos(y[2])),
-        )
-        lam, mu, nu = (self._tau(k, y[k])[0] for k in range(3))
-        d1, Dx, Dy = self.d1, self.Dx, self.Dy
-        rd1 = numpy.sqrt(d1)
-        f, g = numpy.sqrt((Dx - nu) / Dx), numpy.sqrt(lam * mu / Dx)
-        dx = numpy.array(
-            [
-                [rd1 * cu * cp * f, rd1 * su * sp * cq, sq * g * d1 * su * cu / lam],
-                [-rd1 * su * sp * f, rd1 * cu * cp * cq, sq * g * d1 * sp * cp / mu],
-                [-rd1 * su * cp * Dy * sq * cq / (Dx * f), -rd1 * cu * sp * sq, g * cq],
-            ]
-        )
-        v = sum(p[k] * dx[k] / numpy.sum(dx[k] ** 2.0, axis=0) for k in range(3))
-        R, phi = numpy.hypot(x[0], x[1]), numpy.arctan2(x[1], x[0])
-        c, s = numpy.cos(phi), numpy.sin(phi)
-        return numpy.array(
-            [R, v[0] * c + v[1] * s, v[1] * c - v[0] * s, x[2], v[2], phi]
-        )
+        return _phase_space(y, p, self.d1, self.Dy)
 
 
 class _Family:
@@ -752,23 +739,45 @@ class _Family:
     is close to logarithmic above the height over which the potential changes, which can
     be small for disks."""
 
-    def __init__(self, aA, orbit_class, Rmin, Rmax, nR, nshape, shape_max):
+    def __init__(self, aA, orbit_class, Rmin, Rmax, nR, nshape, shape_max, fit=False):
         self._motions = _MOTIONS[orbit_class]
         self._inner = orbit_class == "inner long-axis tube"
         self.Dx, self.Dy, self.d1 = _foci(aA)
         self._torus = _Torus(aA, orbit_class, numpy.ones(3))
-        self._lo = numpy.array([numpy.log(Rmin**2.0 / self.d1), 0.0, 0.0])
-        self._hi = numpy.array([numpy.log(Rmax**2.0 / self.d1), shape_max, shape_max])
+        self._foci_rule = None
+        self._lo = numpy.array([2.0 * numpy.log(Rmin), 0.0, 0.0])
+        self._hi = numpy.array([2.0 * numpy.log(Rmax), shape_max, shape_max])
         if self._inner:
             self._lo[2], self._hi[2] = 0.5 - 0.5 * shape_max, 0.5 + 0.5 * shape_max
         self._height = None
         if self._motions[2] == "plane":
             self._height = self._height_scale(aA, Rmin * Rmax)
+        if fit:
+            self._foci_rule = _FociFit(self, aA._pot)
         self._n = (nR, nshape, nshape)
         x = self._grid(self._n)
-        self._coeffs = numpy.linalg.lstsq(
-            self._basis(x, self._n)[0], self._model_tables(x), rcond=1e-14
-        )[0]
+        missing = self._set_tables(x)
+        if fit:
+            # The smallest change of the fit for which all tori exist and different tori
+            # do not cross
+            for frac in _FITFRACTIONS:
+                if not numpy.any(missing) and not self._cross():
+                    break
+                self._foci_rule.blend(frac)
+                missing = self._set_tables(x)
+        if numpy.any(missing):
+            size = numpy.exp(x[0, missing] / 2.0)
+            largest = numpy.max(
+                numpy.fabs(2.0 * x[1:] - 1.0) if self._inner else x[1:], axis=0
+            )
+            exist = largest[largest < numpy.min(largest[missing])]
+            raise RuntimeError(
+                f"There is no {self._torus._class} for {numpy.sum(missing)} of the "
+                f"family's {len(missing)} tori, of sizes {numpy.min(size):.3g} to "
+                f"{numpy.max(size):.3g}; all tori of which both labels of the shape "
+                f"are at most {numpy.max(exist, initial=0.0):.3g} exist: decrease "
+                "shape_max to about that or change the range of sizes Rmin to Rmax"
+            )
         # The frequencies are the derivatives of the energy, so it has to be accurate
         # between tori: add the difference between the mean of the Hamiltonian over each
         # torus and the energy of its Staeckel model. This is singular at the
@@ -804,27 +813,83 @@ class _Family:
             return b, numpy.ones_like(b)
         return numpy.log1p(b / self._height), 1.0 / (self._height + b)
 
+    def _set_tables(self, x):
+        """Set up the polynomials of the tables from the tori with labels x, and return
+        which of these do not exist"""
+        tables, missing = self._model_tables(self._variables(x)[0])
+        tables = numpy.where(missing[:, None], 0.0, tables)
+        self._coeffs = numpy.linalg.lstsq(
+            self._basis(x, self._n)[0], tables, rcond=1e-14
+        )[0]
+        return missing
+
+    def _between(self):
+        """The labels of tori at and between those of the grid"""
+        return self._grid([2 * n for n in self._n])
+
+    @staticmethod
+    def _folds(t):
+        """Whether two of or between the tori t have the same actions"""
+        det = numpy.linalg.det(t["dJdx"].transpose((2, 0, 1)))
+        return not numpy.all(det * det[0] > 0.0)
+
+    def _cross(self, npoints=16):
+        """Whether tori cross, because of focal lengths that depend on the torus: the
+        actions and angles are then not unique functions of the labels and phases"""
+        x = self._between()
+        t = self._tori(x, integrals=True)
+        n = x.shape[1]
+        phi = (
+            2.0 * numpy.pi * numpy.random.RandomState(2).uniform(size=(3, n * npoints))
+        )
+        matrix = self._angles(t, phi, numpy.repeat(numpy.arange(n), npoints))[1]
+        det = numpy.linalg.det(matrix.transpose((2, 0, 1)))
+        return self._folds(t) or numpy.mean(det <= 0.0) > _MAXCROSS
+
+    # the focal lengths
+
+    def _variables(self, x):
+        """(ln m, the two shapes, d1, Dy) of the tori with labels x, for the squares d1
+        and Dy of the focal lengths, and the derivatives of these with respect to the
+        labels (of the logarithms of d1 and Dy), which is None for fixed ones"""
+        if self._foci_rule is None:
+            one = numpy.ones_like(x[0])
+            return (
+                numpy.array(
+                    [x[0] - numpy.log(self.d1), *x[1:], self.d1 * one, self.Dy * one]
+                ),
+                None,
+            )
+        logs, dlogs = self._foci_rule(x)
+        chain = numpy.zeros((5, *x.shape))
+        chain[[0, 1, 2], [0, 1, 2]] = 1.0
+        chain[0] -= dlogs[0]
+        chain[3:] = dlogs
+        return numpy.array([x[0] - logs[0], *x[1:], *numpy.exp(logs)]), chain
+
     # the tables: ln G_k at Chebyshev nodes in tau and the energy of the model
 
-    def _model_tables(self, x):
+    def _model_tables(self, v):
         """The energy and the coefficients of ln G_k of the tori of the Staeckel
-        models with labels x"""
-        r = self._turning_points(x)
+        models with _variables v, and which tori do not exist"""
+        d1, Dy = v[3:]
+        Dx = d1 + Dy
+        r = self._turning_points(v)
         tau = [
             numpy.array(
-                [(0.0, self.Dy, self.Dx)[focus] + offset for focus, offset in rk]
-            ).reshape((len(rk), x.shape[1]))
+                [(0.0, Dy, Dx)[focus] + offset for focus, offset in rk]
+            ).reshape((len(rk), v.shape[1]))
             for rk in r
         ]
         # the limits of (u,p,q)
-        zero, one = numpy.zeros_like(x[0]), numpy.ones_like(x[0])
+        zero, one = numpy.zeros_like(d1), numpy.ones_like(d1)
         u, p, q = (
             f(numpy.sqrt(numpy.clip((t - t0) / width, 0.0, top)))
             for f, t, t0, width, top in zip(
                 (numpy.arcsinh, numpy.arcsin, numpy.arcsin),
                 tau,
-                (self.Dx, self.Dy, 0.0),
-                (self.d1, self.d1, self.Dy),
+                (Dx, Dy, 0.0),
+                (d1, d1, Dy),
                 (numpy.inf, 1.0, 1.0),
             )
         )
@@ -840,6 +905,8 @@ class _Family:
             (zero, q[0]) if len(q) == 1 else (zero, half),
         ]
         model = copy.copy(self._torus._model)
+        d1, Dy, Dx = d1[:, None], Dy[:, None], Dx[:, None]
+        model._delta1, model._delta2 = numpy.sqrt(d1), numpy.sqrt(Dy)
         model._set_reference(
             *numpy.array(
                 [
@@ -851,30 +918,25 @@ class _Family:
         F = lambda k, t: model._F(k, t, deriv=False)[0]
         # (E,I2,I3) from that the momenta vanish at the turning points
         t = numpy.concatenate(tau).T
-        rows = numpy.stack(
-            ((t - self.Dx) * (t - self.Dy), t - self.Dy, numpy.ones_like(t)), axis=-1
-        )
+        rows = numpy.stack(((t - Dx) * (t - Dy), t - Dy, numpy.ones_like(t)), axis=-1)
         rhs = numpy.concatenate(
             [F(k, tau[k].T).T for k in range(3) if len(tau[k]) > 0]
         ).T
         E, I2, I3 = numpy.linalg.solve(rows, rhs[:, :, None])[:, :, 0].T[:, :, None]
         nodes = numpy.cos(numpy.pi * (numpy.arange(_NTAU) + 0.5) / _NTAU)
-        out, missing = [E], numpy.zeros(x.shape[1], dtype=bool)
+        out, missing = [E], numpy.zeros(v.shape[1], dtype=bool)
         for k in range(3):
-            scale = self._scale(k, x)[0][:, None] * 0.5 * (1.0 + nodes)
-            tk = [self.Dx + scale, self.Dy + scale, scale][k]
+            scale = self._scale(k, v)[0][:, None] * 0.5 * (1.0 + nodes)
+            tk = [Dx + scale, Dy + scale, scale][k]
             if k == 1 and self._motions[1] == "mirror":
-                tk = self.Dx - scale
+                tk = Dx - scale
             diff = tk[:, :, None] - t[:, None, :]
             # (a node at a turning point)
-            close = numpy.any(numpy.fabs(diff) < 1e-9 * self.Dx, axis=2)
-            tk = tk + 1e-8 * self.Dx * close
+            close = numpy.any(numpy.fabs(diff) < 1e-9 * Dx[:, :, None], axis=2)
+            tk = tk + 1e-8 * Dx * close
             diff = tk[:, :, None] - t[:, None, :]
             G = (
-                F(k, tk)
-                - E * (tk - self.Dx) * (tk - self.Dy)
-                - I2 * (tk - self.Dy)
-                - I3
+                F(k, tk) - E * (tk - Dx) * (tk - Dy) - I2 * (tk - Dy) - I3
             ) / numpy.prod(diff, axis=2)
             missing |= ~numpy.all(G > 0.0, axis=1)
             G = numpy.where(G > 0.0, G, 1.0)
@@ -883,20 +945,7 @@ class _Family:
                     chebyshev.chebvander(nodes, _NTAU - 1), numpy.log(G).T
                 ).T
             )
-        if numpy.any(missing):
-            size = numpy.sqrt(self.d1 * numpy.exp(x[0, missing]))
-            largest = numpy.max(
-                numpy.fabs(2.0 * x[1:] - 1.0) if self._inner else x[1:], axis=0
-            )
-            exist = largest[largest < numpy.min(largest[missing])]
-            raise RuntimeError(
-                f"There is no {self._torus._class} for {numpy.sum(missing)} of the "
-                f"family's {len(missing)} tori, of sizes {numpy.min(size):.3g} to "
-                f"{numpy.max(size):.3g}; all tori of which both labels of the shape "
-                f"are at most {numpy.max(exist, initial=0.0):.3g} exist: decrease "
-                "shape_max to about that or change the range of sizes Rmin to Rmax"
-            )
-        return numpy.concatenate(out, axis=1)
+        return numpy.concatenate(out, axis=1), missing
 
     def _basis(self, x, n):
         """The polynomials of n orders in the labels of which the tables are sums, and
@@ -938,13 +987,12 @@ class _Family:
 
     # the geometry of the tori
 
-    def _turning_points(self, x):
+    def _turning_points(self, v):
         """The turning points in lambda, mu, and nu as (index of a focus, difference
         with that focus), for foci (0,Dy,Dx), with that at the boundary at which a
         turning point is at a focus, for accuracy close to this boundary"""
-        d1, Dy = self.d1, self.Dy
-        X = d1 * numpy.exp(x[0])
-        _, a, b = x
+        logm, a, b, d1, Dy = v
+        X = d1 * numpy.exp(logm)
         lam, mu, nu = [(2, X)], [], []
         if self._motions[0] == "radial":
             e = numpy.sqrt(a)
@@ -966,26 +1014,28 @@ class _Family:
             nu = [(1, -Dy * (1.0 - b))]
         return lam, mu, nu
 
-    def _difference(self, p, q):
+    @staticmethod
+    def _difference(p, q, d1, Dy):
         """The difference between two points (index of a focus, difference)"""
-        between = {(2, 1): self.d1, (1, 2): -self.d1}
-        foci = (0.0, self.Dy, self.Dx)
+        between = {(2, 1): d1, (1, 2): -d1}
+        foci = (0.0, Dy, d1 + Dy)
         return between.get((p[0], q[0]), foci[p[0]] - foci[q[0]]) + (p[1] - q[1])
 
-    def _scale(self, k, x):
-        """The range of tau of the tables, and the derivatives of its logarithm"""
-        deriv = numpy.zeros_like(x)
-        one = numpy.ones_like(x[0])
+    def _scale(self, k, v):
+        """The range of tau of the tables, and the derivatives of its logarithm with
+        respect to (ln m, the shapes)"""
+        deriv = numpy.zeros_like(v[:3])
+        d1, Dy = v[3:]
         if k == 0:
             deriv[0] = 1.0
             radial = self._motions[0] == "radial"
-            return self.d1 * numpy.exp(x[0]) * (2.0 if radial else 1.0), deriv
+            return d1 * numpy.exp(v[0]) * (2.0 if radial else 1.0), deriv
         label = {"plane": k, "mirror": 2}.get(self._motions[k])
-        width = self.d1 if k == 1 else self.Dy
+        width = d1 if k == 1 else Dy
         if label is None:
-            return width * one, deriv
-        deriv[label] = 1.0 / x[label]
-        return width * x[label], deriv
+            return width, deriv
+        deriv[label] = 1.0 / v[label]
+        return width * v[label], deriv
 
     def _tori(self, x, coeffs=None, integrals=False):
         """The tori with labels x: their actions, the derivatives of the labels with
@@ -993,13 +1043,23 @@ class _Family:
         series that _angles needs"""
         basis, dbasis = self._basis(x, self._n)
         coeffs = self._coeffs if coeffs is None else coeffs
-        tables, dtables = basis @ coeffs, dbasis @ coeffs
-        lam, mu, nu = self._turning_points(x)
+        t = self._set_tori(
+            x, *self._variables(x), basis @ coeffs, dbasis @ coeffs, integrals
+        )
+        t["dxdJ"] = numpy.linalg.inv(t["dJdx"].transpose((2, 0, 1)))
+        return t
+
+    def _set_tori(self, x, v, chain, tables, dtables, integrals=False):
+        """_tori from the values of _variables and of the tables and their derivatives,
+        without the derivatives of the labels"""
+        lam, mu, nu = self._turning_points(v)
         zero = numpy.zeros_like(x[0])
         # the branch points in increasing order
         points = [(0, zero), *nu, (1, zero), *mu, (2, zero), *lam]
         t = {
             "x": x,
+            "variables": v,
+            "chain": chain,
             "points": points,
             "foci": [0, 1 + len(nu), 2 + len(nu) + len(mu)],
             "table": [tables[:, 1 + k * _NTAU :][:, :_NTAU] for k in range(3)],
@@ -1009,14 +1069,13 @@ class _Family:
         for k in range(3):
             # each coordinate is between two adjacent branch points
             i = 4 - 2 * k
-            diff = lambda a, b: self._difference(points[a], points[b])
+            diff = lambda a, b: self._difference(points[a], points[b], *v[3:])
             s0 = diff(i, i - 1) / diff(i + 1, i - 1) if i > 0 else 1.0 + zero
             m1 = s0 * (diff(i + 2, i + 1) / diff(i + 2, i) if i < 4 else 1.0)
             t["motion"].append((diff(i + 1, i), s0, m1, ellipkm1(m1)))
         series = [self._series(k, t) for k in range(3)]
         t["J"] = numpy.array([s[0][:, 0] for s in series])
-        dJdx = numpy.array([s[1][:, :, 0] for s in series])
-        t["dxdJ"] = numpy.linalg.inv(dJdx.transpose((2, 0, 1)))
+        t["dJdx"] = numpy.array([s[1][:, :, 0] for s in series])
         t["E"], t["dEdx"] = tables[:, 0], dtables[:, :, 0]
         if integrals:
             t["series"] = [s[1] for s in series]
@@ -1058,9 +1117,9 @@ class _Family:
     def _momentum(self, k, t, phase, deriv=False):
         """At phases between 0 and 1 of the elliptic motion from e1 to e2: the
         derivatives of S with respect to the phase, and of that with respect to the
-        labels at fixed tau; or the absolute value of p_k, and those of sinh(u) and
+        labels at fixed (u,p,q); or the absolute value of p_k, and those of sinh(u) and
         cosh(u) or sin(y_k) and cos(y_k) up to the same factor"""
-        x, i = t["x"], 4 - 2 * k
+        i, foci = 4 - 2 * k, t["variables"][3:]
         width, s0, m1, K = (v[:, None] for v in t["motion"][k])
         sn, cn, dn = _jacobi(K * phase, m1, K)
         den = cn**2.0 + s0 * sn**2.0
@@ -1074,8 +1133,8 @@ class _Family:
             if j == i + 1
             else numpy.where(
                 from1 < to2,
-                from1 + self._difference(points[i], points[j])[:, None],
-                self._difference(points[i + 1], points[j])[:, None] - to2,
+                from1 + self._difference(points[i], points[j], *foci)[:, None],
+                self._difference(points[i + 1], points[j], *foci)[:, None] - to2,
             )
             for j in range(6)
         ]
@@ -1083,7 +1142,12 @@ class _Family:
         # (in the order lambda, mu, nu)
         r = [diff[j] for j in (5, 4, 3, 2, 1) if j not in t["foci"]]
         logG, dlogG = self._logG(
-            k, x, tau, tx, ty, t["table"][k], t["dtable"][k] if deriv else None
+            k,
+            t["variables"],
+            t["chain"],
+            (tau, tx, ty),
+            t["table"][k],
+            t["dtable"][k] if deriv else None,
         )
         QG = numpy.fabs(r[0] * r[1] * r[2]) * numpy.exp(logG)
         if not deriv:
@@ -1092,29 +1156,51 @@ class _Family:
             return p, numpy.sqrt(numpy.fabs(sin)), numpy.sqrt(numpy.fabs(cos))
         dtau = 2.0 * width * s0 * sn * cn * dn / den**2.0 * K
         f = numpy.sqrt(QG / (2.0 * numpy.fabs(tau * tx * ty))) * dtau
-        for q, dq in self._factors(x, r, tx, ty):
-            dlogG += dq / q
+        dlogs = sum(dq / q for q, dq in self._factors(k, t, r, tx, ty))
+        if t["chain"] is not None:
+            dlogs[3:] -= self._dlog_inertia(k, t["variables"], tau, tx, ty)
+        dlogG += _chain_rule(t["chain"], dlogs)
         return numpy.concatenate((f[None], 0.5 * f * dlogG))
 
-    def _factors(self, x, r, tx, ty):
+    def _factors(self, k, t, r, tx, ty):
         """Factors of Q that are smooth functions of the labels, as (factor, its
-        derivatives with respect to the labels at fixed tau), from tau - r_i in the
+        derivatives with respect to _variables at fixed (u,p,q)), from tau - r_i in the
         order (lambda,mu,nu)"""
-        _, a, b = (v[:, None] for v in x)
-        d1, zero = self.d1, numpy.zeros_like(tx)
-        X = d1 * numpy.exp(x[0])[:, None] + zero
+        logm, a, b, d1, Dy = (v[:, None] for v in t["variables"])
+        zero = numpy.zeros_like(tx)
+        X = d1 * numpy.exp(logm) + zero
         r = list(r)
         out = []
+
+        def add(deriv, *diffs, nu=False):
+            """Add the product of tau-r_i in diffs, with derivatives with respect to
+            the first three variables"""
+            q = numpy.prod(diffs, axis=0)
+            if t["chain"] is not None:
+                # of tau-r_i with respect to ln d1 and ln Dy
+                if k < 2:
+                    dfoci = lambda d: (ty, d - ty) if nu else (d, zero)
+                else:
+                    dfoci = lambda d: (zero, d) if nu else (d - ty, ty)
+                terms = [dfoci(d) for d in diffs]
+                if len(diffs) == 2:
+                    terms = [
+                        [diffs[1] * c for c in terms[0]],
+                        [diffs[0] * c for c in terms[1]],
+                    ]
+                deriv = (*deriv, *(sum(c) for c in zip(*terms)))
+            out.append((q, numpy.array(deriv)))
+
         if self._motions[0] == "radial":
             # (tau-r_1) (tau-r_2) = (tau-Dx-X)^2 - a X^2
             deriv = (-2.0 * X * (tx - X + a * X), -(X**2.0), zero)
-            out.append((r.pop(0) * r.pop(0), deriv))
+            add(deriv, r.pop(0), r.pop(0))
         else:
-            out.append((r.pop(0), (-X, zero, zero)))
+            add((-X, zero, zero), r.pop(0))
         if self._motions[1] == "plane":
-            out.append((r.pop(0), (zero, zero - d1, zero)))
+            add((zero, zero - d1, zero), r.pop(0))
         elif self._motions[1] == "mirror":
-            out.append((r.pop(0), (zero, zero, zero + d1)))
+            add((zero, zero, zero + d1), r.pop(0))
         elif self._motions[1] == "radial":
             # d1^2 [s^2 - s (1 + pi - kappa) + pi], s = (tau-Dy)/d1, pi = (1-a) b^2 and
             # kappa = (1-a) (1-b)^2
@@ -1124,15 +1210,28 @@ class _Family:
                 -(d1**2.0) * ((1.0 - s) * b**2.0 + s * (1.0 - b) ** 2.0),
                 2.0 * d1**2.0 * (1.0 - a) * (b - s),
             )
-            out.append((r.pop(0) * r.pop(0), deriv))
+            add(deriv, r.pop(0), r.pop(0))
         if self._motions[2] == "plane":
-            out.append((r.pop(0), (zero, zero, zero - self.Dy)))
-        return [(q, numpy.array(deriv)) for q, deriv in out]
+            add((zero, zero, zero - Dy), r.pop(0), nu=True)
+        return out
 
-    def _logG(self, k, x, tau, tx, ty, table, dtable=None):
+    @staticmethod
+    def _dlog_inertia(k, v, tau, tx, ty):
+        """The derivatives of ln(1/w_k) with respect to ln d1 and ln Dy at fixed
+        (u,p,q)"""
+        d1, Dy = (f[:, None] for f in v[3:])
+        if k < 2:
+            return numpy.array([ty / tau, Dy / tau])
+        return numpy.array([-d1 / tx, ty / tx])
+
+    def _logG(self, k, v, chain, taus, table, dtable=None):
         """ln G_k and, if dtable is given, its derivatives with respect to the labels
-        at fixed tau"""
-        scale, dscale = self._scale(k, x)
+        at fixed (u,p,q), at taus = (tau,tau-Dx,tau-Dy)"""
+        tau, tx, ty = taus
+        scale, dscale = self._scale(k, v)
+        dscale = _chain_rule(
+            chain, numpy.vstack((dscale, numpy.zeros((2, len(scale)))))
+        )
         mirror = k == 1 and self._motions[1] == "mirror"
         s = (tx if k == 0 else -tx if mirror else ty if k == 1 else tau) / scale[
             :, None
@@ -1166,10 +1265,39 @@ class _Family:
             matrix[:, k] = series[:, :, 0] + numpy.einsum(
                 "lpn,pn->lp", series[:, :, 1:], numpy.cos(nphi)
             )
+        if t["chain"] is not None:
+            shift, dshift = self._foci_shift(
+                t if which is None else _take_tori(t, which), phi
+            )
+            dSdx += shift
+            matrix += dshift
         dxdJ = t["dxdJ"] if which is None else t["dxdJ"][which]
         return numpy.einsum("plj,lp->jp", dxdJ, dSdx), numpy.einsum(
             "plj,lkp->jkp", dxdJ, matrix
         )
+
+    def _foci_shift(self, t, phi):
+        """The derivatives of S with respect to the labels at fixed (x,y,z) less those
+        at fixed (u,p,q), for focal lengths that depend on the labels, and their
+        derivatives with respect to the phases [label,phase]"""
+
+        shift = lambda phi: _foci_shift(
+            *self._coordinates(t, phi), t["variables"][3:], t["chain"][3:]
+        )
+        eps = 1e-4
+        dshift = []
+        for k in range(3):
+            step = eps * numpy.eye(3)[k][:, None]
+            # (fourth order)
+            dshift.append(
+                (
+                    8.0 * (shift(phi + step) - shift(phi - step))
+                    - shift(phi + 2.0 * step)
+                    + shift(phi - 2.0 * step)
+                )
+                / (12.0 * eps)
+            )
+        return shift(phi), numpy.array(dshift).transpose((1, 0, 2))
 
     def _coordinates(self, t, phi):
         """(u,p,q) and their momenta at the phases phi for tori t"""
@@ -1281,7 +1409,8 @@ class _Family:
                 theta[:, todo] + numpy.array(start)[:, None],
                 maxiter,
             )
-        xv = self._torus._xv(*self._coordinates(_take_tori(t, which), phi))
+        sub = _take_tori(t, which)
+        xv = _phase_space(*self._coordinates(sub, phi), *sub["variables"][3:])
         xv = _mask_unconverged(xv, bad)
         # the other sense of rotation: (y,vy) -> -(y,vy) for short-axis tubes and
         # (z,vz) -> -(z,vz) for long-axis tubes
@@ -1379,8 +1508,13 @@ class _Family:
         (u,p,q) and momenta y and p for a point reflected to x,y,z >= 0 by signs, from
         the limits of (u,p,q) in a similar potential"""
         # the tori: p_k^2(y_k;x) = p_k^2
-        x, bad = self._find_torus(numpy.array(y), numpy.array(p) ** 2.0, limits)
+        point = numpy.array([y, p])
+        if self._foci_rule is not None:
+            foci = (self.d1, self.Dy)
+            point = numpy.array([_position(y, *foci), _velocity(y, p, *foci)])
+        x, bad = self._find_torus(point, limits)
         t = self._tori(x, integrals=True)
+        y, p = self._point(point, t["variables"][3:])
         # the coordinates and momenta for the positive sense of rotation
         signs = signs.copy()
         rotates = self._motions.index("rotation") if "rotation" in self._motions else 0
@@ -1393,7 +1527,7 @@ class _Family:
         phi = numpy.empty_like(x)
         for k, motion in enumerate(self._motions):
             width, s0, m1, K = t["motion"][k]
-            tau, tx, ty = self._torus._tau(k, y[k])
+            tau, tx, ty = _tau(k, y[k], *t["variables"][3:])
             from1, to2 = (
                 numpy.clip(side * ((tau, ty, tx)[focus] - offset), 0.0, width)
                 for side, (focus, offset) in zip(
@@ -1431,80 +1565,103 @@ class _Family:
         """p_k^2 at y_k and the derivatives with respect to the labels [k,label]"""
         basis, dbasis = self._basis(x, self._n)
         tables, dtables = basis @ self._coeffs, dbasis @ self._coeffs
-        points = [p for rk in self._turning_points(x) for p in rk]
+        v, chain = self._variables(x)
+        t = {"variables": v, "chain": chain}
+        points = [p for rk in self._turning_points(v) for p in rk]
         p2, dp2 = numpy.empty_like(x), numpy.empty((3, *x.shape))
         for k in range(3):
-            tau, tx, ty = (v[:, None] for v in self._torus._tau(k, y[k]))
+            tau, tx, ty = (f[:, None] for f in _tau(k, y[k], *v[3:]))
             start = 1 + k * _NTAU
             logG, dlogG = self._logG(
                 k,
-                x,
-                tau,
-                tx,
-                ty,
+                v,
+                chain,
+                (tau, tx, ty),
                 tables[:, start : start + _NTAU],
                 dtables[:, :, start : start + _NTAU],
             )
             near = (tau, ty, tx)
             r = [near[focus] - offset[:, None] for focus, offset in points]
-            factors = self._factors(x, r, tx, ty)
+            factors = self._factors(k, t, r, tx, ty)
             Q = numpy.prod([q for q, _ in factors], axis=0)
             dQ = sum(
                 dq
                 * numpy.prod([o for j, (o, _) in enumerate(factors) if j != i], axis=0)
                 for i, (_, dq) in enumerate(factors)
             )
-            weight = -2.0 * self._torus._w(k, tau) * numpy.exp(logG)
+            if chain is not None:
+                dQ[3:] -= Q * self._dlog_inertia(k, v, tau, tx, ty)
+            dQ = _chain_rule(chain, dQ)
+            weight = 2.0 * numpy.exp(logG) / (-tau, tau, tx)[k]
             p2[k] = (weight * Q)[:, 0]
             dp2[k] = (weight * (dQ + Q * dlogG))[:, :, 0]
         return p2, dp2
 
-    def _find_torus(self, y, target, limits):
-        """The labels of the tori with p_k^2 = target at y_k, and whether there are
-        none, with Newton's method from the labels that correspond to the limits and
-        then from the tori of the grid that are closest"""
-        x, bad = self._newton_torus(y, target, self._limits_labels(limits))
+    def _point(self, point, foci):
+        """The coordinates (u,p,q) and momenta of the points [2,3,n], for the focal
+        lengths of each if these depend on the torus: the points are then (x,v)"""
+        return point if self._foci_rule is None else _ellipsoidal(*point, *foci)
+
+    def _misfit(self, x, point):
+        """The differences between p_k^2 of the tori with labels x and those of the
+        points, and the derivatives with respect to the labels [k,label]"""
+        v, chain = self._variables(x)
+        y, p = self._point(point, v[3:])
+        p2, dp2 = self._momenta2(x, y)
+        diff = p2 - p**2.0
+        if chain is not None:
+            # and with the coordinates of the point, by finite differences
+            for f in (3, 4):
+                eps = 1e-6
+                foci = v[3:].copy()
+                foci[f - 3] *= 1.0 + eps
+                y, p = self._point(point, foci)
+                change = (self._momenta2(x, y)[0] - p**2.0 - diff) / eps
+                dp2 += change[:, None] * chain[f]
+        return diff, dp2
+
+    def _find_torus(self, point, limits):
+        """The labels of the tori through the points, and whether there are none, with
+        Newton's method from the labels that correspond to the limits and then from the
+        tori of the grid that are closest"""
+        x, bad = self._newton_torus(point, self._limits_labels(limits))
         todo = numpy.flatnonzero(bad)
         if len(todo) > 0:
             nodes = self._nodes[0]
             n = nodes.shape[1]
             misfit = []
             for i in todo:
-                p2, dp2 = self._momenta2(
-                    nodes, numpy.repeat(y[:, i : i + 1], n, axis=1)
+                diff, deriv = self._misfit(
+                    nodes, numpy.repeat(point[:, :, i : i + 1], n, axis=2)
                 )
-                size = numpy.sum(numpy.fabs(dp2), axis=1)
-                misfit.append(
-                    numpy.sum(((p2 - target[:, i : i + 1]) / size) ** 2.0, axis=0)
-                )
+                size = numpy.sum(numpy.fabs(deriv), axis=1)
+                misfit.append(numpy.sum((diff / size) ** 2.0, axis=0))
             starts = numpy.argsort(misfit, axis=1)[:, : 8 * _NSTART]
             for start in starts.T:
                 left = bad[todo]
                 if numpy.any(left):
                     idx = todo[left]
                     x[:, idx], bad[idx] = self._newton_torus(
-                        y[:, idx], target[:, idx], nodes[:, start[left]]
+                        point[:, :, idx], nodes[:, start[left]]
                     )
         return x, bad
 
-    def _newton_torus(self, y, target, x, maxiter=50):
+    def _newton_torus(self, point, x, maxiter=50):
         """Newton's method for _find_torus from the labels x"""
         lo, hi = self._edges()
         x = numpy.clip(x, lo + 1e-3 * (hi - lo), hi - 1e-3 * (hi - lo))
-        p2, dp2 = self._momenta2(x, y)
-        size = numpy.sum(numpy.fabs(dp2), axis=1)
-        misfit = lambda p2, i: numpy.max(
-            numpy.fabs(p2 - target[:, i]) / size[:, i], axis=0
-        )
-        res = misfit(p2, numpy.arange(x.shape[1]))
+        diff, deriv = self._misfit(x, point)
+        size = numpy.sum(numpy.fabs(deriv), axis=1)
+        misfit = lambda diff, i: numpy.max(numpy.fabs(diff) / size[:, i], axis=0)
+        res = misfit(diff, numpy.arange(x.shape[1]))
         limit = 0.25 * (hi - lo)
         todo = numpy.flatnonzero(~(res < 1e-14))
         for _ in range(maxiter):
             if len(todo) == 0:
                 break
             step = numpy.linalg.solve(
-                dp2[:, :, todo].transpose((2, 0, 1)),
-                (p2 - target)[:, todo].T[:, :, None],
+                deriv[:, :, todo].transpose((2, 0, 1)),
+                diff[:, todo].T[:, :, None],
             )[:, :, 0].T
             step = numpy.clip(step, -limit, limit)
             # a third of a step that makes the difference larger; points for which no
@@ -1514,12 +1671,12 @@ class _Family:
             for _ in range(10):
                 idx = todo[left]
                 new = self._inside(x[:, idx], x[:, idx] - step[:, left], lo, hi)
-                p2new, dp2new = self._momenta2(new, y[:, idx])
-                resnew = misfit(p2new, idx)
+                dnew, derivnew = self._misfit(new, point[:, :, idx])
+                resnew = misfit(dnew, idx)
                 ok = resnew < res[idx]
                 good = idx[ok]
-                x[:, good], p2[:, good] = new[:, ok], p2new[:, ok]
-                dp2[:, :, good], res[good] = dp2new[:, :, ok], resnew[ok]
+                x[:, good], diff[:, good] = new[:, ok], dnew[:, ok]
+                deriv[:, :, good], res[good] = derivnew[:, :, ok], resnew[ok]
                 moved[left[ok]] = True
                 # (already at round-off)
                 left = left[~ok & (res[idx] > 1e-12)]
@@ -1559,7 +1716,7 @@ class _Family:
         elif self._motions[1] == "radial":
             a = numpy.sin(p2 - p1) ** 2.0
             b = 0.5 - 0.5 * numpy.cos(p1 + p2) / numpy.cos(p2 - p1)
-        return numpy.array([numpy.log(numpy.maximum(X, 1e-300)), a, b])
+        return numpy.array([numpy.log(self.d1 * numpy.maximum(X, 1e-300)), a, b])
 
     # the energy
 
@@ -1603,12 +1760,27 @@ class _Family:
         phi = 2.0 * numpy.pi * (numpy.arange(max(size)) + 0.5) / n[:, None]
         # each coordinate and its derivatives only depend on its own phase
         which = numpy.full(max(size), i)
-        matrix = self._angles(tori, phi, which)[1]
-        y, p = self._coordinates(_take_tori(tori, which), phi)
+        # (without the part for focal lengths that depend on the labels)
+        fixed = dict(tori, chain=None)
+        matrix = self._angles(fixed, phi, which)[1]
+        y, p = self._coordinates(_take_tori(fixed, which), phi)
         grid = [g.ravel() for g in numpy.indices(size)]
         y, p = ([v[k][grid[k]] for k in range(3)] for v in (y, p))
         matrix = numpy.array([matrix[:, k, grid[k]] for k in range(3)])
-        R, vR, vT, z, vz, phi = self._torus._xv(y, p)
+        foci = tori["variables"][3:, i]
+        if tori["chain"] is not None:
+            # (periodic on the grid, so that its derivatives follow from its Fourier
+            # transform)
+            shift = _foci_shift(y, p, foci, tori["chain"][3:, :, i, None])
+            shift = numpy.fft.fftn(shift.reshape((3, *size)), axes=(1, 2, 3))
+            for k, motion in enumerate(self._motions):
+                order = numpy.fft.fftfreq(size[k], 1.0 / size[k])
+                order[numpy.fabs(order) == size[k] / 2] = 0.0
+                order *= 1.0 if motion == "radial" else 2.0
+                order = order.reshape([-1 if m == k else 1 for m in range(3)])
+                deriv = numpy.fft.ifftn(1j * order * shift, axes=(1, 2, 3)).real
+                matrix[:, k] += tori["dxdJ"][i].T @ deriv.reshape((3, -1))
+        R, vR, vT, z, vz, phi = _phase_space(y, p, *foci)
         K = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
         # d(angles) = det(matrix) d(phases)
         weight = numpy.sum(matrix[0] * numpy.cross(*matrix[1:], axis=0), axis=0)
@@ -1641,12 +1813,10 @@ class _Family:
     def _check_grid(self):
         """Warn if the frequencies are not accurate, or if two tori at or between
         those of the grid have the same actions"""
-        x = self._grid([2 * n for n in self._n])
-        t = self._tori(x)
-        det = numpy.linalg.det(t["dxdJ"])
+        t = self._tori(self._between())
         error, largest = 1.0, 1.0
         # (a grid with fewer than 3 tori in one direction is always too coarse)
-        if min(self._n) > 2 and numpy.all(det * det[0] > 0.0):
+        if min(self._n) > 2 and not self._folds(t):
             error, largest = numpy.minimum(
                 numpy.percentile(self._frequency_error(t), [99, 100]), 1.0
             )
@@ -1712,6 +1882,225 @@ class _Family:
         return numpy.max(errors, axis=0)
 
 
+class _FociFit:
+    """Focal lengths of the tori of a family that minimize the variation of the
+    Hamiltonian over each torus: ln(delta1^2) and ln(delta2^2) are polynomials in the
+    labels, fitted to those of some tori
+
+    The minimum is that for given actions, because tori with the same labels, but
+    different focal lengths, are different orbits. For n tori at a time, this uses the
+    Gauss-Newton method for the differences between the Hamiltonian at a number of
+    points and its mean, with the labels eliminated through the actions."""
+
+    def __init__(self, family, pot, npoints=200):
+        self._family, self._pot = family, pot
+        self._phi = (
+            2.0 * numpy.pi * numpy.random.RandomState(1).uniform(size=(3, npoints))
+        )
+        # start from estimates that only depend on the size
+        size = numpy.linspace(family._lo[0], family._hi[0], _NFOCI + 2)
+        foci = [_estimate_foci(pot, None, *(2 * [numpy.exp(s / 2.0)])) for s in size]
+        basis = self._basis(numpy.array([size, 0.5 + 0.0 * size, 0.5 + 0.0 * size]))[0]
+        # (the polynomials of the orders 0 and 1 in the size and 0 in the shapes)
+        first = [0, basis.shape[1] // _NFOCI]
+        self._coeffs = numpy.zeros((basis.shape[1], 2))
+        self._coeffs[first] = numpy.linalg.lstsq(
+            basis[:, first], 2.0 * numpy.log(foci), rcond=None
+        )[0]
+        self._start = self._coeffs
+        x = family._grid((_NFOCI + 1, _NFOCI + 2, _NFOCI + 2))
+        for _ in range(_NFIT):
+            tori = self._minimize(x, self(x)[0])
+            self._fit(*tori)
+        self._fitted = self._coeffs
+        # and the best focal lengths that only depend on the size
+        self._coeffs = self._start
+        self._fit(*tori, use=numpy.arange(_NFOCI) * (basis.shape[1] // _NFOCI))
+        self._start, self._coeffs = self._coeffs, self._fitted
+
+    def blend(self, frac):
+        """Use a fraction frac of the dependence of the fit on the shapes"""
+        self._coeffs = frac * self._fitted + (1.0 - frac) * self._start
+
+    def _basis(self, x):
+        """The polynomials and their derivatives [label,torus,polynomial], in the same
+        functions of the labels as for the tables of the family"""
+        return self._family._basis(x, 3 * (_NFOCI,))
+
+    def __call__(self, x):
+        """ln(delta1^2) and ln(delta2^2) of the tori with labels x and their
+        derivatives with respect to the labels [foci,label]"""
+        basis, dbasis = self._basis(x)
+        return (basis @ self._coeffs).T, (dbasis @ self._coeffs).transpose((2, 0, 1))
+
+    def _fit(self, x, foci, good, weight, use=slice(None)):
+        """Least-squares polynomials for the foci of the good tori, with weights that
+        follow from the relative second derivatives of the variance of the Hamiltonian
+        [torus,foci,foci]: close to one if these are large, but small for combinations
+        of the focal lengths that hardly matter for a torus, for example one that is
+        close to a plane, for which the previous polynomials are preferred. Tori with
+        focal lengths that are far from the polynomials get less weight"""
+        prior = self(x[:, good])[0]
+        basis = self._basis(x[:, good])[0][:, use]
+        values, vectors = numpy.linalg.eigh(weight[good])
+        values = numpy.maximum(values, 0.0)
+        weight = (vectors * (values / (1.0 + values))[:, None]) @ vectors.transpose(
+            (0, 2, 1)
+        )
+        n = basis.shape[1]
+        floor = _FITPRIOR * numpy.eye(2)
+        target, robust = foci[:, good] - prior, numpy.ones(numpy.sum(good))
+        for _ in range(10):
+            scaled = robust[:, None, None] * weight
+            matrix = numpy.einsum("pi,pab,pj->iajb", basis, scaled + floor, basis)
+            rhs = numpy.einsum("pi,pab,bp->ia", basis, scaled, target)
+            change = numpy.linalg.solve(
+                matrix.reshape((2 * n, 2 * n)), rhs.ravel()
+            ).reshape((n, 2))
+            diff = target - (basis @ change).T
+            dist = numpy.sqrt(numpy.einsum("ap,pab,bp->p", diff, weight, diff))
+            robust = 1.0 / numpy.maximum(1.0, dist / (1.5 * numpy.median(dist) + 1e-10))
+        self._coeffs = self._coeffs.copy()
+        self._coeffs[use] += change
+
+    def _differences(self, z):
+        """The differences of the Hamiltonian with its mean over the points, relative to
+        twice the mean kinetic energy and such that the sum of their squares is the
+        variance, and the logarithms of the actions, of tori with labels z[:3] and
+        ln(delta1^2,delta2^2) z[3:]; these are infinite if there is no torus"""
+        n, m = z.shape[1], self._phi.shape[1]
+        out, lnJ = numpy.full((n, m), numpy.inf), numpy.full((3, n), numpy.inf)
+        v = numpy.array([z[0] - z[3], *z[1:3], *numpy.exp(z[3:])])
+        # (nor for focal lengths that are extreme compared to the size or each other)
+        with numpy.errstate(invalid="ignore"):
+            extreme = ~(
+                numpy.max(numpy.fabs([z[0] - z[3], z[3] - z[4]]), axis=0) < 9.0
+            ) | ~numpy.all(numpy.isfinite(z), axis=0)
+        v[:, extreme] = numpy.array([0.0, 0.5, 0.5, 1.0, 1.0])[:, None]
+        tables, missing = self._family._model_tables(v)
+        missing |= extreme
+        ok = numpy.flatnonzero(~missing & numpy.all(numpy.isfinite(tables), axis=1))
+        if len(ok) > 0:
+            t = self._family._set_tori(
+                z[:3, ok],
+                v[:, ok],
+                None,
+                tables[ok],
+                numpy.zeros((3, *tables[ok].shape)),
+            )
+            sub = _take_tori(t, numpy.repeat(numpy.arange(len(ok)), m))
+            y, p = self._family._coordinates(sub, numpy.tile(self._phi, (1, len(ok))))
+            R, vR, vT, zz, vz, phi = _phase_space(y, p, *sub["variables"][3:])
+            K = (vR**2.0 + vT**2.0 + vz**2.0).reshape((-1, m)) / 2.0
+            H = K + _evaluatePotentials(self._pot, R, zz, phi=phi).reshape((-1, m))
+            out[ok] = (H - numpy.mean(H, axis=1)[:, None]) / (
+                2.0 * numpy.mean(K, axis=1)[:, None] * numpy.sqrt(m)
+            )
+            lnJ[:, ok] = numpy.log(t["J"])
+        return out, lnJ
+
+    def _move(self, x, step):
+        """New labels, with the shapes at most 90% of the way to an edge"""
+        new = x + numpy.clip(step, -0.7, 0.7)
+        new[1:] = numpy.clip(new[1:], 0.1 * x[1:], 1.0 - 0.1 * (1.0 - x[1:]))
+        new[1:] = numpy.clip(new[1:], 1e-6, 1.0 - 1e-6)
+        return new
+
+    def _minimize(self, x, foci, maxiter=25, eps=1e-4):
+        """The labels and ln(delta1^2,delta2^2) that minimize the variation of the
+        Hamiltonian of the tori with the actions of those with labels x and foci, and
+        whether this worked, and the relative second derivatives of the variation"""
+        z = numpy.vstack((x, foci))
+        diff, lnJ = self._differences(z)
+        target = lnJ.copy()
+        worst = lambda lnJ, i: numpy.max(numpy.fabs(lnJ - target[:, i]), axis=0)
+        # (the actions have to remain the same)
+        merit = lambda diff, dev: numpy.sqrt(numpy.sum(diff**2.0, axis=1)) + 0.3 * dev
+        value = merit(diff, 0.0)
+        good = numpy.isfinite(value)
+        damping, todo = numpy.full(len(value), 1e-3), numpy.flatnonzero(good)
+        weight = numpy.zeros((len(value), 2, 2))
+        for _ in range(maxiter):
+            if len(todo) == 0:
+                break
+            # derivatives with respect to the labels and foci by finite differences
+            n = len(todo)
+            h = numpy.full((5, n), eps)
+            h[1:3] *= numpy.where(z[1:3, todo] > 0.5, -1.0, 1.0)
+            h[1:3] *= numpy.minimum(
+                1.0, 100.0 * numpy.minimum(z[1:3, todo], 1.0 - z[1:3, todo])
+            )
+            shifted = (z[:, todo] + h * numpy.eye(5)[:, :, None]).transpose((1, 0, 2))
+            dnew, Jnew = self._differences(shifted.reshape((5, -1)))
+            with numpy.errstate(invalid="ignore"):
+                ddiff = (dnew.reshape((5, n, -1)) - diff[todo]) / h[:, :, None]
+                dlnJ = (Jnew.reshape((3, 5, n)) - lnJ[:, None, todo]) / h
+            ok = numpy.all(numpy.isfinite(ddiff), axis=(0, 2)) & numpy.all(
+                numpy.isfinite(dlnJ), axis=(0, 1)
+            )
+            todo, ddiff, dlnJ = todo[ok], ddiff[:, ok], dlnJ[:, :, ok]
+            A = dlnJ[:, :3].transpose((2, 0, 1))
+            inverse = -numpy.linalg.pinv(A, rcond=1e-10)
+            # the change of the labels: that to the actions, and with the foci
+            back = (inverse @ (lnJ - target)[:, todo].T[:, :, None])[:, :, 0]
+            along = inverse @ dlnJ[:, 3:].transpose((2, 0, 1))
+            grad = numpy.einsum("mpi,pml->pil", ddiff[:3], along)
+            grad += ddiff[3:].transpose((1, 2, 0))
+            now = diff[todo] + numpy.einsum("mpi,pm->pi", ddiff[:3], back)
+            matrix = numpy.einsum("pil,pim->plm", grad, grad)
+            rhs = numpy.einsum("pil,pi->pl", grad, now)
+            trace = numpy.trace(matrix, axis1=1, axis2=2)
+            weight[todo] = matrix / numpy.sum(diff[todo] ** 2.0, axis=1)[:, None, None]
+            left, moved = numpy.arange(len(todo)), numpy.zeros(len(todo), dtype=bool)
+            for _ in range(5):
+                idx = todo[left]
+                damped = matrix[left] + (
+                    (damping[idx] * trace[left])[:, None, None] * numpy.eye(2)
+                )
+                step = -numpy.linalg.solve(damped, rhs[left][:, :, None])[:, :, 0].T
+                step /= numpy.maximum(1.0, numpy.max(numpy.fabs(step), axis=0) / 0.8)
+                xstep = back[left].T + numpy.einsum("pml,lp->mp", along[left], step)
+                new = numpy.vstack((self._move(z[:3, idx], xstep), z[3:, idx] + step))
+                dnew, Jnew = self._differences(new)
+                dev = worst(Jnew, idx)
+                for _ in range(3):
+                    far = numpy.flatnonzero((dev > 1e-4) & numpy.isfinite(dev))
+                    if len(far) == 0:
+                        break
+                    res = (Jnew[:, far] - target[:, idx[far]]).T[:, :, None]
+                    xstep = (inverse[left[far]] @ res)[:, :, 0].T
+                    trial = numpy.vstack(
+                        (self._move(new[:3, far], xstep), new[3:, far])
+                    )
+                    dtrial, Jtrial = self._differences(trial)
+                    devtrial = worst(Jtrial, idx[far])
+                    better = devtrial < dev[far]
+                    far = far[better]
+                    new[:, far], dev[far] = trial[:, better], devtrial[better]
+                    dnew[far], Jnew[:, far] = dtrial[better], Jtrial[:, better]
+                vnew = merit(dnew, dev)
+                better = vnew < value[idx]
+                i = idx[better]
+                # (converged if it hardly changes)
+                moved[left[better]] = vnew[better] < 0.997 * value[i]
+                z[:, i], diff[i], lnJ[:, i] = (
+                    new[:, better],
+                    dnew[better],
+                    Jnew[:, better],
+                )
+                value[i] = vnew[better]
+                damping[i] *= 0.3
+                left = left[~better]
+                if len(left) == 0:
+                    break
+                damping[todo[left]] = numpy.maximum(10.0 * damping[todo[left]], 1e-2)
+            todo = todo[moved]
+        good[good] = worst(lnJ[:, good], good) < 1e-2
+        # (without tori that have moved far from the sizes of the family)
+        good &= numpy.fabs(z[0] - x[0]) < 0.2
+        return z[:3], z[3:], good, weight
+
+
 class _Periodic:
     """Piecewise polynomials with period 2 pi on a regular grid, from their
     coefficients [order,interval,component], as for scipy's PPoly, which has to search
@@ -1753,6 +2142,8 @@ def _take_tori(t, which):
     """The tori t[which] of _Family._tori, without their integrals"""
     return {
         "x": t["x"][:, which],
+        "variables": t["variables"][:, which],
+        "chain": None if t["chain"] is None else t["chain"][:, :, which],
         "points": [(focus, offset[which]) for focus, offset in t["points"]],
         "foci": t["foci"],
         "table": [table[which] for table in t["table"]],
@@ -1799,6 +2190,153 @@ def _jacobi(u, m1, K):
         numpy.where(far, c / d, s),
         numpy.where(far, root * s / d, c),
         numpy.where(far, root / d, d),
+    )
+
+
+def _tau(k, y, d1, Dy):
+    """tau, tau-Dx, and tau-Dy at coordinate k = (u,p,q)[k] = y"""
+    if k == 0:
+        tx = d1 * numpy.sinh(y) ** 2.0
+        return d1 + Dy + tx, tx, d1 * numpy.cosh(y) ** 2.0
+    elif k == 1:
+        ty = d1 * numpy.sin(y) ** 2.0
+        return Dy + ty, -d1 * numpy.cos(y) ** 2.0, ty
+    t = Dy * numpy.sin(y) ** 2.0
+    return t, t - d1 - Dy, -Dy * numpy.cos(y) ** 2.0
+
+
+def _position(y, d1, Dy):
+    """(x,y,z) at the coordinates y = (u,p,q)"""
+    lam, mu, nu = (_tau(k, y[k], d1, Dy)[0] for k in range(3))
+    Dx = d1 + Dy
+    return numpy.array(
+        [
+            numpy.sqrt(d1 * (Dx - nu) / Dx) * numpy.sinh(y[0]) * numpy.cos(y[1]),
+            numpy.sqrt(d1) * numpy.cosh(y[0]) * numpy.sin(y[1]) * numpy.cos(y[2]),
+            numpy.sqrt(lam * mu / Dx) * numpy.sin(y[2]),
+        ]
+    )
+
+
+def _dx_dfoci(y, d1, Dy):
+    """The derivatives of (x,y,z) with respect to ln d1 and ln Dy at the coordinates
+    y = (u,p,q)"""
+    (lam, tx, lamy), (mu, _, muy), (_, nux, nuy) = (
+        _tau(k, y[k], d1, Dy) for k in range(3)
+    )
+    f1, f2 = d1 / (d1 + Dy), Dy / (d1 + Dy)
+    zero = numpy.zeros_like(lam)
+    return (
+        0.5
+        * numpy.array(
+            [
+                [1.0 - d1 / nux - f1, 1.0 + zero, lamy / lam + muy / mu - f1],
+                [nuy / nux - f2, zero, Dy / lam + Dy / mu - f2],
+            ]
+        )
+        * _position(y, d1, Dy)
+    )
+
+
+def _tangents(y, d1, Dy):
+    """The derivatives of (x,y,z) with respect to the coordinates y = (u,p,q)"""
+    (su, sp, sq), (cu, cp, cq) = (
+        (numpy.sinh(y[0]), numpy.sin(y[1]), numpy.sin(y[2])),
+        (numpy.cosh(y[0]), numpy.cos(y[1]), numpy.cos(y[2])),
+    )
+    lam, mu, nu = (_tau(k, y[k], d1, Dy)[0] for k in range(3))
+    Dx, rd1 = d1 + Dy, numpy.sqrt(d1)
+    f, g = numpy.sqrt((Dx - nu) / Dx), numpy.sqrt(lam * mu / Dx)
+    return numpy.array(
+        [
+            [rd1 * cu * cp * f, rd1 * su * sp * cq, sq * g * d1 * su * cu / lam],
+            [-rd1 * su * sp * f, rd1 * cu * cp * cq, sq * g * d1 * sp * cp / mu],
+            [-rd1 * su * cp * Dy * sq * cq / (Dx * f), -rd1 * cu * sp * sq, g * cq],
+        ]
+    )
+
+
+def _velocity(y, p, d1, Dy):
+    """(vx,vy,vz) at the coordinates y = (u,p,q) with momenta p"""
+    dx = _tangents(y, d1, Dy)
+    return sum(p[k] * dx[k] / numpy.sum(dx[k] ** 2.0, axis=0) for k in range(3))
+
+
+def _ellipsoidal(x, v, d1, Dy):
+    """The coordinates (u,p,q) and their momenta at positions x with x,y,z >= 0 and
+    velocities v"""
+    Dx, x2 = d1 + Dy, x**2.0
+    matrix = x.T[:, :, None] * x.T[:, None, :]
+    matrix[:, 0, 0] += Dx
+    matrix[:, 1, 1] += Dy
+    lam, mu = numpy.linalg.eigvalsh(matrix).T[:0:-1]
+    # the differences with the foci that are small from the products of these, for
+    # which the eigenvalues are not precise
+    nu = numpy.minimum(x2[2] * Dx * Dy / (lam * mu), Dy)
+    tx, mux = numpy.maximum(lam - Dx, 0.0), numpy.maximum(Dx - mu, 0.0)
+    muy, nuy = numpy.maximum(mu - Dy, 0.0), Dy - nu
+    xprod, yprod = x2[0] * d1 * Dx / (Dx - nu), x2[1] * d1 * Dy / (lam - Dy)
+    with numpy.errstate(divide="ignore", invalid="ignore"):
+        tx, mux = (
+            numpy.where(tx < mux, xprod / mux, tx),
+            numpy.where(tx < mux, mux, xprod / tx),
+        )
+        nuy, muy = (
+            numpy.where(nuy < muy, yprod / muy, nuy),
+            numpy.where(nuy < muy, muy, yprod / nuy),
+        )
+    y = numpy.array(
+        [
+            numpy.arcsinh(numpy.sqrt(tx / d1)),
+            numpy.arctan2(numpy.sqrt(muy), numpy.sqrt(mux)),
+            numpy.arctan2(numpy.sqrt(nu), numpy.sqrt(nuy)),
+        ]
+    )
+    return y, numpy.einsum("ip,kip->kp", v, _tangents(y, d1, Dy))
+
+
+def _foci_shift(y, p, foci, dfoci):
+    """The derivatives of S with respect to the labels at fixed (x,y,z) less those at
+    fixed (u,p,q), for derivatives dfoci of the logarithms of foci = (d1,Dy): dS =
+    sum_k p_k dy_k = -v.dx, for the change dx of the position at fixed (u,p,q)"""
+    return -numpy.einsum(
+        "ip,fip,flp->lp",
+        _velocity(y, p, *foci),
+        _dx_dfoci(y, *foci),
+        numpy.broadcast_to(dfoci, (2, 3, len(y[0]))),
+    )
+
+
+def _phase_space(y, p, d1, Dy):
+    """(R,vR,vT,z,vz,phi) at the coordinates y = (u,p,q) with momenta p"""
+    x, v = _position(y, d1, Dy), _velocity(y, p, d1, Dy)
+    R, phi = numpy.hypot(x[0], x[1]), numpy.arctan2(x[1], x[0])
+    c, s = numpy.cos(phi), numpy.sin(phi)
+    return numpy.array([R, v[0] * c + v[1] * s, v[1] * c - v[0] * s, x[2], v[2], phi])
+
+
+def _chain_rule(chain, deriv):
+    """Derivatives with respect to the labels of a family from those with respect to
+    its _variables (the first three for fixed focal lengths)"""
+    if chain is None:
+        return deriv[:3]
+    return numpy.einsum(
+        "vlp,vpn->lpn" if deriv.ndim == 3 else "vlp,vp->lp", chain, deriv
+    )
+
+
+def _estimate_foci(pot, rotation, Rmin, Rmax):
+    """Focal lengths for all tori with sizes between Rmin and Rmax"""
+    cos, phi = numpy.linspace(0.1, 0.9, 5), numpy.pi / 2.0 * numpy.linspace(0.1, 0.9, 5)
+    r, cos, phi = numpy.meshgrid(numpy.geomspace(Rmin, Rmax, 5), cos, phi)
+    return estimateDeltaStaeckelTriaxial(
+        pot,
+        (r * numpy.sqrt(1.0 - cos**2.0)).ravel(),
+        (r * cos).ravel(),
+        phi=phi.ravel(),
+        delta0=0.05 * Rmin,
+        rotation=rotation,
+        use_physical=False,
     )
 
 
