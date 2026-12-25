@@ -3597,3 +3597,270 @@ def test_dilog():
     assert numpy.ndim(_dilog(0.3 + 0.1j)) == 0 and numpy.ndim(_dilog(0.3)) == 0
     assert _dilog(numpy.full((3, 4), 0.2 + 0.1j)).shape == (3, 4)
     assert _dilog([0.1, 0.2j]).shape == (2,)
+
+
+# Reference values for the elliptical Jaffe lens in its own frame (major axis
+# along x, scale semi-major axis 1, kappa_s = 1): convergence pi/m - 2 F(m) -
+# 2 (1 - F[m]) / (m^2 - 1) with m^2 = x^2 + y^2 / q^2 and F the function of
+# the NFW lens. Computed once with mpmath: the deflection by quadrature at 40
+# digits of alpha_x - i alpha_y = 2 q int_0^m kappa(m') m' dm' / sqrt(z^2 -
+# [1-q^2] m'^2) (Bourassa & Kantowski 1975; Bray 1984), the Hessian by central
+# differences of that with a step of 1e-10 of the radius (mixed derivatives
+# equal to 2e-20), the potential as the line integral of the deflection from
+# the center at 22 digits; q, x, y, alpha_x, alpha_y, psi_xx, psi_xy, psi_yy,
+# psi
+# fmt: off
+_JAFFE_LENS_REFERENCE = numpy.array(
+    [
+        [0.2, 9.5533648912560601964e-9, 2.9552020666133957511e-9, 1.5534088845029310622, 1.494715014247973184, 31185688.735608747211, -100814930.5847798663, 325907146.93297500568, 1.9257468437579208568e-8],
+        [0.2, 0.00036235775447667357764, 0.00093203908596722634967, 0.46216942696264340899, 2.8128700193652117858, 1158.5796522246548837, -453.4932279552544409, 141.15784587259226384, 0.0028064516094454459814],
+        [0.2, 0.22945265618534652788, 0.1932653061713073161, 0.61473142411338888923, 0.96839532601550966285, 0.94939934673584857629, -2.2836696575933733526, 0.014312764455074294671, 0.45493847407608585793],
+        [0.2, 1.1052731928034620994, 0.46730201077038059, 0.40320740218752784094, 0.28440032147545340185, -0.10802136750335744062, -0.31882616815552225613, 0.21198765006317677362, 1.0463801048668311752],
+        [0.2, 13.607883642767321633, 26.736220801843060199, 0.01160320186791745234, 0.023363772405234984014, 0.00051496148670083209976, -0.00067925688279301615592, -0.00051368282155012495337, 3.3931218509408876212],
+        [0.2, 877582.56189037271612, 479425.53860420300027, 7.0206552968442782015e-7, 3.835407133140483775e-7, -4.322406180956544911e-13, -6.7317686457588812997e-13, 4.3224080695598595369e-13, 11.706551521722060951],
+        [0.6, 9.5533648912560601964e-9, 2.9552020666133957511e-9, 4.0993412701196281074, 1.8118368498985129166, 51052195.139991289894, -165038042.8698089413, 533523036.40421027681, 4.4516849908969930581e-8],
+        [0.6, 0.00036235775447667357764, 0.00093203908596722634967, 1.3779797559258836657, 4.8817064291169907282, 3400.1096007683285399, -1329.279284804894815, 485.86810778104323619, 0.0050651281916461124102],
+        [0.6, 0.22945265618534652788, 0.1932653061713073161, 1.8558386664492296807, 2.0299496714718136018, 2.4106130998266512995, -6.1810514092653237849, 3.1885991896830580166, 1.0399745954717394634],
+        [0.6, 1.1052731928034620994, 0.46730201077038059, 1.1855649100494788174, 0.60840644647187399863, -0.37320595405964932282, -0.76415536760420584031, 0.8635911190978066562, 2.668999675359991367],
+        [0.6, 13.607883642767321633, 26.736220801843060199, 0.035013838625455028678, 0.069870277771229487567, 0.0015467597991363208582, -0.0020527136885801783333, -0.0015167988717457071559, 9.4917068566910067259],
+        [0.6, 877582.56189037271612, 479425.53860420300027, 2.1061966288445722185e-6, 1.1506212746080248297e-6, -1.2967224521611573766e-12, -2.0195296653223710096e-12, 1.2967243312979511055e-12, 34.429217971226874862],
+        [0.95, 9.5533648912560601964e-9, 2.9552020666133957511e-9, 5.7905770817743923368, 1.8539005533306230441, 54615326.707904619622, -176556731.84312949047, 570759841.77481622918, 6.0798150181697172733e-8],
+        [0.95, 0.00036235775447667357764, 0.00093203908596722634967, 2.1568704468157616299, 5.7393357950892870356, 5189.7642673610960308, -2027.6330598371202787, 761.3920195707613654, 0.0061452330495576125126],
+        [0.95, 0.22945265618534652788, 0.1932653061713073161, 2.8670230025296080701, 2.4821980339442452869, 2.9226970705574929646, -8.3123300570002828246, 5.6189175604200514597, 1.4016028851291237552],
+        [0.95, 1.1052731928034620994, 0.46730201077038059, 1.8010804404306886955, 0.77634017288535404994, -0.61213271281461300447, -0.9704678505095184702, 1.2408705613689270556, 3.7970227090401335342],
+        [0.95, 13.607883642767321633, 26.736220801843060199, 0.055914923673614076743, 0.110100220335348705, 0.0024446749879632802306, -0.0032801045425540135422, -0.0023471927980932394715, 14.283714073693068369],
+        [0.95, 877582.56189037271612, 479425.53860420300027, 3.3348111552512696381e-6, 1.8218157823300133328e-6, -2.0531447504274387152e-12, -3.1975863233577044031e-12, 2.053147778529876302e-12, 53.761191374749916956],
+        [0.9999, 9.5533648912560601964e-9, 2.9552020666133957511e-9, 6.0021378048332087245, 1.8568025884446653154, 54871882.824771672001, -177386114.12545530851, 573441010.98784921084, 6.2827843146447213038e-8],
+        [0.9999, 0.00036235775447667357764, 0.00093203908596722634967, 2.2655268492778606645, 5.8276662226803513929, 5427.8324302987281855, -2120.4949544353679785, 798.00046830643369377, 0.0062667461050911344978],
+        [0.9999, 0.22945265618534652788, 0.1932653061713073161, 3.0025229281112391741, 2.5291261085249699077, 2.9516193672808085456, -8.5362383427032029066, 5.8958837618931230489, 1.4464295417039879804],
+        [0.9999, 1.1052731928034620994, 0.46730201077038059, 1.8834108569277596661, 0.79632325569668390784, -0.6441973784099411893, -0.99285755272773333513, 1.2842940817571590926, 3.9422329032530251767],
+        [0.9999, 13.607883642767321633, 26.736220801843060199, 0.058933592966602896679, 0.1157908594270140564, 0.0025713568150577075786, -0.0034569875171194076446, -0.0024613320200120644682, 14.934171414211079214],
+        [0.9999, 877582.56189037271612, 479425.53860420300027, 3.5099764578934232346e-6, 1.9175088785414687308e-6, -2.1609889858506470466e-12, -3.3655433866338812249e-12, 2.1609921272213203183e-12, 56.484007690301260156],
+    ]
+)
+# fmt: on
+
+
+def _jaffe_kappas(pot):
+    # kappa_s of the frame of the reference table for a component seen down
+    # its z axis
+    from galpy.lensing import ellipsoidal
+
+    return 4.0 * numpy.pi * pot._amp * ellipsoidal._projected_shape(pot)[1] * pot.a
+
+
+def test_elliptical_jaffe_closed_form_reference():
+    # Deflection, Hessian and lensing potential of the elliptical Jaffe lens
+    # in closed form against arbitrary-precision quadrature, for axis ratios
+    # from 0.2 to 0.9999 and radii from 1e-8 to 1e6 scale lengths
+    from galpy.lensing import ellipsoidal
+
+    for row in _JAFFE_LENS_REFERENCE:
+        q, x, y = row[:3]
+        pot = potential.TriaxialJaffePotential(amp=1.0, a=1.0, b=q, c=0.4)
+        ks = _jaffe_kappas(pot)
+        for out, ref, name in (
+            (lensing.deflection(pot, x, y), row[3:5], "deflection"),
+            (lensing.hessian(pot, x, y), row[5:8], "Hessian"),
+            ([ellipsoidal._fast_potential(pot, x, y)], row[8:], "potential"),
+        ):
+            diff = numpy.sqrt(((numpy.array(out) / ks - ref) ** 2.0).sum())
+            assert diff < 3e-14 * numpy.sqrt((ref**2.0).sum()), (
+                f"Closed-form {name} of an elliptical Jaffe component does not agree with the reference at q = {q}, x = {x}, y = {y}"
+            )
+
+
+def test_elliptical_jaffe_closed_form():
+    # Components with a Jaffe profile and an elliptical projection have the
+    # deflection and the Hessian in closed form (isothermal minus generator
+    # minus NFW): against the one-dimensional integral for any orientation
+    from galpy.lensing import ellipsoidal
+
+    T = potential.TriaxialJaffePotential
+    rng = numpy.random.default_rng(41)
+    # Twelve decades of radius, and 500 positions around the scale radius
+    r = 10.0 ** rng.uniform(-6.0, 6.0, 1500)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 1500)
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    x[:500], y[:500] = rng.uniform(-3.0, 3.0, (2, 500))
+    for pot in (
+        T(amp=1.3, a=2.0, b=0.7, c=0.7),
+        T(amp=0.8, a=1.5, b=1.0, c=0.6, zvec=[0.3, -0.5, 0.81], pa=0.7),
+        T(amp=0.8, a=0.7, b=0.8, c=0.3, zvec=[-0.7, 0.1, 0.2], pa=-1.2),
+        T(amp=0.8, a=1.0, b=1.0, c=0.1, zvec=[1.0, 0.0, 0.05], pa=0.2),
+        T(amp=1.0, a=1.0, b=0.999, c=0.999),
+    ):
+        for hess, func in ((False, lensing.deflection), (True, lensing.hessian)):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", galpyWarning)
+                ref = numpy.array(
+                    ellipsoidal._deflection_and_hessian(pot, x, y, 1024, 64, hess)[0]
+                )
+            # no quadrature, so nothing to warn about, whatever nu
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                out = numpy.array(func(pot, x, y, nu=2))
+            diff = numpy.sqrt(((out - ref) ** 2.0).sum(axis=0))
+            assert numpy.all(diff < 1e-12 * numpy.sqrt((ref**2.0).sum(axis=0))), (
+                f"Closed-form {func.__name__} of an elliptical Jaffe component does not agree with the one-dimensional integral"
+            )
+    # Near the foci, next to and on the scale ellipse, on and next to the
+    # axes: the closed form has no special places, but its ingredients do
+    for q in (0.7, 0.1):
+        pot = T(amp=1.3, a=2.0, b=q, c=q)
+        foc = 2.0 * numpy.sqrt(1.0 - q**2.0)
+        d = 2.0 * 10.0 ** rng.uniform(-12.0, -1.0, 200)
+        phi = rng.uniform(0.0, 2.0 * numpy.pi, 200)
+        sign = rng.choice([-1.0, 1.0], 200)
+        m = 1.0 + 10.0 ** rng.uniform(-14.0, -0.5, 200) * sign
+        m[:4], phi[:4] = 1.0, [0.0, numpy.pi / 2.0, numpy.pi, 1.0]
+        r = 10.0 ** rng.uniform(-8.0, 6.0, 200)
+        xf = sign * foc + d * numpy.cos(phi)
+        yf = d * numpy.sin(phi)
+        xf[:2], yf[:2] = [-foc, foc], 0.0
+        for x, y in (
+            (xf, yf),
+            (2.0 * m * numpy.cos(phi), 2.0 * q * m * numpy.sin(phi)),
+            (sign * r, numpy.zeros(200)),
+            (numpy.zeros(200), sign * r),
+            (r * numpy.cos(1e-9 * sign), r * numpy.sin(1e-9 * sign)),
+            (r * numpy.sin(1e-9 * sign), r * numpy.cos(1e-9 * sign)),
+        ):
+            for hess, func in ((False, lensing.deflection), (True, lensing.hessian)):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", galpyWarning)
+                    ref = numpy.array(
+                        ellipsoidal._deflection_and_hessian(pot, x, y, 1024, 64, hess)[
+                            0
+                        ]
+                    )
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    out = numpy.array(func(pot, x, y))
+                diff = numpy.sqrt(((out - ref) ** 2.0).sum(axis=0))
+                assert numpy.all(diff < 1e-12 * numpy.sqrt((ref**2.0).sum(axis=0)))
+    # Symmetries, shapes and scalars
+    pot = T(amp=1.3, a=2.0, b=0.7, c=0.5)
+    x, y = rng.uniform(0.01, 5.0, (2, 3, 7))
+    ax, ay = lensing.deflection(pot, x, y)
+    for sx, sy in ((-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)):
+        bx, by = lensing.deflection(pot, sx * x, sy * y)
+        assert numpy.all(bx == sx * ax) and numpy.all(by == sy * ay)
+    assert ax.shape == x.shape and lensing.hessian(pot, x, y)[1].shape == x.shape
+    sx, sy = lensing.deflection(pot, x[1, 2], y[1, 2])
+    assert numpy.ndim(sx) == 0 and sx == ax[1, 2] and sy == ay[1, 2]
+    # Not used for a circular projection or for another profile
+    x, y = x.ravel(), y.ravel()
+    assert ellipsoidal._elliptical_jaffe(T(a=2.0, b=1.0, c=0.6), x, y, False) is None
+    assert (
+        ellipsoidal._elliptical_jaffe(
+            potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6), x, y, False
+        )
+        is None
+    )
+
+
+def test_elliptical_jaffe_potential_closed_form():
+    # The lensing potential of a Jaffe component with an elliptical
+    # projection is x.alpha' with alpha' the deflection of the isothermal
+    # minus the generator part: against the line integral of the deflection
+    # from the center along the ray, int_0^inf x.alpha(x e^-u) e^-u du, for
+    # any orientation and over fourteen decades of radius
+    from galpy.lensing import ellipsoidal
+
+    T = potential.TriaxialJaffePotential
+    rng = numpy.random.default_rng(42)
+    r = 10.0 ** rng.uniform(-8.0, 6.0, 60)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 60)
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    # composite Gauss-Legendre in u out to e^-60
+    gx, gw = numpy.polynomial.legendre.leggauss(24)
+    edges = numpy.linspace(0.0, 60.0, 61)
+    u = (edges[:-1, None] + 0.5 * (gx + 1.0) * (edges[1] - edges[0])).ravel()
+    w = numpy.tile(0.5 * gw * (edges[1] - edges[0]), 60) * numpy.exp(-u)
+    t = numpy.exp(-u)
+    for pot in (
+        T(amp=1.3, a=2.0, b=0.7, c=0.7),
+        T(amp=0.8, a=1.5, b=1.0, c=0.6, zvec=[0.3, -0.5, 0.81], pa=0.7),
+        T(amp=0.8, a=1.0, b=1.0, c=0.1, zvec=[1.0, 0.0, 0.05], pa=0.2),
+        T(amp=1.0, a=1.0, b=0.999, c=0.999),
+    ):
+        ax, ay = lensing.deflection(pot, x[:, None] * t, y[:, None] * t)
+        ref = ((x[:, None] * ax + y[:, None] * ay) * w).sum(axis=1)
+        out = ellipsoidal._fast_potential(pot, x, y)
+        assert numpy.all(numpy.fabs(out / ref - 1.0) < 1e-12), (
+            "Closed-form lensing potential of an elliptical Jaffe component does not agree with the line integral of its deflection"
+        )
+    # Zero at the center; no quadrature, so nothing to warn about
+    assert ellipsoidal._fast_potential(pot, numpy.zeros(1), numpy.zeros(1))[0] == 0.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ellipsoidal._fast_potential(pot, x, y, nu=2)
+    # A circular projection has no closed form here
+    assert ellipsoidal._fast_potential(T(a=2.0, b=1.0, c=0.6), x, y) is None
+
+
+# Reference values for the deflection alpha_x - i alpha_y = (4 q / S) B, S =
+# sqrt(1-q^2), of the elliptical lens with convergence 2 arccosh(1/m) /
+# sqrt(1-m^2), m^2 = x^2 + y^2 / q^2 (density 1 / [m (m+1)]; B the combination
+# of Legendre chi functions of _generator_bracket), computed once with mpmath
+# from the closed form in polylogarithms with the number of digits raised
+# with the cancellation (60 + 2 |log10 r| + 2 |log10 [1-q^2]|); two positions
+# or more in each of the ways B is evaluated, at five axis ratios; q, x, y,
+# real and imaginary part
+# fmt: off
+_GENERATOR_REFERENCE = numpy.array(
+    [
+        [0.05, 10.637555722298126, 11.924597689960041, 0.20358451067073197437, -1.0276738008652063206],
+        [0.05, 0.03613556915052271, 0.057815576500544814, 0.020626201521171840432, -0.34974434091152953265],
+        [0.05, 0.03530732716595447, 0.0020124513549231626, 0.029138522828666513286, -0.029918570100003589771],
+        [0.05, 0.029745528700559527, 0.004103583897302892, 0.025046092927936325416, -0.057837459232937583112],
+        [0.5, 0.21062000235127953, 0.1586673148138786, 0.66085996950629864448, -0.92412404796464674106],
+        [0.5, 0.12165822721325363, 0.12576646767353758, 0.4376855315686907118, -0.84315987433734647314],
+        [0.5, 0.03819037289588875, 0.012697660974610177, 0.21825664260027518905, -0.140009456562287301],
+        [0.5, 0.03803647120006927, 0.06143280286047911, 0.17794216482855789309, -0.54182990966797243403],
+        [0.9, 7.513464261476493, 9.98189192451076, 2.9415023163869353498, -4.2174243914197775503],
+        [0.9, 1.0769732573744972, 0.2642612541282925, 2.642709059326469895, -0.7092195101712412724],
+        [0.9, 0.054987407200611495, 0.001479648278077715, 0.42539792793304473114, -0.012639893968483548322],
+        [0.9, 0.09891569325011929, 0.06552775315784119, 0.61938342395049853616, -0.45235715816767123725],
+        [0.9, 0.18765489889949855, 0.10387015735257056, 0.97108660868534418571, -0.59172980827444441634],
+        [0.9, 0.07706503363688795, 0.18565314439664085, 0.40350197908233258672, -1.069778211630241739],
+        [0.999, 0.0018436557792958059, 0.010264562657434254, 0.021213016972233468644, -0.1182166604145407597],
+        [0.999, 0.012425278573477597, 0.007885302884943712, 0.13442243747779529076, -0.085388318269343455648],
+        [0.999, 4.899026640124887, 1.7950944766749135, 4.386217968686233658, -1.608423804146343549],
+        [0.999, 0.05126512366313424, 5.684889214143741, 0.042827438000411772724, -4.7528378578690975085],
+        [0.999, 0.025811117558518698, 0.02544209499645682, 0.23277910725819940428, -0.22966802137299868786],
+        [0.999, 0.0231891325232621, 0.01986635004400947, 0.21706213501118568893, -0.18613540621980926597],
+        [0.999, 19.537466541691916, 20.58147272305172, 3.9654239761359999009, -4.1802616081685613324],
+        [0.999, 28.21822977896248, 48.99423915128782, 2.9793671511778695737, -5.1765314559559302219],
+        [0.999999999, 2.2880452191003915e-18, 3.017814114559795e-18, 1.890294658903094784e-16, -2.4932015592889774116e-16],
+        [0.999999999, 1.1843115884914333e-08, 2.9393280458719244e-09, 4.5986294924717056788e-7, -1.1413280748486451769e-7],
+        [0.999999999, 0.14461708982738594, 0.17562063256700464, 0.78071441477533977144, -0.94808683859874840054],
+        [0.999999999, 0.5730529630093506, 5.559136195384184, 0.4858630241124346797, -4.7133143003356949557],
+        [0.999999999, 8.459978937782804e-05, 3.0349533016439844e-05, 0.001778320470107153702, -0.00063795898631587014993],
+        [0.999999999, 4.992860332829518e-06, 5.350431200624403e-05, 0.00011008817972325847894, -0.001179723030331846745],
+        [0.999999999, 67.66983571787385, 28.29430541009688, 5.5647773857502565216, -2.3267606508756579907],
+        [0.999999999, 11.746343542191589, 17.3199541392635, 3.1635636869573449703, -4.6646667379440518121],
+    ]
+)
+# fmt: on
+
+
+def test_generator_bracket():
+    # The building block of the elliptical Jaffe lens on its own: the
+    # deflection of the lens with density 1 / [m (m+1)] in closed form
+    from galpy.lensing import ellipsoidal
+
+    for q in numpy.unique(_GENERATOR_REFERENCE[:, 0]):
+        rows = _GENERATOR_REFERENCE[_GENERATOR_REFERENCE[:, 0] == q]
+        S = numpy.sqrt((1.0 - q) * (1.0 + q))
+        out = (
+            4.0
+            * q
+            / S
+            * ellipsoidal._generator_bracket(rows[:, 1] + 1j * rows[:, 2], q)
+        )
+        ref = rows[:, 3] + 1j * rows[:, 4]
+        assert numpy.all(numpy.abs(out - ref) < 3e-15 * numpy.abs(ref)), (
+            f"Closed-form deflection of the lens with density 1 / [m (m+1)] does not agree with the reference at q = {q}"
+        )
