@@ -640,7 +640,7 @@ def _turning_point(func, x0, end):
 
 @potential_physical_input
 @physical_conversion("position", pop=True)
-def estimateDeltaStaeckelTriaxial(pot, R, z, *, phi, delta0=1e-6):
+def estimateDeltaStaeckelTriaxial(pot, R, z, *, phi, weight_power=0.0, delta0=1e-6):
     """
     Estimate good values for the focal lengths delta1 and delta2 of actionAngleStaeckelTriaxial
 
@@ -653,6 +653,8 @@ def estimateDeltaStaeckelTriaxial(pot, R, z, *, phi, delta0=1e-6):
         vertical height
     phi : float or numpy.ndarray
         azimuth
+    weight_power : float, optional
+        weight the positions by r^weight_power, with r the spherical radius, in the fit; the default of 0 (equal weights) works well in general, but 1 is typically better for box orbits, because the positions close to the center otherwise dominate their fit
     delta0 : float, optional
         smallest value to return, for example for delta1 in an axisymmetric potential
 
@@ -708,13 +710,14 @@ def estimateDeltaStaeckelTriaxial(pot, R, z, *, phi, delta0=1e-6):
         [xz, yz, zz],
     ]
     # Normal equations for (delta1^2,delta2^2)
+    weight = (R**2.0 + x[2] ** 2.0) ** (weight_power / 2.0)
     A11, A12, A22, b1, b2 = numpy.zeros((5,) + R.shape[:-1])
     for i, j, c1, c2 in ((0, 1, 1.0, 0.0), (1, 2, 0.0, 1.0), (0, 2, 1.0, 1.0)):
         rhs = -3.0 * (x[i] * grad[j] - x[j] * grad[i]) - sum(
             x[k] * (x[i] * hess[j][k] - x[j] * hess[i][k]) for k in range(3)
         )
-        h2 = numpy.sum(hess[i][j] ** 2.0, axis=-1)
-        hr = numpy.sum(hess[i][j] * rhs, axis=-1)
+        h2 = numpy.sum(weight * hess[i][j] ** 2.0, axis=-1)
+        hr = numpy.sum(weight * hess[i][j] * rhs, axis=-1)
         A11, A12, A22 = A11 + c1 * h2, A12 + c1 * c2 * h2, A22 + c2 * h2
         b1, b2 = b1 + c1 * hr, b2 + c2 * hr
     det = A11 * A22 - A12**2.0
