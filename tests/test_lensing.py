@@ -3476,3 +3476,124 @@ def test_series_only_where_used():
                 ref = horner(coeffs, arg, deriv)
                 assert numpy.shape(out) == numpy.shape(ref)
                 assert numpy.all(out == ref), "Series differs from its Horner sum"
+
+
+# Li2(z) at 20 digits, computed with mpmath at 50 digits: Re z, Im z, Re Li2,
+# Im Li2; all regions of the reduction (inside and outside the unit circle,
+# either side of Re z = 1/2, near 0, +-1 and the unit circle), |z| from
+# 1e-258 to 1e236
+_DILOG_REFERENCE = (
+    (0.3, 0.1, 0.32215453071190913473, 0.11864721156660094848),
+    (-0.7, 0.2, -0.60999206858506690362, 0.15134442208846015407),
+    (0.5, 0.5, 0.45398526915029558331, 0.64376733288926874874),
+    (0.5, -1.05, 0.1767072461907125271, -1.1734282488805405712),
+    (0.6, 0.3, 0.6620641379273730889, 0.43895889722812001676),
+    (0.99, 0.01, 1.5844181626351652688, 0.045211436422238448912),
+    (1.0, 1e-08, 1.6449340511402641146, 1.9420680751806346866e-7),
+    (0.999999, 0.0, 1.6449192513305103149, 0.0),
+    (1.0000001, -2e-07, 1.644935291297387535, -3.4661194468957156195e-6),
+    (-1.0, 1e-05, -0.82246703343377057726, 6.9314718055767379343e-6),
+    (0.0, 1.0, -0.20561675835602830456, 0.91596559417721901505),
+    (-0.0, -1.0, -0.20561675835602830456, -0.91596559417721901505),
+    (
+        0.955336489125606,
+        0.29552020666133955,
+        1.1961951688097574188,
+        0.66156701022020093236,
+    ),
+    (
+        -0.8011436155469337,
+        -0.5984721441039565,
+        -0.71955675013901510542,
+        -0.43359820323553282067,
+    ),
+    (1.5, -0.3, 1.8220250930709658181, -1.4542740149413230726),
+    (2.0, 2.0, 0.34497312626178264036, 2.7342872186403560923),
+    (-3.0, 0.5, -1.948171791653847674, 0.23050460321078513629),
+    (30.0, -40.0, -6.8573106572812168102, -8.6784788162656043538),
+    (-1754.5, -3965.0, -36.046303698523017037, -9.6662512956788322796),
+    (0.001, 0.002, 0.00099924877734192104915, 0.0020009997762762590474),
+    (-5e-05, -0.002, -0.000050999307351133394709, -0.0019999491128789870532),
+    (1e-10, -3e-11, 1.0000000000227500364e-10, -3.0000000001499999801e-11),
+    (6e-17, -1e-16, 5.9999999999999999611e-17, -1.0000000000000000091e-16),
+    (-2.6e-258, 1.5e-260, -2.6000000000000001814e-258, 1.5000000000000000324e-260),
+    (1000000000000.0, 300000000000.0, -380.51147801029143548, 78.874973177543199425),
+    (
+        -44000000000000.0,
+        220000000000000.0,
+        -546.66334628619992617,
+        45.38301067962872141,
+    ),
+    (-6.2e236, 4.8e235, -148643.67262892750718, 42.127910672016994969),
+    (-0.5, 0.0, -0.44841420692364620244, 0.0),
+    (-1.0, 0.0, -0.82246703342411321824, 0.0),
+    (-20.0, 0.0, -6.0827514839094905872, 0.0),
+    (-1e-07, 0.0, -9.9999997500000106586e-8, 0.0),
+    (0.25, 0.0, 0.26765263908273260692, 0.0),
+    (0.75, 0.0, 0.97846939293030610374, 0.0),
+    (0.5, 0.0, 0.5822405264650125059, 0.0),
+)
+
+
+def test_dilog():
+    # The complex dilogarithm of the closed forms: stored high-precision
+    # values, special values, the branch cut, the functional equations over
+    # many decades of |z|, and the shape of the output
+    from galpy.lensing.ellipsoidal import _dilog
+
+    ref = numpy.array(_DILOG_REFERENCE)
+    z, li = ref[:, 0] + 1j * ref[:, 1], ref[:, 2] + 1j * ref[:, 3]
+    assert numpy.all(numpy.abs(_dilog(z) - li) <= 4e-15 * numpy.abs(li)), (
+        "Dilogarithm does not agree with its high-precision values"
+    )
+    # also one at a time, as scalars
+    for zi, lii in zip(z, li):
+        assert abs(_dilog(zi) - lii) <= 4e-15 * abs(lii)
+    # special values
+    assert _dilog(0.0) == 0.0
+    assert abs(_dilog(1.0) - numpy.pi**2 / 6.0) <= 1e-15
+    assert abs(_dilog(-1.0) + numpy.pi**2 / 12.0) <= 1e-15
+    assert abs(_dilog(0.5) - numpy.pi**2 / 12.0 + numpy.log(2.0) ** 2 / 2.0) <= 1e-15
+    # Li2(i) = -pi^2/48 + i G, with G Catalan's constant
+    assert abs(_dilog(1j) - (-(numpy.pi**2) / 48.0 + 0.915965594177219015j)) <= 1e-15
+    # on the cut the sign of the zero imaginary part decides the side:
+    # Li2(x +- i0) = pi^2/6 - ln(x) ln(x-1) - Li2(1-x) +- i pi ln(x)
+    for x in (1.5, 3.0, 1e5, 1e200):
+        above, below = _dilog(complex(x, 0.0)), _dilog(complex(x, -0.0))
+        assert above == _dilog(x), "Real input is not the limit from above"
+        assert abs(above.imag - numpy.pi * numpy.log(x)) <= 1e-15 * above.imag
+        assert below == numpy.conj(above)
+    assert abs(_dilog(3.0).real - 2.3201804233130983964) <= 4e-15
+    # real for real z <= 1, conjugate symmetry elsewhere
+    x = numpy.concatenate((-numpy.logspace(-300, 300, 61), numpy.linspace(0, 1, 21)))
+    assert numpy.all(_dilog(x).imag == 0.0)
+    rng = numpy.random.default_rng(23)
+    lnr = rng.uniform(-300.0, 300.0, 2000) * numpy.log(10.0)
+    z = numpy.exp(lnr + 1j * rng.uniform(-numpy.pi, numpy.pi, 2000))
+    assert numpy.all(_dilog(numpy.conj(z)) == numpy.conj(_dilog(z)))
+    # inversion formula across the unit circle, 1e-300 to 1e300
+    lhs = _dilog(z) + _dilog(1.0 / z)
+    rhs = -(numpy.pi**2) / 6.0 - 0.5 * numpy.log(-z) ** 2
+    assert numpy.all(numpy.abs(lhs - rhs) <= 1e-14 * numpy.abs(rhs))
+    # small arguments: Li2(z) = z + z^2/4 + z^3/9 + ...
+    small = z[numpy.abs(z) < 1e-6]
+    assert len(small) > 100
+    series = small * (1.0 + small / 4.0 + small**2 / 9.0)
+    assert numpy.all(numpy.abs(_dilog(small) - series) <= 1e-15 * numpy.abs(small))
+    # duplication formula Li2(z) + Li2(-z) = Li2(z^2) / 2 within |z| < 1e3
+    z = z[(numpy.abs(z) > 1e-3) & (numpy.abs(z) < 1e3)]
+    z = numpy.concatenate((z, rng.uniform(-2, 2, 500) + 1j * rng.uniform(-2, 2, 500)))
+    lhs, rhs = _dilog(z) + _dilog(-z), 0.5 * _dilog(z * z)
+    assert numpy.all(
+        numpy.abs(lhs - rhs) <= 1e-14 * (numpy.abs(_dilog(z)) + numpy.abs(rhs))
+    )
+    # agreement with scipy's Spence function, Li2(z) = spence(1-z)
+    from scipy import special
+
+    assert numpy.all(
+        numpy.abs(_dilog(z) - special.spence(1.0 - z)) <= 1e-13 * numpy.abs(_dilog(z))
+    )
+    # shapes: scalars in, scalars out; arrays keep their shape
+    assert numpy.ndim(_dilog(0.3 + 0.1j)) == 0 and numpy.ndim(_dilog(0.3)) == 0
+    assert _dilog(numpy.full((3, 4), 0.2 + 0.1j)).shape == (3, 4)
+    assert _dilog([0.1, 0.2j]).shape == (2,)
