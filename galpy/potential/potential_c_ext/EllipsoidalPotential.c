@@ -3,6 +3,33 @@
 #include <bovy_coords.h>
 #include <galpy_potentials.h>
 //General routines for EllipsoidalPotentials
+// When the density is zero beyond m^2 = mcut2 (0: no cutoff), scale the position
+// such that the integrals only cover the range that contributes; see
+// EllipsoidalPotential._scale_to_cutoff in Python. Returns the scale factor
+static inline double scale_to_cutoff(double mcut2,
+				     double * x, double * y, double * z,
+				     double * b2, double * c2){
+  double r2= *x * *x + *y * *y + *z * *z;
+  double q2= fmax(1.,fmax(*b2,*c2));
+  if ( mcut2 == 0. || r2 <= q2 * mcut2 )
+    return 1.;
+  double f2= mcut2 / ( r2 - ( q2 - 1. ) * mcut2 );
+  double f= sqrt ( f2 );
+  *x*= f;
+  *y*= f;
+  *z*= f;
+  *b2= 1. + ( *b2 - 1. ) * f2;
+  *c2= 1. + ( *c2 - 1. ) * f2;
+  return f;
+}
+// The integration weights include 1/sqrt([1+(b2-1)s^2][1+(c2-1)s^2]) for the
+// unscaled axis ratios b2 and c2: factor that corrects this for the scaled ones
+static inline double scaled_weight(double s,double b2,double c2,
+				   double b2f,double c2f){
+  double s2= s * s;
+  return sqrt ( ( 1. + ( b2 - 1. ) * s2 ) * ( 1. + ( c2 - 1. ) * s2 )
+		/ ( 1. + ( b2f - 1. ) * s2 ) / ( 1. + ( c2f - 1. ) * s2 ) );
+}
 double EllipsoidalPotentialEval(double R,double z, double phi,
 				double t,
 				struct potentialArg * potentialArgs){
@@ -26,9 +53,14 @@ double EllipsoidalPotentialEval(double R,double z, double phi,
   cyl_to_rect(R,phi,&x,&y);
   if ( !aligned )
     rotate(&x,&y,&z,rot);
+  double b2in= b2, c2in= c2;
+  double f= scale_to_cutoff(*(glw+glorder),&x,&y,&z,&b2,&c2);
+  double w= f;
   for (ii=0; ii < glorder; ii++) {
     s= 1. / *(glx+ii) / *(glx+ii) - 1.;
-    out+= *(glw+ii) * potentialArgs->psi ( sqrt (  x * x / ( 1. + s )
+    if ( f < 1. )
+      w= f * scaled_weight(*(glx+ii),b2in,c2in,b2,c2);
+    out+= w * *(glw+ii) * potentialArgs->psi ( sqrt (  x * x / ( 1. + s )
 	 					 + y * y / ( b2 + s )
 		 				 + z * z / ( c2 + s ) ),
 					   args+17);
@@ -62,9 +94,14 @@ void EllipsoidalPotentialxyzforces_xyz(double (*dens)(double m,
   *Fx= 0.;
   *Fy= 0.;
   *Fz= 0.;
+  double b2in= b2, c2in= c2;
+  double f= scale_to_cutoff(*(glw+glorder),&x,&y,&z,&b2,&c2);
+  double w= f * f;
   for (ii=0; ii < glorder; ii++) {
     t= 1. / *(glx+ii) / *(glx+ii) - 1.;
-    td= *(glw+ii) * dens( sqrt ( x * x / ( 1. + t )	+ y * y / ( b2 + t ) \
+    if ( f < 1. )
+      w= f * f * scaled_weight(*(glx+ii),b2in,c2in,b2,c2);
+    td= w * *(glw+ii) * dens( sqrt ( x * x / ( 1. + t )	+ y * y / ( b2 + t ) \
 				 + z * z / ( c2 + t ) ),args+17);
     *Fx+= td * x / ( 1. + t );
     *Fy+= td * y / ( b2 + t );
@@ -165,6 +202,15 @@ void EllipsoidalPotential_2ndderiv_xyz_all(double (*dens)(double m, double * arg
   *phiyz = 0.;
   *phizz = 0.;
 
+  // Cache the position for second derivatives
+  *(args + 7) = x;
+  *(args + 8) = y;
+  *(args + 9) = z;
+
+  double b2in= b2, c2in= c2;
+  double f= scale_to_cutoff(*(glw+glorder),&x,&y,&z,&b2,&c2);
+  double w= f * f * f;
+
   // Pre-compute x^2, y^2, z^2 outside the loop
   double x2 = x * x;
   double y2 = y * y;
@@ -184,8 +230,10 @@ void EllipsoidalPotential_2ndderiv_xyz_all(double (*dens)(double m, double * arg
 
     // Compute dens and densDeriv once per iteration
     // Multiply with glw immediately
-    dens_val = *(glw + ii) * dens(m, args+17);
-    densDeriv_over_m = *(glw + ii) * densDeriv(m, args+17) / m;
+    if ( f < 1. )
+      w= f * f * f * scaled_weight(s,b2in,c2in,b2,c2);
+    dens_val = w * *(glw + ii) * dens(m, args+17);
+    densDeriv_over_m = w * *(glw + ii) * densDeriv(m, args+17) / m;
 
     // Pre-compute x/t1, y/t2, z/t3 for reuse
     x_t1 = x / t1;
@@ -216,10 +264,7 @@ void EllipsoidalPotential_2ndderiv_xyz_all(double (*dens)(double m, double * arg
     *phizz -= densDeriv_over_m * z_t3 * z_t3 + dens_val / t3;
   }
 
-  // Cache the position and results for second derivatives
-  *(args + 7) = x;
-  *(args + 8) = y;
-  *(args + 9) = z;
+  // Cache the results for second derivatives
   *(args + 10) = *phixx;
   *(args + 11) = *phixy;
   *(args + 12) = *phixz;
