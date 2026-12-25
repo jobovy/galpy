@@ -19374,16 +19374,16 @@ def test_actionAngleStaeckelTriaxialInverse_interp_errors():
         "nR": 3,
         "nshape": 3,
     }
-    # there are no tubes in the core
+    # there are no tubes at small sizes for focal lengths that are too large
+    kw_large = {**kw, "delta1": 1.0, "delta2": 1.0, "Rmin": 0.3, "Rmax": 2.0}
     with pytest.raises(RuntimeError, match="change the range of sizes"):
-        actionAngleStaeckelTriaxialInverse(Rmin=0.05, Rmax=0.1, **kw)
-    # only the rounder tubes exist at smaller sizes, the error gives which
+        actionAngleStaeckelTriaxialInverse(**kw_large)
+    # and only some of the boxes, the error gives which
+    kw_large.update({"orbit_class": "box", "delta1": 0.6, "delta2": 0.8})
     with pytest.raises(RuntimeError, match="exist: decrease shape_max") as err:
-        actionAngleStaeckelTriaxialInverse(Rmin=0.25, Rmax=2.0, **kw)
+        actionAngleStaeckelTriaxialInverse(**kw_large)
     shape_max = float(str(err.value).split("are at most ")[1].split()[0])
-    actionAngleStaeckelTriaxialInverse(
-        Rmin=0.25, Rmax=2.0, shape_max=shape_max, mm_npt=8, **kw
-    )
+    actionAngleStaeckelTriaxialInverse(shape_max=shape_max, mm_npt=8, **kw_large)
     aAI = actionAngleStaeckelTriaxialInverse(Rmin=1.5, Rmax=2.0, mm_npt=8, **kw)
     with pytest.raises(ValueError, match="outside the range of the family"):
         aAI(0.1, 30.0, 0.1, 0.1, 0.2, 0.3)
@@ -19538,7 +19538,7 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse():
     xv = numpy.array(
         [
             [1.38, -0.01, 1.91, -0.31, -1.23, 5.75],
-            [0.07, -0.21, -0.13, -0.77, 0.16, 2.31],
+            [1.4, -0.5, 0.08, 0.52, 0.5, 0.51],
             [0.86, -0.09, -0.25, 0.53, -0.22, 3.68],
         ]
     ).T
@@ -19741,7 +19741,7 @@ def test_actionAngleStaeckelTriaxialInverse_interp_smallaction():
         nshape=5,
         mm_npt=16,
     )
-    Or = aAI.Freqs([0.0007, 0.02], 0.5759, 0.7933)[0]
+    Or = aAI.Freqs([0.0007, 0.02], 0.5759, 0.7)[0]
     assert numpy.fabs(Or[0] / Or[1] - 1.0) < 0.03, (
         "Radial frequency of a family of tori is not continuous for small radial actions"
     )
@@ -19853,7 +19853,7 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
         shape_max=0.9,
         mm_npt=32,
     )
-    ja = numpy.array([0.4155, 0.0677, 0.4521, 0.04, 2.64, 3.07])
+    ja = numpy.array([0.6816, 0.1459, 0.1482, 0.04, 2.64, 3.07])
     jfa = actionAngleStaeckelTriaxial.from_inverse(aAI).actionsFreqsAngles(*aAI(*ja))
     out = numpy.array(jfa).ravel()[[0, 1, 2, 6, 7, 8]]
     assert numpy.all(numpy.fabs(out - ja) < 1e-8), (
