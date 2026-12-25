@@ -906,6 +906,8 @@ at release.]
   and available in ``Orbit`` methods with ``type='staeckelTriaxial'``.
   ``actionAngleStaeckelTriaxialInverse`` is the inverse transformation, for
   tori of each of the orbit classes or for an interpolated family of tori.
+  ``TriaxialStaeckelWrapperPotential`` turns a triaxial potential into a
+  potential of Staeckel form, like ``OblateStaeckelWrapperPotential``.
 
 - Fixed the caches of the forces and second derivatives of the ellipsoidal
   potentials (e.g., ``TriaxialNFWPotential``), ``SoftenedNeedleBarPotential``,

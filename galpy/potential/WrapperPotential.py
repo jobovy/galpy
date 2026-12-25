@@ -63,7 +63,7 @@ class parentWrapperPotential:
         # OblateStaeckelWrapperPotential, CylindricallySeparablePotentialWrapper, and their derivatives)
         kwargs["_init"] = True  # to break recursion above
         if (
-            "OblateStaeckelWrapperPotential" in cls.__name__
+            "StaeckelWrapperPotential" in cls.__name__
             or "CylindricallySeparablePotentialWrapper" in cls.__name__
         ):
             props = {}

@@ -59,6 +59,7 @@ from . import (
     TimeDependentAmplitudeWrapperPotential,
     TransientLogSpiralPotential,
     TriaxialGaussianPotential,
+    TriaxialStaeckelWrapperPotential,
     TruncatedTwoPowerSphericalPotential,
     TwoPowerSphericalPotential,
     TwoPowerTriaxialPotential,
@@ -249,6 +250,9 @@ SolidBodyRotationWrapperPotential = (
 )
 OblateStaeckelWrapperPotential = (
     OblateStaeckelWrapperPotential.OblateStaeckelWrapperPotential
+)
+TriaxialStaeckelWrapperPotential = (
+    TriaxialStaeckelWrapperPotential.TriaxialStaeckelWrapperPotential
 )
 CorotatingRotationWrapperPotential = (
     CorotatingRotationWrapperPotential.CorotatingRotationWrapperPotential
