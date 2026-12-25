@@ -837,6 +837,59 @@ def test_gaussian_quadrature_nodes_traced_parameters(backend_name, method):
 
 
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
+@pytest.mark.parametrize("kwargs", [{}, {"zvec": [0.3, -0.5, 0.8], "pa": 0.3}])
+def test_gaussian_far(backend_name, kwargs):
+    # Far outside a Gaussian, where the integrals only cover the range in which
+    # the density contributes, together with positions inside: values, and the
+    # derivatives with respect to the position, sigma, b, and c
+    if backend_name == "jax":
+        asarr, jit, jac = jnp.asarray, jax.jit, jax.jacfwd
+    else:
+        asarr = lambda v: torch.tensor(v, dtype=torch.float64)  # noqa: E731
+        jit, jac = lambda f: torch.compile(f, backend="eager"), torch.func.jacfwd
+    # with the power of 1/r of each for a point mass, for the scale
+    names = {"__call__": 1, "Rforce": 2, "zforce": 2, "phitorque": 1}
+    if not kwargs:
+        names |= {"R2deriv": 3, "z2deriv": 3, "Rzderiv": 3}
+        names |= {"phi2deriv": 1, "Rphideriv": 2, "phizderiv": 2}
+    r = numpy.array([0.5, 8.0, 9.5, 30.0, 3e3, 1e6])
+    R, z, phi = r * numpy.cos(0.6), r * numpy.sin(0.6), 0.4 + 0.0 * r
+    params = numpy.array([1.0, 0.8, 0.3])
+
+    def f(name, p, R, z, phi):
+        pot = TriaxialGaussianPotential(sigma=p[0], b=p[1], c=p[2], **kwargs)
+        return getattr(pot, name)(R, z, phi=phi)
+
+    bR, bz, bphi, bparams = map(asarr, (R, z, phi, params))
+    for name, power in names.items():
+        ref = f(name, params, R, z, phi)
+        scale = numpy.maximum(r, 1.0) ** -power
+        for wrap in (lambda f: f, jit):
+            got = wrap(lambda R, z, phi: f(name, params, R, z, phi))(bR, bz, bphi)
+            assert numpy.all(numpy.fabs(as_numpy(got) - ref) < 1e-11 * scale), name
+        # scalar positions
+        got = f(name, params, bR[4], bz[4], bphi[4])
+        assert numpy.fabs(as_numpy(got) - ref[4]) < 1e-11 * scale[4], name
+    # forces as derivatives of the potential
+    dR = as_numpy(jac(lambda s: f("__call__", params, bR + s, bz, bphi))(asarr(0.0)))
+    numpy.testing.assert_allclose(-dR, f("Rforce", params, R, z, phi), rtol=1e-9)
+    # parameters, against finite differences
+    h = 1e-4
+    for name in ("__call__", "Rforce", "zforce"):
+        got = as_numpy(jac(lambda p: f(name, p, bR, bz, bphi))(bparams))
+        fd = numpy.stack(
+            [
+                (f(name, params + d, R, z, phi) - f(name, params - d, R, z, phi))
+                / (2.0 * h)
+                for d in h * numpy.eye(3)
+            ],
+            axis=-1,
+        )
+        value = numpy.fabs(f(name, params, R, z, phi))[:, None]
+        assert numpy.all(numpy.fabs(got - fd) < 1e-6 * value), name
+
+
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
 @pytest.mark.parametrize(
     "pot",
     [

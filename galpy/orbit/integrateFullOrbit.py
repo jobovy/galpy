@@ -321,6 +321,7 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
                     for ii in range(p._glorder)
                 ]
             )
+            pot_args.append(p._mcut2)
         elif isinstance(p, potential.MultipoleExpansionPotential):
             pot_type.append(44)
             _mep_args = p._serialize_for_c()

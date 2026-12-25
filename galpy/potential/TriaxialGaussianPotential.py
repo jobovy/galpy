@@ -94,6 +94,8 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
         self._sigma = sigma
         self._twosigma2 = 2.0 * self._sigma**2
         self._scale = self._sigma
+        # exp(-m^2/[2 sigma^2]) < 3e-18 beyond 9 sigma
+        self._mcut2 = 81.0 * self._sigma**2.0
         # Adjust amp
         self._amp = self._amp / (
             (2.0 * numpy.pi) ** 1.5 * self._sigma**3.0 * self._b * self._c
@@ -113,7 +115,7 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
     def _gl_nodes(glorder, b, c, inner_slope, maxp=numpy.inf):
         # The nodes of EllipsoidalPotential are for densities that fall as a
         # power law: they turn the cut-off of a Gaussian at s ~ sigma / r into
-        # an edge. Gauss-Legendre in s resolves it out to r ~ 50 sigma. For a
+        # an edge, while Gauss-Legendre in s resolves it. For a
         # very flattened Gaussian, the factors 1 - e^2 s^2, e^2 = 1 - q^2 with
         # q = min(1,b,c), are too close to zero at s = 1 for this; then use
         #

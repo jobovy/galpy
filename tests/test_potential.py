@@ -8484,6 +8484,72 @@ def test_TriaxialGaussianPotential_quadrature():
     return None
 
 
+def test_TriaxialGaussianPotential_far():
+    # Far outside the Gaussian, at the default glorder
+    sigma = 0.01
+    angles = numpy.array([0.05, 0.6, 1.3])
+    methods = ["__call__", "Rforce", "zforce", "phitorque"]
+    methods += ["R2deriv", "z2deriv", "Rzderiv", "phi2deriv", "Rphideriv", "phizderiv"]
+    powers = [0, 1, 1, 0, 2, 2, 2, 0, 1, 1]
+    for b, c in [(1.0, 1.0), (1.0, 0.6), (0.8, 0.05), (0.7, 2.5)]:
+        tp = potential.TriaxialGaussianPotential(amp=1.3, sigma=sigma, b=b, c=c)
+        # against many nodes over the entire range
+        ref = potential.TriaxialGaussianPotential(
+            amp=1.3, sigma=sigma, b=b, c=c, glorder=1000
+        )
+        ref._mcut2 = 0.0
+        # both close to the switch to the scaled range and farther out
+        r = (sigma * numpy.array([8.5, 9.5, 30.0, 100.0, 300.0]))[:, None]
+        R, z = r * numpy.cos(angles), r * numpy.sin(angles)
+        for name, power in zip(methods, powers):
+            diff = as_numpy(
+                getattr(tp, name)(R, z, phi=0.4) - getattr(ref, name)(R, z, phi=0.4)
+            )
+            assert numpy.all(numpy.fabs(diff) * r ** (1.0 + power) < 1e-10), (
+                f"{name} of TriaxialGaussianPotential inaccurate far out for b={b}, c={c}"
+            )
+        # and a point mass
+        R, z = 1e7 * sigma * numpy.cos(angles), 1e7 * sigma * numpy.sin(angles)
+        kp = potential.KeplerPotential(amp=1.3)
+        for name in ["__call__", "Rforce", "zforce", "R2deriv", "z2deriv", "Rzderiv"]:
+            point = as_numpy(getattr(kp, name)(R, z))
+            assert numpy.all(
+                numpy.fabs(as_numpy(getattr(tp, name)(R, z, phi=0.4)) - point)
+                < 1e-12 * numpy.amax(numpy.fabs(point))
+            ), f"{name} of TriaxialGaussianPotential is not that of a point mass"
+    # rotated, scalar input, and infinity
+    tp = potential.TriaxialGaussianPotential(
+        sigma=1e-9, b=0.5, c=0.4, zvec=[0.3, -0.5, 0.8], pa=0.3
+    )
+    assert numpy.fabs(tp.Rforce(0.8, 0.6, phi=1.0) + 0.8) < 1e-13
+    assert tp(numpy.inf, 0.0) == 0.0
+    return None
+
+
+def test_TriaxialGaussianPotential_far_c():
+    # The same in C: a very narrow Gaussian is a point mass
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.orbit import Orbit
+
+    tp = potential.TriaxialGaussianPotential(sigma=1e-8, b=0.8, c=0.6)
+    kp = potential.KeplerPotential()
+    ts = numpy.linspace(0.0, 20.0, 101)
+    vxvv = [1.0, 0.1, 1.1, 0.1, 0.2, 0.3]
+    orbs = [Orbit(vxvv) for _ in range(2)]
+    dorbs = [Orbit([1.0, 0.1, 1.1, 0.3]) for _ in range(2)]
+    for orb, dorb, pot in zip(orbs, dorbs, [tp, kp]):
+        orb.integrate(ts, pot, method="dop853_c")
+        dorb.integrate_dxdv([1.0, 0.0, 0.0, 0.0], ts, pot.toPlanar(), method="dop853_c")
+    assert numpy.all(numpy.fabs(orbs[0].getOrbit() - orbs[1].getOrbit()) < 1e-8)
+    dxdv, kdxdv = dorbs[0].getOrbit_dxdv(), dorbs[1].getOrbit_dxdv()
+    assert numpy.all(numpy.fabs(dxdv - kdxdv) < 1e-7 * numpy.fabs(kdxdv).max())
+    axi = potential.TriaxialGaussianPotential(sigma=1e-8, c=0.6)
+    jr, _, jz = actionAngleStaeckel(pot=axi, delta=0.1, c=True)(*vxvv[:5])
+    kjr, _, kjz = actionAngleStaeckel(pot=kp, delta=0.1, c=True)(*vxvv[:5])
+    assert numpy.fabs(jr / kjr - 1.0) < 1e-10 and numpy.fabs(jz / kjz - 1.0) < 1e-10
+    return None
+
+
 # Test that TwoPowerTriaxial setup raises an error for bad values of alpha
 # and beta
 def test_TwoPowerTriaxialPotential_alphahigherror():
