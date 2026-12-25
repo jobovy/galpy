@@ -956,7 +956,9 @@ at release.]
 
 - [slot 77]
 
-- [slot 78]
+- Made the ellipsoidal potentials (e.g., ``TriaxialNFWPotential``) faster in
+  Python for up to about a thousand positions, by evaluating the nodes of their
+  quadrature together.
 
 - Fixed actionAngleAdiabaticApproxInverse.from_forward and
   actionAngleAdiabaticApprox.from_inverse using uncalibrated angles for an
