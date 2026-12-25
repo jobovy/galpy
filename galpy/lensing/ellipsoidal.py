@@ -2259,6 +2259,56 @@ def _regular_at_foci(out, focus, z, q, scale, rot, hess, hernquist):
 # of the one form that integrates artanh(u)/u along a step
 _CHI2_COEFFS = 1.0 / (2.0 * numpy.arange(28) + 1.0) ** 2.0
 _CHI2_SMALL = 0.5
+# Coefficients -(2^(2k) - 2) B_2k / [(2k)! 2 (2k+1)] of chi2(u) = X sum_k c_k
+# X^(2k), X = 2 artanh(u) (see _chi2), and the largest |X| for which the 44
+# terms are used (they reach 1e-17 there)
+_CHI2_ARTANH = 2.0
+_CHI2_ARTANH_COEFFS = (
+    0.5,
+    -0.027777777777777776,
+    0.0019444444444444444,
+    -0.0001464474678760393,
+    1.1665931804820694e-05,
+    -9.69820256436418e-07,
+    8.32056708761023e-08,
+    -7.30775711485588e-09,
+    6.533509074682475e-10,
+    -5.923072314623123e-11,
+    5.429787549337669e-12,
+    -5.023135126303688e-13,
+    4.6823408057863895e-14,
+    -4.392780869128194e-15,
+    4.1438646817650617e-16,
+    -3.9277345135200514e-17,
+    3.738437580860984e-18,
+    -3.571381824044352e-19,
+    3.422968156306642e-20,
+    -3.290335859312763e-21,
+    3.171182495132924e-22,
+    -3.0636340749002114e-23,
+    2.966149849063435e-24,
+    -2.8774514064988874e-25,
+    2.796469137112175e-26,
+    -2.7223012914867045e-27,
+    2.6541823100583757e-28,
+    -2.591458062301174e-29,
+    2.5335662987282234e-30,
+    -2.4800210787692166e-31,
+    2.4304002620281676e-32,
+    -2.3843353821704522e-33,
+    2.3415033902576012e-34,
+    -2.3016198768991118e-35,
+    2.264433473171599e-36,
+    -2.229721197872432e-37,
+    2.1972845696191877e-38,
+    -2.1669463410238452e-39,
+    2.1385477418373594e-40,
+    -2.1119461408674632e-41,
+    2.087013054289277e-42,
+    -2.0636324419211577e-43,
+    2.0416992440363413e-44,
+    -2.02111812000361e-45,
+)
 _GENERATOR_REDUCED = 0.4
 _GENERATOR_PAIRED = 0.1
 _GENERATOR_GL = numpy.polynomial.legendre.leggauss(8)
@@ -2307,12 +2357,49 @@ def _chi2_path(u, step):
 
 
 def _chi2(u):
-    # Legendre chi function chi2(u) = [Li2(u) - Li2(-u)] / 2
+    # Legendre chi function chi2(u) = [Li2(u) - Li2(-u)] / 2:
+    # - |u| <= _CHI2_SMALL: its power series;
+    # - otherwise, for |u| <= 1: chi2(u) = (1/2) int_0^X y / sinh(y) dy with
+    #   X = 2 artanh(u), as the series of y / sinh(y) = sum_k -(2^(2k) - 2)
+    #   B_2k y^(2k) / (2k)! integrated term by term, which converges for
+    #   |X| < pi; used for |X| <= _CHI2_ARTANH (the arguments that
+    #   _chi2_reduced leaves have |X| < 1.82);
+    # - |u| > 1: chi2(u) = pi^2/4 +- (i pi / 2) ln(u) - chi2(1/u), + in the
+    #   upper half plane and on the real axis, - in the lower (the
+    #   derivative of chi2(u) + chi2(1/u) is [artanh(u) - artanh(1/u)] / u =
+    #   +- i pi / (2 u), and the sum vanishes at u = +- i);
+    # - anything left: from two dilogarithms
     out = numpy.empty_like(u)
     small = numpy.abs(u) <= _CHI2_SMALL
     out[small] = _chi2_series(u[small])
     big = ~small
-    out[big] = 0.5 * (_dilog(u[big]) - _dilog(-u[big]))
+    if not big.any():
+        return out
+    ub = u[big]
+    inv = numpy.abs(ub) > 1.0
+    v = numpy.where(inv, 1.0 / ub, ub)
+    res = numpy.empty_like(v)
+    vsmall = numpy.abs(v) <= _CHI2_SMALL
+    res[vsmall] = _chi2_series(v[vsmall])
+    vv = v[~vsmall]
+    X = _clog1p(vv) - _clog1p(-vv)
+    X2 = X * X
+    acc = numpy.zeros_like(X)
+    for c in _CHI2_ARTANH_COEFFS[::-1]:
+        acc = acc * X2 + c
+    res[~vsmall] = X * acc
+    res = numpy.where(
+        inv,
+        numpy.pi**2 / 4.0
+        + numpy.where(ub.imag >= 0.0, 0.5j, -0.5j) * numpy.pi * numpy.log(ub)
+        - res,
+        res,
+    )
+    far = numpy.zeros(v.shape, dtype=bool)
+    far[~vsmall] = numpy.abs(X) > _CHI2_ARTANH
+    if far.any():
+        res[far] = 0.5 * (_dilog(ub[far]) - _dilog(-ub[far]))
+    out[big] = res
     return out
 
 
