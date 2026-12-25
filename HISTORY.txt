@@ -901,7 +901,8 @@ at release.]
   ``delta1`` and ``delta2``: actions, frequencies, and angles, and, with
   ``orbit_class``, the orbit class (box, short-axis tube, or inner or outer
   long-axis tube).
-  ``estimateDeltaStaeckelTriaxial`` estimates the focal lengths.
+  ``estimateDeltaStaeckelTriaxial`` estimates the focal lengths. The
+  actions and the orbit class are also implemented in C.
 
 - Fixed the caches of the forces and second derivatives of the ellipsoidal
   potentials (e.g., ``TriaxialNFWPotential``), ``SoftenedNeedleBarPotential``,
