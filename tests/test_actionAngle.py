@@ -18459,6 +18459,44 @@ def test_actionAngleLiftInverse_resonance_band_family():
     return None
 
 
+def test_actionAngleLiftInverse_resonance_band_diverges():
+    # Deep inside a strong resonance at small L_z (here the 6:5 of the
+    # radial and vertical frequencies) the iteration with tied modes
+    # diverges: it stops at its best iterate with a warning, and a family
+    # none of whose tori converge says so
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    jr, lz, jz = 0.12, 0.054, 0.08
+    with pytest.warns(galpyWarning, match="did not converge: its last step"):
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014,
+            jrs=jr,
+            Lzs=lz,
+            jzs=jz,
+            nmodes=(8, 12),
+            resonance_band=0.03,
+        )
+    errs = aAL.invariance_error(jr, lz, jz)
+    assert numpy.all(numpy.isfinite(errs)) and errs[-1] < 0.1
+    assert numpy.all(numpy.isfinite(aAL(jr, lz, jz, 0.3, 0.0, 1.0)))
+    with pytest.warns(galpyWarning, match="did not converge: its last step"):
+        with pytest.raises(RuntimeError, match="Only 0 of the 8 tori"):
+            actionAngleLiftInverse(
+                pot=MWPotential2014,
+                jrs=[0.03, 0.046],
+                Lzs=[0.799, 0.801],
+                jzs=[0.036, 0.07],
+                setup_interp=True,
+                nnodes=(2, 2, 2),
+                nmodes=(8, 12),
+                resonance_band=0.02,
+                maxiter=1,
+            )
+    return None
+
+
 def test_actionAngleLiftInverse_resonance_band_resonant_terms():
     # A family with resonance_band= and resonant_terms= on a box that the
     # 1:1 resonance of the radial and vertical frequencies crosses: on its
