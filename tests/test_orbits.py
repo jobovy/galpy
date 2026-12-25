@@ -8344,6 +8344,74 @@ def test_actionsFreqsAngles_staeckeldelta():
     return None
 
 
+# Test the action-angle methods with actionAngleStaeckelTriaxial
+def test_actionsFreqsAngles_staeckelTriaxial():
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.orbit import Orbit
+    from galpy.potential import TriaxialNFWPotential
+
+    pot = TriaxialNFWPotential(a=2.0, b=0.9, c=0.7, normalize=1.0)
+    # The third is unbound
+    vxvv = numpy.array(
+        [
+            [1.0, 0.1, 0.9, 0.1, 0.1, 0.3],
+            [0.8, 0.2, 0.1, 0.3, 0.2, 0.4],
+            [1.0, 0.1, 9.0, 0.1, 0.1, 0.3],
+            [0.9, 0.1, -0.7, 0.2, 0.3, 4.4],
+        ]
+    )
+    bound = numpy.array([True, True, False, True])
+    delta1s = numpy.array([0.1, 0.2, 0.2, 0.3])
+    names = ("jr", "jp", "jz", "Or", "Op", "Oz", "wr", "wp", "wz")
+    # the same orbits, as a list and in another shape; single and separate deltas
+    for shape in ((4,), (2, 2)):
+        os = Orbit(vxvv.reshape(shape + (6,)))
+        for delta1 in (0.2, delta1s):
+            tdelta1 = numpy.broadcast_to(delta1, 4)
+            aA = actionAngleStaeckelTriaxial(
+                pot=pot, delta1=tdelta1[bound], delta2=0.35
+            )
+            kwargs = {
+                "pot": pot,
+                "type": "staeckelTriaxial",
+                "delta1": delta1 if numpy.ndim(delta1) == 0 else delta1.reshape(shape),
+                "delta2": 0.35,
+            }
+            expected = aA.actionsFreqsAngles(*vxvv[bound].T)
+            for name, exp in zip(names, expected):
+                out = getattr(os, name)(**kwargs)
+                assert out.shape == shape
+                assert numpy.all(numpy.isnan(out.flatten()) == ~bound)
+                assert numpy.all(numpy.fabs(out.flatten()[bound] - exp) < 1e-8)
+            assert numpy.all(
+                numpy.fabs(
+                    os.Tr(**kwargs).flatten()[bound] - 2.0 * numpy.pi / expected[3]
+                )
+                < 1e-8
+            )
+            expected = aA.EccZmaxRperiRap(*vxvv[bound].T)
+            for name, exp in zip(("e", "zmax", "rperi", "rap"), expected):
+                out = getattr(os, name)(analytic=True, **kwargs)
+                assert numpy.all(numpy.isnan(out.flatten()) == ~bound)
+                assert numpy.all(numpy.fabs(out.flatten()[bound] - exp) < 1e-8)
+    return None
+
+
+def test_actionsFreqsAngles_staeckelTriaxial_errors():
+    from galpy.orbit import Orbit
+    from galpy.potential import TriaxialNFWPotential
+
+    pot = TriaxialNFWPotential(a=2.0, b=0.9, c=0.7, normalize=1.0)
+    kwargs = {"pot": pot, "type": "staeckelTriaxial"}
+    with pytest.raises(OSError, match="delta1= and delta2="):
+        Orbit([1.0, 0.1, 0.9, 0.1, 0.1, 0.3]).jr(**kwargs)
+    # 2D orbit and orbit without azimuth
+    for vxvv in ([1.0, 0.1, 0.9, 0.3], [1.0, 0.1, 0.9, 0.1, 0.1]):
+        with pytest.raises(RuntimeError, match="only supported for 3D orbits"):
+            Orbit(vxvv).jr(delta1=0.2, delta2=0.3, **kwargs)
+    return None
+
+
 # Test that actionAngleStaeckel for a spherical potential is the same
 # as actionAngleSpherical
 def test_actionsFreqsAngles_staeckeldeltaequalzero():
