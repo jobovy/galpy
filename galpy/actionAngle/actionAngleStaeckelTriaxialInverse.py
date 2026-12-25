@@ -372,23 +372,26 @@ class _Torus:
             except _FAILURES:
                 return numpy.full(3, numpy.inf)
 
+        # The round-off in the logarithm of an action, which is that in the largest: it
+        # does not count for the progress, which that in a small action could hide
+        noise = 1e-12 * scale / numpy.fabs(j)
+        misfit = lambda res: numpy.sum((res * (numpy.fabs(res) > noise)) ** 2.0)
         # start from the size of the orbit that gives the closest actions
         starts = [numpy.array([x, 0.0, 0.0]) for x in numpy.linspace(-6.0, 6.0, 13)]
         res = numpy.array([residual(x) for x in starts])
         ii = numpy.argmin(numpy.sum(res**2.0, axis=1))
         labels, res = starts[ii], res[ii]
         for _ in range(maxiter):
-            # (relative to all actions, because of the round-off in small ones)
-            if numpy.max(numpy.fabs(j * numpy.expm1(res))) < 1e-12 * scale:
+            if numpy.all(numpy.fabs(res) < 10.0 * noise):
                 break
-            dist = numpy.sum(res**2.0)
+            dist = misfit(res)
             eps = 1e-6
             jac = [(residual(labels + eps * e) - res) / eps for e in numpy.eye(3)]
             step = numpy.linalg.solve(numpy.array(jac).T, -res)
             frac = 1.0 / max(1.0, numpy.max(numpy.fabs(step)) / 2.0)
             while True:
                 new = residual(labels + frac * step)
-                if numpy.sum(new**2.0) < dist:
+                if misfit(new) < dist:
                     break
                 frac /= 2.0
                 if not frac > 1e-6:
