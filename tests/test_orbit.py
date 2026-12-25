@@ -12510,10 +12510,10 @@ def test_orbitint_dynamfric_isochrone_density_c():
     assert oc.E(ts[-1], pot=ip) - oc.E(0.0, pot=ip) < -0.5, (
         "Orbit with dynamical friction in an isochrone density does not sink"
     )
-    assert numpy.amax(numpy.fabs(oc.R(ts) - op.R(ts))) < 1e-9, (
+    assert numpy.amax(numpy.fabs(as_numpy(oc.R(ts)) - as_numpy(op.R(ts)))) < 1e-9, (
         "Orbit with dynamical friction in an isochrone density differs between C and Python"
     )
-    assert numpy.amax(numpy.fabs(oc.z(ts) - op.z(ts))) < 1e-9, (
+    assert numpy.amax(numpy.fabs(as_numpy(oc.z(ts)) - as_numpy(op.z(ts)))) < 1e-9, (
         "Orbit with dynamical friction in an isochrone density differs between C and Python"
     )
     return None
