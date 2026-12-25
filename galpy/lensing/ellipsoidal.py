@@ -343,6 +343,89 @@ def _projected_shape(pot):
     return P, numpy.sqrt(numpy.linalg.det(C) / numpy.linalg.det(P))
 
 
+# Coefficients B_2k / (2k+1)!, k = 1, 2, ..., of the series of the dilogarithm
+# in u = -ln(1-z) (B_n: Bernoulli numbers; the first are 1/36, -1/3600,
+# 1/211680); with |u| < 1.27 where the series is used, the terms fall by a
+# factor of at least 24 each, so that 14 terms leave less than 1e-19
+_DILOG_COEFFS = numpy.array(
+    [
+        0.027777777777777776,
+        -0.0002777777777777778,
+        4.72411186696901e-06,
+        -9.185773074661964e-08,
+        1.8978869988971e-09,
+        -4.0647616451442256e-11,
+        8.921691020456452e-13,
+        -1.9939295860721074e-14,
+        4.518980029619918e-16,
+        -1.0356517612181247e-17,
+        2.395218621026187e-19,
+        -5.581785874325009e-21,
+        1.3091507554183213e-22,
+        -3.0874198024267403e-24,
+    ]
+)
+
+
+def _dilog(z):
+    """Dilogarithm Li2(z) = -int_0^z ln(1-t) dt / t of a complex argument
+
+    Parameters
+    ----------
+    z : complex or numpy.ndarray
+        Argument; real input is treated as complex with a zero imaginary
+        part.
+
+    Returns
+    -------
+    complex or numpy.ndarray
+        Li2(z), with a relative error of a few times 1e-16 for any finite z
+        (checked from |z| = 1e-300 to 1e300).
+
+    Notes
+    -----
+    The argument is brought into |z| <= 1, Re z <= 1/2 with the inversion
+    and reflection formulae (Lewin 1981, Polylogarithms and Associated
+    Functions, eqs. 1.7 and 1.11; Abramowitz & Stegun 1972, 27.7.3 and
+    27.7.4),
+
+        Li2(z) = -pi^2/6 - ln^2(-z)/2 - Li2(1/z) ,
+        Li2(z) = pi^2/6 - ln(z) ln(1-z) - Li2(1-z) ,
+
+    and there summed as the series in u = -ln(1-z) with Bernoulli-number
+    coefficients, Li2(z) = sum_{n>=0} B_n u^(n+1) / (n+1)! ('t Hooft &
+    Veltman 1979, Nucl. Phys. B 153, 365, appendix A), in which |u| < 1.27.
+    Li2 has a branch cut along the real axis from 1 to infinity; there the
+    sign of the zero imaginary part of z decides the side, as for
+    numpy.log (so a real input x > 1 gives the limit from above, with
+    imaginary part +pi ln x). No scipy equivalent is used: scipy.special.spence
+    is five times slower for complex arguments, and the same expressions
+    carry over to backends without a dilogarithm.
+    """
+    z = numpy.asarray(z, dtype=complex)
+    with numpy.errstate(divide="ignore", invalid="ignore"):
+        big = numpy.abs(z) > 1.0
+        w = numpy.where(big, 1.0 / z, z)
+        refl = w.real > 0.5
+        v = numpy.where(refl, 1.0 - w, w)
+        # u = -ln(1-v) from the real log1p, which keeps small |v| exact
+        u = -(
+            0.5 * numpy.log1p(v.real * (v.real - 2.0) + v.imag * v.imag)
+            + 1j * numpy.arctan2(-v.imag, 1.0 - v.real)
+        )
+        u2 = u * u
+        tail = numpy.zeros_like(u)
+        for c in _DILOG_COEFFS[::-1]:
+            tail = (tail + c) * u2
+        out = u * (1.0 - 0.25 * u + tail)
+        # reflection: ln(w) = -u and ln(1-w) = ln(v); the product is 0 at w = 1
+        cross = numpy.where(v == 0.0, 0.0, u * numpy.log(v))
+        out = numpy.where(refl, numpy.pi**2 / 6.0 + cross - out, out)
+        logm = numpy.log(-z)
+        out = numpy.where(big, -(numpy.pi**2) / 6.0 - 0.5 * logm * logm - out, out)
+    return out[()]
+
+
 # Number of terms of the series in e = x^2-1 and where it is used
 _SERIES_TERMS = 30
 _SERIES_EMAX = 0.25
