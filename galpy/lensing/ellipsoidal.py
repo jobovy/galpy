@@ -141,6 +141,7 @@
 #   (2026-12-21), where they were derived from the references above; no
 #   code from another package is used.
 ###############################################################################
+import functools
 import math
 import warnings
 
@@ -802,10 +803,10 @@ def _power_law(pot, x, y, hess):
     xp = get_namespace(x)
     P, detP, Pinv, prefac = _projected_shape(pot)
     t = pot.alpha - 1.0
-    Delta = _param_namespace(detP).sqrt(detP)
+    Delta = _sqrt(detP)
     trace = P[0] + P[2] + 2.0 * Delta
     eps = (P[0] - P[2] + 2.0j * P[1]) / trace
-    g = 2.0 * Delta / _param_namespace(trace).sqrt(trace)
+    g = 2.0 * Delta / _sqrt(trace)
     # kappa = knorm xi^-t
     knorm = _power_law_norm(pot.alpha, 4.0 * numpy.pi * pot._amp * prefac)
     z = x + 1j * y
@@ -973,6 +974,261 @@ def _circular(pot, x, y, hess):
     return [aR + diff * cx * cx, diff * cx * sy, aR + diff * sy * sy]
 
 
+# E = (1 - a^2 F) / (a^2-1) = sum_k _HERNQUIST_E_COEFFS[k] e^k with e = a^2-1,
+# and (2 F + 3 E) / e, which is 0/0 at a = 1 (see _elliptical_direct)
+_HERNQUIST_E_COEFFS = -2.0 * (-1.0) ** _KS / ((2.0 * _KS + 1.0) * (2.0 * _KS + 3.0))
+_HERNQUIST_DE_COEFFS = (
+    -4.0 * (-1.0) ** _KS * (_KS + 1.0) / ((2.0 * _KS + 3.0) * (2.0 * _KS + 5.0))
+)
+# Closed forms of elliptical NFW and Hernquist lenses (see _elliptical): within
+# this distance of a focus of the scale ellipse, in units of its semi-major
+# axis, an integral is used instead: that over u with this many nodes for
+# projected axis ratios above _FOCUS_QMAX, else that of _elliptical_focus
+_FOCUS_RADIUS = 0.1
+_FOCUS_QMAX = 0.98
+_FOCUS_NU = 32
+
+
+def _elliptical(pot, x, y, hess, hernquist):
+    """
+    Deflection or Hessian in closed form of a component with an NFW or Hernquist profile whose projection is not circular.
+
+    Parameters
+    ----------
+    pot : TriaxialNFWPotential, TriaxialHernquistPotential, or _SphericalProfile
+        Component; for the lensing potential, only its amplitude, scale, and shape are used.
+    x, y : array
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+    hernquist : bool
+        Hernquist instead of NFW profile.
+
+    Returns
+    -------
+    list of array
+        [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy].
+
+    Notes
+    -----
+    Positions z = x1 + i x2 are in units of the projected scale semi-major axis, with the major axis along x1; q is the projected axis ratio, e^2 = 1 - q^2 and a^2 = x1^2 + x2^2 / q^2. For the NFW lens, with convergence 2 kappa_s (1-F[a]) / (a^2-1), the deflection is that of Heyrovsky & Karamazov (2024; A&A 690, A19, eq. 25),
+
+    alpha_1 - i alpha_2 = 4 q kappa_s z B / (z^2 - e^2) ,  B = S F(a) + ln(a / [1+S]) ,  S = (q x1 + i x2 / q) / z .
+
+    The density of the Hernquist profile is -1/2 times the derivative with respect to the scale of that of the NFW profile, and the lensing quantities are linear in the density: the deflection of the Hernquist lens, with convergence kappa_h ([2+a^2] F - 3) / (a^2-1)^2, is (1 + x.grad) / 2 of the NFW one. The shear gamma_1 - i gamma_2 is the derivative of alpha_1 - i alpha_2 with respect to z at fixed conj(z). (The Hernquist forms were derived for galpy; checked at 50 digits: the derivative of alpha_1 - i alpha_2 with respect to conj(z) is the convergence.)
+
+    At the foci z = +-e this is 0/0, and next to them it loses digits; see _elliptical_focus for the form that is used there.
+
+    Measured against 60 to 330 digits for axis ratios from 0.01 to 1 - 1e-10, at 1e-140 to 1e8 scale lengths and next to the axes, the foci, and the scale ellipse: better than 1e-13 (deflection) and 1e-12 (Hessian).
+
+    - 2026-12-24 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(x)
+    P, detP, _, prefac = _projected_shape(pot)
+    mean, diff, q2 = _gaussian_shape(P)
+    q, e2 = _sqrt(q2), 1.0 - q2
+    scale = 4.0 * math.pi * pot._amp * prefac * pot.a
+    major = pot.a * _sqrt(mean + diff)
+    # cosine and sine of twice the position angle
+    cos2, sin2 = (
+        as_backend_constant(xp, v, x) for v in (0.5 * (P[0] - P[2]) / diff, P[1] / diff)
+    )
+    rot2 = cos2 + 1.0j * sin2
+    rot = xp.sqrt(rot2)
+    # (NumPy warns for a complex division by nan)
+    nan = xp.isnan(x) | xp.isnan(y)
+    z = (xp.where(nan, major, x) + 1.0j * xp.where(nan, 0.5 * major, y)) * (
+        xp.conj(rot) / major
+    )
+    focus = (
+        stop_gradient((xp.abs(z.real) - _sqrt(e2)) ** 2.0 + z.imag**2.0)
+        < _FOCUS_RADIUS**2.0
+    )
+
+    def output(alpha, gamma, kappa):
+        # In the frame of the sky from the frame of the principal axes
+        if not hess:
+            alpha = scale * major * xp.conj(alpha) * rot
+            return alpha.real, alpha.imag
+        gamma, kappa = scale * xp.conj(gamma) * rot2, scale * kappa
+        return kappa + gamma.real, gamma.imag, kappa - gamma.real
+
+    def at_foci(z, x, y):
+        if not is_backend_array(q) and q > _FOCUS_QMAX:
+            u = _deflection_and_hessian(
+                pot, x, y, _FOCUS_NU, None, hess, hernquist=hernquist
+            )
+            return tuple(u[0])
+        return output(*_elliptical_focus(z, q, hess, hernquist))
+
+    out = output(
+        *_elliptical_direct(xp.where(focus, 2.0 + 1.0j, z), q, hess, hernquist)
+    )
+    if xp is numpy:
+        if numpy.any(focus):
+            out = [numpy.array(o) for o in out]
+            for o, new in zip(out, at_foci(z[focus], x[focus], y[focus])):
+                o[focus] = new
+    else:
+        # Safe positions (near a focus) elsewhere
+        safe = 0.05 + _sqrt(e2)
+        xs, ys = (safe * major * (rot * (1.0 + 0.0j)).real, safe * major * rot.imag)
+        near = lazy_cond(
+            xp,
+            xp.any(focus),
+            lambda: at_foci(
+                xp.where(focus, z, safe + 0.0j * z),
+                xp.where(focus, x, xs),
+                xp.where(focus, y, ys),
+            ),
+            lambda: tuple(xp.zeros_like(o) for o in out),
+        )
+        out = [xp.where(focus, n, o) for n, o in zip(near, out)]
+    return [xp.where(nan, math.nan, o) for o in out]
+
+
+def _arcfunc_all(a):
+    # F(a), (1 - F) / (a^2-1) and ([2+a^2] F - 3) / (a^2-1)^2, and E and
+    # (2 F + 3 E) / (a^2-1) with E = (1 - a^2 F) / (a^2-1), from their series
+    # near a = 1
+    xp = get_namespace(a)
+    u = (a - 1.0) * (a + 1.0)
+    near = xp.abs(u) < _SERIES_EMAX
+    un, uf = xp.where(near, u, 0.0), xp.where(near, 1.0, u)
+    F = _arcfunc(xp.where(near, 2.0, a))
+    E = (1.0 - (1.0 + uf) * F) / uf
+    return [
+        xp.where(near, _series(coeffs, un, False), far)
+        for coeffs, far in (
+            (_ARCFUNC_COEFFS, F),
+            (_NFW_COEFFS, (1.0 - F) / uf),
+            (_HERNQUIST_COEFFS, ((3.0 + uf) * F - 3.0) / uf**2.0),
+            (_HERNQUIST_E_COEFFS, E),
+            (_HERNQUIST_DE_COEFFS, (2.0 * F + 3.0 * E) / uf),
+        )
+    ]
+
+
+def _elliptical_direct(z, q, hess, hernquist):
+    # alpha_1 - i alpha_2, gamma_1 - i gamma_2 and kappa of _elliptical for
+    # kappa_s = 1 or kappa_h = 1, away from the foci (the last two None if not
+    # hess). With w = z^2 - e^2 the Hernquist lens has
+    #   2 q z / w [1 + S E - 2 e^2 B / w]
+    xp = get_namespace(z)
+    q2 = q**2.0
+    e2 = 1.0 - q2
+    a = xp.sqrt(z.real**2.0 + z.imag**2.0 / q2)
+    F, nfw, hern, E, dE = _arcfunc_all(a)
+    S = (q * z.real + 1.0j * z.imag / q) / z
+    w = z**2.0 - e2
+    B = S * F + xp.log(a / (1.0 + S))
+    if hernquist:
+        alpha = 2.0 * q * z / w * (1.0 + S * E - 2.0 * e2 * B / w)
+    else:
+        alpha = 4.0 * q * z * B / w
+    if not hess:
+        return alpha, None, None
+    # a a_z, and the derivatives of S and B
+    aaz = 0.5 * (z.real - 1.0j * z.imag / q2)
+    Sz = (0.5 * (q + 1.0 / q) - S) / z
+    Bz = Sz * F + (S * E + 1.0) * aaz / a**2.0 - Sz / (1.0 + S)
+    if not hernquist:
+        return alpha, 4.0 * q * (B + z * Bz - 2.0 * z**2.0 * B / w) / w, 2.0 * nfw
+    gamma = (
+        2.0
+        * q
+        * (
+            -(z**2.0 + e2) * (1.0 + S * E) / w**2.0
+            + z / w * (Sz * E - S * dE * aaz)
+            + 2.0 * e2 * (3.0 * z**2.0 + e2) * B / w**3.0
+            - 2.0 * e2 * z * Bz / w**2.0
+        )
+    )
+    return alpha, gamma, hern
+
+
+def _elliptical_focus(z, q, hess, hernquist):
+    """
+    The deflection, shear, and convergence of _elliptical_direct from an expression that is regular at the foci.
+
+    Parameters
+    ----------
+    z : array
+        Complex positions in units of the projected scale semi-major axis, with the major axis along the real one, not close to the center.
+    q : float or array
+        Projected axis ratio.
+    hess : bool
+        If True, also return the shear and the convergence.
+    hernquist : bool
+        Hernquist instead of NFW profile.
+
+    Returns
+    -------
+    tuple
+        (alpha_1 - i alpha_2, gamma_1 - i gamma_2, kappa), the last two None if not hess.
+
+    Notes
+    -----
+    With c = 1 - a^2 and B and S of _elliptical, z^2 - e^2 = z^2 (S^2 - c) / a^2 and
+
+    B / (S^2 - c) = C(S, c) = int_0^1 dt t / ([1 + S t] [1 - c t^2])
+
+    (both sides are sum_ik (-S)^i c^k / (i + 2k + 2)), in which nothing is 0/0 at the foci or on the scale ellipse. Then
+
+    alpha_1 - i alpha_2 = 4 q kappa_s a^2 C / z   (NFW) ,   4 q kappa_h a^2 (C - a^2 C_c) / z   (Hernquist) ,
+
+    and the shear follows with S_z = ([q + 1/q]/2 - S) / z and c_z = -2 a a_z = -(x1 - i x2/q^2); the derivatives of C are the same integral with further powers of t, 1 / (1 + S t) and 1 / (1 - c t^2).
+
+    1 / (1 - c t^2) is peaked at t = 1 for small a, so 1 - t = (a^2/2) (e^s - 1) with Gauss-Legendre nodes in s on [0, ln(1 + 2/a^2)], and 1 - c t^2 = a^2 + c (1-t) (1+t). Measured against 60 digits for axis ratios from 0.01 to _FOCUS_QMAX, 1e-10 to 0.1 from a focus and within 1e-14 to 0.1 of the scale ellipse: 5e-15 (deflection) and 4e-14 (Hessian). The number of nodes that this needs is 16 for axis ratios of 0.1 to 0.6, 32 for 0.03 and up, and 48 for 0.01; at small a, close to the center, it needs more and more.
+
+    - 2026-12-24 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(z)
+    if is_backend_array(q):
+        nodes = 48
+    else:
+        nodes = 16 if 0.1 <= q <= 0.6 else (32 if q >= 0.03 else 48)
+    vs, ws = (as_backend_constant(xp, v, z.real) for v in gauss_legendre_01(nodes))
+    a2 = z.real**2.0 + (z.imag / q) ** 2.0
+    c = 1.0 - a2
+    S = (q * z.real + 1.0j * z.imag / q) / z
+    smax = xp.log1p(2.0 / a2)
+    s = vs * smax[..., None]
+    omt = 0.5 * a2[..., None] * xp.expm1(s)
+    t = 1.0 - omt
+    D = 1.0 / (a2[..., None] + c[..., None] * omt * (2.0 - omt))
+    A = 1.0 / (1.0 + S[..., None] * t)
+    # The integrand of C
+    f = ws * (0.5 * a2 * smax)[..., None] * xp.exp(s) * t * A * D
+    t2D = t**2.0 * D
+    Cc = xp.sum(f * t2D, axis=-1)
+    N = xp.sum(f, axis=-1)
+    if hernquist:
+        N = N - a2 * Cc
+    alpha = 4.0 * q * a2 * N / z
+    if not hess:
+        return alpha, None, None
+    cz = -(z.real - 1.0j * z.imag / q**2.0)
+    Sz = (0.5 * (q + 1.0 / q) - S) / z
+    tA = t * A
+    Nz = Cc * cz - xp.sum(f * tA, axis=-1) * Sz
+    _, nfw, hern, _, _ = _arcfunc_all(xp.sqrt(a2))
+    if hernquist:
+        Nz = (
+            Nz
+            + cz * Cc
+            - a2
+            * (
+                2.0 * xp.sum(f * t2D * t2D, axis=-1) * cz
+                - xp.sum(f * t2D * tA, axis=-1) * Sz
+            )
+        )
+    gamma = 4.0 * q / z * (a2 * Nz - (cz + a2 / z) * N)
+    return alpha, gamma, hern if hernquist else 2.0 * nfw
+
+
 def _circular_potential(x, hernquist):
     # Integral of _circular_mass(x') / x' dx' from 0 to x: the lensing
     # potential of a circular lens up to its normalization,
@@ -1011,6 +1267,28 @@ def _circular_potential(x, hernquist):
     )
 
 
+def _potential_integral(pot, x, y, nu):
+    # Lensing potential of a component with an NFW or Hernquist profile as
+    # the integral over u of M(<xi[u]) / u (see _fast_potential), and the
+    # integral of the absolute value of its integrand
+    xp = get_namespace(x)
+    P, detP, _, prefac = _projected_shape(pot)
+    us, wu, _, _, xiu, _ = _u_integrand_geometry(P, detP, x, y, nu)
+    integrand = (
+        4.0
+        * math.pi
+        * pot._amp
+        * prefac
+        * pot.a**3.0
+        * wu
+        / us
+        * _circular_mass(
+            xiu / pot.a, issubclass(_kind(pot), TriaxialHernquistPotential)
+        )
+    )
+    return xp.sum(integrand, axis=-1), xp.sum(xp.abs(integrand), axis=-1)
+
+
 def _fast_potential(pot, x, y, nu=None):
     """
     Lensing potential of a component that has it in closed form or as a one-dimensional integral, up to a constant.
@@ -1027,11 +1305,11 @@ def _fast_potential(pot, x, y, nu=None):
     Returns
     -------
     array or None
-        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has neither: a power-law profile at any orientation and an NFW or Hernquist profile with a circular projection have a closed form, an NFW or Hernquist profile at any other orientation the integral.
+        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has neither: a power-law profile at any orientation and a Hernquist profile at any orientation, and an NFW profile with a circular projection have a closed form, an NFW profile at any other orientation the integral.
 
     Notes
     -----
-    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. NFW and Hernquist otherwise: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass). A ``galpyWarning`` is issued when halving the number of nodes changes it by more than 1e-6.
+    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. Hernquist otherwise: half of x.alpha of the NFW lens with the same scale and shape, of which the density is -1/2 times the derivative with respect to the scale (see _elliptical). NFW otherwise: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass). A ``galpyWarning`` is issued when halving the number of nodes changes it by more than 1e-6.
 
     - 2026-12-23 - Written - Bovy (UofT)
 
@@ -1047,24 +1325,18 @@ def _fast_potential(pot, x, y, nu=None):
     hernquist = issubclass(kind, TriaxialHernquistPotential)
     if not _is_circular(P):
         nu = _DEFAULT_NU if nu is None else nu
-
-        def integral(nodes):
-            us, wu, _, _, xiu, _ = _u_integrand_geometry(P, detP, x, y, nodes)
-            integrand = (
-                4.0
-                * math.pi
-                * pot._amp
-                * prefac
-                * pot.a**3.0
-                * wu
-                / us
-                * _circular_mass(xiu / pot.a, hernquist)
-            )
-            return xp.sum(integrand, axis=-1), xp.sum(xp.abs(integrand), axis=-1)
-
-        out, norm = integral(nu)
+        if hernquist:
+            # x.alpha / 2 of the NFW lens with the same amplitude, scale, and
+            # shape, of which this is the derivative with respect to the scale
+            center = (x == 0.0) & (y == 0.0)
+            xs = xp.where(center, 1.0, x)
+            ax, ay = _elliptical_or_integrated(pot, xs, y, nu, None, False, False)
+            return xp.where(center, 0.0, 0.5 * (xs * ax + y * ay))
+        out, norm = _potential_integral(pot, x, y, nu)
         if _has_values(out):
-            _warn_if_not_converged([out], [norm], {"nu": [integral(nu // 2)[0]]})
+            _warn_if_not_converged(
+                [out], [norm], {"nu": [_potential_integral(pot, x, y, nu // 2)[0]]}
+            )
         return out
     return (
         8.0
@@ -1126,19 +1398,25 @@ def _warn_if_not_converged(full, norm, halves, fewer="halving the number of node
             )
 
 
-def _deflection_and_hessian(pot, x, y, nu, n, hess):
+def _deflection_and_hessian(pot, x, y, nu, n, hess, hernquist=None):
     # The deflection, or the Hessian when hess is True, and the integrals of
-    # the absolute value of the integrands over u
+    # the absolute value of the integrands over u; for the Hernquist or the
+    # NFW profile with the parameters of pot when hernquist is True or False
+    abel = (
+        functools.partial(_abel, n=n)
+        if hernquist is None
+        else functools.partial(_abel_nfw_hernquist, hernquist=hernquist)
+    )
     xp = get_namespace(x)
     P, detP, _, prefac = _projected_shape(pot)
     us, wu, Brx, Bry, xiu, Binv = _u_integrand_geometry(P, detP, x, y, nu)
     norm = 4.0 * numpy.pi * pot._amp * prefac
-    kappa = norm * _abel(pot, xiu, n)
+    kappa = norm * abel(pot, xiu, deriv=False)
     if not hess:
         integrands = [wu * kappa * Brx, wu * kappa * Bry]
     else:
         # d kappa(xi[u]) / d r_j = kappa'(xi) u (B^-1 r)_j / xi
-        dkappa = norm * _abel(pot, xiu, n, deriv=True) * us / xiu
+        dkappa = norm * abel(pot, xiu, deriv=True) * us / xiu
         integrands = [
             wu * (dkappa * Brx * Brx + kappa * Binv[0]),
             wu * (dkappa * Brx * Bry + kappa * Binv[1]),
@@ -1437,7 +1715,9 @@ def _gaussian_far_field(pots, x, y, hess):
             outs[1].append(-xp.sum(fmass * d_im, axis=0))
             outs[2].append(-xp.sum(fmass * d_re, axis=0))
             outs[3].append(xp.sum(xp.abs(fmass) * 4.0 / r2, axis=0))
-        nears.append(xp.where(far, 0.0, 1.0))
+        # (zeros_like for the precision of the input: torch gives two Python
+        # floats its default dtype)
+        nears.append(xp.where(far, xp.zeros_like(r2), 1.0))
     if len(nears) == 0:
         zero = xp.reshape(x, shape)  # empty
         return [zero for _ in outs[:-1]], zero, mass * x
@@ -1712,18 +1992,48 @@ def _checked_sum(xp, pots, x, y, nu, n, hess):
     return out
 
 
+# Smallest 1-q^2 for the projected axis ratio q for which the closed forms of
+# _elliptical are used when the shape consists of backend arrays: rounder ones
+# go through the integral over u, for the derivatives with respect to it
+_ELLIPTICAL_MIN = 1.0 - _FOCUS_QMAX**2.0
+
+
 def _checked(pot, x, y, nu, n, hess):
-    if issubclass(_kind(pot), PowerTriaxialPotential):
+    kind = _kind(pot)
+    if issubclass(kind, PowerTriaxialPotential):
         # Closed form: nothing to check
         return _power_law(pot, x, y, hess)
     out = _circular(pot, x, y, hess)
     if out is not None:
         # Closed form as well
         return out
-    out, norm = _deflection_and_hessian(pot, x, y, nu, n, hess)
+    if issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
+        hernquist = issubclass(kind, TriaxialHernquistPotential)
+        return _elliptical_or_integrated(pot, x, y, nu, n, hess, hernquist)
+    return _integrated(pot, x, y, nu, n, hess)
+
+
+def _elliptical_or_integrated(pot, x, y, nu, n, hess, hernquist):
+    # The closed form, except for a nearly round shape of backend arrays
+    P = _projected_shape(pot)[0]
+    if not any(map(is_backend_array, P)):
+        return _elliptical(pot, x, y, hess, hernquist)
+    e2 = 1.0 - _gaussian_shape([stop_gradient(p) for p in P])[2]
+    return list(
+        lazy_cond(
+            get_namespace(x),
+            e2 >= _ELLIPTICAL_MIN,
+            lambda: tuple(_elliptical(pot, x, y, hess, hernquist)),
+            lambda: tuple(_integrated(pot, x, y, nu, n, hess, hernquist)),
+        )
+    )
+
+
+def _integrated(pot, x, y, nu, n, hess, hernquist=None):
+    out, norm = _deflection_and_hessian(pot, x, y, nu, n, hess, hernquist)
     if not _has_values(out[0]):
         return out
-    halves = {"nu": _deflection_and_hessian(pot, x, y, nu // 2, n, hess)[0]}
+    halves = {"nu": _deflection_and_hessian(pot, x, y, nu // 2, n, hess, hernquist)[0]}
     if _kind(pot) not in _CLOSED_FORM_PROFILES:
         # Otherwise there is no line-of-sight quadrature to check
         halves["n"] = _deflection_and_hessian(pot, x, y, nu, n // 2, hess)[0]

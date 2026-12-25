@@ -932,7 +932,15 @@ def default_device(xp):
     key = getattr(xp, "__name__", None) or repr(xp)
     if key not in _DEFAULT_DEVICE:
         try:
-            _DEFAULT_DEVICE[key] = getattr(xp.asarray(0.0), "device", None)
+            if "jax" in key:
+                import jax
+
+                # Also when the first call is under a trace, where the array
+                # would be a tracer, without a device, and None be cached
+                with jax.ensure_compile_time_eval():
+                    _DEFAULT_DEVICE[key] = xp.asarray(0.0).device
+            else:
+                _DEFAULT_DEVICE[key] = getattr(xp.asarray(0.0), "device", None)
         except Exception:  # pragma: no cover - namespace without asarray/device
             _DEFAULT_DEVICE[key] = None
     return _DEFAULT_DEVICE[key]
