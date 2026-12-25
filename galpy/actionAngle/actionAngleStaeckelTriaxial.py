@@ -8,6 +8,8 @@
 #
 #      methods:
 #             __call__: returns (jr,lz,jz) = (J_lambda,J_mu,J_nu)
+#             actionsFreqs: returns (jr,lz,jz,Or,Op,Oz)
+#             actionsFreqsAngles: returns (jr,lz,jz,Or,Op,Oz,ar,ap,az)
 #             orbit_class: returns the orbit class
 #
 #      function: estimateDeltaStaeckelTriaxial: estimates delta1 and delta2
@@ -59,6 +61,12 @@ _NSCAN = 24
 _USTEP = 0.1
 _NUSTEP = 250
 _NBISECT = 52
+# amplitude below which the frequency of an oscillation is that of a harmonic
+# oscillator, and step in the second derivative that it follows from
+_SMALL = 1e-4
+_HCURV = 3e-3
+# smallest |cos(psi)| at which the integrands of the angles are evaluated
+_MINCOS = 1e-3
 _CLASSES = numpy.array(
     [
         ["short-axis tube", "outer long-axis tube"],
@@ -102,7 +110,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         delta2 : float, numpy.ndarray, or Quantity
             Focal length of the ellipsoidal coordinate system in the (y,z) plane (Delta_2 of Sanders & Binney 2015); the delta of actionAngleStaeckel in the axisymmetric limit. An array gives each phase-space point its own.
         order : int, optional
-            Number of points to use in the Gauss-Legendre numerical integration of the actions. Default is 20.
+            Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20.
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -342,37 +350,160 @@ class actionAngleStaeckelTriaxial(actionAngle):
         -----
         - 2026-12-21 - Written - Bovy (UofT)
         """
+        return self._integrate(args, kwargs)
+
+    def _actionsFreqs(self, *args, **kwargs):
+        """
+        Evaluate the actions and frequencies (jr,lz,jz,Omegar,Omegaphi,Omegaz).
+
+        Parameters
+        ----------
+        *args : tuple
+            Either:
+            a) R,vR,vT,z,vz,phi:
+                1) floats: phase-space value for single object (each can be a Quantity)
+                2) numpy.ndarray: [N] phase-space values for N objects (each can be a Quantity)
+            b) Orbit instance: initial condition used if that's it, orbit(t) if there is a time given as well as the second argument
+        delta1, delta2, order: optional
+            override the object-wide values, as for __call__
+
+        Returns
+        -------
+        tuple
+            (jr,lz,jz,Omegar,Omegaphi,Omegaz)
+
+        Notes
+        -----
+        - The frequencies are those of the actions in the same order, see the documentation of the class; that of a rotation has the sign of its action.
+        - 2026-12-21 - Written - Bovy (UofT)
+        """
+        return self._integrate(args, kwargs, freqs=True)
+
+    def _actionsFreqsAngles(self, *args, **kwargs):
+        """
+        Evaluate the actions, frequencies, and angles (jr,lz,jz,Omegar,Omegaphi,Omegaz,angler,anglephi,anglez).
+
+        Parameters
+        ----------
+        *args : tuple
+            Either:
+            a) R,vR,vT,z,vz,phi:
+                1) floats: phase-space value for single object (each can be a Quantity)
+                2) numpy.ndarray: [N] phase-space values for N objects (each can be a Quantity)
+            b) Orbit instance: initial condition used if that's it, orbit(t) if there is a time given as well as the second argument
+        delta1, delta2, order: optional
+            override the object-wide values, as for __call__
+
+        Returns
+        -------
+        tuple
+            (jr,lz,jz,Omegar,Omegaphi,Omegaz,angler,anglephi,anglez)
+
+        Notes
+        -----
+        - The angle of a radial oscillation is zero at pericenter, that of an oscillation in x, y, or z where that coordinate is zero and increasing, and that of a rotation around z (x) on the positive x (y) axis, for the motion along each ellipsoidal coordinate by itself.
+        - 2026-12-21 - Written - Bovy (UofT)
+        """
+        return self._integrate(args, kwargs, freqs=True, angles=True)
+
+    def _integrate(self, args, kwargs, freqs=False, angles=False):
+        """The actions and, optionally, the frequencies and angles"""
         s = self._setup(args, kwargs)
         glx, glw = numpy.polynomial.legendre.leggauss(kwargs.get("order", self._order))
         sx, sy, sz = s["signs"]
-        out = []
+        # M = d(J_lambda,J_mu,J_nu)/dI, W = d(int p dq)/dI from zero phase, for
+        # G = E (tau-Dx) (tau-Dy) + I_2 (tau-Dy) + I_3
+        actions, M, W = [], [], 0.0
         for k, (qmin, qmax, at_min, at_max) in enumerate(self._limits(s)):
-            # x = center + ampl sin(psi) makes the integrand smooth at the
-            # turning points; to pi/2 from -pi/2, or from 0 at a symmetry plane
-            plane = at_min | at_max
-            center = numpy.where(
-                at_min, 0.0, numpy.where(at_max, qmax, (qmin + qmax) / 2.0)
-            )
+            rot, plane = at_min & at_max, at_min | at_max
+            # y = q, or pi/2-q for a libration about q = pi/2, is
+            # center + ampl sin(psi), or psi for a rotation
+            mirror = at_max & ~at_min
+            center = numpy.where(plane, 0.0, (qmin + qmax) / 2.0)
             ampl = numpy.where(plane, qmax - qmin, (qmax - qmin) / 2.0)
-            psimin = numpy.where(plane, 0.0, -numpy.pi / 2.0)
-            half = (numpy.pi / 2.0 - psimin) / 2.0
-            psi = psimin[:, None] + half[:, None] * (1.0 + glx)
-            # (a libration about pi/2 covers psi with x = pi/2 - ampl sin(psi))
-            sgn = numpy.where(at_max & ~at_min, -1.0, 1.0)
-            coord = center[:, None] + (sgn * ampl)[:, None] * numpy.sin(psi)
-            mom = numpy.sqrt(numpy.maximum(_momentum2(k, coord, s), 0.0))
-            action = (
-                numpy.where(plane, 2.0, 1.0)
-                / numpy.pi
-                * half
-                * ampl
-                * numpy.sum(glw * mom * numpy.cos(psi), axis=1)
-            )
+            # the integrals over a half (radial) or quarter period in psi
+            start = numpy.where(plane, 0.0, -numpy.pi / 2.0)
+            period = numpy.where(plane, 1.0, 2.0) * numpy.pi / 2.0
+
+            def p2(y, k=k, mirror=mirror):
+                mirror = _expand(mirror, y)
+                return _momentum2(k, numpy.where(mirror, numpy.pi / 2.0 - y, y), s)
+
+            def integrals(psi1, psi2, action):
+                half = (psi2 - psi1) / 2.0
+                psi = psi1[:, None] + half[:, None] * (1.0 + glx)
+                wide = lambda arr: arr[:, None]
+                sin, cos = numpy.sin(psi), numpy.fabs(numpy.cos(psi))
+                if not action:
+                    # dy/p is smooth and even around the turning points, but
+                    # 0/0 there: evaluate it slightly away from them
+                    cos = numpy.maximum(cos, _MINCOS)
+                    sin = numpy.sign(sin) * numpy.sqrt(1.0 - cos**2.0)
+                y = numpy.where(wide(rot), psi, wide(center) + wide(ampl) * sin)
+                dy = numpy.where(wide(rot), 1.0, wide(ampl) * cos)
+                mom = numpy.sqrt(numpy.maximum(p2(y), 0.0))
+                if action:
+                    return half * numpy.sum(glw * mom * dy, axis=1)
+                q = numpy.where(wide(mirror), numpy.pi / 2.0 - y, y)
+                tau = _tau(k, q, s)
+                with numpy.errstate(divide="ignore", invalid="ignore"):
+                    dt = numpy.where(wide(small), wide(1.0 / omega), dy / mom)
+                dt = dt / (tau, -tau, wide(s["Dx"]) - tau)[k]
+                Dx, Dy = wide(s["Dx"]), wide(s["Dy"])
+                return (
+                    wide(half)
+                    * numpy.array(
+                        [
+                            numpy.sum(glw * dt * dGdI, axis=1)
+                            for dGdI in ((tau - Dx) * (tau - Dy), tau - Dy, 1.0)
+                        ]
+                    ).T
+                )
+
+            norm = 1.0 / period
+            action = norm * integrals(start, start + period, True)
             # sign of the rotation of tubes
-            rot = at_min & at_max
             sense = (1.0, sx * sy, sy * sz)[k] * s["momenta"][k]
-            out.append(numpy.where(rot & (sense < 0.0), -action, action))
-        return tuple(out)
+            sign = numpy.where(rot & (sense < 0.0), -1.0, 1.0)
+            actions.append(sign * action)
+            if not freqs:
+                continue
+            # Small oscillations are harmonic: p^2 = omega^2 (ampl^2-(y-center)^2)
+            small = ampl < _SMALL
+            curv = (
+                16.0 * (p2(center + _HCURV) + p2(center - _HCURV))
+                - (p2(center + 2.0 * _HCURV) + p2(center - 2.0 * _HCURV))
+                - 30.0 * p2(center)
+            ) / (12.0 * _HCURV**2.0)
+            omega = numpy.sqrt(numpy.where(small, numpy.maximum(-curv / 2.0, 0.0), 1.0))
+            full = integrals(start, start + period, False)
+            M.append((sign * norm)[:, None] * full)
+            if not angles:
+                continue
+            # y and its momentum at the point, outside of the octant as well
+            y, mom = s["coords"][k], s["momenta"][k]
+            y, mom = numpy.where(mirror, [numpy.pi / 2.0 - y, -mom], [y, mom])
+            refl = numpy.where(mirror, sx, (sx, sy, sz)[k])
+            y, mom = numpy.where(plane & ~rot, [refl * y, refl * mom], [y, mom])
+            if k > 0:
+                s1, s2 = ((sx, sy), (sy, sz))[k - 1]
+                phase = sign * numpy.arctan2(s2 * numpy.sin(y), s1 * numpy.cos(y))
+            else:
+                phase = 0.0
+            with numpy.errstate(divide="ignore", invalid="ignore"):
+                psi = numpy.arcsin(numpy.clip((y - center) / ampl, -1.0, 1.0))
+            psi = numpy.where(mom >= 0.0, psi, numpy.pi - psi)
+            psi = numpy.where(small, numpy.arctan2(omega * (y - center), mom), psi)
+            psi = numpy.where(rot, phase, psi)
+            nper = numpy.floor((psi - start) / period)
+            W = W + nper[:, None] * full + integrals(start + nper * period, psi, False)
+        out = tuple(actions)
+        if freqs:
+            dIdJ = numpy.linalg.inv(numpy.transpose(M, (1, 0, 2)))
+            out += tuple(dIdJ[:, 0].T)
+        if angles:
+            out += tuple(numpy.einsum("ni,nij->jn", W, dIdJ) % (2.0 * numpy.pi))
+        return out
 
     @actionAngle_physical_input
     def orbit_class(self, *args, **kwargs):
