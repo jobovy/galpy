@@ -27,6 +27,8 @@
 #
 # Backends that are not installed self-skip, so this is green on numpy alone.
 ###############################################################################
+import warnings
+
 import numpy
 import pytest
 
@@ -846,7 +848,19 @@ def test_gaussian_far(backend_name, kwargs):
         asarr, jit, jac = jnp.asarray, jax.jit, jax.jacfwd
     else:
         asarr = lambda v: torch.tensor(v, dtype=torch.float64)  # noqa: E731
-        jit, jac = lambda f: torch.compile(f, backend="eager"), torch.func.jacfwd
+        jit = lambda f: torch.compile(f, backend="eager")  # noqa: E731
+
+        def jac(func):
+            def jacobian(v):
+                with warnings.catch_warnings():
+                    # torch-internal, under -W error: the first jvp loads its
+                    # decompositions with torch.jit.script, which warns on
+                    # Python 3.14
+                    warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+                    return torch.func.jacfwd(func)(v)
+
+            return jacobian
+
     # with the power of 1/r of each for a point mass, for the scale
     names = {"__call__": 1, "Rforce": 2, "zforce": 2, "phitorque": 1}
     if not kwargs:
