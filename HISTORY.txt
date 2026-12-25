@@ -950,7 +950,9 @@ at release.]
 
 - [slot 76]
 
-- [slot 77]
+- ``actionAngleStaeckel`` is faster: by up to 1.8 times in C and 4 times in
+  Python for frequencies and angles, by up to 3 times in Python for actions,
+  and by about 2 times for ``useu0=True`` in C.
 
 - [slot 78]
 
