@@ -655,7 +655,7 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
             pot_args.extend([p._amp, *p._foci[:2], *p._ref, p._F0])
             for corr in p._corr:
                 pot_args.extend(corr[2:])
-            pot_args.extend([p._corr_mu, *p._curv_mu])
+            pot_args.extend([p._corr_mu, *p._curv_mu, *p._line_mu])
             # the last gradient (see TriaxialStaeckelWrapperPotential.c)
             pot_args.extend([float("nan")] * 6)
         else:

@@ -1,17 +1,27 @@
 #include <math.h>
 #include <galpy_potentials.h>
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
 //TriaxialStaeckelWrapperPotential, see the Python version for the method
 //args: amp, Dx, Dy, lambda0, mu0, nu0, F0, (L,a,b) of the correction of
-//F(lambda) and of F(nu), the slope and the second derivatives at Dy and Dx of that
-//of F(mu), and the last point at which the gradient was computed, (R,z,phi), with
+//F(lambda) and of F(nu), the slope, the second derivatives at Dy and Dx, and the
+//values at Dy and Dx of that of F(mu), and the last point at which the gradient was computed, (R,z,phi), with
 //that gradient, (dPhi/dx,dPhi/dy,dPhi/dz)
 #define NREF 3
 #define NCORR 7
 #define NCORRMU 13
-#define NCACHE 16
+#define NCACHE 18
+// smallest separation of the coordinates, relative to Dx and to the distances between
+// the foci, and that relative to Dx below which differences of F are integrals of dF
+#define APART 2e-5
+#define APARTFOCI 0.01
+#define NEAR 1e-3
+// nodes and weights of Gauss-Legendre integration on (0,1)
+#define NGAUSS 5
+static const double gaussx[NGAUSS]= {
+  0.046910077030668004, 0.23076534494715845, 0.5, 0.7692346550528415,
+  0.953089922969332};
+static const double gaussw[NGAUSS]= {
+  0.11846344252809454, 0.23931433524968324, 0.28444444444444444,
+  0.23931433524968324, 0.11846344252809454};
 // x^2 (1-x)^3 / 2, with second derivative 1 at x=0, and its derivative; 0 for x > 1
 static double staeckel_triaxial_h(double x){
   return x < 1. ? 0.5 * x * x * ( 1. - x ) * ( 1. - x ) * ( 1. - x ) : 0.;
@@ -35,7 +45,7 @@ static double staeckel_triaxial_F(int k,double tau,double * dF,
   for (ii=0; ii < 3; ii++) {
     double e= foci[ii], e1= foci[(ii+1)%3], e2= foci[(ii+2)%3];
     slope[ii]= ( other0 - e ) * ( other1 - e ) / ( e1 - e ) / ( e2 - e );
-    x[ii]= sqrt( fabs( slope[ii] * ( tau - e ) ) );
+    x[ii]= sqrt( fmax( slope[ii] * ( tau - e ) , 0. ) );
   }
   R= sqrt( x[0] * x[0] + x[1] * x[1] );
   phi= atan2( x[1] , x[0] );
@@ -75,8 +85,10 @@ static double staeckel_triaxial_F(int k,double tau,double * dF,
     L= foci[0] - foci[1];
     d= ( tau - foci[1] ) / L;
     y= d * ( 1. - d );
-    F+= corr[0] * L * y * ( 1. - 2. * d ) * ( 1. + 3. * y );
-    if ( dF ) *dF+= corr[0] * ( 1. - 30. * y * y );
+    F+= corr[0] * L * y * ( 1. - 2. * d ) * ( 1. + 3. * y )
+      + corr[3] * ( 1. - d ) + corr[4] * d;
+    if ( dF )
+      *dF+= corr[0] * ( 1. - 30. * y * y ) + ( corr[4] - corr[3] ) / L;
     // from here d and y are the distances to the foci over the range L
     y= 1. - d;
     d*= L / fmin( L , foci[1] );
@@ -102,19 +114,55 @@ static double staeckel_triaxial_F(int k,double tau,double * dF,
   }
   return F;
 }
-static void staeckel_triaxial_coords(double x2,double y2,double z2,
-				     double Dx,double Dy,double * tau){
-  double b, c, q, r, angle, dx, dy, eps= 2e-5 * Dx;
-  // tau^3 - b tau^2 + c tau - d = 0
-  b= Dx + Dy + x2 + y2 + z2;
-  c= Dx * Dy + x2 * Dy + y2 * Dx + z2 * ( Dx + Dy );
-  q= ( b * b - 3. * c ) / 9.;
-  r= ( 2. * b * b * b - 9. * b * c + 27. * z2 * Dx * Dy ) / 54.;
-  angle= r / ( q * sqrt(q) );
-  angle= acos( fmin( fmax( angle , -1. ) , 1. ) ) / 3.;
-  tau[0]= b / 3. + 2. * sqrt(q) * cos( angle );
-  tau[1]= b / 3. + 2. * sqrt(q) * cos( angle + 4. * M_PI / 3. );
-  tau[2]= b / 3. + 2. * sqrt(q) * cos( angle + 2. * M_PI / 3. );
+// The eigenvalues of diag(Dx,Dy,0) + x x^T, largest first, with Jacobi rotations
+static void staeckel_triaxial_eigen(double * x,double Dx,double Dy,double * tau){
+  double a[3][3], h, th, tn, c, s, tmp;
+  int i, j, k, p, sweep;
+  for (i=0; i < 3; i++)
+    for (j=0; j < 3; j++) a[i][j]= x[i] * x[j];
+  a[0][0]+= Dx;
+  a[1][1]+= Dy;
+  for (sweep=0; sweep < 20; sweep++) {
+    if ( fabs(a[0][1]) + fabs(a[0][2]) + fabs(a[1][2]) < 1e-30 * a[0][0] ) break;
+    for (p=0; p < 3; p++) {
+      i= p == 2 ? 1 : 0;
+      j= p == 0 ? 1 : 2;
+      k= 3 - i - j;
+      if ( a[i][j] == 0. ) continue;
+      h= a[j][j] - a[i][i];
+      th= 0.5 * h / a[i][j];
+      tn= ( th < 0. ? -1. : 1. ) / ( fabs(th) + sqrt( th * th + 1. ) );
+      c= 1. / sqrt( tn * tn + 1. );
+      s= tn * c;
+      a[i][i]-= tn * a[i][j];
+      a[j][j]+= tn * a[i][j];
+      a[i][j]= a[j][i]= 0.;
+      tmp= a[i][k];
+      a[i][k]= a[k][i]= c * tmp - s * a[j][k];
+      a[j][k]= a[k][j]= s * tmp + c * a[j][k];
+    }
+  }
+  for (i=0; i < 3; i++) tau[i]= a[i][i];
+  for (i=0; i < 2; i++)
+    for (j=0; j < 2 - i; j++)
+      if ( tau[j] < tau[j+1] ) {
+	tmp= tau[j];
+	tau[j]= tau[j+1];
+	tau[j+1]= tmp;
+      }
+}
+static void staeckel_triaxial_coords(double * x,double Dx,double Dy,double * tau){
+  double d1= Dx - Dy, mux, muy, dx, dy;
+  double eps= fmin( APART * Dx , APARTFOCI * fmin( d1 , Dy ) );
+  staeckel_triaxial_eigen(x,Dx,Dy,tau);
+  // mu from its distance to the closest focus, see the Python version
+  mux= Dx - tau[1];
+  muy= tau[1] - Dy;
+  if ( tau[0] - Dx > fmax( mux , 0. ) )
+    mux= x[0] * x[0] * d1 * Dx / fmax( Dx - tau[2] , d1 ) / ( tau[0] - Dx );
+  if ( Dy - tau[2] > fmax( muy , 0. ) )
+    muy= x[1] * x[1] * d1 * Dy / fmax( tau[0] - Dy , d1 ) / ( Dy - tau[2] );
+  tau[1]= muy > mux ? Dx - mux : Dy + muy;
   tau[0]= fmax( tau[0] , Dx );
   tau[1]= fmin( fmax( tau[1] , Dy ) , Dx );
   tau[2]= fmin( fmax( tau[2] , 0. ) , Dy );
@@ -125,19 +173,37 @@ static void staeckel_triaxial_coords(double x2,double y2,double z2,
   tau[1]+= dy - dx;
   tau[2]-= dy;
 }
+// [F_k-F_{k+1}]/(tau_k-tau_{k+1}); for close coordinates the mean of dF/dtau between
+// them, without the cancellation
+static double staeckel_triaxial_slope(int k,double * tau,double * F,
+				      struct potentialArg * potentialArgs){
+  double focus= potentialArgs->args[1+k];
+  double diff= tau[k] - tau[k+1];
+  double out= 0., d, dF;
+  int i, j;
+  if ( diff >= NEAR * potentialArgs->args[1] ) return ( F[k] - F[k+1] ) / diff;
+  for (i=k; i < k+2; i++) {
+    d= tau[i] - focus;
+    for (j=0; j < NGAUSS; j++) {
+      staeckel_triaxial_F(i,focus+gaussx[j]*d,&dF,potentialArgs);
+      out+= gaussw[j] * fabs(d) * dF;
+    }
+  }
+  return out / diff;
+}
 double TriaxialStaeckelWrapperPotentialEval(double R,double z,double phi,
 					    double t,
 					    struct potentialArg * potentialArgs){
   double * args= potentialArgs->args;
-  double tau[3];
-  double x= R * cos(phi), y= R * sin(phi);
-  double out= 0.;
+  double x[3]= { R * cos(phi), R * sin(phi), z };
+  double tau[3], F[3];
   int k;
-  staeckel_triaxial_coords(x*x,y*y,z*z,args[1],args[2],tau);
+  staeckel_triaxial_coords(x,args[1],args[2],tau);
   for (k=0; k < 3; k++)
-    out+= staeckel_triaxial_F(k,tau[k],NULL,potentialArgs)
-      / ( tau[k] - tau[(k+1)%3] ) / ( tau[k] - tau[(k+2)%3] );
-  return args[0] * out;
+    F[k]= staeckel_triaxial_F(k,tau[k],NULL,potentialArgs);
+  return args[0] * ( staeckel_triaxial_slope(0,tau,F,potentialArgs)
+		     - staeckel_triaxial_slope(1,tau,F,potentialArgs) )
+    / ( tau[0] - tau[2] );
 }
 // The gradient in (x,y,z), kept for the other components of the force
 static double * staeckel_triaxial_gradient(double R,double z,double phi,
@@ -145,28 +211,33 @@ static double * staeckel_triaxial_gradient(double R,double z,double phi,
   double * args= potentialArgs->args;
   double * cache= args + NCACHE;
   double foci[3]= { args[1], args[2], 0. };
-  double x[3], tau[3], F[3], dF[3], den[3];
-  double dPhi;
-  int i, j, k;
+  double x[3], tau[3], F[3], dF[3], den[3], dPhi[3];
+  double s0, s1, d0, d1, d2, Phi;
+  int i, k;
   if ( cache[0] == R && cache[1] == z && cache[2] == phi )
     return cache + 3;
   x[0]= R * cos(phi);
   x[1]= R * sin(phi);
   x[2]= z;
-  staeckel_triaxial_coords(x[0]*x[0],x[1]*x[1],z*z,args[1],args[2],tau);
-  for (k=0; k < 3; k++) {
-    F[k]= staeckel_triaxial_F(k,tau[k],dF+k,potentialArgs);
-    den[k]= ( tau[k] - tau[(k+1)%3] ) * ( tau[k] - tau[(k+2)%3] );
-  }
-  for (i=0; i < 3; i++) cache[3+i]= 0.;
-  for (k=0; k < 3; k++) {
-    dPhi= dF[k] / den[k];
-    for (i=1; i < 3; i++) {
-      j= (k+i)%3;
-      dPhi+= ( F[j] / den[j] + F[k] / den[k] ) / ( tau[j] - tau[k] );
-    }
-    for (i=0; i < 3; i++)
-      cache[3+i]+= dPhi * 2. * x[i] * ( tau[k] - foci[(i+1)%3] )
+  staeckel_triaxial_coords(x,args[1],args[2],tau);
+  for (k=0; k < 3; k++) F[k]= staeckel_triaxial_F(k,tau[k],dF+k,potentialArgs);
+  // Phi = (s0-s1)/(lambda-nu) for the slopes s0 and s1 between the coordinates
+  s0= staeckel_triaxial_slope(0,tau,F,potentialArgs);
+  s1= staeckel_triaxial_slope(1,tau,F,potentialArgs);
+  d0= tau[0] - tau[1];
+  d1= tau[1] - tau[2];
+  d2= tau[0] - tau[2];
+  Phi= ( s0 - s1 ) / d2;
+  dPhi[0]= ( ( dF[0] - s0 ) / d0 - Phi ) / d2;
+  dPhi[1]= ( ( s0 - dF[1] ) / d0 - ( dF[1] - s1 ) / d1 ) / d2;
+  dPhi[2]= ( Phi - ( s1 - dF[2] ) / d1 ) / d2;
+  den[0]= d0 * d2;
+  den[1]= -d0 * d1;
+  den[2]= d1 * d2;
+  for (i=0; i < 3; i++) {
+    cache[3+i]= 0.;
+    for (k=0; k < 3; k++)
+      cache[3+i]+= dPhi[k] * 2. * x[i] * ( tau[k] - foci[(i+1)%3] )
 	* ( tau[k] - foci[(i+2)%3] ) / den[k];
   }
   cache[0]= R;

@@ -75,7 +75,9 @@ _MOTIONS = {
     "outer long-axis tube": ("radial", "mirror", "rotation"),
 }
 # numbers of samples of a period, doubled until the Fourier series is resolved
-_NMIN, _NMAX = 128, 4096
+_NMIN, _NMAX = 128, 16384
+# relative size of the last terms of the Fourier series above which there is a warning
+_MAXTAIL = 1e-6
 # Estimated relative error of the frequencies of a family above which there is a warning,
 # and the typical ratio of successive orders of the interpolation in the size
 _MAXERROR, _SIZE_RATIO = 0.1, 0.15
@@ -132,9 +134,9 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         nR : int, optional
             Number of sizes of the tori of a family. Default is 6.
         nshape : int, optional
-            Number of values of each of the two labels of the shape of the tori of a family; 1.5 times as many are used for the second label of inner long-axis tubes, which is between two boundaries. Default is 9.
+            Number of values of each of the two labels of the shape of the tori of a family. Default is 9.
         shape_max : float, optional
-            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes. Default is 1, so that a family covers all shapes; smaller values are only necessary if the potential has no tori of the class close to the boundary, for which there is an error. The frequencies mainly depend on nR: with the default grid, the errors for 99% of the tori are about 1% or less (3% for inner long-axis tubes in a logarithmic halo; they are larger for some tori within about 0.01 of a boundary, up to 20% for outer long-axis tubes), while nR=3 gives errors of 10% to 20%. There is a warning if the frequencies are estimated to have errors, relative to the largest frequency of the torus, of more than 10% for 1% of the tori or of more than 30% for any. This estimate is rough, and can be too small for inner long-axis tubes for which both labels are close to 0.
+            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes. Default is 1, so that a family covers all shapes for which none of the actions is zero; smaller values are only necessary if the potential has no tori of the class close to the boundary, for which there is an error. The frequencies mainly depend on nR: with the default grid, the errors for 99% of the tori are about 1% or less (3% for inner long-axis tubes in a logarithmic halo; they are larger for some tori within about 0.01 of a boundary, up to 20% for outer long-axis tubes), while nR=3 gives errors of 10% to 20%. There is a warning if the frequencies are estimated to have errors, relative to the largest frequency of the torus, of more than 10% for 1% of the tori or of more than 30% for any. This estimate is rough, and can be too small for inner long-axis tubes for which both labels are close to 0.
         maxiter : int, optional
             Maximum number of iterations of the solutions for the integrals and for the phases. Default is 100.
         ro : float or Quantity, optional
@@ -148,7 +150,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         - Tori with given actions reproduce actionAngleStaeckelTriaxial point by point, each in its own approximation of the potential. Outside Staeckel potentials, the transformation is therefore not canonical across tori. That of a family (setup_interp=True) is canonical in any potential, with the frequencies the derivatives of the mean energy of its tori, but its angles and frequencies then differ from those of actionAngleStaeckelTriaxial.
         - The frequencies of tori with given actions are those of each torus's own fixed Staeckel potential, like those of actionAngleStaeckelTriaxial, so outside Staeckel potentials they have the error of this approximation: a few percent for the vertical frequency in a disk and a halo. Those of a family are much closer to the frequencies of orbits, so use a family to follow orbits with the angles.
         - Points for which the solution for the phases does not converge in maxiter iterations are NaN, with a warning.
-        - Points on tori of a family that are very close to the boundary with another class can be on orbits of that class because of the error of the interpolation. In a test in a Staeckel potential with the default grid, this was so for 2% to 6% of the points for labels of the shape within 0.001 of a boundary and for none farther away, except for inner long-axis tubes: 14% within 0.001 and 6% between 0.001 and 0.01. This does not happen for tori with given actions.
+        - Points on tori of a family that are very close to the boundary with another class can be on orbits of that class because of the error of the interpolation. In a test in a Staeckel potential with the default grid, this was so for 2% to 6% of the points for labels of the shape within 0.001 of a boundary and for none farther away, except for inner long-axis tubes: 14% within 0.001 and 6% between 0.001 and 0.01. This does not happen for tori with given actions, except for those that are so close to a boundary (typically within a relative distance of 1e-6 to 1e-7) that their Fourier series do not converge, for which there is a warning.
         - All actions have to be non-zero.
         - Tori that are much smaller than the core of the potential are less accurate, because of the round-off in the potential: in a perfect ellipsoid, the errors of the frequencies are up to about 1e-5 for tori with a size of 0.003 times the scale length and 1e-3 for 1e-4 times, where some tori are not found.
         - delta1 has to suit the potential: if it is too large, orbits that start on a torus of boxes can be short-axis tubes (see actionAngleStaeckelTriaxial).
@@ -226,13 +228,23 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
     def _setup_torus(self, j):
         """The torus with actions j"""
         try:
-            return _Torus(self._aA, self._class, numpy.sign(j)).solve(j, self._maxiter)
+            torus = _Torus(self._aA, self._class, numpy.sign(j)).solve(j, self._maxiter)
         except _FAILURES:
             raise RuntimeError(
                 f"No {self._class} found with actions (jr,jphi,jz) = ({j[0]:g},"
                 f"{j[1]:g},{j[2]:g}): these may be outside the range of the actions "
                 "of this class"
             ) from None
+        if torus.tail > _MAXTAIL:
+            warnings.warn(
+                f"The Fourier series of the {self._class} with actions (jr,jphi,jz) = "
+                f"({j[0]:g},{j[1]:g},{j[2]:g}) did not converge, so its positions, "
+                "velocities, and frequencies are not accurate, and some points can be on "
+                "orbits of another class; the torus is extremely close to the boundary "
+                "with another class or extremely small",
+                galpyWarning,
+            )
+        return torus
 
     def _torus(self, j):
         """The torus that was set up with actions j"""
@@ -440,7 +452,7 @@ class _Torus:
     def _set(self, I):
         """Set up the torus with integrals I = (E,I2,I3)"""
         self._I = I
-        self._series, J, dJdI, rounding, p2max = [], [], [], [], []
+        self._series, J, dJdI, rounding, p2max, tails = [], [], [], [], [], []
         for k, motion in enumerate(self._motions):
             rot = motion == "rotation"
             N, tail = _NMIN, numpy.inf
@@ -463,10 +475,12 @@ class _Torus:
                 co *= numpy.exp(-1j * n * numpy.pi / N)
                 size = numpy.max(numpy.abs(co) / numpy.abs(co[:, :1]), axis=0)
                 last, tail = tail, numpy.max(size[-N // 8 :])
-                # (or down to the round-off in the momenta)
-                if tail < 1e-13 or N >= _NMAX or 1e-8 > tail > 0.5 * last:
+                # (or down to the round-off in the momenta: a series that converges
+                # has a much smaller tail for twice the number of terms)
+                if tail < 1e-13 or N >= _NMAX or 1e-5 > tail > 0.5 * last:
                     break
                 N *= 2
+            tails.append(tail)
             rounding.append(self._rounding(k, y))
             p2max.append(numpy.max(p2))
             sign = self._sign[k]
@@ -479,6 +493,7 @@ class _Torus:
         self._noise = numpy.max(rounding) / numpy.array(p2max)
         self._dIdJ = numpy.linalg.inv(self._dJdI)
         self.Omega = self._dIdJ[0]
+        self.tail = max(tails)
         return self
 
     def solve(self, j, maxiter):
@@ -505,7 +520,9 @@ class _Torus:
             "outer long-axis tube": frac[:2],
         }[self._class]
         shape = numpy.log(shape / (1.0 - shape))
-        starts = [numpy.append(x, shape) for x in numpy.linspace(-6.0, 6.0, 13)]
+        # (relative to delta1, but up to sizes much larger than one for a small delta1)
+        largest = 7.0 + numpy.ceil(max(0.0, -0.5 * numpy.log(self.d1)))
+        starts = [numpy.append(x, shape) for x in numpy.arange(-6.0, largest)]
         starts = sorted(((x, residual(x)) for x in starts), key=lambda s: misfit(s[1]))
         for labels, res in starts[:_NSTART]:
             if numpy.all(numpy.isfinite(res)) and self._newton(
@@ -541,10 +558,10 @@ class _Torus:
             dist = misfit(res)
             new = residual(labels + frac * step)
             if not misfit(new) < dist:
-                # no progress because of the round-off in the momenta, which is large
-                # for a small torus close to the center?
+                # no progress because of the round-off, which is large for a small torus
+                # close to the center and for a small delta1?
                 residual(labels)
-                if numpy.all(numpy.fabs(res) < self._noise):
+                if numpy.all(numpy.fabs(res) < numpy.maximum(self._noise, 1e-9)):
                     return True
             while not misfit(new) < dist:
                 frac /= 2.0
@@ -1536,7 +1553,7 @@ class _Family:
         elif self._motions[1] == "radial":
             a = numpy.sin(p2 - p1) ** 2.0
             b = 0.5 - 0.5 * numpy.cos(p1 + p2) / numpy.cos(p2 - p1)
-        return numpy.array([numpy.log(X), a, b])
+        return numpy.array([numpy.log(numpy.maximum(X, 1e-300)), a, b])
 
     # the energy
 
