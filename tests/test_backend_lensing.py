@@ -460,6 +460,53 @@ def test_second_line_of_sight_rule(name):
     numpy.testing.assert_allclose(_np(out), ref, rtol=1e-5)
 
 
+@pytest.mark.parametrize("name", BACKENDS)
+def test_lensing_potential_edge_on_thin_disk(name):
+    # The path of the lensing potential is bisected where the deflection
+    # changes within the thickness of the disk: values, derivatives, and
+    # compilation, against NumPy and finite differences of it
+    x, y = numpy.array([-0.8, 0.3, 0.9]), numpy.array([0.5, -1.1, 0.02])
+
+    def f(q, x, y):
+        pot = RotateAndTiltWrapperPotential(
+            pot=MiyamotoNagaiPotential(a=0.4, b=q),
+            inclination=numpy.pi / 2.0,
+            galaxy_pa=0.0,
+        )
+        return lensing.lensing_potential(pot, x, y, n=100)
+
+    ref, h = f(0.04, x, y), 1e-4
+    fd = (
+        8.0 * (f(0.04 + h, x, y) - f(0.04 - h, x, y))
+        - f(0.04 + 2.0 * h, x, y)
+        + f(0.04 - 2.0 * h, x, y)
+    ) / (12.0 * h)
+    q, bx, by = (_arr(name, v) for v in (0.04, x, y))
+    numpy.testing.assert_allclose(_np(f(q, bx, by)), ref, rtol=1e-12)
+    for jac in _jacobians(name, lambda q: f(q, bx, by), q):
+        numpy.testing.assert_allclose(_np(jac), fd, rtol=1e-7)
+    # Traced: the panels are chosen in the compiled function
+    if name == "jax":
+        assert_jit_matches_eager(f, q, bx, by, rtol=1e-12)
+        jac = jax.jit(jax.jacrev(f))(q, bx, by)
+        numpy.testing.assert_allclose(_np(jac), fd, rtol=1e-7)
+        batched = jax.jit(jax.vmap(f, (None, 0, 0)))(q, bx, by)
+        numpy.testing.assert_allclose(_np(batched), ref, rtol=1e-12)
+    else:
+        batched = torch.func.vmap(f, (None, 0, 0))(q, bx[:1], by[:1])
+        numpy.testing.assert_allclose(_np(batched), ref[:1], rtol=1e-12)
+    # Single precision
+    f32 = jnp.float32 if name == "jax" else torch.float32
+    out = f(
+        *(
+            _arr(name, v).astype(f32) if name == "jax" else _arr(name, v).to(f32)
+            for v in (0.04, x, y)
+        )
+    )
+    assert out.dtype == f32
+    numpy.testing.assert_allclose(_np(out), ref, rtol=1e-5)
+
+
 def _halo_and_disk(p):
     # an ellipsoidal component and one that is integrated along the line of sight
     return TriaxialNFWPotential(

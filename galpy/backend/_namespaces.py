@@ -220,6 +220,18 @@ def set_at(xp, arr, mask, values):
     return out
 
 
+def add_at(xp, arr, index, values):
+    """``arr`` with ``values`` added at the integer ``index`` (1D; repeated
+    ones accumulate, as in ``numpy.add.at``), out of place."""
+    if name_of_namespace(xp) == "jax":
+        return arr.at[index].add(values)
+    if is_backend_array(arr):
+        return arr.index_add(0, xp.asarray(index, device=arr.device), values)
+    out = arr.copy()
+    numpy.add.at(out, index, values)
+    return out
+
+
 def bucket_size(n, minimum=16):
     """Smallest ``4**k >= n``, at least ``minimum`` (a power of 4); 0 stays 0.
 
@@ -483,9 +495,17 @@ def _leaves(out):
 def eager_memo_applies(owner, *args):
     """Whether :func:`eager_value_memo` would reuse results for these arguments:
     eager, concrete, nothing differentiated (an argument or a parameter of
-    ``owner``) -- a cached graph-free result would silently drop the gradient."""
+    ``owner``) -- a cached graph-free result would silently drop the gradient --
+    and outside torch.func transforms (a tensor batched by vmap has no values)."""
+    import sys
+
     from ._tracectx import is_compiling
 
+    if "torch" in sys.modules:
+        from ._torch.optimize import _in_functorch
+
+        if _in_functorch():
+            return False
     return not (
         is_compiling()
         or under_trace(*args)
