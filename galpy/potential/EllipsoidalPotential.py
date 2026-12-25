@@ -136,6 +136,7 @@ class EllipsoidalPotential(Potential):
         # Setup rotation
         self._setup_zvec_pa(zvec, pa)
         # Setup integration
+        self._mcut2 = 0.0  # set by densities that are zero beyond m^2 = _mcut2
         self._setup_gl(glorder, inner_slope)
         # a traced (or mapped) or grad-tracking b is never taken as axisymmetric
         # (b = 1 would drop phi, and with it d/db)
@@ -147,6 +148,57 @@ class EllipsoidalPotential(Potential):
         ):
             self.isNonAxi = True
         return None
+
+    def _scale_to_cutoff(self, x, y, z, xp):
+        """
+        Scaling of a position in the aligned frame by which the integrals cover only the range in which the density contributes.
+
+        Parameters
+        ----------
+        x, y, z : float or array
+            Position in the aligned frame.
+        xp : module
+            Array namespace of the position.
+
+        Returns
+        -------
+        tuple
+            (f, f x, f y, f z, b2, c2): the integral over s in [0,f] at (x,y,z) is, with s = f v, f times that over v in [0,1] at (f x, f y, f z) for axis ratios squared 1+(b^2-1)f^2 and 1+(c^2-1)f^2. Unscaled (f=1) when the density has no cutoff.
+
+        Notes
+        -----
+        - The integrand is a function of m(s) >= s r / sqrt(1 + [q^2-1] s^2) with q = max(1,b,c), which is larger than the cutoff for s > f.
+        - f carries no derivatives: the integral does not depend on where in the range without density it ends.
+        - 2026-12-24 - Written - Bovy (UofT)
+
+        """
+        b2, c2 = self._b2, self._c2
+        if not is_backend_array(self._mcut2) and self._mcut2 == 0.0:
+            return 1.0, x, y, z, b2, c2
+        *xyz, b20, c20, mcut2 = map(stop_gradient, (x, y, z, b2, c2, self._mcut2))
+        if xp is numpy:
+            b20, c20, mcut2 = map(as_numpy, (b20, c20, mcut2))
+        r2 = xyz[0] ** 2.0 + xyz[1] ** 2.0 + xyz[2] ** 2.0
+        if is_backend_array(b20) or is_backend_array(c20):
+            q2 = xp.ones_like(r2)
+            for a in (b20, c20):
+                q2 = xp.where(q2 > a, q2, a)
+        else:
+            q2 = max(1.0, b20, c20)
+        far = (r2 > q2 * mcut2) & xp.isfinite(r2)
+        if not under_trace(far) and concretely_true(~xp.any(far)):
+            return 1.0, x, y, z, b2, c2
+        # ([()]: scalars for a scalar position)
+        f2 = xp.where(far, mcut2 / xp.where(far, r2 - (q2 - 1.0) * mcut2, 1.0), 1.0)[()]
+        f = xp.sqrt(f2)
+        return (
+            f,
+            f * x,
+            f * y,
+            f * z,
+            xp.where(far, 1.0 + (b2 - 1.0) * f2, b2)[()],
+            xp.where(far, 1.0 + (c2 - 1.0) * f2, c2)[()],
+        )
 
     def _setup_zvec_pa(self, zvec, pa):
         if not pa is None:
@@ -240,12 +292,14 @@ class EllipsoidalPotential(Potential):
         if xp is None:
             xp = get_namespace(x, y, z)
         glx, glw = self._gl(x, y, z)
+        f, x, y, z, b2, c2 = self._scale_to_cutoff(x, y, z, xp)
         return (
             2.0
             * math.pi
             * self._b
             * self._c
-            * _potInt(x, y, z, self._psi, self._b2, self._c2, xp, glx=glx, glw=glw)
+            * f
+            * _potInt(x, y, z, self._psi, b2, c2, xp, glx=glx, glw=glw)
         )
 
     def _compute_forces(self, x, y, z, xp):
@@ -273,14 +327,15 @@ class EllipsoidalPotential(Potential):
         else:
             xa, ya, za = self._rotate_to_aligned(x, y, z, xp)
         glx, glw = self._gl(x, y, z)
-        prefac = -4.0 * math.pi * self._b * self._c
+        f, xa, ya, za, b2, c2 = self._scale_to_cutoff(xa, ya, za, xp)
+        prefac = -4.0 * math.pi * self._b * self._c * f**2.0
         Fx, Fy, Fz = _forceInt_all(
             xa,
             ya,
             za,
             lambda m: self._mdens(m),
-            self._b2,
-            self._c2,
+            b2,
+            c2,
             xp,
             glx=glx,
             glw=glw,
@@ -350,15 +405,16 @@ class EllipsoidalPotential(Potential):
 
     def _2ndderivs_xyz(self, x, y, z, xp, new_hash=None):
         glx, glw = self._gl(x, y, z, second=True)
-        prefac = 4.0 * math.pi * self._b * self._c
+        f, x, y, z, b2, c2 = self._scale_to_cutoff(x, y, z, xp)
+        prefac = 4.0 * math.pi * self._b * self._c * f**3.0
         xx, xy, xz, yy, yz, zz = _2ndDerivInt_all(
             x,
             y,
             z,
             lambda m: self._mdens(m),
             lambda m: self._mdens_deriv(m),
-            self._b2,
-            self._c2,
+            b2,
+            c2,
             xp,
             glx=glx,
             glw=glw,
@@ -548,7 +604,10 @@ def _gl_node_factors(xp, ref, glx, glw, b2, c2):
     # per-node factors are numpy -> as_backend_constant (a genuine array, not a
     # weak scalar, so exact backend dtype is intended).
     s2 = glx**2
-    if any(is_backend_array(a) for a in (b2, c2, glx)):  # differentiable in b, c
+    if any(is_backend_array(a) for a in (b2, c2, glx)):
+        # differentiable in b and c, which can differ between points (see
+        # EllipsoidalPotential._scale_to_cutoff)
+        b2, c2 = (a[..., None] if is_backend_array(a) else a for a in (b2, c2))
         s2 = as_backend_constant(xp, s2, ref)
         t = 1.0 / s2 - 1.0
         denom = xp.sqrt((1.0 + (b2 - 1.0) * s2) * (1.0 + (c2 - 1.0) * s2))
