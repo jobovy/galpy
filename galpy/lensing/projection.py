@@ -108,6 +108,22 @@
 #   converging (measured: a difference of 1e-6 goes with an error < 1e-8,
 #   mostly < 1e-11), but of the same order when it is not (measured for
 #   the inclined disk above: between 0.25 and 2 times the difference).
+#   The difference of a function that is integrated (the radial force and
+#   the torque for the deflection; these and the three second derivatives
+#   for the Hessian) is relative to the integral of its own absolute value,
+#   but it only counts when it exceeds 1e-14 (1e-6 in single precision) of
+#   the largest such integral among the functions, after division by the
+#   power of R that gives them the same dimension: a function that is
+#   zero up to rounding has no converged digits. This is the case for the
+#   derivatives with respect to the azimuth of a potential that is
+#   axisymmetric around the line of sight but computes them numerically (a
+#   TriaxialNFWPotential with b=1 seen face-on), for which the Hessian was
+#   otherwise flagged with differences of 6% to 17% while correct to the
+#   accuracy of the potential's own quadrature. (Measuring every function
+#   against the largest integral instead removes warnings that are needed:
+#   for thin inclined disks a small function is sometimes the only one
+#   whose two rules disagree; 1 of 33 wrong deflections in 150 cases lost
+#   its warning that way.)
 #
 #   The lensing potential. The difference of the projected potential between
 #   a position and the reference position is the integral of the deflection
@@ -182,13 +198,33 @@ from ..util import conversion, galpyWarning
 
 _DEFAULT_N = 400
 _DEFAULT_RMIN = 1e-8
-# Warn when the rule with half the nodes differs by more than this
+# Warn when a rule with fewer nodes (see _CHECK_DIVISORS) differs by more than this
 _HALF_RULE_TOL = 1e-6
 _DEFAULT_NPATH = 32
 # Path integral of the lensing potential: a panel of the path is bisected
 # when its two rules differ by more than _HALF_RULE_TOL, at most this often
 _PATH_MAX_BISECTIONS = 8
 _PATH_TRACED_PANELS = 16  # for each leg, under a jax or torch trace
+# Power p of R such that f / R^p has the dimension of a second derivative of
+# the potential, for the functions f that are integrated together for the
+# deflection and the Hessian: their line-of-sight integrals are compared on
+# one scale (see estimate in _los_integrate)
+_R_POWERS = {
+    evaluateRforces: 1,
+    evaluatephitorques: 2,
+    evaluateR2derivs: 0,
+    evaluatephi2derivs: 2,
+    evaluateRphiderivs: 1,
+}
+# A difference between two rules does not count when it is below this
+# fraction of the largest integral of the absolute value among the functions
+# integrated together (measured rounding noise of such differences: 1e-16;
+# the tolerance itself in single precision)
+_NOISE_FLOOR = 1e-14
+# The result of the first rule with n nodes is compared with those of the
+# rules with n divided by each of these: with half the nodes alone, two
+# rules that are both wrong can agree by accident
+_CHECK_DIVISORS = (2, 3)
 # Second rule of the line-of-sight integral, for positions at which the
 # first is not converged: nodes out to |z| = R sinh(_LOG_RULE_RANGE), and the
 # part of the rule (in u) whose share of the integral of the absolute value
@@ -341,7 +377,7 @@ def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
     """
     if n < 2:
         raise ValueError(
-            "galpy.lensing: n must be at least 2 (the convergence check uses n//2 nodes)"
+            "galpy.lensing: n must be at least 2 (the convergence check uses n//2 and n//3 nodes)"
         )
     x, y = _replace_center(xp, x, y, rmin)
     R, phi = xp.sqrt(x**2.0 + y**2.0), xp.arctan2(y, x)
@@ -363,37 +399,82 @@ def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
             for func in funcs
         ]
 
-    def relative(diff, full):
-        # Relative to the integral of |f|; zero when the integrand is zero
-        norm = xp.sum(xp.abs(full), axis=-1)
-        return diff / xp.where(norm > 0.0, norm, xp.ones_like(norm))
+    def significant(integrands, R):
+        # For each function, whether a quantity of its integrand matters:
+        # relative to the largest integral of |f| among the functions,
+        # after division by the power of R that makes them commensurate
+        # (see _R_POWERS), it has to exceed _NOISE_FLOOR. A function that
+        # is zero up to rounding (a derivative with respect to phi of a
+        # potential that is axisymmetric around the line of sight but
+        # computes it numerically) has no converged digits relative to
+        # itself and does not need any. The floor is that of rounding
+        # noise and no higher: a function that is small because of a
+        # symmetry (the torque next to a symmetry axis of an inclined
+        # disk) can be the only one that shows that the rule has failed
+        factors = [stop_gradient(R) ** -float(_R_POWERS.get(func, 0)) for func in funcs]
+        floor = _NOISE_FLOOR
+        if xp is not numpy and xp.finfo(R.dtype).bits == 32:
+            floor = _HALF_RULE_TOL
+        floor = floor * functools.reduce(
+            xp.maximum,
+            [
+                factor * xp.sum(xp.abs(full), axis=-1)
+                for factor, full in zip(factors, integrands)
+            ],
+        )
+        return [lambda q, factor=factor: ~(factor * q <= floor) for factor in factors]
 
-    def estimate(integrands, coarse):
-        # Largest difference with the rule of half the nodes among the
+    def relative(diff, full, matters):
+        # Relative to the integral of |f|; zero when the integrand is zero
+        # or the difference does not matter
+        norm = xp.sum(xp.abs(full), axis=-1)
+        return xp.where(matters(diff), diff, xp.zeros_like(diff)) / xp.where(
+            norm > 0.0, norm, xp.ones_like(norm)
+        )
+
+    def estimate(integrands, coarser, R):
+        # Largest difference with the rules of fewer nodes among the
         # functions, relative to the integral of |f|
         return functools.reduce(
             xp.maximum,
             [
-                relative(xp.abs(xp.sum(full, axis=-1) - xp.sum(half, axis=-1)), full)
-                for full, half in zip(integrands, coarse)
+                relative(
+                    xp.abs(xp.sum(full, axis=-1) - xp.sum(fewer, axis=-1)),
+                    full,
+                    matters,
+                )
+                for coarse in coarser
+                for matters, full, fewer in zip(
+                    significant(integrands, R), integrands, coarse
+                )
             ],
         )
 
     def first_rule(pot, R, phi):
         # Nodes on the scale of R (see _whole_line_rule); the estimate is
-        # the difference with half the nodes
+        # the difference with fewer nodes (see _CHECK_DIVISORS)
         full = integrate(pot, R, phi, *_whole_line_rule(n))
-        half = integrate(pot, *map(stop_gradient, (R, phi)), *_whole_line_rule(n // 2))
+        fewer = [
+            integrate(
+                pot,
+                *map(stop_gradient, (R, phi)),
+                *_whole_line_rule(max(n // divisor, 1)),
+            )
+            for divisor in _CHECK_DIVISORS
+        ]
         return (
             tuple(xp.sum(integrand, axis=-1) for integrand in full),
-            stop_gradient(estimate([stop_gradient(f) for f in full], half)),
+            stop_gradient(estimate([stop_gradient(f) for f in full], fewer, R)),
         )
 
     def second_rule(pot, R, phi):
         # Nodes spread in ln |z|, for a model with a scale far beyond R
         # (see _log_line_rule): 2n nodes, whose estimate from n nodes is
         # then that of the result, to which the share of the part of the
-        # integrand next to the cut is added
+        # integrand next to the cut is added (compared with half the nodes
+        # only: a third of them is too few for this rule where it is
+        # accurate, e.g., 2e-6 far inside the core of a Plummer sphere whose
+        # result is good to 1e-10)
         cut = _LOG_RULE_RANGE
         if xp is not numpy and xp.finfo(R.dtype).bits == 32:
             cut = _LOG_RULE_RANGE_F32
@@ -406,8 +487,11 @@ def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
         values = [stop_gradient(f) for f in full]
         diff = functools.reduce(
             xp.maximum,
-            [relative(xp.sum(xp.abs(f) * tail, axis=-1), f) for f in values],
-            estimate(values, half),
+            [
+                relative(xp.sum(xp.abs(f) * tail, axis=-1), f, matters)
+                for matters, f in zip(significant(values, R), values)
+            ],
+            estimate(values, [half], R),
         )
         return tuple(xp.sum(f, axis=-1) for f in full), stop_gradient(diff)
 
@@ -467,7 +551,7 @@ def _los_integrate(xp, funcs, Pot, x, y, t, n, rmin):
     maxdiff = numpy.amax(diff, initial=0.0)
     if nbad > 0:
         warnings.warn(
-            f"galpy.lensing: the line-of-sight quadrature is not converged at {nbad} of {diff.size} positions: halving the number of nodes changes the result by up to {maxdiff:.1e} (for each component of the potential, relative to the integral of the absolute value of its integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase n",
+            f"galpy.lensing: the line-of-sight quadrature is not converged at {nbad} of {diff.size} positions: using a half or a third of the nodes changes the result by up to {maxdiff:.1e} (for each component of the potential, relative to the integral of the absolute value of its integrand; tolerance {_HALF_RULE_TOL:.0e}). The error of the result is smaller than this when the quadrature is converging, but of the same order when it is not; increase n",
             galpyWarning,
         )
     return out, R, phi
