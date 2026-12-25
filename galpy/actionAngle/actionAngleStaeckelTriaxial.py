@@ -441,12 +441,17 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 if ii > 3:
                     dd = last[:, todo] - diff
                     with numpy.errstate(divide="ignore", invalid="ignore"):
-                        step[todo] *= numpy.sum(last[:, todo] * dd, axis=0) / numpy.sum(
-                            dd**2.0, axis=0
+                        new_step = (
+                            step[todo]
+                            * numpy.sum(last[:, todo] * dd, axis=0)
+                            / numpy.sum(dd**2.0, axis=0)
                         )
-                    # (if it goes the wrong way or is very large, smaller steps)
-                    good = (step[todo] > 0.02) & (step[todo] < 5.0)
-                    step[todo] = numpy.where(good, step[todo], 0.3)
+                    good = (new_step > 0.02) & (new_step < 5.0)
+                    # (otherwise, larger steps if the difference hardly changes or
+                    # grows in the same direction, and small ones if it does not)
+                    same = numpy.sum(last[:, todo] * diff, axis=0) > 0.0
+                    other = numpy.where(same, numpy.minimum(2.0 * step[todo], 5.0), 0.3)
+                    step[todo] = numpy.where(good, new_step, other)
                 last[:, todo] = diff
                 # (q0 is larger than pi/4 for long-axis tubes, for which it is fixed)
                 fixed = numpy.maximum(new[2], ref[2, todo]) > 1.0
