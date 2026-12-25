@@ -19657,6 +19657,59 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family(orbit_class):
     return None
 
 
+# Test that there is a warning for families with a grid that is too coarse for accurate
+# frequencies, but not for one that is not
+def test_actionAngleStaeckelTriaxialInverse_interp_accuracy():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.33,
+        "delta2": 0.46,
+        "setup_interp": True,
+        "Rmin": 1.0,
+        "Rmax": 1.5,
+        "nR": 3,
+        "mm_npt": 16,
+    }
+    with pytest.warns(galpyWarning, match="estimated to have errors of"):
+        actionAngleStaeckelTriaxialInverse(
+            orbit_class="outer long-axis tube", nshape=4, **kw
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        actionAngleStaeckelTriaxialInverse(
+            orbit_class="short-axis tube", nshape=5, shape_max=0.7, **kw
+        )
+    return None
+
+
+# Test that the frequency of an action close to zero is that of small oscillations, also
+# in a potential that is not a Staeckel potential
+def test_actionAngleStaeckelTriaxialInverse_interp_smallaction():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        delta1=0.33,
+        delta2=0.46,
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.5,
+        nR=3,
+        nshape=5,
+        mm_npt=16,
+    )
+    Or = aAI.Freqs([0.0007, 0.02], 0.5759, 0.7933)[0]
+    assert numpy.fabs(Or[0] / Or[1] - 1.0) < 0.03, (
+        "Radial frequency of a family of tori is not continuous for small radial actions"
+    )
+    return None
+
+
 # Test that points that are not finite only affect their own output
 def test_actionAngleStaeckelTriaxial_notfinite():
     from galpy.actionAngle import (

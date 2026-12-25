@@ -65,7 +65,7 @@ from .actionAngleStaeckelTriaxial_c import actionAngleStaeckelTriaxial_c, potent
 _MIN_DELTA = 1e-4
 # reference values of lambda and mu for the Staeckel potential of a torus of
 # actionAngleStaeckelTriaxialInverse, as fractions of the torus's extent in each
-# from its lower end; that of nu is zero (in the plane z = 0), or for long-axis
+# from its lower end (for wide ranges, see _reference); that of nu is zero (in the plane z = 0), or for long-axis
 # tubes, which rotate in q, that at the z axis; and the largest number of
 # iterations to find the one of the torus through a point
 _FLAMBDA, _FMU = 0.05, 0.3
@@ -1018,7 +1018,15 @@ def _reference(u, p, long_axis):
     """The reference point (u0,p0,q0) of the Staeckel potential of a torus of
     actionAngleStaeckelTriaxialInverse, from its ranges in u and p and whether it is
     a long-axis tube"""
-    between = lambda s2, frac: numpy.sqrt(s2[0] + frac * (s2[1] - s2[0]))
+
+    def between(s2, frac):
+        # The middle for a narrow range: its width goes as the square root of the action,
+        # so with another fraction the energy would do so as well and the frequency
+        # would diverge
+        width = s2[1] - s2[0]
+        frac = 0.5 + (frac - 0.5) * width / (s2[1] + s2[0])
+        return numpy.sqrt(s2[0] + frac * width)
+
     return (
         numpy.arcsinh(between(numpy.sinh(u) ** 2.0, _FLAMBDA)),
         numpy.arcsin(between(numpy.sin(p) ** 2.0, _FMU)),
