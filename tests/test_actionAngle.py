@@ -18908,6 +18908,69 @@ def test_actionAngleStaeckelTriaxial_rotated_potential():
     return None
 
 
+# Test that a potential of Staeckel form supplies its focal lengths
+def test_actionAngleStaeckelTriaxial_own_focal_lengths():
+    from galpy.actionAngle import (
+        actionAngleStaeckel,
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        KuzminKutuzovStaeckelPotential,
+        LogarithmicHaloPotential,
+        PerfectEllipsoidPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    ellipsoid = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    vxvv = [1.0, 0.2, 0.9, 0.1, 0.2, 0.3]
+    for pot, delta1, delta2 in (
+        (
+            TriaxialStaeckelWrapperPotential(pot=halo, delta1=0.33, delta2=0.46),
+            0.33,
+            0.46,
+        ),
+        (ellipsoid, 0.6, numpy.sqrt(0.28)),
+        (ellipsoid + 0.5 * ellipsoid, 0.6, numpy.sqrt(0.28)),
+    ):
+        js = numpy.array(actionAngleStaeckelTriaxial(pot=pot)(*vxvv))
+        ref = actionAngleStaeckelTriaxial(pot=pot, delta1=delta1, delta2=delta2)
+        assert numpy.all(numpy.fabs(js - numpy.array(ref(*vxvv))) < 1e-12), (
+            "Focal lengths are not those of the potential"
+        )
+    # explicit ones are used instead
+    aA = actionAngleStaeckelTriaxial(pot=ellipsoid, delta1=0.5)
+    ref = actionAngleStaeckelTriaxial(
+        pot=ellipsoid, delta1=0.5, delta2=numpy.sqrt(0.28)
+    )
+    diff = numpy.array(aA(*vxvv)) - numpy.array(ref(*vxvv))
+    assert numpy.all(numpy.fabs(diff) < 1e-12)
+    assert numpy.fabs(aA(*vxvv)[0] - js[0]) > 1e-6
+    # in Orbit methods and in the inverse
+    j = numpy.array(actionAngleStaeckelTriaxial(pot=ellipsoid)(*vxvv))[:, 0]
+    o = Orbit(vxvv)
+    assert numpy.fabs(o.jr(pot=ellipsoid, type="staeckelTriaxial") - j[0]) < 1e-12
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=ellipsoid, orbit_class="short-axis tube", jrs=j[0], jphis=j[1], jzs=j[2]
+    )
+    jb = numpy.array(
+        actionAngleStaeckelTriaxial(pot=ellipsoid)(*aAI(*j, 0.1, 0.2, 0.3))
+    )
+    assert numpy.all(numpy.fabs(jb[:, 0] - j) < 1e-6)
+    # an axisymmetric potential
+    kk = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.7)
+    js = numpy.array(actionAngleStaeckelTriaxial(pot=kk)(*vxvv))
+    ref = numpy.array(actionAngleStaeckel(pot=kk, c=False)(*vxvv[:5]))
+    assert numpy.all(numpy.fabs(js - ref) < 1e-5)
+    # components with different focal lengths, or without them
+    for other in (kk, halo):
+        with pytest.raises(IOError, match="supplies its own focal lengths"):
+            actionAngleStaeckelTriaxial(pot=ellipsoid + other)
+    return None
+
+
 def test_actionAngleStaeckelTriaxial_errors():
     from galpy.actionAngle import UnboundError, actionAngleStaeckelTriaxial
     from galpy.orbit import Orbit
@@ -18922,7 +18985,7 @@ def test_actionAngleStaeckelTriaxial_errors():
     with pytest.raises(IOError, match="pot="):
         actionAngleStaeckelTriaxial(delta1=0.1, delta2=0.1)
     with pytest.raises(IOError, match="delta1= and delta2="):
-        actionAngleStaeckelTriaxial(pot=pot, delta1=0.1)
+        actionAngleStaeckelTriaxial(pot=MWPotential2014, delta1=0.1)
     # not symmetric, and not static
     for bad in (
         PerfectEllipsoidPotential(a=1.0, b=0.8, c=0.6, pa=0.3),
@@ -19026,7 +19089,7 @@ def test_actionAngleStaeckelTriaxialInverse_errors():
         "jzs": 0.13,
     }
     for key in kw:
-        with pytest.raises(OSError, match=f"Must specify {key}="):
+        with pytest.raises(OSError, match=f"Must specify .*{key}="):
             actionAngleStaeckelTriaxialInverse(**{k: kw[k] for k in kw if k != key})
     with pytest.raises(ValueError, match="orbit_class has to be one of"):
         actionAngleStaeckelTriaxialInverse(**dict(kw, orbit_class="tube"))
