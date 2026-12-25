@@ -890,8 +890,30 @@ class _Family:
                 deriv[v + 1, :, k] += da[v] / a[v]
         return out, deriv
 
-    def _labels(self, js, maxiter=100):
-        """The labels of the tori with (positive) actions js, with Newton's method"""
+    def evaluate(self, js, theta):
+        """(R,vR,vT,z,vz,phi), NaN for actions outside of the range of the family"""
+        bad = self._find_labels(numpy.fabs(js))[1]
+        # (any action in the range for these)
+        mid = 0.5 * (self._lo + self._hi)[:, None]
+        inside = numpy.exp(self._interpolate(mid)[0][:, :3].T)
+        xv = self(numpy.where(bad, inside, js), theta, 100)[:6]
+        xv[:, bad] = numpy.nan
+        return xv
+
+    def _labels(self, js):
+        """The labels of the tori with (positive) actions js"""
+        x, bad = self._find_labels(js)
+        if numpy.any(bad):
+            j = js[:, numpy.argmax(bad)]
+            raise ValueError(
+                f"Actions (|jr|,|jphi|,|jz|) = ({j[0]:g},{j[1]:g},{j[2]:g}) are outside "
+                "the range of the family of tori"
+            )
+        return x
+
+    def _find_labels(self, js, maxiter=100):
+        """The labels of the tori with (positive) actions js, with Newton's method,
+        and whether these are outside of the range of the family"""
         lo, hi = self._lo[:, None], self._hi[:, None]
         vanish = [v is not None for v in self._vanish]
         x = numpy.repeat(0.5 * (lo + hi), js.shape[1], axis=1)
@@ -915,13 +937,7 @@ class _Family:
         bad = numpy.any(
             numpy.fabs(self._interpolate(x)[0][:, :3].T - numpy.log(js)) > 1e-9, axis=0
         )
-        if numpy.any(bad):
-            j = js[:, numpy.argmax(bad)]
-            raise ValueError(
-                f"Actions (|jr|,|jphi|,|jz|) = ({j[0]:g},{j[1]:g},{j[2]:g}) are outside "
-                "the range of the family of tori"
-            )
-        return x
+        return x, bad
 
     def _tables(self, js):
         """The energy and the tables of the tori with actions js, and their
