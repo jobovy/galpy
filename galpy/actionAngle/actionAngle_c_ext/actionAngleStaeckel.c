@@ -190,18 +190,14 @@ double JzStaeckelIntegrandSquared(double,void *);
 double JzStaeckelIntegrand(double,void *);
 double JzLowStaeckelIntegrand(double,void *);
 double JzHighStaeckelIntegrand(double,void *);
-double dJRdELowStaeckelIntegrand(double,void *);
-double dJRdEHighStaeckelIntegrand(double,void *);
-double dJRdLzLowStaeckelIntegrand(double,void *);
-double dJRdLzHighStaeckelIntegrand(double,void *);
+static void dJRLowStaeckelIntegrands(double,void *,double *);
+static void dJRHighStaeckelIntegrands(double,void *,double *);
+static void dJzLowStaeckelIntegrands(double,void *,double *);
+static void dJzHighStaeckelIntegrands(double,void *,double *);
+static inline void glfixed3(void (*)(double,void *,double *),void *,double,
+			    gsl_integration_glfixed_table *,double *);
 double dJRdI3LowStaeckelIntegrand(double,void *);
 double dJRdI3HighStaeckelIntegrand(double,void *);
-double dJzdEStaeckelIntegrand(double,void *);
-double dJzdELowStaeckelIntegrand(double,void *);
-double dJzdEHighStaeckelIntegrand(double,void *);
-double dJzdLzStaeckelIntegrand(double,void *);
-double dJzdLzLowStaeckelIntegrand(double,void *);
-double dJzdLzHighStaeckelIntegrand(double,void *);
 double dJzdI3StaeckelIntegrand(double,void *);
 double dJzdI3LowStaeckelIntegrand(double,void *);
 double dJzdI3HighStaeckelIntegrand(double,void *);
@@ -998,10 +994,10 @@ void calcu0(int ndata,
   params->actionAngleArgs= actionAngleArgs;
   //Setup solver
   int status;
-  int iter, max_iter = 100;
+  int iter, still, max_iter = 100;
   const gsl_min_fminimizer_type *T;
   gsl_min_fminimizer *s;
-  double u_guess, u_lo, u_hi;
+  double u_guess, u_lo, u_hi, last[3];
   T = gsl_min_fminimizer_brent;
   s = gsl_min_fminimizer_alloc (T);
   u0Eq.function = &u0Equation;
@@ -1025,9 +1021,13 @@ void calcu0(int ndata,
     }
     gsl_set_error_handler (NULL);
     iter= 0;
+    still= 0;
     do
       {
 	iter++;
+	last[0]= u_guess;
+	last[1]= u_lo;
+	last[2]= u_hi;
 	status = gsl_min_fminimizer_iterate (s);
 	u_guess = gsl_min_fminimizer_x_minimum (s);
 	u_lo = gsl_min_fminimizer_x_lower (s);
@@ -1035,6 +1035,11 @@ void calcu0(int ndata,
 	status = gsl_min_test_interval (u_lo, u_hi,
 					 4.4408920985006262e-16,
 					 4.4408920985006262e-16);
+	// the position of a minimum can only be determined to about the square
+	// root of the machine precision: stop when nothing changes anymore
+	still= ( u_guess == last[0] && u_lo == last[1] && u_hi == last[2] )
+	  ? still + 1 : 0;
+	if ( still == 4 ) status= GSL_SUCCESS;
       }
     while (status == GSL_CONTINUE && iter < max_iter);
     *(u0+ii)= gsl_min_fminimizer_x_minimum (s);
@@ -1926,13 +1931,12 @@ void calcdJRStaeckel(int ndata,
 		     struct potentialArg * actionAngleArgs,
 		     int order){
   int ii, tid, nthreads;
-  double mid;
+  double low[3], high[3];
 #ifdef _OPENMP
   nthreads = ndata < omp_get_max_threads() ? ndata : omp_get_max_threads();
 #else
   nthreads = 1;
 #endif
-  gsl_function * dJRInt= (gsl_function *) malloc ( nthreads * sizeof(gsl_function) );
   struct dJRStaeckelArg * params= (struct dJRStaeckelArg *) malloc ( nthreads * sizeof (struct dJRStaeckelArg) );
   for (tid=0; tid < nthreads; tid++){
     (params+tid)->nargs= nargs;
@@ -1944,8 +1948,8 @@ void calcdJRStaeckel(int ndata,
   int delta_stride= ndelta == 1 ? 0 : 1;
   UNUSED int chunk= CHUNKSIZE;
 #pragma omp parallel for num_threads(nthreads) schedule(static,chunk)				\
-  private(tid,ii,mid)							\
-  shared(djrdE,djrdLz,djrdI3,umin,umax,dJRInt,params,T,delta,E,Lz,I3U,u0,sinh2u0,v0,sin2v0,potu0v0)
+  private(tid,ii,low,high)						\
+  shared(djrdE,djrdLz,djrdI3,umin,umax,params,T,delta,E,Lz,I3U,u0,sinh2u0,v0,sin2v0,potu0v0)
   for (ii=0; ii < ndata; ii++){
 #ifdef _OPENMP
     tid= omp_get_thread_num();
@@ -1976,29 +1980,13 @@ void calcdJRStaeckel(int ndata,
     (params+tid)->potu0v0= *(potu0v0+ii);
     (params+tid)->umin= *(umin+ii);
     (params+tid)->umax= *(umax+ii);
-    (dJRInt+tid)->function = &dJRdELowStaeckelIntegrand;
-    (dJRInt+tid)->params = params+tid;
     // each half runs to the midpoint of the oscillation, y = 1/2
-    mid= 0.5 * M_PI;
-    //Integrate to get djrdE
-    *(djrdE+ii)= gsl_integration_glfixed (dJRInt+tid,0.,mid,T);
-    (dJRInt+tid)->function = &dJRdEHighStaeckelIntegrand;
-    *(djrdE+ii)+= gsl_integration_glfixed (dJRInt+tid,0.,mid,T);
-    *(djrdE+ii)*= *(delta+ii*delta_stride) / M_PI / sqrt(2.);
-    //then calculate djrdLz
-    (dJRInt+tid)->function = &dJRdLzLowStaeckelIntegrand;
-    *(djrdLz+ii)= gsl_integration_glfixed (dJRInt+tid,0.,mid,T);
-    (dJRInt+tid)->function = &dJRdLzHighStaeckelIntegrand;
-    *(djrdLz+ii)+= gsl_integration_glfixed (dJRInt+tid,0.,mid,T);
-    *(djrdLz+ii)*= - *(Lz+ii) / M_PI / sqrt(2.) / *(delta+ii*delta_stride);
-    //then calculate djrdI3
-    (dJRInt+tid)->function = &dJRdI3LowStaeckelIntegrand;
-    *(djrdI3+ii)= gsl_integration_glfixed (dJRInt+tid,0.,mid,T);
-    (dJRInt+tid)->function = &dJRdI3HighStaeckelIntegrand;
-    *(djrdI3+ii)+= gsl_integration_glfixed (dJRInt+tid,0.,mid,T);
-    *(djrdI3+ii)*= - *(delta+ii*delta_stride) / M_PI / sqrt(2.);
+    glfixed3(&dJRLowStaeckelIntegrands,params+tid,0.5 * M_PI,T,low);
+    glfixed3(&dJRHighStaeckelIntegrands,params+tid,0.5 * M_PI,T,high);
+    *(djrdE+ii)= ( low[0] + high[0] ) * *(delta+ii*delta_stride) / M_PI / sqrt(2.);
+    *(djrdLz+ii)= - ( low[1] + high[1] ) * *(Lz+ii) / M_PI / sqrt(2.) / *(delta+ii*delta_stride);
+    *(djrdI3+ii)= - ( low[2] + high[2] ) * *(delta+ii*delta_stride) / M_PI / sqrt(2.);
   }
-  free(dJRInt);
   free(params);
   gsl_integration_glfixed_table_free ( T );
 }
@@ -2020,13 +2008,12 @@ void calcdJzStaeckel(int ndata,
 		     struct potentialArg * actionAngleArgs,
 		     int order){
   int ii, tid, nthreads;
-  double mid;
+  double low[3], high[3];
 #ifdef _OPENMP
   nthreads = ndata < omp_get_max_threads() ? ndata : omp_get_max_threads();
 #else
   nthreads = 1;
 #endif
-  gsl_function * dJzInt= (gsl_function *) malloc ( nthreads * sizeof(gsl_function) );
   struct dJzStaeckelArg * params= (struct dJzStaeckelArg *) malloc ( nthreads * sizeof (struct dJzStaeckelArg) );
   for (tid=0; tid < nthreads; tid++){
     (params+tid)->nargs= nargs;
@@ -2038,8 +2025,8 @@ void calcdJzStaeckel(int ndata,
   int delta_stride= ndelta == 1 ? 0 : 1;
   UNUSED int chunk= CHUNKSIZE;
 #pragma omp parallel for num_threads(nthreads) schedule(static,chunk)				\
-  private(tid,ii,mid)							\
-  shared(djzdE,djzdLz,djzdI3,vmin,dJzInt,params,T,delta,E,Lz,I3V,u0,cosh2u0,sinh2u0,potupi2)
+  private(tid,ii,low,high)						\
+  shared(djzdE,djzdLz,djzdI3,vmin,params,T,delta,E,Lz,I3V,u0,cosh2u0,sinh2u0,potupi2)
   for (ii=0; ii < ndata; ii++){
 #ifdef _OPENMP
     tid= omp_get_thread_num();
@@ -2068,32 +2055,14 @@ void calcdJzStaeckel(int ndata,
     (params+tid)->sinh2u0= *(sinh2u0+ii);
     (params+tid)->potupi2= *(potupi2+ii);
     (params+tid)->vmin= *(vmin+ii);
-    //First calculate dJzdE
-    (dJzInt+tid)->function = &dJzdELowStaeckelIntegrand;
-    (dJzInt+tid)->params = params+tid;
-    mid= sqrt( 0.5 * (M_PI/2. - *(vmin+ii) ) );
     //BOVY: pv does not vanish at pi/2, so no need to break up the integral
-    //Integrate
-    *(djzdE+ii)= gsl_integration_glfixed (dJzInt+tid,0.,STAECKEL_CHI_MID,T);
-    (dJzInt+tid)->function = &dJzdEHighStaeckelIntegrand;
-    *(djzdE+ii)+= gsl_integration_glfixed (dJzInt+tid,0.,mid,T);
-    *(djzdE+ii)*= sqrt(2.) * *(delta+ii*delta_stride) / M_PI;
-    //Then calculate dJzdLz
-    (dJzInt+tid)->function = &dJzdLzLowStaeckelIntegrand;
-    //Integrate
-    *(djzdLz+ii)= gsl_integration_glfixed (dJzInt+tid,0.,STAECKEL_CHI_MID,T);
-    (dJzInt+tid)->function = &dJzdLzHighStaeckelIntegrand;
-    *(djzdLz+ii)+= gsl_integration_glfixed (dJzInt+tid,0.,mid,T);
-    *(djzdLz+ii)*= - *(Lz+ii) * sqrt(2.) / M_PI / *(delta+ii*delta_stride);
-    //Then calculate dJzdI3
-    (dJzInt+tid)->function = &dJzdI3LowStaeckelIntegrand;
-    //Integrate
-    *(djzdI3+ii)= gsl_integration_glfixed (dJzInt+tid,0.,STAECKEL_CHI_MID,T);
-    (dJzInt+tid)->function = &dJzdI3HighStaeckelIntegrand;
-    *(djzdI3+ii)+= gsl_integration_glfixed (dJzInt+tid,0.,mid,T);
-    *(djzdI3+ii)*= sqrt(2.) * *(delta+ii*delta_stride) / M_PI;
+    glfixed3(&dJzLowStaeckelIntegrands,params+tid,STAECKEL_CHI_MID,T,low);
+    glfixed3(&dJzHighStaeckelIntegrands,params+tid,
+	     sqrt( 0.5 * (M_PI/2. - *(vmin+ii) ) ),T,high);
+    *(djzdE+ii)= ( low[0] + high[0] ) * sqrt(2.) * *(delta+ii*delta_stride) / M_PI;
+    *(djzdLz+ii)= - ( low[1] + high[1] ) * *(Lz+ii) * sqrt(2.) / M_PI / *(delta+ii*delta_stride);
+    *(djzdI3+ii)= ( low[2] + high[2] ) * sqrt(2.) * *(delta+ii*delta_stride) / M_PI;
   }
-  free(dJzInt);
   free(params);
   gsl_integration_glfixed_table_free ( T );
 }
@@ -2183,7 +2152,7 @@ void calcAnglesStaeckel(int ndata,
 			int nddelta){
   int ii, tid, nthreads;
   double Or1, Or2, I3r1, I3r2,phitmp;
-  double mid, midpoint;
+  double mid, midpoint, partial[3];
 #ifdef _OPENMP
   nthreads = ndata < omp_get_max_threads() ? ndata : omp_get_max_threads();
 #else
@@ -2206,7 +2175,7 @@ void calcAnglesStaeckel(int ndata,
   int delta_stride= ndelta == 1 ? 0 : 1;
   UNUSED int chunk= CHUNKSIZE;
 #pragma omp parallel for num_threads(nthreads) schedule(static,chunk)				\
-  private(tid,ii,mid,midpoint,Or1,Or2,I3r1,I3r2,phitmp)			\
+  private(tid,ii,mid,midpoint,partial,Or1,Or2,I3r1,I3r2,phitmp)			\
   shared(Angler,Anglephi,Anglez,Omegar,Omegaz,dI3dJR,dI3dJz,umin,umax,AngleuInt,AnglevInt,paramsu,paramsv,T,delta,E,Lz,I3U,u0,sinh2u0,v0,sin2v0,potu0v0,vmin,I3V,cosh2u0,potupi2)
   for (ii=0; ii < ndata; ii++){
 #ifdef _OPENMP
@@ -2240,62 +2209,53 @@ void calcAnglesStaeckel(int ndata,
     (paramsu+tid)->umax= *(umax+ii);
     (AngleuInt+tid)->params = paramsu+tid;
     midpoint= *(umin+ii)+ 0.5 * ( *(umax+ii) - *(umin+ii) );
-    if ( *(pux+ii) > 0. ) {
-      if ( *(ux+ii) > midpoint ) {
+    // the integrals from the closest turning point to the current u
+    if ( *(ux+ii) > midpoint ) {
 	mid= 2. * asin( sqrt( fmin ( fmax ( ( *(umax+ii) - *(ux+ii) )
 			      / ( *(umax+ii) - *(umin+ii) ), 0. ), 1. ) ) );
-	(AngleuInt+tid)->function = &dJRdEHighStaeckelIntegrand;
-	Or1= gsl_integration_glfixed (AngleuInt+tid,0.,mid,T);
-	(AngleuInt+tid)->function = &dJRdI3HighStaeckelIntegrand;
-	I3r1= -gsl_integration_glfixed (AngleuInt+tid,0.,mid,T);
-	(AngleuInt+tid)->function = &dJRdLzHighStaeckelIntegrand;
-	*(Anglephi+ii)= M_PI * *(dJRdLz+ii) + *(Lz+ii) * gsl_integration_glfixed (AngleuInt+tid,0.,mid,T) / *(delta+ii*delta_stride) / sqrt(2.);
+	glfixed3(&dJRHighStaeckelIntegrands,paramsu+tid,mid,T,partial);
+    }
+    else {
+	mid= 2. * asin( sqrt( fmin ( fmax ( ( *(ux+ii) - *(umin+ii) )
+			      / ( *(umax+ii) - *(umin+ii) ), 0. ), 1. ) ) );
+	glfixed3(&dJRLowStaeckelIntegrands,paramsu+tid,mid,T,partial);
+    }
+    if ( *(pux+ii) > 0. ) {
+      if ( *(ux+ii) > midpoint ) {
+	Or1= partial[0];
+	I3r1= -partial[2];
+	*(Anglephi+ii)= M_PI * *(dJRdLz+ii) + *(Lz+ii) * partial[1] / *(delta+ii*delta_stride) / sqrt(2.);
 	Or1*= *(delta+ii*delta_stride) / sqrt(2.);
 	I3r1*= *(delta+ii*delta_stride) / sqrt(2.);
 	Or1= M_PI * *(dJRdE+ii) - Or1;
 	I3r1= M_PI * *(dJRdI3+ii) - I3r1;
       }
       else {
-	mid= 2. * asin( sqrt( fmin ( fmax ( ( *(ux+ii) - *(umin+ii) )
-			      / ( *(umax+ii) - *(umin+ii) ), 0. ), 1. ) ) );
-	(AngleuInt+tid)->function = &dJRdELowStaeckelIntegrand;
-	Or1= gsl_integration_glfixed (AngleuInt+tid,0.,mid,T);
-	(AngleuInt+tid)->function = &dJRdI3LowStaeckelIntegrand;
-	I3r1= -gsl_integration_glfixed (AngleuInt+tid,0.,mid,T);
-	(AngleuInt+tid)->function = &dJRdLzLowStaeckelIntegrand;
-	*(Anglephi+ii)= - *(Lz+ii) * gsl_integration_glfixed (AngleuInt+tid,0.,mid,T) / *(delta+ii*delta_stride) / sqrt(2.);
+	Or1= partial[0];
+	I3r1= -partial[2];
+	*(Anglephi+ii)= - *(Lz+ii) * partial[1] / *(delta+ii*delta_stride) / sqrt(2.);
 	Or1*= *(delta+ii*delta_stride) / sqrt(2.);
 	I3r1*= *(delta+ii*delta_stride) / sqrt(2.);
       }
     }
     else {
       if ( *(ux+ii) > midpoint ) {
-	mid= 2. * asin( sqrt( fmin ( fmax ( ( *(umax+ii) - *(ux+ii) )
-			      / ( *(umax+ii) - *(umin+ii) ), 0. ), 1. ) ) );
-	(AngleuInt+tid)->function = &dJRdEHighStaeckelIntegrand;
-	Or1= gsl_integration_glfixed (AngleuInt+tid,0.,mid,T);
+	Or1= partial[0];
 	Or1*= *(delta+ii*delta_stride) / sqrt(2.);
 	Or1= M_PI * *(dJRdE+ii) + Or1;
-	(AngleuInt+tid)->function = &dJRdI3HighStaeckelIntegrand;
-	I3r1= -gsl_integration_glfixed (AngleuInt+tid,0.,mid,T);
+	I3r1= -partial[2];
 	I3r1*= *(delta+ii*delta_stride) / sqrt(2.);
 	I3r1= M_PI * *(dJRdI3+ii) + I3r1;
-	(AngleuInt+tid)->function = &dJRdLzHighStaeckelIntegrand;
-	*(Anglephi+ii)= M_PI * *(dJRdLz+ii) - *(Lz+ii) * gsl_integration_glfixed (AngleuInt+tid,0.,mid,T) / *(delta+ii*delta_stride) / sqrt(2.);
+	*(Anglephi+ii)= M_PI * *(dJRdLz+ii) - *(Lz+ii) * partial[1] / *(delta+ii*delta_stride) / sqrt(2.);
       }
       else {
-	mid= 2. * asin( sqrt( fmin ( fmax ( ( *(ux+ii) - *(umin+ii) )
-			      / ( *(umax+ii) - *(umin+ii) ), 0. ), 1. ) ) );
-	(AngleuInt+tid)->function = &dJRdELowStaeckelIntegrand;
-	Or1= gsl_integration_glfixed (AngleuInt+tid,0.,mid,T);
+	Or1= partial[0];
 	Or1*= *(delta+ii*delta_stride) / sqrt(2.);
 	Or1= 2. * M_PI * *(dJRdE+ii) - Or1;
-	(AngleuInt+tid)->function = &dJRdI3LowStaeckelIntegrand;
-	I3r1= -gsl_integration_glfixed (AngleuInt+tid,0.,mid,T);
+	I3r1= -partial[2];
 	I3r1*= *(delta+ii*delta_stride) / sqrt(2.);
 	I3r1= 2. * M_PI * *(dJRdI3+ii) - I3r1;
-	(AngleuInt+tid)->function = &dJRdLzLowStaeckelIntegrand;
-	*(Anglephi+ii)= 2. * M_PI * *(dJRdLz+ii) + *(Lz+ii) * gsl_integration_glfixed (AngleuInt+tid,0.,mid,T) / *(delta+ii*delta_stride) / sqrt(2.);
+	*(Anglephi+ii)= 2. * M_PI * *(dJRdLz+ii) + *(Lz+ii) * partial[1] / *(delta+ii*delta_stride) / sqrt(2.);
       }
     }
     //Setup v function
@@ -2310,22 +2270,27 @@ void calcAnglesStaeckel(int ndata,
     (paramsv+tid)->vmin= *(vmin+ii);
     (AnglevInt+tid)->params = paramsv+tid;
     midpoint= *(vmin+ii)+ 0.5 * ( 0.5 * M_PI - *(vmin+ii) );
-    if ( *(pvx+ii) > 0. ) {
-      if ( *(vx+ii) < midpoint || *(vx+ii) > (M_PI - midpoint) ) {
+    // the integrals between the current v and the turning point or the midplane
+    if ( *(vx+ii) < midpoint || *(vx+ii) > (M_PI - midpoint) ) {
 	// chi of the current v, measured from the vmin turning point along
 	// the full loop [vmin, pi - vmin]; v beyond the midplane mirrors
 	mid = 2. * asin( sqrt( fmin ( fmax ( ( ( *(vx+ii) > 0.5 * M_PI )
 				 ? ( M_PI - *(vx+ii) - *(vmin+ii) )
 				 : ( *(vx+ii) - *(vmin+ii) ) )
 			       / ( M_PI - 2. * *(vmin+ii) ), 0. ), 1. ) ) );
-	(AnglevInt+tid)->function = &dJzdELowStaeckelIntegrand;
-	Or2= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	glfixed3(&dJzLowStaeckelIntegrands,paramsv+tid,mid,T,partial);
+    }
+    else {
+	mid= sqrt( fabs ( 0.5 * M_PI - *(vx+ii) ) );
+	glfixed3(&dJzHighStaeckelIntegrands,paramsv+tid,mid,T,partial);
+    }
+    if ( *(pvx+ii) > 0. ) {
+      if ( *(vx+ii) < midpoint || *(vx+ii) > (M_PI - midpoint) ) {
+	Or2= partial[0];
 	Or2*= *(delta+ii*delta_stride) / sqrt(2.);
-	(AnglevInt+tid)->function = &dJzdI3LowStaeckelIntegrand;
-	I3r2= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	I3r2= partial[2];
 	I3r2*= *(delta+ii*delta_stride) / sqrt(2.);
-	(AnglevInt+tid)->function = &dJzdLzLowStaeckelIntegrand;
-	phitmp= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	phitmp= partial[1];
 	phitmp*= - *(Lz+ii) / *(delta+ii*delta_stride) / sqrt(2.);
 	if ( *(vx+ii) > 0.5 * M_PI ) {
 	  Or2= M_PI * *(dJzdE+ii) - Or2;
@@ -2334,15 +2299,11 @@ void calcAnglesStaeckel(int ndata,
 	}
       }
       else {
-	mid= sqrt( fabs ( 0.5 * M_PI - *(vx+ii) ) );
-	(AnglevInt+tid)->function = &dJzdEHighStaeckelIntegrand;
-	Or2= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	Or2= partial[0];
 	Or2*= *(delta+ii*delta_stride) / sqrt(2.);
-	(AnglevInt+tid)->function = &dJzdI3HighStaeckelIntegrand;
-	I3r2= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	I3r2= partial[2];
 	I3r2*= *(delta+ii*delta_stride) / sqrt(2.);
-	(AnglevInt+tid)->function = &dJzdLzHighStaeckelIntegrand;
-	phitmp= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	phitmp= partial[1];
 	phitmp*= - *(Lz+ii) / *(delta+ii*delta_stride) / sqrt(2.);
 	if ( *(vx+ii) > 0.5 * M_PI ) {
 	  Or2= 0.5 * M_PI * *(dJzdE+ii) + Or2;
@@ -2358,20 +2319,11 @@ void calcAnglesStaeckel(int ndata,
     }
     else {
       if ( *(vx+ii) < midpoint || *(vx+ii) > (M_PI - midpoint)) {
-	// chi of the current v, measured from the vmin turning point along
-	// the full loop [vmin, pi - vmin]; v beyond the midplane mirrors
-	mid = 2. * asin( sqrt( fmin ( fmax ( ( ( *(vx+ii) > 0.5 * M_PI )
-				 ? ( M_PI - *(vx+ii) - *(vmin+ii) )
-				 : ( *(vx+ii) - *(vmin+ii) ) )
-			       / ( M_PI - 2. * *(vmin+ii) ), 0. ), 1. ) ) );
-	(AnglevInt+tid)->function = &dJzdELowStaeckelIntegrand;
-	Or2= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	Or2= partial[0];
 	Or2*= *(delta+ii*delta_stride) / sqrt(2.);
-	(AnglevInt+tid)->function = &dJzdI3LowStaeckelIntegrand;
-	I3r2= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	I3r2= partial[2];
 	I3r2*= *(delta+ii*delta_stride) / sqrt(2.);
-	(AnglevInt+tid)->function = &dJzdLzLowStaeckelIntegrand;
-	phitmp= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	phitmp= partial[1];
 	phitmp*= - *(Lz+ii) / *(delta+ii*delta_stride) / sqrt(2.);
 	if ( *(vx+ii) < 0.5 * M_PI ) {
 	  Or2= 2. * M_PI * *(dJzdE+ii) - Or2;
@@ -2385,15 +2337,11 @@ void calcAnglesStaeckel(int ndata,
 	}
       }
       else {
-	mid= sqrt( fabs ( 0.5 * M_PI - *(vx+ii) ) );
-	(AnglevInt+tid)->function = &dJzdEHighStaeckelIntegrand;
-	Or2= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	Or2= partial[0];
 	Or2*= *(delta+ii*delta_stride) / sqrt(2.);
-	(AnglevInt+tid)->function = &dJzdI3HighStaeckelIntegrand;
-	I3r2= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	I3r2= partial[2];
 	I3r2*= *(delta+ii*delta_stride) / sqrt(2.);
-	(AnglevInt+tid)->function = &dJzdLzHighStaeckelIntegrand;
-	phitmp= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	phitmp= partial[1];
 	phitmp*= - *(Lz+ii) / *(delta+ii*delta_stride) / sqrt(2.);
 	if ( *(vx+ii) < 0.5 * M_PI ) {
 	  Or2= 1.5 * M_PI * *(dJzdE+ii) + Or2;
@@ -3255,49 +3203,25 @@ double JzStaeckelIntegrandSquared4dJz(double v,
 			  params->nargs,params->actionAngleArgs);
   return params->E * sin2v + params->I3V + dV  - params->Lz22delta / sin2v;
 }
-double dJRdELowStaeckelIntegrand(double chi,
-			      void * p){
-  struct dJRStaeckelArg * params= (struct dJRStaeckelArg *) p;
+// The integrands of dJR/dE, dJR/dLz, and dJR/dI3 (up to constant factors),
+// which only differ in their weights, from one evaluation of the momentum
+static inline void dJRStaeckelIntegrands(double chi,int high,
+					 struct dJRStaeckelArg * params,
+					 double * out){
   double u;
-  double Q= chiQuStaeckel(chi,0,params->umin,params->umax,params->E,params->I3U,params->Lz22delta,
+  double Q= chiQuStaeckel(chi,high,params->umin,params->umax,params->E,params->I3U,params->Lz22delta,
 			  params->delta,params->v0,params->sin2v0,params->sinh2u0,
 			  params->potu0v0,params->nargs,params->actionAngleArgs,&u);
-  double D= params->umax - params->umin;
-  if ( Q <= 0. ) return 0.;
-  return D * sinh(u) * sinh(u) / sqrt(Q);
+  double sinh2u= sinh(u) * sinh(u);
+  *(out+2)= Q > 0. ? ( params->umax - params->umin ) / sqrt(Q) : 0.;
+  *out= *(out+2) * sinh2u;
+  *(out+1)= Q > 0. ? *(out+2) / sinh2u : 0.;
 }
-double dJRdEHighStaeckelIntegrand(double chi,
-			      void * p){
-  struct dJRStaeckelArg * params= (struct dJRStaeckelArg *) p;
-  double u;
-  double Q= chiQuStaeckel(chi,1,params->umin,params->umax,params->E,params->I3U,params->Lz22delta,
-			  params->delta,params->v0,params->sin2v0,params->sinh2u0,
-			  params->potu0v0,params->nargs,params->actionAngleArgs,&u);
-  double D= params->umax - params->umin;
-  if ( Q <= 0. ) return 0.;
-  return D * sinh(u) * sinh(u) / sqrt(Q);
+static void dJRLowStaeckelIntegrands(double chi,void * p,double * out){
+  dJRStaeckelIntegrands(chi,0,(struct dJRStaeckelArg *) p,out);
 }
-double dJRdLzLowStaeckelIntegrand(double chi,
-			      void * p){
-  struct dJRStaeckelArg * params= (struct dJRStaeckelArg *) p;
-  double u;
-  double Q= chiQuStaeckel(chi,0,params->umin,params->umax,params->E,params->I3U,params->Lz22delta,
-			  params->delta,params->v0,params->sin2v0,params->sinh2u0,
-			  params->potu0v0,params->nargs,params->actionAngleArgs,&u);
-  double D= params->umax - params->umin;
-  if ( Q <= 0. ) return 0.;
-  return D / sinh(u) / sinh(u) / sqrt(Q);
-}
-double dJRdLzHighStaeckelIntegrand(double chi,
-			      void * p){
-  struct dJRStaeckelArg * params= (struct dJRStaeckelArg *) p;
-  double u;
-  double Q= chiQuStaeckel(chi,1,params->umin,params->umax,params->E,params->I3U,params->Lz22delta,
-			  params->delta,params->v0,params->sin2v0,params->sinh2u0,
-			  params->potu0v0,params->nargs,params->actionAngleArgs,&u);
-  double D= params->umax - params->umin;
-  if ( Q <= 0. ) return 0.;
-  return D / sinh(u) / sinh(u) / sqrt(Q);
+static void dJRHighStaeckelIntegrands(double chi,void * p,double * out){
+  dJRStaeckelIntegrands(chi,1,(struct dJRStaeckelArg *) p,out);
 }
 // sqrt(2) dp_u/ddelta sqrt(S) at fixed (E, I3), S = p_u^2 / (2 delta^2):
 // 2 S + Lz^2 / (delta^2 sinh^2 u) - delta dU/ddelta, with U(u) = cosh^2 u
@@ -3354,49 +3278,39 @@ double dJRdI3HighStaeckelIntegrand(double chi,
     * D / sqrt(Q);
 }
 
-double dJzdELowStaeckelIntegrand(double chi,
-			      void * p){
+// The same for dJz/dE, dJz/dLz, and dJz/dI3
+static void dJzLowStaeckelIntegrands(double chi,void * p,double * out){
   struct dJzStaeckelArg * params= (struct dJzStaeckelArg *) p;
   double v;
   double Q= chiQvStaeckel(chi,params->vmin,params->E,params->I3V,params->Lz22delta,
 			  params->delta,params->u0,params->cosh2u0,params->sinh2u0,
 			  params->potupi2,params->nargs,params->actionAngleArgs,&v);
-  double D= M_PI - 2. * params->vmin;
-  if ( Q <= 0. ) return 0.;
-  return D * sin(v) * sin(v) / sqrt(Q);
+  double sin2v= sin(v) * sin(v);
+  *(out+2)= Q > 0. ? ( M_PI - 2. * params->vmin ) / sqrt(Q) : 0.;
+  *out= *(out+2) * sin2v;
+  *(out+1)= Q > 0. ? *(out+2) / sin2v : 0.;
 }
-double dJzdEHighStaeckelIntegrand(double t,
-				 void * p){
+static void dJzHighStaeckelIntegrands(double t,void * p,double * out){
   double v= M_PI/2. - t * t;
-  return 2. * t * dJzdEStaeckelIntegrand(v,p);
+  double S= JzStaeckelIntegrandSquared4dJz(v,p);
+  double sin2v= sin(v) * sin(v);
+  *(out+2)= S > 0. ? 2. * t / sqrt(S) : 0.;
+  *out= *(out+2) * sin2v;
+  *(out+1)= S > 0. ? *(out+2) / sin2v : 0.;
 }
-double dJzdEStaeckelIntegrand(double v,
-			      void * p){
-  double out= JzStaeckelIntegrandSquared4dJz(v,p);
-  if ( out <= 0. ) return 0.;
-  else return sin(v)*sin(v)/sqrt(out);
-}
-double dJzdLzLowStaeckelIntegrand(double chi,
-			      void * p){
-  struct dJzStaeckelArg * params= (struct dJzStaeckelArg *) p;
-  double v;
-  double Q= chiQvStaeckel(chi,params->vmin,params->E,params->I3V,params->Lz22delta,
-			  params->delta,params->u0,params->cosh2u0,params->sinh2u0,
-			  params->potupi2,params->nargs,params->actionAngleArgs,&v);
-  double D= M_PI - 2. * params->vmin;
-  if ( Q <= 0. ) return 0.;
-  return D / sin(v) / sin(v) / sqrt(Q);
-}
-double dJzdLzHighStaeckelIntegrand(double t,
-				   void * p){
-  double v= M_PI/2. - t * t;
-  return 2. * t * dJzdLzStaeckelIntegrand(v,p);
-}
-double dJzdLzStaeckelIntegrand(double v,
-			      void * p){
-  double out= JzStaeckelIntegrandSquared4dJz(v,p);
-  if ( out <= 0. ) return 0.;
-  else return 1./sin(v)/sin(v)/sqrt(out);
+// Gauss-Legendre integrals over [0,b] of three functions that f computes together
+static inline void glfixed3(void (*f)(double,void *,double *),void * params,
+			    double b,gsl_integration_glfixed_table * T,
+			    double * out){
+  size_t ii;
+  int jj;
+  double x, w, val[3];
+  for (jj=0; jj < 3; jj++) *(out+jj)= 0.;
+  for (ii=0; ii < T->n; ii++){
+    gsl_integration_glfixed_point(0.,b,ii,&x,&w,T);
+    f(x,params,val);
+    for (jj=0; jj < 3; jj++) *(out+jj)+= w * val[jj];
+  }
 }
 // The derivative of V(v) = cosh^2 u0 Phi(u0,pi/2) - (sinh^2 u0 + sin^2 v)
 // Phi(u0,v) with respect to the reference u0 along which it is built

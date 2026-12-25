@@ -11083,6 +11083,42 @@ def test_actionAngleStaeckel_nearaxis_c_python_parity():
     return None
 
 
+# Test that the output for many points, some of which come close to the axis, is that
+# for each point on its own, also for a different delta for each point
+@pytest.mark.parametrize("c", [True, False])
+def test_actionAngleStaeckel_batch(c):
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import MWPotential2014
+
+    rng = numpy.random.RandomState(4)
+    n = 12
+    R, phi = rng.uniform(0.3, 1.5, size=n), rng.uniform(0.0, 6.0, size=n)
+    vR, z, vz = 0.2 * rng.normal(size=(3, n))
+    # the first half goes close to the axis
+    vT = numpy.where(numpy.arange(n) < n // 2, 0.03, 1.0) * rng.uniform(0.8, 1.1, n)
+    points = numpy.array([R, vR, vT, z, vz, phi])
+    delta = rng.uniform(0.3, 0.6, size=n)
+    aA = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=c)
+    aAu0 = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=True, useu0=True)
+    for name, func in (
+        ("actions", lambda x, d: aA(*x[:5], delta=d)),
+        ("frequencies", lambda x, d: aA.actionsFreqs(*x, delta=d)),
+        ("angles", lambda x, d: aA.actionsFreqsAngles(*x, delta=d)),
+        ("actions for useu0=True", lambda x, d: aAu0(*x[:5], delta=d)),
+    ):
+        together = numpy.array(func(points, delta))
+        single = numpy.hstack(
+            [
+                numpy.array(func(points[:, i : i + 1], delta[i : i + 1]))
+                for i in range(n)
+            ]
+        )
+        assert numpy.all(
+            numpy.fabs(together - single) < 1e-8 * (1.0 + numpy.fabs(single))
+        ), f"actionAngleStaeckel {name} of many points differ from those of single ones"
+    return None
+
+
 def test_actionAngleStaeckel_python_smalllz_belowplane():
     # The Python code's vertical action for orbits with very little angular
     # momentum: the lower turning point in v, close to the symmetry axis, has

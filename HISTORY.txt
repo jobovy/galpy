@@ -954,7 +954,9 @@ at release.]
   larger for very flattened Gaussians: 10 per cent at 300 sigma for an axis
   ratio of 0.1).
 
-- [slot 77]
+- ``actionAngleStaeckel`` is faster: by up to 1.8 times in C and 4 times in
+  Python for frequencies and angles, by up to 3 times in Python for actions,
+  and by about 2 times for ``useu0=True`` in C.
 
 - [slot 78]
 
