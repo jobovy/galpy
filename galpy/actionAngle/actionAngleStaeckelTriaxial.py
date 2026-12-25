@@ -158,6 +158,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         Notes
         -----
         - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
+        - In an axisymmetric potential, J_phi and J_z are those of actionAngleStaeckel, while J_r is only the same in a Staeckel potential: it uses the potential at the point's v, where actionAngleStaeckel uses that in the plane z = 0, and typically varies less along an orbit.
         - 2026-12-21 - Started - Bovy (UofT).
         """
         actionAngle.__init__(self, ro=kwargs.get("ro", None), vo=kwargs.get("vo", None))
@@ -504,19 +505,20 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _separate(self, E, taus, v2, vLv, s):
         """The parameters of the three functions G(tau): the profile of the potential along each
-        coordinate at fixed reference values of the other two (nu=0 for lambda
-        and mu, as in the axisymmetric actionAngleStaeckel, otherwise those of
-        the point), and the constants from the phase-space point"""
+        coordinate at the point's values of the other two, and the constants
+        from the phase-space point"""
         lam, mu, nu = taus
-        zero = numpy.zeros_like(lam)
+        # the potential of a torus is the same for any value; nu=0 keeps the
+        # precision near the foci
+        ref_nu = numpy.zeros_like(nu) if "model" in s else nu
         pu, pp, pq = s["momenta"]
         out = []
         # tau at the point, the coordinate m whose reference is that of the
         # point, the third coordinate n and its reference, G at the point
         for k, (tau0, m, n, ref, G0) in enumerate(
             (
-                (lam, mu, nu, zero, pu**2.0 * lam / 2.0),
-                (mu, lam, nu, zero, -(pp**2.0) * mu / 2.0),
+                (lam, mu, nu, ref_nu, pu**2.0 * lam / 2.0),
+                (mu, lam, nu, ref_nu, -(pp**2.0) * mu / 2.0),
                 (nu, lam, mu, mu, pq**2.0 * (s["Dx"] - nu) / 2.0),
             )
         ):
@@ -984,7 +986,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         Notes
         -----
         - The class is that of the point: along an orbit close to the boundary between two classes, it can change in a potential that is not a Staeckel potential.
-        - In a potential that is not a Staeckel potential, the approximation treats the motion in each coordinate separately, and the ranges of the three coordinates can then be a combination that does not exist in a Staeckel potential, for example those of a box in two coordinates and those of a short-axis tube in the third. This is typically so for 5% to 15% of all points, mostly close to the boundaries between classes, and the same orbit can go in and out of this state. The class of these points is 'inconsistent'. Their actions, frequencies, and angles are still computed, but they are less accurate: in tests, the largest error of an action was typically 12% to 18% of the sum of the actions, compared to 4% to 5% for other points on the same orbits. Focal lengths that are fit to the positions along the orbit (estimateDeltaStaeckelTriaxial) often help.
+        - In a potential that is not a Staeckel potential, the approximation treats the motion in each coordinate separately, and the ranges of the three coordinates can then be a combination that does not exist in a Staeckel potential, for example those of a box in two coordinates and those of a short-axis tube in the third. This is typically so for 2% to 13% of all points, mostly close to the boundaries between classes, and the same orbit can go in and out of this state. The class of these points is 'inconsistent'. Their actions, frequencies, and angles are still computed, but they are less accurate: in tests, the largest error of an action was typically 6% to 19% of the sum of the actions, compared to 3% to 5% for other points on the same orbits. Focal lengths that are fit to the positions along the orbit (estimateDeltaStaeckelTriaxial) often help.
         - 2026-12-21 - Written - Bovy (UofT)
         """
         s = self._setup(args, kwargs)
