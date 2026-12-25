@@ -1686,6 +1686,121 @@ def _elliptical_nfw(pot, x, y, hess):
     return [kappa + gamma.real, gamma.imag, kappa - gamma.real], focus
 
 
+# E = (1 - a^2 F) / (a^2-1) = sum_k _HERNQUIST_E_COEFFS[k] e^k with e = a^2-1,
+# and (2 F + 3 E) / e, which is 0/0 at a = 1 (see _elliptical_hernquist)
+_HERNQUIST_E_COEFFS = -2.0 * (-1.0) ** _KS / ((2.0 * _KS + 1.0) * (2.0 * _KS + 3.0))
+_HERNQUIST_DE_COEFFS = (
+    -4.0 * (-1.0) ** _KS * (_KS + 1.0) / ((2.0 * _KS + 3.0) * (2.0 * _KS + 5.0))
+)
+
+
+def _elliptical_hernquist(pot, x, y, hess):
+    """
+    Deflection or Hessian in closed form of a component with a Hernquist profile whose projection is not circular.
+
+    Parameters
+    ----------
+    pot : TriaxialHernquistPotential
+        Component with a Hernquist profile.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+
+    Returns
+    -------
+    tuple or None
+        (list, numpy.ndarray): [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy], and a boolean array that is True for the positions at which the closed form is not accurate and the result has to come from the integral over u (the list is not to be used there); None for another profile or a circular projection.
+
+    Notes
+    -----
+    Not from a paper: derived for galpy from the deflection of the elliptical NFW lens of Heyrovsky & Karamazov (2024; A&A 690, A19), which in complex form (their eq. 25) is, with z = x1 + i x2 in units of the projected scale semi-major axis, major axis along x1, axis ratio q, e^2 = 1 - q^2, a^2 = x1^2 + x2^2 / q^2, and convergence 2 kappa_s (1-F[a]) / (a^2-1),
+
+    alpha_1 - i alpha_2 = 4 q kappa_s z B / (z^2 - e^2) ,  B = S F(a) + ln(a / [1+S]) ,  S = (q x1 + i x2 / q) / z .
+
+    The density of the Hernquist profile, 1 / (m [m+s]^3) for a scale s, is -1/2 times the derivative with respect to s of that of the NFW profile, 1 / (m [m+s]^2), and the lensing quantities are linear in the density. With every length in units of s this gives, for the lens with convergence kappa_h ([2+a^2] F - 3) / (a^2-1)^2, the deflection (1 + x.grad) / 2 of the NFW one,
+
+    alpha_1 - i alpha_2 = 2 q kappa_h z / w [1 + S E - 2 e^2 B / w] ,  w = z^2 - e^2 ,  E = (1 - a^2 F) / (a^2-1) ,
+
+    and the shear as its derivative with respect to z,
+
+    gamma_1 - i gamma_2 = 2 q kappa_h { -(z^2+e^2) (1 + S E) / w^2 + z / w (S_z E + S E' a_z) + 2 e^2 (3 z^2+e^2) B / w^3 - 2 e^2 z B_z / w^2 } ,
+
+    with a_z = (x1 - i x2 / q^2) / (2 a), S_z = ([q + 1/q] / 2 - S) / z, E' = -a (2 F + 3 E) / (a^2-1) and B_z = S_z F + (S E + 1) a_z / a - S_z / (1+S). (Derivation by a sub-agent of the lensdyn session, 2026-12-24, which checked it against the one-dimensional integrals of Keeton 2001 at 30 digits; checked again against galpy's integral, see below.) F, E and E' / a come from their series in a^2-1 near a = 1. As for the NFW lens, the expressions lose digits near the foci (+-e, 0), and positions within _NFW_FOCUS of a focus are returned as not accurate.
+
+    Measured against the integral over u with 512 nodes, from 1e-4 to 1e4 scale lengths for axis ratios 0.9 to 0.2: deflection 1e-14 to 5e-14, Hessian 1e-13 to 4e-13.
+
+    - 2026-12-24 - Written - Bovy (UofT)
+
+    """
+    if not issubclass(_kind(pot), TriaxialHernquistPotential):
+        return None
+    P, mean, diff, q2 = _gaussian_shape(pot)
+    if diff == 0.0:
+        return None
+    _, prefac = _projected_shape(pot)
+    kappah = 4.0 * numpy.pi * pot._amp * prefac * pot.a
+    q, e2 = numpy.sqrt(q2), 1.0 - q2
+    major = pot.a * numpy.sqrt(mean + diff)
+    rot = numpy.exp(0.5j * numpy.arctan2(2.0 * P[0, 1], P[0, 0] - P[1, 1]))
+    z = (x + 1j * y) * numpy.conj(rot) / major
+    x1, x2 = z.real, z.imag
+    a = numpy.sqrt(x1**2.0 + x2**2.0 / q2)
+    u = (a - 1.0) * (a + 1.0)
+    near = numpy.fabs(u) < _SERIES_EMAX
+    un, uf = numpy.where(near, u, 0.0), numpy.where(near, 1.0, u)
+    Ff = _arcfunc(numpy.where(near, 2.0, a))
+    F = numpy.where(near, _series(_ARCFUNC_COEFFS, un, False), Ff)
+    E = numpy.where(
+        near, _series(_HERNQUIST_E_COEFFS, un, False), (1.0 - a**2.0 * Ff) / uf
+    )
+    e = numpy.sqrt(e2)
+    D1, D2 = (x1 - e) ** 2.0 + x2**2.0, (x1 + e) ** 2.0 + x2**2.0
+    focus = numpy.minimum(D1, D2) < _NFW_FOCUS**2.0
+    z = numpy.where(focus, 2.0, z)
+    S = (q * z.real + 1j * z.imag / q) / z
+    w = z**2.0 - e2
+    B = S * F + numpy.log(a / (1.0 + S))
+    if not hess:
+        alpha = (
+            2.0
+            * q
+            * kappah
+            * major
+            * numpy.conj(z / w * (1.0 + S * E - 2.0 * e2 * B / w))
+            * rot
+        )
+        return [alpha.real, alpha.imag], focus
+    # E' / a
+    dE = -numpy.where(
+        near,
+        _series(_HERNQUIST_DE_COEFFS, un, False),
+        (2.0 * Ff + 3.0 * (1.0 - a**2.0 * Ff) / uf) / uf,
+    )
+    kappa = kappah * numpy.where(
+        near,
+        _series(_HERNQUIST_COEFFS, un, False),
+        ((3.0 + uf) * Ff - 3.0) / uf**2.0,
+    )
+    # a a_z, and S_z
+    aaz = 0.5 * (z.real - 1j * z.imag / q2)
+    Sz = (0.5 * (q + 1.0 / q) - S) / z
+    Bz = Sz * F + (S * E + 1.0) * aaz / a**2.0 - Sz / (1.0 + S)
+    gamma = (
+        2.0
+        * q
+        * kappah
+        * numpy.conj(
+            -(z**2.0 + e2) * (1.0 + S * E) / w**2.0
+            + z / w * (Sz * E + S * dE * aaz)
+            + 2.0 * e2 * (3.0 * z**2.0 + e2) * B / w**3.0
+            - 2.0 * e2 * z * Bz / w**2.0
+        )
+        * rot**2.0
+    )
+    return [kappa + gamma.real, gamma.imag, kappa - gamma.real], focus
+
+
 def _checked(pot, x, y, nu, n, hess):
     if issubclass(_kind(pot), PowerTriaxialPotential):
         # Closed form: nothing to check
@@ -1695,6 +1810,8 @@ def _checked(pot, x, y, nu, n, hess):
         # Closed form as well
         return out
     closed = _elliptical_nfw(pot, x, y, hess)
+    if closed is None:
+        closed = _elliptical_hernquist(pot, x, y, hess)
     if closed is not None:
         # Closed form, except next to the foci: the integral there
         out, focus = closed
