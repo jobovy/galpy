@@ -1144,6 +1144,12 @@ def _fast_potential(pot, x, y, nu=None):
     if issubclass(kind, PowerTriaxialPotential):
         ax, ay = _power_law(pot, x, y, False)
         return (x * ax + y * ay) / (3.0 - pot.alpha)
+    if issubclass(kind, TriaxialJaffePotential):
+        # rho_J = rho' - a d rho'/d a with rho' = amp a^2 [1/m^2 - 1/(m [m+a])]
+        # (isothermal minus generator), whose potential is homogeneous of
+        # degree one in (x, y, a): psi_J = x.alpha' (see _elliptical_jaffe)
+        part = _elliptical_jaffe(pot, x, y, False, without_nfw=True)
+        return None if part is None else x * part[0] + y * part[1]
     if not issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
         return None
     P, prefac = _projected_shape(pot)
@@ -2242,6 +2248,419 @@ def _regular_at_foci(out, focus, z, q, scale, rot, hess, hernquist):
     return out
 
 
+# Closed form of the elliptical lens with rho = 1 / [m (m + a)]
+# (_generator_bracket): the series of the Legendre chi function,
+# chi2(u) = sum_k u^(2k+1) / (2k+1)^2, used inside |u| <= 0.5; the size of a
+# reduced argument below which an argument counts as near +-1; the size of
+# 1 - b+ below which the paired forms are used; and the Gauss-Legendre rule
+# of the one form that integrates artanh(u)/u along a step
+_CHI2_COEFFS = 1.0 / (2.0 * numpy.arange(28) + 1.0) ** 2.0
+_CHI2_SMALL = 0.5
+_GENERATOR_REDUCED = 0.4
+_GENERATOR_PAIRED = 0.1
+_GENERATOR_GL = numpy.polynomial.legendre.leggauss(8)
+
+
+def _clog1p(d):
+    # ln(1 + d) of a complex d, accurate for small |d| (see _dilog)
+    return 0.5 * numpy.log1p(
+        d.real * (2.0 + d.real) + d.imag * d.imag
+    ) + 1j * numpy.arctan2(d.imag, 1.0 + d.real)
+
+
+def _chi2_series(u):
+    # chi2(u), |u| <= _CHI2_SMALL
+    w = u * u
+    out = numpy.full_like(w, _CHI2_COEFFS[-1])
+    for c in _CHI2_COEFFS[-2::-1]:
+        out = out * w + c
+    return u * out
+
+
+def _chi2_step(t, delta):
+    # chi2(t + delta) - chi2(t) for |t|, |t + delta| <= _CHI2_SMALL, as
+    # delta times the divided difference of the series, which does not
+    # subtract the two values
+    w1 = t * t
+    dw = delta * (2.0 * t + delta)
+    w2 = w1 + dw
+    b = numpy.full_like(w1, _CHI2_COEFFS[-1])
+    d = numpy.zeros_like(w1)
+    for c in _CHI2_COEFFS[-2::-1]:
+        d = d * w1 + b
+        b = b * w2 + c
+    return delta * b + t * dw * d
+
+
+def _chi2_path(u, step):
+    # chi2(u + step) - chi2(u) as the integral of artanh(t)/t along the
+    # straight step, for a step that is short compared to the distance of
+    # u from +-1 (where the integrand has its logarithmic singularities)
+    integral = numpy.zeros_like(u)
+    for xk, wk in zip(*_GENERATOR_GL):
+        t = u + 0.5 * step * (1.0 + xk)
+        integral = integral + wk * 0.5 * (_clog1p(t) - _clog1p(-t)) / t
+    return 0.5 * step * integral
+
+
+def _chi2(u):
+    # Legendre chi function chi2(u) = [Li2(u) - Li2(-u)] / 2
+    out = numpy.empty_like(u)
+    small = numpy.abs(u) <= _CHI2_SMALL
+    out[small] = _chi2_series(u[small])
+    big = ~small
+    out[big] = 0.5 * (_dilog(u[big]) - _dilog(-u[big]))
+    return out
+
+
+def _chi2_reduced(x, om, op):
+    # chi2(x) = n pi^2/8 + rem, from x, 1 - x and 1 + x: near x = 1 and
+    # x = -1 through chi2(x) + chi2(t) = pi^2/8 + ln(x) ln(1/t) / 2 with
+    # t = (1-x)/(1+x) (Lewin 1981, eq. 1.67) and chi2(-x) = -chi2(x)
+    n = numpy.zeros(x.shape, dtype=int)
+    rem = numpy.empty_like(x)
+    with numpy.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        tp, tm = om / op, op / om
+    plus = numpy.abs(tp) < _GENERATOR_REDUCED
+    minus = ~plus & (numpy.abs(tm) < _GENERATOR_REDUCED)
+    neither = ~plus & ~minus
+    n[plus], n[minus] = 1, -1
+    rem[plus] = -0.5 * _clog1p(-om[plus]) * numpy.log(tp[plus]) - _chi2_series(tp[plus])
+    rem[minus] = 0.5 * _clog1p(-op[minus]) * numpy.log(tm[minus]) + _chi2_series(
+        tm[minus]
+    )
+    rem[neither] = _chi2(x[neither])
+    return n, rem
+
+
+def _generator_bracket(z, q, isothermal=False):
+    """
+    The combination of Legendre chi functions of the closed-form deflection of the elliptical lens with rho = 1 / [m (m + a)].
+
+    Parameters
+    ----------
+    z : numpy.ndarray
+        Complex positions x1 + i x2 in units of the scale semi-major axis, major axis along x1, in the first quadrant (x1, x2 >= 0, not both zero), finite; one-dimensional.
+    q : float
+        Axis ratio of the projection, 0 < q < 1.
+    isothermal : bool, optional
+        If True, return instead W = -(i pi / 2) ln([zeta + i S m] / z) - B, the same combination for the singular isothermal lens with kappa = pi / m minus this lens: (4q/S) W is the deflection of the difference, which falls as ln(r) / r while the two terms do not, so that beyond the scale ellipse W is evaluated in forms in which the terms of order one have been cancelled analytically (see the comments in the code; used by _elliptical_jaffe).
+
+    Returns
+    -------
+    numpy.ndarray
+        B = pi^2/8 + chi2(a) - chi2(b+) - chi2(b-), with S = sqrt(1-q^2), zeta = q x1 + i x2 / q, m^2 = x1^2 + x2^2/q^2, w = sqrt(1-m^2) and a = (z-S)/(z+S), b+- = (zeta +- S w)/(z+S). The deflection alpha_x - i alpha_y of the lens with convergence kappa(m) = 2 arccosh(1/m) / sqrt(1-m^2) is (4q/S) B.
+
+    Notes
+    -----
+    The form of B was found by a sub-agent of this project from the deflection integral of a lens with a convergence that is constant on similar ellipses (Bourassa & Kantowski 1975, ApJ 195, 13; Bray 1984, MNRAS 208, 511), alpha* = 2 q int_0^m kappa(m') m' dm' / sqrt(z^2 - S^2 m'^2), and checked against that integral to 30 digits. As written it cannot be used in double precision: at the centre and for a nearly round lens the four terms are +-pi^2/8 and cancel, to a relative 1/r and 1/(1-q^2). Here
+
+    - each chi2(x) with x near +-1 is written as n pi^2/8 plus a remainder (_chi2_reduced) with 1-x and 1+x formed without a cancellation, and the integers n are summed exactly;
+    - the arguments obey a = b+ b- exactly (because zeta^2 + S^2 m^2 = z^2), so that ln(a) = ln(b+) + ln(b-), and for the reduced arguments t = (1-x)/(1+x) that artanh(t_a) = artanh(t_b) + artanh(t_c). Where b+ is near 1 (the centre, a nearly round lens, and large radii) two of the three chi2 are therefore nearly equal: their difference is computed as a short step (_chi2_step) and the large logarithms are combined before they are multiplied.
+
+    Measured against the same expression in arbitrary precision, raised with the cancellation: relative error at most 1e-15 for q from 0.05 to 1-1e-14, radii from 1e-200 to 1e200 scale lengths and directions down to 1e-9 from either axis.
+
+    - 2026-12-25 - Written - Bovy (UofT)
+
+    """
+    S = numpy.sqrt((1.0 - q) * (1.0 + q))
+    x1, x2 = z.real, z.imag
+    zeta = q * x1 + 1j * x2 / q
+    m = numpy.hypot(x1, x2 / q)
+    with numpy.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        w = numpy.where(
+            m <= 1.0,
+            numpy.sqrt((1.0 - m) * (1.0 + m) + 0j),
+            1j * m * numpy.sqrt((1.0 - 1.0 / m) * (1.0 + 1.0 / m) + 0j),
+        )
+        # 1 - w without the cancellation at the centre
+        omw = m / (1.0 + w) * m
+        D = z + S
+        zmz = (1.0 - q) * x1 + 1j * x2 * (q - 1.0) / q
+        zpz = (1.0 + q) * x1 + 1j * x2 * (q + 1.0) / q
+        # 1 - b+, 1 + b+, 1 - b-, 1 + b-
+        om_b, op_b = (S * omw + zmz) / D, (zpz + S * (1.0 + w)) / D
+        om_c, op_c = (zmz + S * (1.0 + w)) / D, (S * omw + zpz) / D
+        tb = om_b / op_b
+        tc_p, tc_m = om_c / op_c, op_c / om_c
+    paired = (numpy.abs(tb) < _GENERATOR_REDUCED) & (
+        numpy.abs(om_b) < _GENERATOR_PAIRED
+    )
+    centre = paired & (numpy.abs(tc_m) < _GENERATOR_REDUCED)
+    outer = paired & (numpy.abs(tc_p) < _GENERATOR_REDUCED)
+    between = paired & ~centre & ~outer
+    plain = ~paired
+    out = numpy.empty_like(z)
+    done = numpy.zeros(z.shape, dtype=bool)
+    if centre.any():
+        # a and b- near -1: t_a = z / S = t_c + delta
+        tbi, tc = tb[centre], tc_m[centre]
+        delta = tbi * (1.0 - tc * tc) / (1.0 + tbi * tc)
+        ta = z[centre] / S
+        with numpy.errstate(divide="ignore", invalid="ignore"):
+            lr = numpy.where(
+                numpy.abs(delta) < 0.5 * numpy.abs(tc),
+                _clog1p(delta / tc),
+                numpy.log(ta / tc),
+            )
+        out[centre] = (
+            _chi2_step(tc, delta)
+            + _chi2_series(tbi)
+            + 0.5 * _clog1p(-om_b[centre]) * (numpy.log(ta) + numpy.log(tbi))
+            + 0.5 * _clog1p(-op_c[centre]) * lr
+        )
+    if outer.any():
+        # a and b- near 1: t_a = S / z = t_c + delta
+        tbi, tc = tb[outer], tc_p[outer]
+        ta = S / z[outer]
+        lb = _clog1p(-om_b[outer])
+        far = numpy.abs(ta) < 0.1 * numpy.abs(tc)
+        res = numpy.empty_like(tc)
+        near = ~far
+        if near.any():
+            tbn, tcn, tan = tbi[near], tc[near], ta[near]
+            delta = tbn * (1.0 - tcn * tcn) / (1.0 + tbn * tcn)
+            with numpy.errstate(divide="ignore", invalid="ignore"):
+                lr = numpy.where(
+                    numpy.abs(delta) < 0.5 * numpy.abs(tcn),
+                    _clog1p(delta / tcn),
+                    numpy.log(tan / tcn),
+                )
+            res[near] = (
+                -_chi2_step(tcn, delta)
+                + _chi2_series(tbn)
+                + 0.5 * lb[near] * numpy.log(tbn / tan)
+                - 0.5 * _clog1p(-om_c[outer][near]) * lr
+            )
+        if far.any():
+            # large radii: t_a is the small one, t_b + t_c = t_a (1 + t_b t_c)
+            tbf, tcf, taf = tbi[far], tc[far], ta[far]
+            lbc, lca = numpy.log(tbf / tcf), numpy.log(tcf / taf)
+            k = numpy.rint((numpy.log(tbf / taf) - lbc - lca).imag / (2.0 * numpy.pi))
+            res[far] = (
+                _chi2_step(-tcf, taf * (1.0 + tbf * tcf))
+                - _chi2_series(taf)
+                + 0.5 * lb[far] * (lbc + 2j * numpy.pi * k)
+                + 0.5 * _clog1p(-2.0 * S / D[outer][far]) * lca
+            )
+            if isothermal:
+                # ln(t_b / t_c) = eps + i pi sigma with eps small; for
+                # sigma = -1 the term -i pi ln(b+) / 2 of B cancels the
+                # isothermal term to a relative S / z, so the two
+                # logarithms are combined: ln(L / b+) with L = (zeta +
+                # i S m) / z the argument of the isothermal logarithm
+                idx = numpy.flatnonzero(outer)[far]
+                eps = _clog1p(-taf * (1.0 + tbf * tcf) / tcf)
+                sigma = numpy.rint((lbc + 2j * numpy.pi * k - eps).imag / numpy.pi)
+                mf, wf, zf, zef = m[idx], w[idx], z[idx], zeta[idx]
+                # i m - w, small beyond the scale ellipse
+                imw = numpy.where(
+                    mf > 1.0,
+                    1j
+                    / (
+                        mf
+                        * (
+                            1.0
+                            + numpy.sqrt(
+                                numpy.fabs((1.0 - 1.0 / mf) * (1.0 + 1.0 / mf))
+                            )
+                        )
+                    ),
+                    1j * mf - wf,
+                )
+                rel = S * (zef + 1j * S * mf + zf * imw) / (zf * (zef + S * wf))
+                liso = _clog1p((1j * S * mf - zmz[idx]) / zf)
+                both = numpy.where(sigma == -1.0, _clog1p(rel), liso + sigma * lb[far])
+                res[far] = (
+                    -0.5j * numpy.pi * both
+                    - _chi2_step(-tcf, taf * (1.0 + tbf * tcf))
+                    + _chi2_series(taf)
+                    - 0.5 * lb[far] * eps
+                    - 0.5 * _clog1p(-2.0 * S / D[outer][far]) * lca
+                )
+                done[idx] = True
+        out[outer] = res
+    if between.any():
+        # b+ near 1, a and b- away from +-1: chi2(a) - chi2(b-) is the
+        # integral of artanh(u)/u from b- to a = b- b+
+        bm = (zeta[between] - S * w[between]) / D[between]
+        ob = om_b[between]
+        out[between] = (
+            _chi2_path(bm, -bm * ob)
+            + 0.5 * _clog1p(-ob) * numpy.log(tb[between])
+            + _chi2_series(tb[between])
+        )
+    if plain.any():
+        zz, DD, ww, ze = z[plain], D[plain], w[plain], zeta[plain]
+        na, ra = _chi2_reduced((zz - S) / DD, 2.0 * S / DD, 2.0 * zz / DD)
+        nb, rb = _chi2_reduced((ze + S * ww) / DD, om_b[plain], op_b[plain])
+        nc, rc = _chi2_reduced((ze - S * ww) / DD, om_c[plain], op_c[plain])
+        out[plain] = (1 + na - nb - nc) * numpy.pi**2 / 8.0 + ra - rb - rc
+        if isothermal:
+            # beyond the scale ellipse b- is close to 1 / b+, and chi2(b+) +
+            # chi2(1/b+) = pi^2/4 + (i pi / 2) ln(b+) there (the inversion
+            # formula, Lewin 1981, eq. 1.68, on the branch of these
+            # arguments), which cancels the isothermal term up to
+            # ln(L / b+), L = (zeta + i S m) / z; with chi2(a) reduced,
+            # W = -(i pi / 2) ln(L / b+) + ln(a) ln(t_a) / 2 + chi2(t_a)
+            #     + chi2(b-) - chi2(1 / b+) ,   t_a = S / z,
+            # exactly, and the last difference is a short step
+            num = ze + S * ww
+            step = -2.0 * S / num
+            inv = (
+                (m[plain] > 1.0)
+                & (
+                    numpy.abs(step)
+                    < 0.5
+                    * numpy.minimum(
+                        numpy.abs(1.0 - DD / num), numpy.abs(1.0 + DD / num)
+                    )
+                )
+                & (numpy.abs(S / zz) < _CHI2_SMALL)
+            )
+            if inv.any():
+                idx = numpy.flatnonzero(plain)[inv]
+                mi, zi, zei, numi = m[idx], z[idx], zeta[idx], num[inv]
+                imw = 1j / (
+                    mi * (1.0 + numpy.sqrt((1.0 - 1.0 / mi) * (1.0 + 1.0 / mi)))
+                )
+                rel = S * (zei + 1j * S * mi + zi * imw) / (zi * numi)
+                liso = _clog1p((1j * S * mi - zmz[idx]) / zi)
+                both = numpy.where(
+                    numpy.abs(rel) < 0.5,
+                    _clog1p(numpy.where(numpy.abs(rel) < 0.5, rel, 0.0)),
+                    liso - numpy.log(numi / D[idx]),
+                )
+                ta = S / zi
+                out[idx] = (
+                    -0.5j * numpy.pi * both
+                    + 0.5 * _clog1p(-2.0 * S / D[idx]) * numpy.log(ta)
+                    + _chi2_series(ta)
+                    + _chi2_path(D[idx] / numi, step[inv])
+                )
+                done[idx] = True
+    if isothermal:
+        # W = -(i pi / 2) ln([zeta + i S m] / z) - B
+        direct = ~done
+        out[direct] = (
+            -0.5j * numpy.pi * _clog1p((1j * S * m[direct] - zmz[direct]) / z[direct])
+            - out[direct]
+        )
+    return out
+
+
+def _elliptical_jaffe(pot, x, y, hess, without_nfw=False):
+    """
+    Deflection or Hessian in closed form of a component with a Jaffe profile whose projection is not circular.
+
+    Parameters
+    ----------
+    pot : TriaxialJaffePotential
+        Component with a Jaffe profile.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+    without_nfw : bool, optional
+        If True, return the deflection of the isothermal minus the generator part alone (see Notes), of which the lensing potential is built (_fast_potential).
+
+    Returns
+    -------
+    list or None
+        [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy]; None for another profile or a circular projection.
+
+    Notes
+    -----
+    Not from a paper. With m the elliptical radius and a the scale, the Jaffe density is a sum of three that have closed forms,
+
+    a^2 / (m^2 [m+a]^2) = 1 / m^2 - 1 / (m [m+a]) - a / (m [m+a]^2) ,
+
+    the singular isothermal, the "generator" 1 / (m [m+a]) and the NFW density, all with the same shape. In the frame of the major axis of the projection, in units of its scale semi-major axis, with z = x + i y, zeta = q x + i y / q, S = sqrt(1-q^2) and kappa_s as for the NFW lens (_elliptical_nfw):
+
+    - isothermal: kappa = pi kappa_s / m, alpha_x - i alpha_y = -2 pi i (q / S) kappa_s ln([zeta + i S m] / z) (the elliptical isothermal lens of Kormann, Schneider & Bartelmann 1994, A&A 284, 285, in complex form);
+    - generator: kappa = 2 kappa_s F(m) with F the function of the NFW lens (_arcfunc), alpha_x - i alpha_y = (4 q / S) kappa_s B with B the combination of Legendre chi functions of _generator_bracket;
+    - NFW: _elliptical_nfw.
+
+    The first two are each of order kappa_s at all radii while their difference falls as ln(r) / r, so _generator_bracket returns the difference in forms without that cancellation. The deflection is evaluated in the first quadrant and continued by the symmetry of the lens; at the center it has no limit (it depends on the direction) and nan is returned.
+
+    Hessian: the densities of the first two parts are homogeneous of degree -2 in (m, a) and their deflections of degree zero in (x, y, a), and a times the derivative with respect to a of the density of their difference is the NFW density, so that (x d/dx + y d/dy) alpha' = -alpha_NFW for the deflection alpha' of the difference. With the trace 2 kappa' this fixes its Hessian,
+
+    psi'_xx = (y alpha_NFW,y - x alpha_NFW,x + 2 kappa' y^2) / r^2 ,  psi'_xy = -(y alpha_NFW,x + x alpha_NFW,y + 2 kappa' x y) / r^2 ,
+
+    and that of the NFW part is subtracted. kappa' / kappa_s = pi / m - 2 F(m) is written beyond the scale ellipse as (2 m arcsin[1/m] - pi / [sqrt(m^2-1) + m]) / (m sqrt[m^2-1]), which does not cancel.
+
+    Checked (lensdyn session, 2026-12-25) against quadrature of the one-dimensional deflection integral at 40 digits for axis ratios from 0.1 to 0.9999 and radii from 1e-8 to 1e7 scales: deflection, Hessian and potential agree to about 1e-14 or better (tests: test_elliptical_jaffe_closed_form).
+
+    - 2026-12-25 - Written - Bovy (UofT)
+
+    """
+    if not issubclass(_kind(pot), TriaxialJaffePotential):
+        return None
+    P, mean, diff, q2 = _gaussian_shape(pot)
+    if diff == 0.0:
+        return None
+    _, prefac = _projected_shape(pot)
+    kappas = 4.0 * numpy.pi * pot._amp * prefac * pot.a
+    q = numpy.sqrt(q2)
+    S = numpy.sqrt((1.0 - q) * (1.0 + q))
+    major = pot.a * numpy.sqrt(mean + diff)
+    rot = numpy.exp(0.5j * numpy.arctan2(2.0 * P[0, 1], P[0, 0] - P[1, 1]))
+    x, y = numpy.asarray(x, dtype=float), numpy.asarray(y, dtype=float)
+    z = (x + 1j * y) * numpy.conj(rot) / major
+    if not hess:
+        shape = z.shape
+        z = z.ravel()
+        x1, x2 = numpy.fabs(z.real), numpy.fabs(z.imag)
+        astar = numpy.zeros(z.shape, dtype=complex)
+        do = (x1 > 0.0) | (x2 > 0.0)
+        zq = x1[do] + 1j * x2[do]
+        # isothermal lens with rho = amp (a/m)^2, kappa = pi kappa_s / m:
+        # alpha* = -2 pi i (q/S) ln([zeta + i S m] / z), with zeta - z small
+        # for a nearly round lens
+        astar[do] = 4.0 * _generator_bracket(zq, q, isothermal=True)
+        # alpha_x is odd in x1 and even in x2, alpha_y the other way around
+        alpha = (
+            q
+            / S
+            * kappas
+            * major
+            * (numpy.sign(z.real) * astar.real - 1j * numpy.sign(z.imag) * astar.imag)
+            * rot
+        ).reshape(shape)
+        if without_nfw:
+            return [alpha.real[()], alpha.imag[()]]
+        nx, ny = _elliptical_nfw(pot, x, y, False, any_profile=True)
+        return [alpha.real[()] - nx, alpha.imag[()] - ny]
+    # kappa of (isothermal - generator) over kappa_s: pi/m - 2 F(m), which
+    # falls as 2/m^2; beyond the scale ellipse written without the
+    # cancellation of the two terms
+    m = numpy.sqrt(z.real**2.0 + z.imag**2.0 / q2)
+    u = (m - 1.0) * (m + 1.0)
+    near = numpy.fabs(u) < _SERIES_EMAX
+    outside = ~near & (m > 1.0)
+    with numpy.errstate(divide="ignore", invalid="ignore"):
+        ms = numpy.where(outside, m, 2.0)
+        root = numpy.sqrt((ms - 1.0) * (ms + 1.0))
+        kappa = kappas * numpy.where(
+            outside,
+            (2.0 * ms * numpy.arcsin(1.0 / ms) - numpy.pi / (root + ms)) / (ms * root),
+            numpy.pi / m
+            - 2.0
+            * numpy.where(
+                near,
+                _series(_ARCFUNC_COEFFS, numpy.where(near, u, 0.0), False),
+                _arcfunc(numpy.where(near | outside, 0.5, m)),
+            ),
+        )
+        # (H_isothermal - H_generator) r = -alpha_NFW, trace 2 kappa
+        nx, ny = _elliptical_nfw(pot, x, y, False, any_profile=True)
+        nxx, nxy, nyy = _elliptical_nfw(pot, x, y, True, any_profile=True)
+        r2 = x**2.0 + y**2.0
+        pxx = (y * ny - x * nx + 2.0 * kappa * y**2.0) / r2
+        pxy = -(y * nx + x * ny + 2.0 * kappa * x * y) / r2
+    return [pxx - nxx, pxy - nxy, 2.0 * kappa - pxx - nyy]
+
+
 def _checked(pot, x, y, nu, n, hess):
     if issubclass(_kind(pot), PowerTriaxialPotential):
         # Closed form: nothing to check
@@ -2253,6 +2672,8 @@ def _checked(pot, x, y, nu, n, hess):
     out = _elliptical_nfw(pot, x, y, hess)
     if out is None:
         out = _elliptical_hernquist(pot, x, y, hess)
+    if out is None:
+        out = _elliptical_jaffe(pot, x, y, hess)
     if out is not None:
         # Closed form as well
         return out
