@@ -30,11 +30,19 @@ static inline double scaled_weight(double s,double b2,double c2,
   return sqrt ( ( 1. + ( b2 - 1. ) * s2 ) * ( 1. + ( c2 - 1. ) * s2 )
 		/ ( 1. + ( b2f - 1. ) * s2 ) / ( 1. + ( c2f - 1. ) * s2 ) );
 }
+// 1/(1+t), 1/(b2+t), and 1/(c2+t) with t = 1/s^2 - 1, with fewer divisions
+static inline void inverse_axes(double s,double b2,double c2,
+				double * it1,double * itb,double * itc){
+  double s2= s * s;
+  *it1= s2;
+  *itb= s2 / ( 1. + ( b2 - 1. ) * s2 );
+  *itc= s2 / ( 1. + ( c2 - 1. ) * s2 );
+}
 double EllipsoidalPotentialEval(double R,double z, double phi,
 				double t,
 				struct potentialArg * potentialArgs){
   int ii;
-  double s;
+  double it1, itb, itc;
   //Get args
   double * args= potentialArgs->args;
   double amp= *args;
@@ -57,13 +65,12 @@ double EllipsoidalPotentialEval(double R,double z, double phi,
   double f= scale_to_cutoff(*(glw+glorder),&x,&y,&z,&b2,&c2);
   double w= f;
   for (ii=0; ii < glorder; ii++) {
-    s= 1. / *(glx+ii) / *(glx+ii) - 1.;
+    inverse_axes(*(glx+ii),b2,c2,&it1,&itb,&itc);
     if ( f < 1. )
       w= f * scaled_weight(*(glx+ii),b2in,c2in,b2,c2);
-    out+= w * *(glw+ii) * potentialArgs->psi ( sqrt (  x * x / ( 1. + s )
-	 					 + y * y / ( b2 + s )
-		 				 + z * z / ( c2 + s ) ),
-					   args+17);
+    out+= w * *(glw+ii) * potentialArgs->psi ( sqrt ( x * x * it1 + y * y * itb
+						      + z * z * itc ),
+					       args+17);
   }
   return -0.5 * amp * out;
 }
@@ -73,7 +80,7 @@ void EllipsoidalPotentialxyzforces_xyz(double (*dens)(double m,
 				       double * Fx, double * Fy,
 				       double * Fz,double * args){
   int ii;
-  double t;
+  double it1, itb, itc;
   double td;
   //Get args
   double * ellipargs= args + 17 + (int) *(args+16); // *(args+16) = num. arguments dens
@@ -98,14 +105,14 @@ void EllipsoidalPotentialxyzforces_xyz(double (*dens)(double m,
   double f= scale_to_cutoff(*(glw+glorder),&x,&y,&z,&b2,&c2);
   double w= f * f;
   for (ii=0; ii < glorder; ii++) {
-    t= 1. / *(glx+ii) / *(glx+ii) - 1.;
+    inverse_axes(*(glx+ii),b2,c2,&it1,&itb,&itc);
     if ( f < 1. )
       w= f * f * scaled_weight(*(glx+ii),b2in,c2in,b2,c2);
-    td= w * *(glw+ii) * dens( sqrt ( x * x / ( 1. + t )	+ y * y / ( b2 + t ) \
-				 + z * z / ( c2 + t ) ),args+17);
-    *Fx+= td * x / ( 1. + t );
-    *Fy+= td * y / ( b2 + t );
-    *Fz+= td * z / ( c2 + t );
+    td= w * *(glw+ii) * dens( sqrt ( x * x * it1 + y * y * itb + z * z * itc ),
+			      args+17);
+    *Fx+= td * x * it1;
+    *Fy+= td * y * itb;
+    *Fz+= td * z * itc;
   }
   if ( !aligned )
     rotate_force(Fx,Fy,Fz,rot);
@@ -189,8 +196,8 @@ void EllipsoidalPotential_2ndderiv_xyz_all(double (*dens)(double m, double * arg
 					   double * phixx, double * phixy, double * phixz,
 					   double * phiyy, double * phiyz, double * phizz) {
   int ii;
-  double s, t, m;
-  double t1, t2, t3;
+  double s, m;
+  double it1, itb, itc;
   double dens_val, densDeriv_over_m;
   double x_t1, y_t2, z_t3;
 
@@ -218,15 +225,10 @@ void EllipsoidalPotential_2ndderiv_xyz_all(double (*dens)(double m, double * arg
 
   for (ii = 0; ii < glorder; ii++) {
     s = *(glx + ii);
-    t = 1. / s / s - 1.;
-
-    // Pre-compute denominators
-    t1 = 1. + t;
-    t2 = b2 + t;
-    t3 = c2 + t;
+    inverse_axes(s, b2, c2, &it1, &itb, &itc);
 
     // Calculate m
-    m = sqrt(x2 / t1 + y2 / t2 + z2 / t3);
+    m = sqrt(x2 * it1 + y2 * itb + z2 * itc);
 
     // Compute dens and densDeriv once per iteration
     // Multiply with glw immediately
@@ -235,10 +237,10 @@ void EllipsoidalPotential_2ndderiv_xyz_all(double (*dens)(double m, double * arg
     dens_val = w * *(glw + ii) * dens(m, args+17);
     densDeriv_over_m = w * *(glw + ii) * densDeriv(m, args+17) / m;
 
-    // Pre-compute x/t1, y/t2, z/t3 for reuse
-    x_t1 = x / t1;
-    y_t2 = y / t2;
-    z_t3 = z / t3;
+    // Pre-compute x/(1+t), y/(b2+t), z/(c2+t) for reuse
+    x_t1 = x * it1;
+    y_t2 = y * itb;
+    z_t3 = z * itc;
 
     // Calculate all 6 unique second derivatives
     // Note: glw already includes the -4*pi*b*c / sqrt(...) factor from Python glue code
@@ -246,7 +248,7 @@ void EllipsoidalPotential_2ndderiv_xyz_all(double (*dens)(double m, double * arg
     // (which negates the negative sign in glw)
 
     // d^2phi/dx^2
-    *phixx -= densDeriv_over_m * x_t1 * x_t1 + dens_val / t1;
+    *phixx -= densDeriv_over_m * x_t1 * x_t1 + dens_val * it1;
 
     // d^2phi/dxdy
     *phixy -= densDeriv_over_m * x_t1 * y_t2;
@@ -255,13 +257,13 @@ void EllipsoidalPotential_2ndderiv_xyz_all(double (*dens)(double m, double * arg
     *phixz -= densDeriv_over_m * x_t1 * z_t3;
 
     // d^2phi/dy^2
-    *phiyy -= densDeriv_over_m * y_t2 * y_t2 + dens_val / t2;
+    *phiyy -= densDeriv_over_m * y_t2 * y_t2 + dens_val * itb;
 
     // d^2phi/dydz
     *phiyz -= densDeriv_over_m * y_t2 * z_t3;
 
     // d^2phi/dz^2
-    *phizz -= densDeriv_over_m * z_t3 * z_t3 + dens_val / t3;
+    *phizz -= densDeriv_over_m * z_t3 * z_t3 + dens_val * itc;
   }
 
   // Cache the results for second derivatives

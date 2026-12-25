@@ -956,7 +956,9 @@ at release.]
 
 - [slot 77]
 
-- [slot 78]
+- Made the ellipsoidal potentials (e.g., ``TriaxialNFWPotential``) faster in
+  C, including orbit integration, and, for up to about a thousand positions, in
+  Python.
 
 - Fixed actionAngleAdiabaticApproxInverse.from_forward and
   actionAngleAdiabaticApprox.from_inverse using uncalibrated angles for an
