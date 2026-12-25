@@ -17963,6 +17963,16 @@ def _triaxial_staeckel_points(n):
     return numpy.hypot(x[0], x[1]), x[2], numpy.arctan2(x[1], x[0])
 
 
+_SECOND_DERIVS = (
+    "R2deriv",
+    "z2deriv",
+    "Rzderiv",
+    "phi2deriv",
+    "Rphideriv",
+    "phizderiv",
+)
+
+
 # Test that a potential that is already of Staeckel form is not changed
 def test_TriaxialStaeckelWrapperPotential_exact():
     from galpy.potential import (
@@ -17978,16 +17988,83 @@ def test_TriaxialStaeckelWrapperPotential_exact():
         wrap = TriaxialStaeckelWrapperPotential(
             pot=pot, delta1=0.6, delta2=numpy.sqrt(0.28), **kw
         )
-        for func in ("__call__", "Rforce", "zforce", "phitorque"):
+        for func, tol in (
+            *((f, 1e-9) for f in ("__call__", "Rforce", "zforce", "phitorque")),
+            *((f, 1e-6) for f in ("dens", *_SECOND_DERIVS)),
+        ):
             assert numpy.all(
                 numpy.fabs(
                     getattr(wrap, func)(R, z, phi=phi)
                     - getattr(pot, func)(R, z, phi=phi)
                 )
-                < 1e-9
+                < tol
             ), (
                 f"TriaxialStaeckelWrapperPotential changes {func} of a Staeckel potential"
             )
+    return None
+
+
+# Test the second derivatives for potentials that are not of Staeckel form
+def test_TriaxialStaeckelWrapperPotential_2ndderivs():
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    delta1, delta2 = 0.33, 0.46
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    wrap = TriaxialStaeckelWrapperPotential(pot=pot, delta1=delta1, delta2=delta2)
+    R, z, phi = _triaxial_staeckel_points(100)
+    dx = 1e-5
+    for func, force, d in zip(
+        _SECOND_DERIVS,
+        ("Rforce", "zforce", "Rforce", "phitorque", "Rforce", "zforce"),
+        ((1, 0, 0), (0, 1, 0), (0, 1, 0), (0, 0, 1), (0, 0, 1), (0, 0, 1)),
+    ):
+        plus, minus = (
+            getattr(wrap, force)(
+                R + s * dx * d[0], z + s * dx * d[1], phi=phi + s * dx * d[2]
+            )
+            for s in (1.0, -1.0)
+        )
+        second = getattr(wrap, func)(R, z, phi=phi)
+        diff = numpy.fabs(second + (plus - minus) / 2.0 / dx)
+        assert numpy.all(diff < 1e-3) and numpy.median(diff) < 1e-7, (
+            f"{func} of TriaxialStaeckelWrapperPotential is not a derivative"
+        )
+        assert numpy.isscalar(getattr(wrap, func)(R[0], z[0], phi=phi[0]))
+    # Through points on the focal curves: the change of the force along a line is the
+    # integral of the second derivatives; where lambda = mu (x=0) and mu = nu (y=0)
+    Dx, Dy = delta1**2.0 + delta2**2.0, delta2**2.0
+    t = numpy.concatenate(([0.0], numpy.geomspace(1e-7, 0.05, 60)))
+    t = numpy.concatenate((-t[::-1], t[1:]))
+    node, weight = numpy.polynomial.legendre.leggauss(8)
+    width = 0.5 * numpy.diff(t)[:, None]
+    s = (0.5 * (t[1:] + t[:-1])[:, None] + width * node).ravel()
+    for point in (
+        (0.0, delta1 * 0.8, numpy.sqrt(Dx) * 0.6),
+        (numpy.sqrt(0.7 / Dx) * delta1, 0.0, numpy.sqrt((Dx + 0.7) / Dx) * delta2),
+    ):
+        # a direction in which all of (R,z,phi) change
+        direc = numpy.array([0.48, 0.64, 0.6])
+        x, y, zs = (p + n * s for p, n in zip(point, direc))
+        Rs, phis = numpy.hypot(x, y), numpy.arctan2(y, x)
+        dR = (x * direc[0] + y * direc[1]) / Rs
+        dphi = (x * direc[1] - y * direc[0]) / Rs**2.0
+        change = numpy.sum(
+            (width * weight).ravel()
+            * (
+                wrap.Rzderiv(Rs, zs, phi=phis) * dR
+                + wrap.z2deriv(Rs, zs, phi=phis) * direc[2]
+                + wrap.phizderiv(Rs, zs, phi=phis) * dphi
+            )
+        )
+        x, y, zs = (p + n * numpy.array([-0.05, 0.05]) for p, n in zip(point, direc))
+        force = wrap.zforce(numpy.hypot(x, y), zs, phi=numpy.arctan2(y, x))
+        assert numpy.fabs(change + force[1] - force[0]) < 1e-5, (
+            "The second derivatives of TriaxialStaeckelWrapperPotential are wrong "
+            "close to a focal curve"
+        )
     return None
 
 

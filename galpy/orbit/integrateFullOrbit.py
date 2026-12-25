@@ -656,8 +656,8 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
             for corr in p._corr:
                 pot_args.extend(corr[2:])
             pot_args.extend([p._corr_mu, *p._curv_mu, *p._line_mu])
-            # the last gradient (see TriaxialStaeckelWrapperPotential.c)
-            pot_args.extend([float("nan")] * 6)
+            # the last derivatives (see TriaxialStaeckelWrapperPotential.c)
+            pot_args.extend([float("nan")] * 15)
         else:
             # Should never get here: a potential that gets to this point
             # claims to have a C implementation (hasC=True), but has no

@@ -909,7 +909,8 @@ at release.]
   or for an interpolated family of tori of one orbit class, of which the focal lengths can be fitted to each torus with ``delta1='fit'`` and
   ``delta2='fit'``.
   ``TriaxialStaeckelWrapperPotential`` turns a triaxial potential into a
-  potential of Staeckel form, like ``OblateStaeckelWrapperPotential``.
+  potential of Staeckel form, like ``OblateStaeckelWrapperPotential``, with
+  second derivatives in Python and C.
 
 - [slot 69]
 
