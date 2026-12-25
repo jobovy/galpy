@@ -18361,3 +18361,170 @@ def test_actionAngleInverse_SOS_arrays():
     assert labels == (pyplot.gca().get_xlabel(), pyplot.gca().get_ylabel())
     pyplot.close("all")
     return None
+
+
+# Orbits [R,vR,vT,z,vz,phi] in the perfect ellipsoid with b=0.8, c=0.6 below
+_TRIAXIAL_ORBITS = {
+    "box": [0.7, 0.2, 0.15, 0.2, 0.15, 0.5],
+    "short-axis tube": [1.2, 0.05, 0.62, 0.1, 0.15, 0.0],
+    "inner long-axis tube": [0.45, 0.1, 0.35, 0.0, 0.7, 1.5],
+    "outer long-axis tube": [1.1, 0.1, -0.12, 0.0, 0.62, 1.5],
+}
+
+
+def _setup_actionAngleStaeckelTriaxial(**kwargs):
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import PerfectEllipsoidPotential
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    # Delta_1^2 = a^2 (1-b^2), Delta_2^2 = a^2 (b^2-c^2)
+    return pot, actionAngleStaeckelTriaxial(
+        pot=pot, delta1=0.6, delta2=numpy.sqrt(0.28), **kwargs
+    )
+
+
+def test_actionAngleStaeckelTriaxial_conserved_actions():
+    # The perfect ellipsoid is a Staeckel potential: the actions are exact, so
+    # conserved along orbits of each class
+    from galpy.orbit import Orbit
+
+    pot, aA = _setup_actionAngleStaeckelTriaxial(order=50)
+    ts = numpy.linspace(0.0, 60.0, 101)
+    for name, vxvv in _TRIAXIAL_ORBITS.items():
+        o = Orbit(vxvv)
+        o.integrate(ts, pot, method="dop853_c")
+        args = tuple(getattr(o, c)(ts) for c in ("R", "vR", "vT", "z", "vz", "phi"))
+        for js in aA(*args):
+            assert numpy.all(numpy.fabs(js / js[0] - 1.0) < 1e-7), (
+                f"Actions of a {name} are not conserved in the perfect ellipsoid"
+            )
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_closed_orbits():
+    # Motion along an axis or in a plane has zero actions for the others
+    _, aA = _setup_actionAngleStaeckelTriaxial()
+    # along x, y (inside the focus), and z (inside the focus)
+    for ii, (phi, R, z, vR, vz) in enumerate(
+        ((0.0, 0.3, 0.0, 0.2, 0.0), (numpy.pi / 2, 0.1, 0, 0.1, 0), (0, 0, 0.1, 0, 0.1))
+    ):
+        js = numpy.array(aA(R, vR, 0.0, z, vz, phi)).flatten()
+        assert js[ii] > 1e-3
+        assert numpy.all(numpy.fabs(numpy.delete(js, ii)) < 1e-10)
+    # in the plane z=0
+    assert numpy.fabs(aA(1.0, 0.1, 0.7, 0.0, 0.0, 0.3)[2][0]) < 1e-10
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_rotation_sign():
+    # Reversing the velocity changes the sign of the action of the rotation of
+    # tubes and nothing else
+    _, aA = _setup_actionAngleStaeckelTriaxial()
+    for name, flips in (
+        ("box", []),
+        ("short-axis tube", [1]),
+        ("inner long-axis tube", [2]),
+        ("outer long-axis tube", [2]),
+    ):
+        R, vR, vT, z, vz, phi = _TRIAXIAL_ORBITS[name]
+        js = numpy.array(aA(R, vR, vT, z, vz, phi))
+        rev = numpy.array(aA(R, -vR, -vT, z, -vz, phi))
+        # sign of L_z or L_x of the original orbit
+        assert numpy.all(js > 0.0), f"Sign of the actions of a {name} is wrong"
+        js[flips] *= -1.0
+        assert numpy.all(numpy.fabs(js - rev) < 1e-12)
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_axisymmetric_limit():
+    # For an axisymmetric potential and delta1 -> 0, the actions are those of
+    # actionAngleStaeckel with delta = delta2
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelTriaxial
+    from galpy.potential import MWPotential2014
+
+    R = numpy.array([1.0, 0.8, 1.3, 1.1])
+    vR = numpy.array([0.1, -0.2, 0.05, 0.3])
+    vT = numpy.array([1.0, 0.8, -1.1, 0.7])
+    z = numpy.array([0.1, -0.05, 0.2, 0.0])
+    vz = numpy.array([0.05, 0.15, -0.1, 0.2])
+    phi = numpy.array([0.0, 1.0, 3.0, 5.0])
+    axi = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=False, order=50)
+    tri = actionAngleStaeckelTriaxial(
+        pot=MWPotential2014, delta1=0.0, delta2=0.45, order=50
+    )
+    for ja, jt in zip(axi(R, vR, vT, z, vz), tri(R, vR, vT, z, vz, phi)):
+        assert numpy.all(numpy.fabs(ja - jt) < 1e-7), (
+            "actionAngleStaeckelTriaxial does not have actionAngleStaeckel as its axisymmetric limit"
+        )
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_inputs():
+    # Orbit instances, scalars, focal lengths for each point, and the order of
+    # the integration
+    from galpy.orbit import Orbit
+
+    pot, aA = _setup_actionAngleStaeckelTriaxial()
+    orbs = numpy.array(list(_TRIAXIAL_ORBITS.values()))
+    js = numpy.array(aA(*orbs.T))
+    assert numpy.all(numpy.fabs(numpy.array(aA(Orbit(orbs))) - js) < 1e-12)
+    assert numpy.all(numpy.fabs(numpy.array(aA(*orbs[1]))[:, 0] - js[:, 1]) < 1e-12)
+    # delta for each point, overriding those of the instance
+    d1, d2 = numpy.array([0.6, 0.5, 0.6, 0.6]), numpy.sqrt(0.28)
+    jd = numpy.array(aA(*orbs.T, delta1=d1, delta2=d2 * numpy.ones(4)))
+    assert numpy.all(numpy.fabs((jd - js)[:, [0, 2, 3]]) < 1e-12)
+    assert numpy.fabs((jd - js)[0, 1]) > 1e-6
+    assert numpy.all(numpy.fabs(numpy.array(aA(*orbs.T, order=60)) - js) < 1e-5)
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_rotated_potential():
+    # A potential with its long axis along y, rotated to have it along x; the
+    # wrapper only takes scalar positions, so it is evaluated point by point
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import (
+        PerfectEllipsoidPotential,
+        RotateAndTiltWrapperPotential,
+    )
+
+    _, aA = _setup_actionAngleStaeckelTriaxial()
+    # density axes (0.8,1,0.6)
+    longy = PerfectEllipsoidPotential(amp=1.0, a=0.8, b=1.25, c=0.75)
+    rotated = RotateAndTiltWrapperPotential(pot=longy, galaxy_pa=numpy.pi / 2.0)
+    aAr = actionAngleStaeckelTriaxial(pot=rotated, delta1=0.6, delta2=numpy.sqrt(0.28))
+    orbs = numpy.array(list(_TRIAXIAL_ORBITS.values())).T
+    for js, jr in zip(aA(*orbs), aAr(*orbs)):
+        assert numpy.all(numpy.fabs(js - jr) < 1e-8)
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_errors():
+    from galpy.actionAngle import UnboundError, actionAngleStaeckelTriaxial
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        DehnenBarPotential,
+        MWPotential2014,
+        PerfectEllipsoidPotential,
+        PotentialError,
+    )
+
+    pot, aA = _setup_actionAngleStaeckelTriaxial()
+    with pytest.raises(IOError, match="pot="):
+        actionAngleStaeckelTriaxial(delta1=0.1, delta2=0.1)
+    with pytest.raises(IOError, match="delta1= and delta2="):
+        actionAngleStaeckelTriaxial(pot=pot, delta1=0.1)
+    # not symmetric, and not static
+    for bad in (
+        PerfectEllipsoidPotential(a=1.0, b=0.8, c=0.6, pa=0.3),
+        MWPotential2014 + DehnenBarPotential(barphi=0.0),
+    ):
+        with pytest.raises(PotentialError, match="symmetric"):
+            actionAngleStaeckelTriaxial(pot=bad, delta1=0.1, delta2=0.1)
+    # phi is required
+    with pytest.raises(IOError, match="Must specify phi"):
+        aA(1.0, 0.1, 0.5, 0.1, 0.1)
+    with pytest.raises(IOError, match="Must specify phi"):
+        aA(Orbit([1.0, 0.1, 0.5, 0.1, 0.1]))
+    with pytest.raises(UnboundError):
+        aA(1.0, 0.1, 5.0, 0.1, 0.1, 0.0)
+    return None
