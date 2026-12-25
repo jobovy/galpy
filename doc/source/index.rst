@@ -440,6 +440,21 @@ Tidal Streams
       Particle-spray streams and their tracks under jax.jit, and their
       derivatives with respect to the potential.
 
+Gravitational lensing
+^^^^^^^^^^^^^^^^^^^^^
+
+.. grid:: 1 2 3 4
+   :gutter: 4
+
+   .. grid-item-card:: Introduction to Gravitational Lensing
+      :img-top: images/tutorials/lensing_introduction.png
+      :link: tutorials/lensing/introduction
+      :link-type: doc
+
+      Project any potential along the line of sight to get its surface
+      density, deflection, convergence, and shear, and find images,
+      critical curves, caustics, and time delays of a lens.
+
 Extending galpy
 ^^^^^^^^^^^^^^^
 
@@ -481,6 +496,8 @@ Library reference
    reference/aa.rst
 
    reference/df.rst
+
+   reference/lensing.rst
 
    reference/util.rst
 

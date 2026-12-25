@@ -548,7 +548,7 @@ class Lens:
 
         Notes
         -----
-        Positions. All positions given to the methods of this class are angles on the sky: floats are in radians and Quantities can be angles or lengths in the lens plane (the latter are divided by Dd). This differs from the functions of galpy.lensing, for which floats are lengths in the lens plane in internal units. When ro and vo are set (for pot or here), angles are returned in arcseconds, as for galpy's physical output elsewhere; ``use_physical=False`` gives radians.
+        Positions. All positions given to the methods of this class are angles on the sky: floats are in radians and Quantities can be angles or lengths in the lens plane (the latter are divided by Dd). This differs from the functions of galpy.lensing, for which floats are lengths in the lens plane in internal units. The keyword ``rmin``, where a method accepts it, is read in the same way: here it is an angle (a float is in radians; default: the angle of the default length of the functions), which replaces a position that is exactly at the center. Angles are returned in radians as floats, also when ro and vo are set (for pot or here), such that the output of one method can be given to another; as Quantities (``quantity=True`` or galpy's astropy-units setting, with ro and vo set) they are in arcseconds. Times are the same kind of exception to galpy's physical output: floats in Gyr, Quantities in days.
 
         Distances are always given explicitly: nothing here assumes a cosmology. As floats they are in units of ro.
 
@@ -721,7 +721,7 @@ class Lens:
         Returns
         -------
         tuple of floats or arrays
-            (alpha_x, alpha_y) in radians, or in arcseconds when ro and vo are set.
+            (alpha_x, alpha_y) in radians, or as a Quantity in arcseconds.
 
         Notes
         -----
@@ -757,7 +757,7 @@ class Lens:
         Returns
         -------
         tuple of floats or arrays
-            (beta_x, beta_y) in radians, or in arcseconds when ro and vo are set.
+            (beta_x, beta_y) in radians, or as a Quantity in arcseconds.
 
         Notes
         -----
@@ -887,7 +887,7 @@ class Lens:
         Returns
         -------
         float or array
-            psi(theta) - psi(ref) in radians^2, or in arcseconds^2 when ro and vo are set. Its gradient with respect to angle is the reduced deflection.
+            psi(theta) - psi(ref) in radians^2, or as a Quantity in arcseconds^2. Its gradient with respect to angle is the reduced deflection.
 
         Notes
         -----
@@ -913,7 +913,7 @@ class Lens:
     @physical_conversion("angle2-arcsec2")
     def fermat_potential(self, x, y, xs=None, ys=None, **kwargs):
         """
-        The Fermat potential phi = |theta - beta|^2 / 2 - psi(theta) of rays seen at theta from a source at beta.
+        The Fermat potential ``phi = |theta - beta|^2 / 2 - psi(theta)`` of rays seen at theta from a source at beta.
 
         Parameters
         ----------
@@ -931,7 +931,7 @@ class Lens:
         Returns
         -------
         float or array
-            Fermat potential in radians^2, or in arcseconds^2 when ro and vo are set, up to a constant: only differences between positions (e.g., between the images of one source) have a meaning, and these do not depend on ref.
+            Fermat potential in radians^2, or as a Quantity in arcseconds^2, up to a constant: only differences between positions (e.g., between the images of one source) have a meaning, and these do not depend on ref.
 
         Notes
         -----
@@ -1055,7 +1055,7 @@ class Lens:
         Returns
         -------
         tuple of arrays
-            (theta_x, theta_y) of the images, in radians, or in arcseconds when ro and vo are set, ordered by increasing theta_x; arrays of length zero when there is none in the disk.
+            (theta_x, theta_y) of the images, in radians, or as a Quantity in arcseconds, ordered by increasing theta_x; arrays of length zero when there is none in the disk.
 
         Notes
         -----
@@ -1157,7 +1157,7 @@ class Lens:
         Returns
         -------
         list of tuple of arrays
-            (theta_x, theta_y) of the points along each critical curve, in radians, or in arcseconds when ro and vo are set, in order along the curve; the first point is repeated at the end of a closed curve.
+            (theta_x, theta_y) of the points along each critical curve, in radians, or as a Quantity in arcseconds, in order along the curve; the first point is repeated at the end of a closed curve.
 
         Notes
         -----
@@ -1192,7 +1192,7 @@ class Lens:
         Returns
         -------
         list of tuple of arrays
-            (beta_x, beta_y) of the points along each caustic, in radians, or in arcseconds when ro and vo are set, in the order of Lens.critical_curves. The number of images of a point source changes by two when the source crosses a caustic.
+            (beta_x, beta_y) of the points along each caustic, in radians, or as a Quantity in arcseconds, in the order of Lens.critical_curves. The number of images of a point source changes by two when the source crosses a caustic.
 
         Notes
         -----

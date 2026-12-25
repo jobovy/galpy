@@ -21704,8 +21704,8 @@ def _lensing_float_output(monkeypatch):
     # outputs are Quantities by default. The lensing tests that compare
     # numbers do so for the float output (with the Quantity output asked for
     # explicitly where it is tested); that the default here is a Quantity
-    # equal to the float output is tested in
-    # test_lensing_quantity_output_by_default
+    # equal to the float output (for angles: in arcsec, while the float output
+    # is in radians) is tested in test_lensing_quantity_output_by_default
     from galpy.util import conversion
 
     monkeypatch.setattr(conversion, "_APY_UNITS", False)
@@ -21746,7 +21746,8 @@ def _lensing_with_numpy_output():
 
 
 def _lensing_same_as_float_output(out, ref, unit):
-    # out: Quantity (or a nest of them) in the given unit, equal to ref
+    # out: Quantity (or a nest of them) in the given unit, equal to ref, the
+    # float output; angles are in arcsec as Quantities, but in radians as floats
     if isinstance(out, (tuple, list)):
         assert len(out) == len(ref)
         for o, r in zip(out, ref):
@@ -21754,6 +21755,11 @@ def _lensing_same_as_float_output(out, ref, unit):
         return None
     assert isinstance(out, units.Quantity), "Output is not a Quantity by default"
     assert out.unit == unit, f"Output has units {out.unit}, not {unit}"
+    arcsec = 180.0 * 3600.0 / numpy.pi
+    if unit == units.arcsec:
+        ref = ref * arcsec
+    elif unit == units.arcsec**2:
+        ref = ref * arcsec**2.0
     assert numpy.all(numpy.fabs(out.value - ref) <= 1e-12 * numpy.fabs(ref))
     return None
 
@@ -21784,7 +21790,8 @@ def test_physical_conversion_lensing_quantities_units():
 def test_lensing_quantity_output_by_default():
     # With galpy's astropy-units configuration on (as in this file), the
     # physical output of every lensing function is a Quantity in the
-    # documented units, equal to the float output
+    # documented units, equal to the float output (converted from radians for
+    # angles)
     from galpy import potential
 
     lensing = _lensing_with_numpy_output()
@@ -22099,7 +22106,8 @@ def test_lensing_physical_output_and_angles(monkeypatch):
     _lensing_float_output(monkeypatch)
     # galpy's physical output for every public function: with ro and vo set
     # for the potential the output is the internal one times the conversion
-    # factor; use_physical=False, ro= and vo=, and quantity=True work as
+    # factor (one for angles, which are in radians as floats and in arcsec as
+    # Quantities); use_physical=False, ro= and vo=, and quantity=True work as
     # elsewhere in galpy; and positions can be angles where the distance to
     # the deflector is known
     from galpy import potential
@@ -22119,6 +22127,8 @@ def test_lensing_physical_output_and_angles(monkeypatch):
     dist = (Dd, Ds, Dds)
     kms2 = (units.km / units.s) ** 2
 
+    arcsec = 180.0 * 3600.0 / numpy.pi
+
     def factors(r, v):
         return {
             "surfdens": (
@@ -22128,7 +22138,7 @@ def test_lensing_physical_output_and_angles(monkeypatch):
             "v2": (v**2.0, kms2),
             "force": (conversion.force_in_kmsMyr(v, r), units.km / units.s / units.Myr),
             "v2d": (v**2.0 * r, kms2 * units.kpc),
-            "arcsec": (180.0 * 3600.0 / numpy.pi, units.arcsec),
+            "angle": (1.0, units.arcsec),
             "none": (1.0, units.dimensionless_unscaled),
         }
 
@@ -22141,7 +22151,7 @@ def test_lensing_physical_output_and_angles(monkeypatch):
         (lensing.ellipsoidal.deflection, tri, tri_int, (), "v2"),
         (lensing.ellipsoidal.hessian, tri, tri_int, (), "force"),
         (lensing.convergence, pot, pot_int, dist, "none"),
-        (lensing.reduced_deflection, pot, pot_int, dist, "arcsec"),
+        (lensing.reduced_deflection, pot, pot_int, dist, "angle"),
         (lensing.shear, pot, pot_int, dist, "none"),
         (lensing.magnification, pot, pot_int, dist, "none"),
     ]
@@ -22173,7 +22183,7 @@ def test_lensing_physical_output_and_angles(monkeypatch):
             out if isinstance(out, tuple) else (out,),
         ):
             assert isinstance(q, units.Quantity), f"quantity=True of {name} failed"
-            assert close(q.to(unit).value, o)
+            assert close(q.to(unit).value, o * arcsec if kind == "angle" else o)
         # ro and vo as keywords, for a potential without them set
         if not extra:
             fac2, _ = factors(4.0, 110.0)[kind]
@@ -22188,11 +22198,10 @@ def test_lensing_physical_output_and_angles(monkeypatch):
     assert isinstance(
         lensing.critical_surface_density(pot, *dist, quantity=True), units.Quantity
     )
-    # without ro and vo set, the reduced deflection is in radians
+    # with and without ro and vo set, the reduced deflection is in radians
     Dd_int, Ds_int, Dds_int = 1e5, 1.75e5, 1.1e5
     rad = lensing.reduced_deflection(pot_int, x, y, Dd_int, Ds_int, Dds_int)
-    arcsec = lensing.reduced_deflection(pot, x, y, Dd_int, Ds_int, Dds_int)
-    assert close(arcsec, numpy.array(rad) * 180.0 * 3600.0 / numpy.pi)
+    assert close(lensing.reduced_deflection(pot, x, y, Dd_int, Ds_int, Dds_int), rad)
 
     # Positions as angles: the same as the lengths D_d theta
     theta_x = (x * ro * units.kpc / Dd).to(
@@ -22224,7 +22233,7 @@ def test_lensing_physical_output_and_angles(monkeypatch):
         ),
     )
 
-    # Einstein radius of a singular isothermal sphere in arcsec: the reduced
+    # Einstein radius of a singular isothermal sphere in radians: the reduced
     # deflection has magnitude theta_E = 4 pi (sigma/c)^2 D_ds / D_s
 
     sis = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
@@ -22233,20 +22242,17 @@ def test_lensing_physical_output_and_angles(monkeypatch):
         (4.0 * numpy.pi * (sigma / constants.c) ** 2.0 * Dds / Ds)
         .to(units.dimensionless_unscaled)
         .value
-        * 180.0
-        * 3600.0
-        / numpy.pi
     )
     ax, ay = lensing.reduced_deflection(
         sis, 0.3 * units.arcsec, -0.7 * units.arcsec, *dist
     )
     assert numpy.fabs(numpy.hypot(ax, ay) / thetaE - 1.0) < 1e-10, (
-        "Einstein radius of the singular isothermal sphere in arcsec is wrong"
+        "Einstein radius of the singular isothermal sphere in radians is wrong"
     )
     # and the convergence is one half at the Einstein radius
     assert (
         numpy.fabs(
-            lensing.convergence(sis, thetaE * units.arcsec, 0.0 * units.arcsec, *dist)
+            lensing.convergence(sis, thetaE * units.rad, 0.0 * units.arcsec, *dist)
             - 0.5
         )
         < 1e-10
@@ -22291,27 +22297,30 @@ def test_lensing_Lens_units(monkeypatch):
         out = func(tx, ty)
         assert same(func(rx, ry), out), f"Lens.{name} with radians differs"
         assert same(func(lx, ly), out), f"Lens.{name} with lengths differs"
-        # physical output: arcsec for angles, nothing for the rest
+        # physical output: the same as the internal one, radians for angles;
+        # as Quantities, angles are in arcsec
         internal = numpy.array(func(tx, ty, use_physical=False))
+        assert same(out, internal), f"Physical output of Lens.{name} is wrong"
         fac = arcsec if name in ["deflection", "source_position"] else 1.0
-        assert same(out, internal * fac), f"Physical output of Lens.{name} is wrong"
         outq = func(tx, ty, quantity=True)
-        for q in outq if isinstance(outq, tuple) else (outq,):
+        for q, o in zip(
+            outq if isinstance(outq, tuple) else (outq,),
+            out if isinstance(out, tuple) else (out,),
+        ):
             assert isinstance(q, units.Quantity)
             assert q.unit == (
                 units.arcsec if fac != 1.0 else units.dimensionless_unscaled
             )
+            assert same(q.value, o * fac)
     # rmin as an angle or a length
     assert same(
         lens.convergence(tx, ty, rmin=1.0 * units.mas),
         lens.convergence(tx, ty, rmin=(1.0 * units.mas).to(units.rad).value * Dd),
     )
-    # a potential without units: radians, and distances in units of ro
+    # a potential without units: radians as well, and distances in units of ro
     lens_int = lensing.Lens(pot_int, 1e5, 1.75e5, 1.125e5)
     lens_ro = lensing.Lens(pot_int, Dd, Ds, Dds, ro=ro, vo=vo)
-    assert same(
-        lens_int.deflection(rx, ry), numpy.array(lens_ro.deflection(rx, ry)) / arcsec
-    )
+    assert same(lens_int.deflection(rx, ry), lens_ro.deflection(rx, ry))
     assert same(lens.critical_surface_density(), lens_ro.critical_surface_density())
     assert isinstance(lens.critical_surface_density(quantity=True), units.Quantity)
     # units that disagree with those of the potential, and bad distances
@@ -22357,7 +22366,7 @@ def test_lensing_Lens_potential_and_time_delays(monkeypatch):
     )
     # zero at the reference position, which can be an angle or a length
     ref = (0.5 * units.arcsec, 0.2 * units.arcsec)
-    assert numpy.fabs(lens.lensing_potential(*ref, ref=ref)) < 1e-15
+    assert numpy.fabs(lens.lensing_potential(*ref, ref=ref)) < 1e-15 / arcsec**2.0
     # differences do not depend on the reference
     psi = lens.lensing_potential(tx, ty)
     psi_ref = lens.lensing_potential(tx, ty, ref=ref)
@@ -22365,12 +22374,15 @@ def test_lensing_Lens_potential_and_time_delays(monkeypatch):
         numpy.fabs((psi - psi[0]) - (psi_ref - psi_ref[0]))
         < 1e-9 * numpy.amax(numpy.fabs(psi - psi[0]))
     )
-    # physical output: arcsec^2
+    # physical output: radians^2 as floats, arcsec^2 as Quantities
     assert numpy.all(
-        numpy.fabs(psi - lens.lensing_potential(tx, ty, **kw) * arcsec**2.0)
-        < 1e-13 * numpy.fabs(psi)
+        numpy.fabs(psi - lens.lensing_potential(tx, ty, **kw)) < 1e-13 * numpy.fabs(psi)
     )
-    assert lens.lensing_potential(tx, ty, quantity=True).unit == units.arcsec**2
+    psiq = lens.lensing_potential(tx, ty, quantity=True)
+    assert psiq.unit == units.arcsec**2
+    assert numpy.all(
+        numpy.fabs(psiq.value - psi * arcsec**2.0) < 1e-13 * numpy.fabs(psiq.value)
+    )
     # Fermat potential: |theta - beta|^2 / 2 - psi, for a given source and
     # for the source of each ray
     bx, by = 0.1 / arcsec, -0.05 / arcsec
@@ -22421,9 +22433,9 @@ def test_lensing_Lens_potential_and_time_delays(monkeypatch):
     lens = lensing.Lens(sis, Dd, Ds, Dds, zd=0.3)
     thetaE = numpy.hypot(*lens.deflection(1.0 * units.arcsec, 0.0 * units.arcsec))
     beta = 0.3 * thetaE
-    x = numpy.array([beta + thetaE, beta - thetaE]) * units.arcsec
-    y = numpy.zeros(2) * units.arcsec
-    ref = (tdist * 2.0 * thetaE * beta / arcsec**2.0 * units.Gyr).to(units.day).value
+    x = numpy.array([beta + thetaE, beta - thetaE])
+    y = numpy.zeros(2)
+    ref = (tdist * 2.0 * thetaE * beta * units.Gyr).to(units.day).value
     # As a Quantity, times are in days; as plain numbers, in Gyr
     delays = lens.time_delays(x, y, quantity=True)
     assert delays.unit == units.day and (
@@ -22442,10 +22454,7 @@ def test_lensing_Lens_potential_and_time_delays(monkeypatch):
     # independent of the zero point of the potential
     assert (
         numpy.fabs(
-            lens.time_delays(x, y, beta * units.arcsec, 0.0 * units.arcsec)[1]
-            * units.Gyr.to(units.day)
-            / ref
-            - 1.0
+            lens.time_delays(x, y, beta, 0.0)[1] * units.Gyr.to(units.day) / ref - 1.0
         )
         < 1e-10
     )
@@ -22462,7 +22471,7 @@ def test_lensing_Lens_potential_and_time_delays(monkeypatch):
     xx = numpy.array(
         [[beta + thetaE, beta - thetaE], [2.0 * beta + thetaE, 2.0 * beta - thetaE]]
     )
-    out = lens.time_delays(xx * units.arcsec, 0.0 * xx * units.arcsec)
+    out = lens.time_delays(xx, 0.0 * xx)
     assert out.shape == (2, 2)
     assert numpy.fabs(out[1, 1] / out[0, 1] - 2.0) < 1e-9
     return None
@@ -22481,40 +22490,28 @@ def test_lensing_Lens_image_positions(monkeypatch):
     sis = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
     lens = lensing.Lens(sis, Dd, Ds, Dds, zd=0.3)
     thetaE = numpy.hypot(*lens.deflection(1.0 * units.arcsec, 0.0 * units.arcsec))
-    extent = 3.0 * thetaE * units.arcsec
+    extent = 3.0 * thetaE
     for beta in [0.3, 0.9, 0.99]:
-        x, y = lens.image_positions(
-            beta * thetaE * units.arcsec, 0.0 * units.arcsec, extent
-        )
+        x, y = lens.image_positions(beta * thetaE, 0.0, extent)
         assert len(x) == 2, "Singular isothermal sphere does not have two images"
         assert numpy.all(
             numpy.fabs(x / thetaE - numpy.array([beta - 1.0, beta + 1.0])) < 1e-9
         )
         assert numpy.all(numpy.fabs(y / thetaE) < 1e-9)
-    x, y = lens.image_positions(1.2 * thetaE * units.arcsec, 0.0 * units.arcsec, extent)
+    x, y = lens.image_positions(1.2 * thetaE, 0.0, extent)
     assert len(x) == 1 and numpy.fabs(x[0] / thetaE - 2.2) < 1e-9
-    # off axis, and in radians for a source in radians
-    arcsec = 180.0 * 3600.0 / numpy.pi
-    x, y = lens.image_positions(
-        0.3 * thetaE / arcsec,
-        0.4 * thetaE / arcsec,
-        3.0 * thetaE / arcsec,
-        use_physical=False,
-    )
+    # off axis, and in internal units
+    x, y = lens.image_positions(0.3 * thetaE, 0.4 * thetaE, extent, use_physical=False)
     assert numpy.all(
-        numpy.fabs(
-            numpy.sort(numpy.hypot(x, y)) * arcsec / thetaE - numpy.array([0.5, 1.5])
-        )
+        numpy.fabs(numpy.sort(numpy.hypot(x, y)) / thetaE - numpy.array([0.5, 1.5]))
         < 1e-9
     )
     # nothing within a search disk that is too small
-    x, y = lens.image_positions(
-        1.2 * thetaE * units.arcsec, 0.0 * units.arcsec, 0.5 * thetaE * units.arcsec
-    )
+    x, y = lens.image_positions(1.2 * thetaE, 0.0, 0.5 * thetaE)
     assert len(x) == 0 and len(y) == 0
     # the images found give the closed-form time delay
-    x, y = lens.image_positions(0.3 * thetaE * units.arcsec, 0.0 * units.arcsec, extent)
-    delays = lens.time_delays(x[::-1] * units.arcsec, y[::-1] * units.arcsec)
+    x, y = lens.image_positions(0.3 * thetaE, 0.0, extent)
+    delays = lens.time_delays(x[::-1], y[::-1])
     assert (
         numpy.fabs(delays[1] * units.Gyr.to(units.day) / 5.471202781960581 - 1.0) < 1e-9
     )
@@ -22528,21 +22525,43 @@ def test_lensing_Lens_image_positions(monkeypatch):
     lens = lensing.Lens(ellipsoid, Dd, Ds, Dds, shear=(0.03, 0.01))
     expected = {0.02: 4, 0.05: 4, 0.06: 4, 0.07: 2, 0.08: 2, 0.3: 2, 0.5: 2, 0.8: 1}
     for beta, number in expected.items():
-        bx, by = beta * thetaE * units.arcsec, 0.3 * beta * thetaE * units.arcsec
+        bx, by = beta * thetaE, 0.3 * beta * thetaE
         x, y = lens.image_positions(bx, by, extent)
         assert len(x) == number, (
             f"Number of images of a source at {beta} Einstein radii is {len(x)}, not {number}"
         )
-        sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
-        assert numpy.all(
-            numpy.hypot(sx - bx.value, sy - by.value) < 1e-10 * extent.value
-        ), "Image does not satisfy the lens equation"
-        mu = lens.magnification(x * units.arcsec, y * units.arcsec)
+        sx, sy = lens.source_position(x, y)
+        assert numpy.all(numpy.hypot(sx - bx, sy - by) < 1e-10 * extent), (
+            "Image does not satisfy the lens equation"
+        )
+        mu = lens.magnification(x, y)
         # one more image of positive parity than of negative parity, less
         # the central image that this singular lens does not have
         assert numpy.sum(mu > 0.0) == number // 2 + number % 2
         assert numpy.sum(mu < 0.0) == number // 2
         assert numpy.all(numpy.diff(x) >= 0.0), "Images are not ordered"
+
+    # Round trip without any Quantity, with ro and vo set: the images are
+    # floats in radians, which are what the methods take
+    lens = lensing.Lens(ellipsoid, 8e5 / ro, 14e5 / ro, 9e5 / ro, shear=(0.03, 0.01))
+    bx, by = 0.05 * thetaE, 0.015 * thetaE
+    images = lens.image_positions(bx, by, extent)
+    assert len(images[0]) == 4
+    assert not any(isinstance(im, units.Quantity) for im in images)
+    mu = lens.magnification(*images)
+    mu_int = lens.magnification(
+        *lens.image_positions(bx, by, extent, use_physical=False), use_physical=False
+    )
+    assert numpy.all(numpy.fabs(mu / mu_int - 1.0) < 1e-12), (
+        "Magnification at the images returned as floats is wrong"
+    )
+    assert numpy.all(
+        numpy.fabs(mu / lens.magnification(*images, use_physical=False) - 1.0) < 1e-12
+    )
+    sx, sy = lens.source_position(*images)
+    assert numpy.all(numpy.hypot(sx - bx, sy - by) < 1e-10 * extent), (
+        "Source position of the images returned as floats is not that given"
+    )
 
     # A source close to a caustic: the merging images are found (measured
     # limit with the default grid: 1e-5 Einstein radii inside a fold, 1e-4
@@ -22555,30 +22574,29 @@ def test_lensing_Lens_image_positions(monkeypatch):
     ]:
         lens = lensing.Lens(ellipsoid, Dd, Ds, Dds, shear=shear)
         for beta, number in [(caustic - inside, 4), (caustic + inside, 2)]:
-            bx = beta * direction[0] * thetaE * units.arcsec
-            by = beta * direction[1] * thetaE * units.arcsec
+            bx = beta * direction[0] * thetaE
+            by = beta * direction[1] * thetaE
             x, y = lens.image_positions(bx, by, extent)
             assert len(x) == number, (
                 f"Number of images {inside} Einstein radii from a caustic is {len(x)}, not {number}"
             )
-            sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
-            assert numpy.all(
-                numpy.hypot(sx - bx.value, sy - by.value) < 1e-10 * extent.value
-            )
+            sx, sy = lens.source_position(x, y)
+            assert numpy.all(numpy.hypot(sx - bx, sy - by) < 1e-10 * extent)
 
     # A cored lens has a central image: three images, the central one
     # strongly demagnified
+    arcsec = 180.0 * 3600.0 / numpy.pi
     plummer = potential.PlummerPotential(amp=1.0, b=0.05, ro=ro, vo=vo)
     lens = lensing.Lens(plummer, Dd, Ds, Dds)
     x, y = lens.image_positions(
         0.2 * units.arcsec, 0.0 * units.arcsec, 6.0 * units.arcsec
     )
     assert len(x) == 3, "Cored lens does not have three images"
-    mu = lens.magnification(x * units.arcsec, y * units.arcsec)
-    assert numpy.fabs(x[1]) < 0.01 and 0.0 < mu[1] < 1e-3
+    mu = lens.magnification(x, y)
+    assert numpy.fabs(x[1]) < 0.01 / arcsec and 0.0 < mu[1] < 1e-3
     assert mu[0] < 0.0 < mu[2]
-    sx, sy = lens.source_position(x * units.arcsec, y * units.arcsec)
-    assert numpy.all(numpy.hypot(sx - 0.2, sy) < 6e-10)
+    sx, sy = lens.source_position(x, y)
+    assert numpy.all(numpy.hypot(sx - 0.2 / arcsec, sy) < 6e-10 / arcsec)
     return None
 
 
@@ -22593,7 +22611,7 @@ def test_lensing_Lens_critical_curves_and_caustics(monkeypatch):
     sis = potential.PowerSphericalPotential(alpha=2.0, normalize=1.0, ro=ro, vo=vo)
     lens = lensing.Lens(sis, Dd, Ds, Dds)
     thetaE = numpy.hypot(*lens.deflection(1.0 * units.arcsec, 0.0 * units.arcsec))
-    extent = 3.0 * thetaE * units.arcsec
+    extent = 3.0 * thetaE
     # Singular isothermal sphere: the Einstein ring, with a caustic that is
     # a point, and no radial critical curve
     curves = lens.critical_curves(extent)
@@ -22626,8 +22644,8 @@ def test_lensing_Lens_critical_curves_and_caustics(monkeypatch):
     )
     # the magnification is infinite on the curve, and of opposite sign on
     # either side
-    inside = lens.magnification(0.999 * x * units.arcsec, 0.999 * y * units.arcsec)
-    outside = lens.magnification(1.001 * x * units.arcsec, 1.001 * y * units.arcsec)
+    inside = lens.magnification(0.999 * x, 0.999 * y)
+    outside = lens.magnification(1.001 * x, 1.001 * y)
     assert numpy.all(inside < -100.0) and numpy.all(outside > 100.0)
     # without the refinement, the contour of the grid is good to the grid
     ((x0, y0),) = lens.critical_curves(extent, niter=0)
@@ -22639,11 +22657,14 @@ def test_lensing_Lens_critical_curves_and_caustics(monkeypatch):
     )
     err0 = numpy.amax(numpy.fabs(numpy.hypot(x0, y0) - ref0)) / thetaE
     assert 1e-6 < err0 < 1e-2
-    # radians for a potential without units and with use_physical=False
+    # radians with use_physical=False as well, and arcsec as a Quantity
     ((xr, yr),) = lens.critical_curves(extent, use_physical=False)
-    assert numpy.all(numpy.fabs(xr * 180.0 * 3600.0 / numpy.pi - x) < 1e-12 * thetaE)
+    assert numpy.all(numpy.fabs(xr - x) < 1e-12 * thetaE)
     ((xq, yq),) = lens.critical_curves(extent, quantity=True)
     assert xq.unit == units.arcsec
+    assert numpy.all(
+        numpy.fabs(xq.value / (180.0 * 3600.0 / numpy.pi) - x) < 1e-12 * thetaE
+    )
 
     # Singular isothermal ellipsoid: the critical curve is the ellipse
     # kappa = 1/2; with shear along the axes the cusps of the caustic are
@@ -22655,16 +22676,14 @@ def test_lensing_Lens_critical_curves_and_caustics(monkeypatch):
     ((x, y),) = lens.critical_curves(extent)
     m2 = x**2.0 + y**2.0 / 0.7**2.0
     assert numpy.all(numpy.fabs(m2 / numpy.mean(m2) - 1.0) < 1e-12)
-    assert numpy.all(
-        numpy.fabs(lens.convergence(x * units.arcsec, y * units.arcsec) - 0.5) < 1e-12
-    )
+    assert numpy.all(numpy.fabs(lens.convergence(x, y) - 0.5) < 1e-12)
     lens = lensing.Lens(ellipsoid, Dd, Ds, Dds, shear=(0.03, 0.0))
     ((bx, by),) = lens.caustics(extent)
     for cusp, direction in [(numpy.amax(bx), (1.0, 0.0)), (numpy.amax(by), (0.0, 1.0))]:
         for offset, number in [(-1e-3 * thetaE, 4), (1e-3 * thetaE, 2)]:
             x, y = lens.image_positions(
-                (cusp + offset) * direction[0] * units.arcsec,
-                (cusp + offset) * direction[1] * units.arcsec,
+                (cusp + offset) * direction[0],
+                (cusp + offset) * direction[1],
                 extent,
             )
             assert len(x) == number, (
@@ -22679,10 +22698,9 @@ def test_lensing_Lens_critical_curves_and_caustics(monkeypatch):
     radii = sorted(numpy.mean(numpy.hypot(x, y)) for x, y in curves)
     assert radii[0] < 0.2 * radii[1]
     for x, y in curves:
-        assert numpy.all(
-            numpy.fabs(1.0 / lens.magnification(x * units.arcsec, y * units.arcsec))
-            < 1e-9
-        ), "Inverse magnification is not zero on a critical curve"
+        assert numpy.all(numpy.fabs(1.0 / lens.magnification(x, y)) < 1e-9), (
+            "Inverse magnification is not zero on a critical curve"
+        )
     return None
 
 
