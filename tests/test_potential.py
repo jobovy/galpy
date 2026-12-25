@@ -18693,6 +18693,8 @@ def test_TriaxialStaeckelWrapperPotential_exact():
 
     pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
     R, z, phi = _triaxial_staeckel_points(200)
+    # also in the symmetry planes
+    z[:20], phi[20:40], phi[40:60] = 0.0, 0.0, numpy.pi / 2.0
     for kw in ({}, {"u0": 0.7, "p0": 1.0, "q0": 0.4}):
         wrap = TriaxialStaeckelWrapperPotential(
             pot=pot, delta1=0.6, delta2=numpy.sqrt(0.28), **kw
@@ -18703,7 +18705,7 @@ def test_TriaxialStaeckelWrapperPotential_exact():
                     getattr(wrap, func)(R, z, phi=phi)
                     - getattr(pot, func)(R, z, phi=phi)
                 )
-                < 1e-6
+                < 1e-9
             ), (
                 f"TriaxialStaeckelWrapperPotential changes {func} of a Staeckel potential"
             )
@@ -18787,6 +18789,47 @@ def test_TriaxialStaeckelWrapperPotential_general():
     return None
 
 
+# Test that the potential and the force are continuous at the curves where two of the
+# ellipsoidal coordinates meet
+def test_TriaxialStaeckelWrapperPotential_continuous():
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    delta1, delta2 = 0.33, 0.46
+    wrap = TriaxialStaeckelWrapperPotential(
+        pot=halo, delta1=delta1, delta2=delta2, u0=1.4
+    )
+    # points on the y axis (z axis) are on these curves at delta1 (the other two)
+    for axis, focus in (
+        ("y", delta1),
+        ("z", delta2),
+        ("z", numpy.sqrt(delta1**2.0 + delta2**2.0)),
+    ):
+        diffs = []
+        for eps in (1e-3, 1e-4, 1e-6, 1e-8):
+            x = focus + eps * numpy.array([-1.0, 1.0])
+            tiny = numpy.full(2, 1e-8)
+            R, z = (x, tiny) if axis == "y" else (tiny, x)
+            phi = numpy.pi / 2.0
+            force = (
+                wrap.Rforce(R, z, phi=phi)
+                if axis == "y"
+                else wrap.zforce(R, z, phi=phi)
+            )
+            diffs.append(numpy.fabs((force[1] - force[0]) / force[0]))
+            assert numpy.fabs(numpy.diff(wrap(R, z, phi=phi))[0]) < 50.0 * eps, (
+                "TriaxialStaeckelWrapperPotential is not continuous at a focal curve"
+            )
+        assert diffs[1] < 0.2 * diffs[0] and numpy.all(numpy.array(diffs[1:]) < 0.02), (
+            "The force of TriaxialStaeckelWrapperPotential is not continuous at a "
+            "focal curve"
+        )
+    return None
+
+
 # Test the axisymmetric limit: OblateStaeckelWrapperPotential, except for the
 # correction at the focus, which is only zero for a potential of Staeckel form
 def test_TriaxialStaeckelWrapperPotential_oblate():
@@ -18799,8 +18842,10 @@ def test_TriaxialStaeckelWrapperPotential_oblate():
 
     R, z, phi = _triaxial_staeckel_points(100)
     for pot, delta1, tol in (
+        # (the difference decreases as delta1^2)
         (KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.5), 1e-2, 1e-4),
         (KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.5), 1e-3, 1e-6),
+        (KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.5), 1e-4, 1e-8),
         (LogarithmicHaloPotential(normalize=1.0, q=0.75, core=0.2), 1e-3, 1e-3),
     ):
         oblate = OblateStaeckelWrapperPotential(pot=pot, delta=0.5)
