@@ -457,9 +457,7 @@ def test_surfdens_grad_finite_at_edge(backend_name, pot):
     # At the exact removable singularity R == a the dead generic branch's
     # 1/Rma / 1/(R^2-a^2) terms would, without the safe-`where` guards, inject
     # NaNs into reverse-mode autodiff. The guards must keep the gradient FINITE.
-    # (Its *value* at the measure-zero edge point is the R-independent edge
-    # branch's derivative, i.e. 0; we only require finiteness, not FD-match, at
-    # this single kink point.)
+    # (Its value there is checked in test_surfdens_all_heights.)
     a = pot.a
     ad = _surfdens_grad(backend_name, pot, float(a), 0.3)
     assert numpy.isfinite(ad), f"{type(pot).__name__} grad NaN at edge R==a"
@@ -492,9 +490,7 @@ def test_surfdens_all_heights(backend_name, cls, kwargs):
     pot = cls(amp=1.3, **kwargs)
     R = numpy.array([0.01, 0.3, 0.3, 0.8, _A * (1.0 + 1e-9), 3.0, 40.0, 0.4, 2.0])
     z = numpy.array([5.0, 0.1, 2.0, -0.9, 0.7, 2.0, 1.0, numpy.inf, -numpy.inf])
-    if cls is BurkertPotential:  # (loses digits next to R = a)
-        R[4] = 1.4
-    elif cuspy:
+    if cuspy or cls is BurkertPotential:
         R[4] = _A
     # (numpy: one position at a time)
     ref = numpy.array([float(pot._surfdens(*p)) for p in zip(R, z)])
@@ -543,14 +539,15 @@ def test_surfdens_all_heights(backend_name, cls, kwargs):
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
 def test_surfdens_on_the_axis(backend_name):
     # Infinite at R = 0 for the cuspy profiles (0 for z = 0), finite for the
-    # isochrone, and without nan in the derivatives at the other positions
+    # isochrone and Burkert, and without nan in the derivatives at the other positions
     R, z = numpy.array([0.0, 0.0, 0.0, 0.5]), numpy.array([1.0, -numpy.inf, 0.0, 1.0])
     bR, bz = _asarray(backend_name, R), _asarray(backend_name, z)
-    for cls in (HernquistPotential, JaffePotential, NFWPotential, IsochronePotential):
+    finite = (IsochronePotential, BurkertPotential)
+    for cls in (HernquistPotential, JaffePotential, NFWPotential) + finite:
         pot = cls(amp=1.3)
         ref = numpy.array([float(pot._surfdens(*p)) for p in zip(R, z)])
         numpy.testing.assert_allclose(as_numpy(pot._surfdens(bR, bz)), ref, rtol=1e-12)
-        assert ref[2] == 0.0 and numpy.isfinite(ref[0]) == (cls is IsochronePotential)
+        assert ref[2] == 0.0 and numpy.isfinite(ref[0]) == (cls in finite)
         jac = (jax if backend_name == "jax" else torch.func).jacrev(
             lambda v: pot._surfdens(v, bz)
         )
