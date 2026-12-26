@@ -304,6 +304,23 @@ def test_automatic_modes():
         assert numpy.amax(numpy.fabs(as_numpy(o) - r)) < 1e-12
 
 
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_torch_default_precision():
+    # With torch's own default precision (single), nothing of a torus set up
+    # from double-precision actions is rounded to it, nor are actions given as
+    # Python floats
+    th = numpy.linspace(0.0, 6.0, 7)
+    ref = _numpy_lift().xvFreqs(*_J, th, 0.2, th)
+    jr = _arr("torch", [_J[0]])
+    try:
+        torch.set_default_dtype(torch.float32)
+        out = _lift(jr=jr).xvFreqs(*_J, th, 0.2, th)
+    finally:
+        torch.set_default_dtype(torch.float64)
+    for o, r in zip(out, ref):
+        assert numpy.amax(numpy.fabs(as_numpy(o) - r)) < 1e-12
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_unconverged_torus(backend):
     # A torus with too few modes to hold it: on a backend as on numpy, the
@@ -860,3 +877,218 @@ def test_jit_setup_errors():
             jax.make_jaxpr(build(lambda x: dict(jr=x, delta=None)))(jr)
         with pytest.raises(ValueError, match="start=<family>"):
             jax.make_jaxpr(build(lambda x: dict(pot=_pot(x))))(float(_pot()[1]._amp))
+
+
+_JB = (0.097, 0.983, 0.0475)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_resonance_band(backend):
+    # A torus with the modes near a resonance tied to the Staeckel
+    # approximation, inside the island of the 1:1 resonance: on a backend as
+    # on numpy
+    kw = dict(Lzs=_JB[1], jzs=_JB[2], nmodes=(12, 16), resonance_band=0.02)
+    aAn = _lift(jr=_JB[0], **kw)
+    aAb = _lift(jr=_arr(backend, [_JB[0]]), **kw)
+    en, eb = (as_numpy(a.invariance_error(*_JB)) for a in (aAn, aAb))
+    assert eb.shape == en.shape and len(en) > 6
+    assert numpy.amax(numpy.fabs(eb[-1] / en[-1] - 1.0)) < 1e-8
+    th = numpy.linspace(0.0, 6.0, 7)
+    for o, r in zip(aAb.xvFreqs(*_JB, th, 0.2, th), aAn.xvFreqs(*_JB, th, 0.2, th)):
+        assert numpy.amax(numpy.fabs(as_numpy(o) - r)) < 1e-10
+    hn, hb = (as_numpy(a.hessianFreqs(*_JB)[0]) for a in (aAn, aAb))
+    assert numpy.amax(numpy.fabs(hb - hn)) < 1e-9 * numpy.amax(numpy.fabs(hn))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_resonance_band_derivatives(backend, monkeypatch):
+    # The derivatives in the actions of a torus with tied modes, at fixed
+    # tied modes: against differences of numpy tori that are all tied to the
+    # torus of the central actions. The iteration is not Newton's own there,
+    # so that a single last step would give them to 1e-3 only
+    core = _core()
+    kw = dict(nmodes=(12, 16), resonance_band=0.05, tol=1e-12, maxiter=30)
+
+    def torus(jr, lz, jz):
+        aA = _lift(jr=jr, Lzs=lz, jzs=jz, **kw)
+        return aA.xvFreqs(jr, lz, jz, *_TH)
+
+    def flat(J):
+        return jnp.stack([*torus(*J)])
+
+    if backend == "jax":
+        jac = numpy.array(jax.jit(jax.jacfwd(flat))(jnp.array(_JB)))
+    else:
+        J = [_arr(backend, x, grad=True) for x in _JB]
+        jac = numpy.array(
+            [
+                [float(g) for g in torch.autograd.grad(o, J, retain_graph=True)]
+                for o in torus(*J)
+            ]
+        )
+    kept, cls = {}, core.actionAngleLiftInverse
+    lift_tied, start = core._LiftedTorus.lift_tied, cls._start_parameters
+
+    def tied(self, K0, ref, *args):
+        return lift_tied(self, K0, kept.setdefault("ref", ref), *args)
+
+    def parameters(self, *args):
+        return kept.setdefault("start", start(self, *args))
+
+    monkeypatch.setattr(core._LiftedTorus, "lift_tied", tied)
+    monkeypatch.setattr(cls, "_start_parameters", parameters)
+    torus(*_JB)
+    for k in range(3):
+
+        def f(x):
+            J = list(_JB)
+            J[k] = x
+            return numpy.array(torus(*J))
+
+        fd = _fd(f, _JB[k], 2e-4 * _JB[k])
+        assert numpy.amax(numpy.fabs(jac[:, k] - fd)) < 1e-5 * numpy.amax(
+            numpy.fabs(fd)
+        )
+
+
+_BAND = dict(
+    jrs=[0.03, 0.046],
+    Lzs=[0.79, 0.81],
+    jzs=[0.045, 0.07],
+    setup_interp=True,
+    nnodes=(2, 2, 2),
+    nmodes=(12, 16),
+    resonance_band=0.02,
+    delta=0.45,
+)
+
+
+def _band_family(terms):
+    from galpy.actionAngle import actionAngleLiftInverse
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return actionAngleLiftInverse(pot=_pot(), resonant_terms=terms, **_BAND)
+
+
+def _numpy_band_family(terms):
+    if str(terms) not in _NUMPY:
+        _NUMPY[str(terms)] = _band_family(terms)
+    return _NUMPY[str(terms)]
+
+
+# (within the band of the 1:1 resonance, where the tied modes are restored in
+# part)
+_JBF = numpy.array([[0.034, 0.8, 0.049], [0.04, 0.803, 0.0575], [0.036, 0.797, 0.0645]])
+
+
+@pytest.mark.parametrize("terms", [None, [(2, -2)]])
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_resonance_band_family(backend, terms):
+    # A family across the 1:1 resonance with tied modes, restored where it is
+    # evaluated, or without the terms of the tied resonances: set up on a
+    # backend as on numpy (rounding does not decide where the iteration
+    # ends), with the forward transformation
+    from galpy.actionAngle import actionAngleLift
+    from galpy.backend import use
+
+    fam = _numpy_band_family(terms)
+    with use(backend, force=True):
+        famb = _band_family(terms)
+    assert famb.resonances(*_JBF[0]) == fam.resonances(*_JBF[0])
+    assert (2, -2) in fam.resonances(*_JBF[0])
+    th = numpy.array([[0.7, 2.0, 4.0], [0.3, 0.4, 0.5], [1.9, 3.0, 0.2]])
+    ref = numpy.array(fam.xvFreqs(*_JBF.T, *th))
+    out = famb.xvFreqs(*_JBF.T, *th)
+    assert all(_is_backend(backend, o) for o in out)
+    assert numpy.amax(numpy.fabs(numpy.array([as_numpy(o) for o in out]) - ref)) < 1e-10
+    # (the numpy family on the backend's angles, frequencies alone)
+    out = fam.xvFreqs(*_JBF.T, *(_arr(backend, t) for t in th))
+    assert numpy.amax(numpy.fabs(numpy.array([as_numpy(o) for o in out]) - ref)) < 1e-12
+    for a in (famb, fam):
+        Om = a.Freqs(*(_arr(backend, t) for t in _JBF.T))
+        assert (
+            numpy.amax(numpy.fabs(numpy.array([as_numpy(o) for o in Om]) - ref[6:]))
+            < 1e-12
+        )
+    assert (
+        numpy.amax(
+            numpy.fabs(
+                as_numpy(famb.hessianFreqs(*_JBF[0])[0]) - fam.hessianFreqs(*_JBF[0])[0]
+            )
+        )
+        < 1e-9
+    )
+    back = actionAngleLift(famb).actionsFreqsAngles(
+        *(_arr(backend, t) for t in ref[:6])
+    )
+    back = numpy.array([as_numpy(o) for o in back])
+    assert numpy.amax(numpy.fabs(back[:3] - _JBF.T)) < 1e-9
+    assert numpy.amax(numpy.fabs(back[3:6] - ref[6:])) < 1e-9
+    # a torus that starts from the family
+    one = _lift(
+        jr=_arr(backend, [_JBF[0, 0]]),
+        Lzs=_JBF[0, 1],
+        jzs=_JBF[0, 2],
+        nmodes=None,
+        start=famb,
+        maxiter=0,
+    )
+    x = fam(*_JBF[0], *_TH)
+    for o, r in zip(one(*_JBF[0], *_TH)[:5], x):
+        assert abs(float(as_numpy(o)) - r) < 1e-9
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_resonance_band_family_derivatives(backend):
+    # The evaluation of a family with tied modes is differentiable in the
+    # actions, through the weight with which these are restored
+    fam = _numpy_band_family(None)
+    J0 = _JBF[1]
+
+    def f(J):
+        return fam.xvFreqs(*J, *_TH)
+
+    if backend == "jax":
+        jac = numpy.array(jax.jacfwd(lambda J: jnp.stack(f(J)))(jnp.array(J0)))
+    else:
+        J = [_arr(backend, x, grad=True) for x in J0]
+        jac = numpy.array(
+            [
+                [
+                    0.0 if g is None else float(g)
+                    for g in torch.autograd.grad(
+                        o, J, retain_graph=True, allow_unused=True
+                    )
+                ]
+                for o in f(J)
+            ]
+        )
+    for k in range(3):
+
+        def g(x):
+            J = J0.copy()
+            J[k] = x
+            return numpy.array(f(J))
+
+        fd = _fd(g, J0[k], 1e-5)
+        assert numpy.amax(numpy.fabs(jac[:, k] - fd)) < 1e-6 * numpy.amax(
+            numpy.fabs(fd)
+        )
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+@pytest.mark.parametrize("terms", [None, [(2, -2)]])
+def test_jit_setup_resonance_band_family(terms):
+    # The set-up of such families under jax.jit
+    from galpy.backend import use
+
+    ref = _numpy_band_family(terms).xvFreqs(*_JBF[0], *_TH)
+
+    @jax.jit
+    def f(J):
+        with use("jax", force=True):
+            fam = _band_family(terms)
+        return jnp.stack(fam.xvFreqs(*J, *_TH))
+
+    assert numpy.amax(numpy.fabs(numpy.array(f(jnp.array(_JBF[0]))) - ref)) < 1e-10

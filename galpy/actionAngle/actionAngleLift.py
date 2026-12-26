@@ -282,7 +282,8 @@ class actionAngleLift(actionAngle):
         x, dx, _, dq = newton(ftab, q, Lz_in, target, scale, ~ok)
         dq = dq - stop_gradient(dq)
         q = q + dq
-        Om = aAI._family_weights(q[0], Lz_in, q[1], xp) @ ftab["Om"]
+        W = aAI._family_weights(q[0], Lz_in, q[1], xp)
+        Om = aAI._family_tori(W, xp=xp, fam=ftab)[1]
         out = (
             q[0],
             Lz,

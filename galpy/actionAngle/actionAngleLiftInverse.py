@@ -15,7 +15,9 @@
 #   vertical angle and in a Kepler-like anomaly of the radial angle, in
 #   which the series of an eccentric torus is short.
 ###############################################################################
+import copy
 import warnings
+from math import gcd
 
 import numpy
 from numpy.polynomial import chebyshev
@@ -29,10 +31,12 @@ from ..backend import (
     get_namespace,
     has_concrete_truth_value,
     lazy_cond,
+    use,
 )
 from ..backend._namespaces import (
     host_copy,
     is_backend_array,
+    requires_backend_grad,
     set_at,
     stop_gradient,
     under_jax_trace,
@@ -60,6 +64,17 @@ from .actionAngleInverse import actionAngleInverse
 from .actionAngleStaeckel import _focal_length_of, estimateDeltaStaeckel
 from .actionAngleStaeckelInverse import actionAngleStaeckelInverse
 
+# the tables of a family that its evaluation needs
+_FAMILY_TABLES = (
+    "coeffs",
+    "Om",
+    "hessian",
+    "terms",
+    "Om_tied",
+    "coeffs_tied",
+    "Om_terms",
+)
+
 
 def _shear(g, tau, deriv=False, xp=numpy):
     """The shear g(tau) = g[0] sin(tau) + g[1] sin(2 tau) of the vertical
@@ -67,6 +82,31 @@ def _shear(g, tau, deriv=False, xp=numpy):
     if deriv:
         return g[0] * xp.cos(tau) + 2.0 * g[1] * xp.cos(2.0 * tau)
     return g[0] * xp.sin(tau) + g[1] * xp.sin(2.0 * tau)
+
+
+def _window(x, deriv=False, xp=numpy):
+    """A smooth step in |x|: zero at 0, exactly one from 1 on, and
+    infinitely differentiable; with deriv also its derivative with respect
+    to |x|"""
+    x = xp.abs(x)
+    # (exp(-1/x) underflows below 1e-3: the step is exactly 0 or 1 there)
+    inner = (x > 1e-3) & (x < 1.0 - 1e-3)
+    xi = xp.where(inner, x, 0.5)
+    up, down = xp.exp(-1.0 / xi), xp.exp(-1.0 / (1.0 - xi))
+    w = up / (up + down)
+    out = xp.where(inner, w, xp.where(x > 0.5, xp.ones_like(x), xp.zeros_like(x)))
+    if not deriv:
+        return out
+    dw = w * (1.0 - w) * (1.0 / xi**2 + 1.0 / (1.0 - xi) ** 2)
+    return out, xp.where(inner, dw, 0.0)
+
+
+def _resonances_of(modes):
+    """The primitive modes (n_R, n_z) of the resonances of modes, and their
+    pairs, as indices"""
+    bases = sorted({(n // gcd(n, abs(m)), m // gcd(n, abs(m))) for n, m in modes})
+    k = range(len(bases))
+    return bases, [(b, c) for b in k for c in k[b + 1 :]]
 
 
 class _TorusGrid:
@@ -121,7 +161,7 @@ class _TorusGrid:
         half = self.Nz // 2 + 1
         dr = numpy.where(2 * numpy.fabs(nr) == self.Nr, 0.0, 1j * nr)
         dz = numpy.where(2 * numpy.fabs(nz) == self.Nz, 0.0, 1j * nz)[:, :half]
-        self._phases = ((), None)
+        self._phases = self._facs = (None, None)
         # the kept modes' rows and columns, in the order of fftfreq
         kr = numpy.flatnonzero(numpy.fabs(nr[:, 0]) <= self.Mr)
         kz = numpy.flatnonzero(numpy.fabs(nz[0]) <= self.Mz)
@@ -259,39 +299,106 @@ class _TorusGrid:
     def without(self, f, modes):
         """f[..., Nr, Nz] without the Fourier modes (n_R, n_z) of the angles
         in modes and their conjugates"""
-        xp, modes = self.xp, tuple(modes)
-        if modes and self._phases[0] != modes:
-            # (the same modes are taken out many times in a row)
-            phases = [xp.exp(1j * (n * self.tr + m * self.tz)) for n, m in modes]
-            # (those computed in a trace are not valid after it)
-            self._phases = (() if under_trace(phases[0]) else modes, phases)
-        for ph in self._phases[1] if modes else ():
-            f = f - 2.0 * xp.real(self.mean(f * xp.conj(ph))[..., None, None] * ph)
-        return f
+        modes = tuple(modes)
+        if self.xp is numpy:
+            if modes and self._phases[0] != modes:
+                # (the same modes are taken out many times in a row)
+                self._phases = (
+                    modes,
+                    [numpy.exp(1j * (n * self.tr + m * self.tz)) for n, m in modes],
+                )
+            for ph in self._phases[1] if modes else ():
+                f = f - 2.0 * (self.mean(f * numpy.conj(ph))[..., None, None] * ph).real
+            return f
+        return f - self.series(self.project(f, modes), modes) if modes else f
 
-    def solve(self, v, Om, cut, drop=()):
+    def _factors(self, modes):
+        """The factors [modes, Nr] and [modes, Nz] of the Fourier modes of
+        the angles: exp(i [n theta_R + m theta_z]) is a function of tau times
+        exp(i m zeta)"""
+        xp, modes = self.xp, tuple(modes)
+        if self._facs[0] != modes:
+            nm = numpy.array(modes, dtype="float")
+            if xp is not numpy:
+                nm = asarray_on_device(xp, nm, self.dev)
+            er = xp.exp(1j * (nm[:, :1] * self.tr[:, 0] + nm[:, 1:] * self.tz[:, 0]))
+            ez = xp.exp(1j * nm[:, 1:] * (self.tz[0] - self.tz[0, 0]))
+            # (those computed in a trace are not valid after it)
+            self._facs = (None if under_trace(er, ez) else modes, er, ez)
+        return self._facs[1:]
+
+    def project(self, f, modes):
+        """The Fourier coefficients [..., modes] of the real f[..., Nr, Nz]
+        in the angles"""
+        xp = self.xp
+        er, ez = self._factors(modes)
+        A = _cast(xp, f * self.c, ez.dtype) @ xp.conj(ez).T
+        return xp.sum(A * xp.conj(er).T, axis=-2) / (self.Nr * self.Nz)
+
+    def series(self, F, modes):
+        """The real function with the Fourier coefficients F [..., modes] in
+        the angles (and their conjugates at the opposite modes)"""
+        er, ez = self._factors(modes)
+        return 2.0 * self.xp.real((F[..., None, :] * er.T) @ ez)
+
+    def _solve_modes(self, f):
+        """The Fourier transform of f at the modes of a correction"""
+        xp = self.xp
+        return xp.take(xp.take(xp.fft.fft2(f), self._ir, axis=-2), self._iz, axis=-1)
+
+    def _mode_signs(self, lam, modes):
+        """Whether the modes of a correction are those in modes, as
+        [n, m, modes]: 1, -1 for their conjugates, else 0"""
+        xp = self.xp
+        a, b = numpy.array(modes, dtype="float").reshape((-1, 2)).T
+        if xp is not numpy:
+            a, b = (asarray_on_device(xp, t, self.dev) for t in (a, b))
+        n = xp.round(xp.real(stop_gradient(lam)))[:, None, None]
+        m = xp.take(self.nz, self._iz, axis=1)[0][None, :, None]
+        plus, minus = (n == a) & (m == b), (n == -a) & (m == -b)
+        return xp.where(plus, 1.0, xp.where(minus, -1.0, 0.0))
+
+    def solve(self, v, Om, cut, drop=(), band=None, tied=None, pinned=(), restore=None):
         """u with Omega . du/dtheta = v - <v> and <u> = 0; modes of the
         angles whose divisor is below cut |Omega| and the modes in drop are
-        left out"""
+        left out. With band, no mode is left out for its divisor d: a mode
+        with |d| < band |Omega| instead obeys the equation with the weight
+        w = _window(d / band / |Omega|) and, with the weight 1 - w, is tied
+        to the value that leaves u + tied without it (tied=None: to zero),
+        w (i d u - v) + (1 - w) |Omega| (u + tied) = 0; the modes outside
+        the band obey the equation itself; the modes (n_R, n_z) in pinned
+        (n_R the nearest integer to the mode number of the radial angle)
+        are tied fully, whatever their divisor. With restore = (modes, k, s),
+        each of these modes (n_R, n_z), which is k times the primitive mode
+        of its resonance, is instead divided by i k |Omega| and multiplied
+        by s: by its divisor without the distance of the resonance
+        n . Omega / |Omega| / k, which then enters as 1 / s"""
         xp = self.xp
-        W = xp.take(
-            xp.take(
-                xp.fft.fft2(self.c * self.without(v - self.mean(v), drop)),
-                self._ir,
-                axis=-2,
-            ),
-            self._iz,
-            axis=-1,
-        )
+        W = self._solve_modes(self.c * self.without(v - self.mean(v), drop))
         lam, X, Xinv = self._radial_modes(Om)
         div = Om[0] * lam[:, None] + Om[1] * xp.take(self.nz, self._iz, axis=1)
-        ok = xp.abs(div) > cut * xp.hypot(Om[0], Om[1])
-        U = set_at(
-            xp,
-            self._U0,
-            (self._ir[:, None], self._iz[None, :]),
-            X @ xp.where(ok, (Xinv @ W) / xp.where(ok, 1j * div, 1.0), 0.0),
-        )
+        size = xp.hypot(Om[0], Om[1])
+        if band is None:
+            ok = xp.abs(div) > cut * size
+            a = xp.where(ok, (Xinv @ W) / xp.where(ok, 1j * div, 1.0), 0.0)
+            if restore is not None:
+                signs = self._mode_signs(lam, restore[0])
+                there = xp.any(signs != 0.0, axis=-1)
+                k = xp.where(there, xp.sum(xp.abs(signs) * restore[1], axis=-1), 1.0)
+                fac = xp.sum(signs * restore[2], axis=-1)
+                a = xp.where(there, fac * (Xinv @ W) / (1j * k * size), a)
+        else:
+            w = _window(div / band / size, xp=xp)
+            if pinned:
+                there = xp.any(self._mode_signs(lam, pinned) != 0.0, axis=-1)
+                w = xp.where(there, 0.0, w)
+            a = w * (Xinv @ W)
+            if tied is not None:
+                a = a - (1.0 - w) * size * xp.linalg.solve(
+                    X, self._solve_modes(tied - self.mean(tied))
+                )
+            a = a / (w * 1j * div + (1.0 - w) * size)
+        U = set_at(xp, self._U0, (self._ir[:, None], self._iz[None, :]), X @ a)
         u = xp.real(xp.fft.ifft2(U))
         return self.without(u - self.mean(u), drop)
 
@@ -341,6 +448,19 @@ class _TorusGrid:
 def _concat(xp):
     """xp's concatenate (numpy's for numpy < 2)"""
     return getattr(xp, "concat", None) or xp.concatenate
+
+
+def _as64(xp, a, dev):
+    """a in xp in double precision: Python floats through NumPy, because
+    torch rounds them to its default precision"""
+    return at_least_float64(
+        asarray_on_device(xp, a if is_backend_array(a) else numpy.asarray(a), dev)
+    )
+
+
+def _cast(xp, a, dtype):
+    """a as dtype for a matrix product (NumPy needs no cast)"""
+    return a if xp is numpy else xp.astype(a, dtype)
 
 
 def _anomaly(e, th, xp=numpy):
@@ -525,15 +645,15 @@ class _LiftedTorus:
             evaluatePotentials, K
         )
         H = H - self.G.mean(H)
+        if xp is not numpy and modes:
+            return self.G.project(H, modes)
         hs = [
             self.G.mean(H * xp.exp(-1j * (n * self.G.tr + m * self.G.tz)))
             for n, m in modes
         ]
         if xp is numpy:
             return numpy.array(hs)
-        if not hs:
-            return asarray_on_device(xp, numpy.zeros(0, dtype=complex), device_of(K))
-        return xp.stack(hs)
+        return asarray_on_device(xp, numpy.zeros(0, dtype=complex), device_of(K))
 
     def resonances(self, K, Om, Tm, nmax=12):
         """The resonances n = (n_R, n_z) up to order nmax that are active
@@ -603,10 +723,28 @@ class _LiftedTorus:
         )
         return D, N, T
 
-    def step(self, K, Om, J, cut, drop=(), detect=False):
+    def step(
+        self,
+        K,
+        Om,
+        J,
+        cut,
+        drop=(),
+        detect=False,
+        band=None,
+        ref=None,
+        pinned=(),
+        lagrangian=False,
+    ):
         """One Newton step at the actions J -> the corrections of K and of
         the frequencies, and the terms left out: those in drop and, with
-        detect, the resonances that are active at K"""
+        detect, the resonances that are active at K. With band, the modes
+        with a divisor within the band are tied to those of the torus ref
+        (see _TorusGrid.solve). With lagrangian, the modes in drop of the
+        displacement along the normals, which the invariance equation
+        leaves free, are those that take these modes out of
+        omega(dK/dtheta_R, dK/dtheta_z): the torus is then Lagrangian in
+        the terms left out as well"""
         xp, G = self.xp, self.G
         D, N, T = self.torsion(K, Om)
         E = self.flow(K) - Om[0] * D[:, 0] - Om[1] * D[:, 1]
@@ -616,11 +754,30 @@ class _LiftedTorus:
             drop = sorted(set(drop) | set(self.resonances(K, Om, G.mean(T))))
         # the normal part moves the torus: its mean is the change of the
         # actions; the tangential part moves the points along it
-        eta = xp.stack([G.solve(EN[i], Om, cut, drop) for i in range(2)])
+        tied = [[None, None], [None, None]]
+        if band is not None:
+            # the torus relative to ref, in the torus's frame
+            tied = [
+                [_symp(D[:, i], K - ref) for i in range(2)],
+                [-_symp(N[:, i], K - ref) for i in range(2)],
+            ]
+        eta = xp.stack(
+            [G.solve(EN[i], Om, cut, drop, band, tied[0][i], pinned) for i in range(2)]
+        )
+        if lagrangian and drop:
+            # eta = (-d psi / d theta_z, d psi / d theta_R) changes
+            # omega(D_R, D_z) by the Laplacian of psi
+            n, m = numpy.array(drop, dtype="float").T
+            if xp is not numpy:
+                n, m = (asarray_on_device(xp, t, G.dev) for t in (n, m))
+            psi = -G.project(_symp(D[:, 0], D[:, 1]), drop) / (n * n + m * m)
+            eta = eta + G.series(xp.stack([-1j * m * psi, 1j * n * psi]), drop)
         eta = eta + (J - self.actions(K))[:, None, None]
         rhs = xp.einsum("ij...,j...->i...", T, eta) + ED
         dOm = G.mean(rhs)
-        xi = xp.stack([G.solve(rhs[i], Om, cut, drop) for i in range(2)])
+        xi = xp.stack(
+            [G.solve(rhs[i], Om, cut, drop, band, tied[1][i], pinned) for i in range(2)]
+        )
         dK = xp.einsum("ci...,i...->c...", D, xi) + xp.einsum(
             "ci...,i...->c...", N, eta
         )
@@ -760,13 +917,319 @@ class _LiftedTorus:
             list(out),
         )
 
-    def derivatives(self, K, Om, cut, drop=()):
+    def lift_tied(self, K0, ref, J, tol, maxiter, band, pinned=(), depth=8):
+        """The iteration of lift from K0 with the modes whose divisor lies
+        within band |Omega| of zero, and the modes in pinned, tied to those of
+        the torus ref (see _TorusGrid.solve) -> K, the frequencies, the invariance errors of
+        the iterates, and the sizes of the steps (rms over the torus
+        relative to the rms of ref; on a backend only the last one). Near a
+        resonance the invariance error does not go to zero, and the
+        iteration is that of a fixed point, accelerated with the last depth
+        steps while these shrink slowly (Anderson, 1965); it stops when a
+        step is smaller than tol or after maxiter steps, and, when a step is
+        as large as the torus itself or not finite (the iteration diverges),
+        at the iterate with the smallest step"""
+        G = self.G
+        if self.xp is not numpy:
+            ref = G.trunc(stop_gradient(ref))
+            K, Om, errs, size = self._fixed_point_backend(
+                lambda K, Om, J: self.step(
+                    K, Om, J, 0.0, band=band, ref=ref, pinned=pinned
+                ),
+                K0,
+                stop_gradient(self.frequencies(G.trunc(stop_gradient(K0)))),
+                J,
+                tol,
+                maxiter,
+                depth,
+                ref=ref,
+            )
+            return K, Om, errs, size[None]
+        K, ref = G.trunc(K0), G.trunc(ref)
+        Om = self.frequencies(K)
+        scale = numpy.sqrt(G.mean((ref**2).sum(axis=0)))
+        errs, steps, xs, fs = [self.error(K, Om)], [], [], []
+        best = (numpy.inf, K, Om)
+        for _ in range(maxiter):
+            dK, dOm, _ = self.step(K, Om, J, 0.0, band=band, ref=ref, pinned=pinned)
+            dK = G.trunc(dK)
+            steps.append(numpy.sqrt(G.mean((dK**2).sum(axis=0))) / scale)
+            if steps[-1] < best[0]:
+                best = (steps[-1], K, Om)
+            if not steps[-1] < 1.0:
+                K, Om = best[1:]
+                errs.append(self.error(K, Om))
+                break
+            if len(steps) > 1 and steps[-1] < 0.1 * steps[-2]:
+                # (steps that shrink this fast are Newton's own)
+                xs, fs = [], []
+            xs.append(numpy.concatenate([K.ravel(), Om]))
+            fs.append(numpy.concatenate([dK.ravel(), dOm]))
+            del xs[: -depth - 1], fs[: -depth - 1]
+            x = xs[-1] + fs[-1]
+            if len(xs) > 1:
+                # the combination of the last steps with the smallest step
+                dX, dF = numpy.diff(xs, axis=0).T, numpy.diff(fs, axis=0).T
+                x -= (dX + dF) @ numpy.linalg.lstsq(dF, fs[-1], rcond=1e-10)[0]
+            K, Om = x[:-2].reshape(K.shape), x[-2:]
+            errs.append(self.error(K, Om))
+            if not steps[-1] > tol:
+                break
+        return K, Om, numpy.array(errs), numpy.array(steps)
+
+    def lift_without(self, K, Om, J, tol, maxiter, cut, drop, depth=5):
+        """The iteration of lift from the torus K with the frequencies Om
+        (that of lift_tied) to the torus that satisfies the invariance
+        equation apart from the terms in drop and that is Lagrangian (see
+        step): the torus on which the Hamiltonian is a function of the
+        resonant angles of these terms alone. Full steps, accelerated with
+        the last depth steps (Anderson, 1965) -> K, the frequencies, the
+        invariance errors without the terms of the iterates, and the size
+        of the smallest step (rms over the torus relative to the rms of K),
+        whose torus is returned; the iteration stops when a step is smaller
+        than tol, when the steps grow, after three steps that are not smaller
+        than the smallest by a tenth (the steps end at a floor, set by the
+        modes that the torus holds, along which rounding would decide on the
+        smallest one), or after maxiter steps"""
+        G = self.G
+        if self.xp is not numpy:
+            K0, Om0 = stop_gradient(K), stop_gradient(Om)
+            e0 = stop_gradient(self.error(K0, Om0, drop))
+            K, Om, _, size = self._fixed_point_backend(
+                lambda K, Om, J: self.step(K, Om, J, cut, drop, lagrangian=True),
+                K0,
+                Om0,
+                J,
+                tol,
+                maxiter,
+                depth,
+            )
+            return K, Om, self.xp.stack([e0, self.error(K, Om, drop)]), size
+        scale = numpy.sqrt(G.mean((K**2).sum(axis=0)))
+        errs, xs, fs, best = [self.error(K, Om, drop)], [], [], (numpy.inf, K, Om)
+        stalled = 0
+        for _ in range(maxiter):
+            dK, dOm, _ = self.step(K, Om, J, cut, drop, lagrangian=True)
+            dK = G.trunc(dK)
+            size = numpy.sqrt(G.mean((dK**2).sum(axis=0))) / scale
+            stalled += 1
+            if size < 0.9 * best[0]:
+                best, stalled = (size, K, Om), 0
+            if size < tol or not size < 30.0 * best[0] or stalled == 3:
+                break
+            xs.append(numpy.concatenate([K.ravel(), Om]))
+            fs.append(numpy.concatenate([dK.ravel(), dOm]))
+            del xs[: -depth - 1], fs[: -depth - 1]
+            x = xs[-1] + fs[-1]
+            if len(xs) > 1:
+                dX, dF = numpy.diff(xs, axis=0).T, numpy.diff(fs, axis=0).T
+                x -= (dX + dF) @ numpy.linalg.lstsq(dF, fs[-1], rcond=1e-10)[0]
+            K, Om = x[:-2].reshape(K.shape), x[-2:]
+        errs.append(self.error(best[1], best[2], drop))
+        return best[1], best[2], numpy.array(errs), best[0]
+
+    def _fixed_point_backend(self, step, K0, Om, J, tol, maxiter, depth, ref=None):
+        """The iterations of lift_tied (with ref) and of lift_without in
+        jax/torch -> K, the frequencies, the errors of the iterates (with
+        ref), and the size of the last step (of the smallest without ref):
+        the iteration on derivative-free iterates (a while_loop under a jax
+        trace), then steps with no value for the derivatives (at a fixed start
+        and ref). The step is not Newton's own here, so that one step does not
+        give the full derivative: each further one adds a term of the series
+        in the derivative of the step, which shrinks like the steps do. Under a
+        trace the errors are padded with NaN to maxiter + 1"""
+        xp, G = self.xp, self.G
+        sJ, K = stop_gradient(J), G.trunc(stop_gradient(K0))
+        scale = xp.sqrt(G.mean(xp.sum((K if ref is None else ref) ** 2, axis=0)))
+        its, ages = (
+            asarray_on_device(xp, a, device_of(K))
+            for a in (numpy.arange(maxiter + 1.0), numpy.arange(1.0, depth + 1.0))
+        )
+        join, shape = _concat(xp), K.shape
+        n, nh = 4 * G.Nr * G.Nz + 2, depth + 1
+
+        def flat(K, Om):
+            return join([xp.reshape(K, (-1,)), Om])
+
+        def split(x):
+            return xp.reshape(x[:-2], shape), x[-2:]
+
+        def increment(x, J):
+            dK, dOm, _ = step(*split(x), J)
+            return flat(G.trunc(dK), dOm)
+
+        # the state: the iterate, that with the smallest step, the last
+        # iterates and their steps (newest first), how many differences
+        # between these there are, the smallest and the last step, whether
+        # done, the number of steps, that since the smallest one, and the errors
+        # of the iterates
+        def unpack(s):
+            hist = xp.reshape(s[2 * n : (2 + 2 * nh) * n], (2, nh, n))
+            return s[:n], s[n : 2 * n], hist[0], hist[1], s[(2 + 2 * nh) * n :]
+
+        def pack(x, best, xs, fs, rest, errs):
+            return join(
+                [x, best, xp.reshape(xs, (-1,)), xp.reshape(fs, (-1,))]
+                + [xp.stack(rest), errs]
+            )
+
+        def iterate(s):
+            x, best, xs, fs, rest = unpack(s)
+            nold, smin, last, it, stalled = (rest[i] for i in (0, 1, 2, 4, 5))
+            f = increment(x, sJ)
+            size = xp.sqrt(G.mean(xp.sum(split(f)[0] ** 2, axis=0))) / scale
+            better = size < (0.9 if ref is None else 1.0) * smin
+            best = xp.where(better, x, best)
+            smin = xp.where(better, size, smin)
+            stalled = xp.where(better, 0.0, stalled + 1.0)
+            if ref is None:
+                on = (size >= tol) & (size < 30.0 * smin) & (stalled < 3.0)
+                done = ~on
+            else:
+                on = size < 1.0
+                done = ~on | (size <= tol)
+                # (steps that shrink this fast are Newton's own)
+                nold = xp.where(size < 0.1 * last, 0.0, nold)
+            f = xp.where(on, f, 0.0)
+            xs, fs = (join([a[None], b[:-1]]) for a, b in ((x, xs), (f, fs)))
+            # the combination of the last steps with the smallest step (the
+            # rows of differences that there are not zero: their coefficients
+            # are then zero in the solution of least norm)
+            there = (ages <= nold)[:, None]
+            dX, dF = (xp.where(there, a[:-1] - a[1:], 0.0) for a in (xs, fs))
+            c = f @ xp.linalg.pinv(dF, rtol=1e-10)
+            x = xp.where(on, x + f - c @ (dX + dF), best)
+            errs = rest[6:]
+            if ref is not None:
+                errs = xp.where(its == it + 1.0, self.error(*split(x)), errs)
+            nold = xp.clip(nold + 1.0, max=float(depth))
+            rest = [nold, smin, size, xp.astype(done, size.dtype), it + 1.0, stalled]
+            return stop_gradient(pack(x, best, xs, fs, rest, errs))
+
+        x, e = flat(K, Om), stop_gradient(self.error(K, Om))
+        zero, hist = 0.0 * e, xp.stack([0.0 * x] * nh)
+        s = iterate_to_fixed_point(
+            iterate,
+            pack(
+                x,
+                x,
+                hist,
+                hist,
+                [zero, zero + xp.inf, zero, zero, zero, zero],
+                xp.where(its == 0.0, e, xp.nan),
+            ),
+            maxiter,
+            done=lambda s: unpack(s)[-1][3] > 0.5,
+        )
+        x, best, _, _, rest = unpack(s)
+        if ref is None:
+            x = best
+        size, it, errs = rest[1 if ref is None else 2], rest[4], rest[6:]
+
+        def attach(y):
+            # x with the derivatives of a step from y
+            y = y + increment(y, J)
+            return x + (y - stop_gradient(y))
+
+        self._last = {}
+        if has_concrete_truth_value(it):
+            nsteps, y = int(as_numpy(it)), x
+            errs = errs[: nsteps + 1]
+            for _ in range(nsteps):
+                y = attach(y)
+                if not (under_trace(y) or requires_backend_grad(y)):
+                    break
+        else:
+            from ..backend._jax.cond import scan
+
+            y = scan(lambda y, _: (attach(y), None), x, xp.arange(8))[0]
+        # (nothing of a trace's body is valid after it)
+        self._last = {}
+        return *split(y), errs, size
+
+    def restoration(self, K, Om, J, cut, pinned):
+        """The torus one Newton step from the torus K with the tied modes
+        pinned, as a function of the distances d_b = n_b . Omega / |Omega|
+        of the resonances b (the primitive modes n_b of those in pinned)
+        from the torus: the step is a polynomial of second degree in the
+        1 / d_b, whose coefficients are smooth functions of the actions
+        across the resonances, unlike the step itself -> its terms as the
+        Fourier coefficients of the torus with phi - theta_phi [terms, 5, n,
+        m] and the frequencies (R, phi, z) [terms, 3]: the term without a
+        resonance, those of each 1 / d_b, those of each 1 / d_b^2, and those
+        of each pair 1 / d_b / d_c"""
+        xp, G = self.xp, self.G
+        bases, pairs = _resonances_of(pinned)
+        k = numpy.array([gcd(n, abs(m)) for n, m in pinned], dtype="float")
+        of = [
+            bases.index((n // gcd(n, abs(m)), m // gcd(n, abs(m)))) for n, m in pinned
+        ]
+        D, N, T = self.torsion(K, Om)
+        E = self.flow(K) - Om[0] * D[:, 0] - Om[1] * D[:, 1]
+        ED = -xp.stack([_symp(N[:, i], E) for i in range(2)])
+        EN = xp.stack([_symp(D[:, i], E) for i in range(2)])
+        dJ = (J - self.actions(K))[:, None, None]
+        # the resonances' factors: none, one or the other sign of each, pairs
+        unit = numpy.eye(len(bases))
+        s = numpy.concatenate(
+            [0.0 * unit[:1], unit, -unit]
+            + [(unit[b] + unit[c])[None] for b, c in pairs]
+        )[:, of]
+        if xp is not numpy:
+            k, s = (asarray_on_device(xp, t, device_of(K)) for t in (k, s))
+            # (once, outside of a scan's body)
+            G._radial_modes(Om)
+
+        def moved(s):
+            # the step with the modes of resonance b multiplied by its factor
+            def solve(v, Om):
+                return G.solve(v, Om, cut, restore=(pinned, k, s))
+
+            eta = xp.stack([solve(EN[i], Om) for i in range(2)]) + dJ
+            rhs = xp.einsum("ij...,j...->i...", T, eta) + ED
+            xi = xp.stack([solve(rhs[i], Om) for i in range(2)])
+            Kn = K + G.trunc(
+                xp.einsum("ci...,i...->c...", D, xi)
+                + xp.einsum("ci...,i...->c...", N, eta)
+            )
+            Omn = Om + G.mean(rhs)
+            rate = self.Lz / Kn[0] ** 2
+            dphi = solve(rate, Omn)
+            return (
+                G.coefficients(_concat(xp)([Kn, dphi[None]]))[0],
+                xp.stack([Omn[0], G.mean(rate), Omn[1]]),
+            )
+
+        if under_jax_trace(K, s):
+            from ..backend._jax.cond import scan
+
+            C, O = scan(lambda _, s: (None, moved(s)), None, s)[1]
+        else:
+            C, O = (xp.stack(t) for t in zip(*[moved(t) for t in s]))
+
+        nb = len(bases)
+
+        def combine(t):
+            zero, plus, minus = t[:1], t[1 : 1 + nb], t[1 + nb : 1 + 2 * nb]
+            first, second = 0.5 * (plus - minus), 0.5 * (plus + minus) - zero
+            cross = [
+                t[1 + 2 * nb + p][None]
+                - zero
+                - sum(u[i : i + 1] for u in (first, second) for i in pair)
+                for p, pair in enumerate(pairs)
+            ]
+            return _concat(xp)([zero, first, second, *cross])
+
+        return combine(C), combine(O)
+
+    def derivatives(self, K, Om, cut, drop=(), band=None, pinned=()):
         """The derivatives of the torus K and of its frequencies with
         respect to (J_R, L_z, J_z): dK as [3, 4, Nr, Nz] and the Hessian
         dOmega_i / dJ_j of the Hamiltonian in the actions in the order
         (R, phi, z). A change of an action moves the torus along its
         normal vectors by a constant; a change of L_z changes the flow.
-        Each is one linearized invariance equation"""
+        Each is one linearized invariance equation (with band, the tied
+        modes stay as they are)"""
         xp, G = self.xp, self.G
         D, N, T = self.torsion(K, Om)
         dK, hess = [], []
@@ -775,7 +1238,10 @@ class _LiftedTorus:
                 zero = 0.0 * K[0]
                 dX = xp.stack([zero, zero, 2.0 * self.Lz / K[0] ** 3, zero])
                 eta = xp.stack(
-                    [G.solve(_symp(D[:, j], dX), Om, cut, drop) for j in range(2)]
+                    [
+                        G.solve(_symp(D[:, j], dX), Om, cut, drop, band, None, pinned)
+                        for j in range(2)
+                    ]
                 )
                 src = -xp.stack([_symp(N[:, j], dX) for j in range(2)])
             else:
@@ -787,7 +1253,9 @@ class _LiftedTorus:
                 )
                 src = 0.0
             rhs = xp.einsum("ij...,j...->i...", T, eta) + src
-            xi = xp.stack([G.solve(rhs[j], Om, cut, drop) for j in range(2)])
+            xi = xp.stack(
+                [G.solve(rhs[j], Om, cut, drop, band, None, pinned) for j in range(2)]
+            )
             dK.append(
                 xp.einsum("ci...,i...->c...", D, xi)
                 + xp.einsum("ci...,i...->c...", N, eta)
@@ -808,10 +1276,10 @@ class _LiftedTorus:
             )
         return xp.stack(dK), xp.stack(hess, axis=1)
 
-    def azimuth(self, K, Om, cut):
+    def azimuth(self, K, Om, cut, band=None):
         """Omega_phi = <L_z / R^2> and the periodic part of phi - theta_phi"""
         rate = self.Lz / K[0] ** 2
-        return self.G.mean(rate), self.G.solve(rate, Om, cut)
+        return self.G.mean(rate), self.G.solve(rate, Om, cut, band=band)
 
 
 class actionAngleLiftInverse(actionAngleInverse):
@@ -840,6 +1308,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         tol=1e-10,
         maxiter=20,
         cut=1e-3,
+        resonance_band=None,
         ro=None,
         vo=None,
     ):
@@ -878,6 +1347,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             Maximum number of Newton steps.
         cut : float, optional
             Fourier modes whose divisor n . Omega is smaller than cut times the size of the frequencies are left out of a Newton step.
+        resonance_band : float, optional
+            If set, a torus is set up at any actions, also at a resonance: a Fourier mode whose divisor d = n . Omega is within resonance_band times the size of the frequencies of zero is tied to that mode of the torus of the Staeckel approximation, smoothly and fully at d = 0, and no mode is left out (cut is not used). The modes outside the band obey the invariance equation itself, so that away from resonances the torus is that of the potential to within the modes inside the band that it holds; near a resonance it is a torus close to the orbits, and invariance_error tells how far it is from one of the potential; the iteration stops when a step changes the torus by less than ten times tol. Derivatives (hessianFreqs and those of jax/torch) hold the tied modes fixed. For tori from start="staeckel", without resonant_terms unless setup_interp. With setup_interp, the modes (n_R, n_z) up to n_R = 16 whose divisor comes within 2.5 resonance_band of zero at any node are tied at all nodes (resonances returns them), so that the family is smooth across the resonances in its box; its tori are then those of the potential without the terms of these resonances. With setup_interp and resonant_terms as well, each node's torus is taken further, to the torus that satisfies the invariance equation apart from the terms of all multiples of the tied resonances and of those of resonant_terms: on the family's tori the Hamiltonian is then a function of the resonant angles of these resonances alone, to within the interpolation between the nodes, the tied modes are not restored, and a node counts as converged by its invariance error without these terms (nmodes should resolve the vertical angle well; resonances returns the resonances).
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -886,6 +1357,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         Notes
         -----
         - 2026-12-06 - Written - Bovy (UofT)
+        - 2026-12-22 - Added resonance_band - Bovy (UofT)
         """
         actionAngleInverse.__init__(self, ro=ro, vo=vo)
         if pot is None:
@@ -903,6 +1375,14 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._nmodes, self._oversample, self._shear = nmodes, oversample, shear
         self._maxmodes, self._mode_tol = maxmodes, mode_tol
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
+        self._band, self._pinned = resonance_band, ()
+        if resonance_band is not None and (
+            start != "staeckel" or (resonant_terms and not setup_interp)
+        ):
+            raise ValueError(
+                'resonance_band= is for tori from start="staeckel", with '
+                "resonant_terms= only for a family (setup_interp=True)"
+            )
         self._terms = tuple(
             sorted(
                 (int(n), int(m))
@@ -996,15 +1476,20 @@ class actionAngleLiftInverse(actionAngleInverse):
                 # that of the potential along the middle torus
                 fdelta = self._torus_delta(*mid, fdelta, xp, dev, aAI)
             self._family["delta"] = fdelta if xp is numpy else _no_grad(fdelta)
+            if self._band is not None:
+                pinned, delta = self._family_pinned(delta, e, xp)
+                self._pinned = tuple(sorted(set(pinned) | set(self._terms)))
         # (under jax.jit: the tori after the first of a chain as a lax.scan,
         # whose body the program holds once)
-        chain = start == "previous" or (self._interp and not self._terms)
+        chain = start == "previous" or (
+            self._interp and not self._terms and self._band is None
+        )
         # (the focal length of the Staeckel start is a host value: one for
         # all tori of a scan)
         traced = (
             xp is not numpy
             and under_jax_trace(jrs, Lzs, jzs)
-            and (isinstance(delta, list) or bool(numpy.all(delta == delta[0])))
+            and all(d is delta[0] or bool(d == delta[0]) for d in delta)
         )
         n = (1 if chain and family is None else 0) if traced else len(delta)
         for i in range(n):
@@ -1016,7 +1501,7 @@ class actionAngleLiftInverse(actionAngleInverse):
                 jrs[i], Lzs[i], jzs[i], delta[i], xp, dev, prev=prev, e=e, nmodes=modes
             )
             tori.append(torus)
-            if start == "previous" or (self._interp and not self._terms):
+            if chain:
                 # (the part of a torus in the terms left out is that of its
                 # start: only the Staeckel approximation's is a function of
                 # the actions)
@@ -1120,7 +1605,62 @@ class actionAngleLiftInverse(actionAngleInverse):
                 order += [(a, b, c) for c in ic[:: 1 if line % 2 == 0 else -1]]
                 line += 1
         a, b, c = numpy.array(order).T
-        return u[0][a] ** 2.0, u[1][b], u[2][c] ** 2.0, order
+        nodes = (u[0][a] ** 2.0, u[1][b], u[2][c] ** 2.0)
+        self._family["nodes"] = nodes
+        return *nodes, order
+
+    def _family_pinned(self, delta, e, xp=numpy):
+        """The modes (n_R, n_z) that all tori of a family with
+        resonance_band tie to the Staeckel approximation: those up to n_R =
+        16 and |n_z| = 32 (n_z even: the potential is symmetric in z) whose
+        divisor, at the frequencies of the Staeckel approximation, comes
+        within 2.5 resonance_band |Omega| of zero at a node or changes sign
+        between nodes (the nodes include the corners of the box). A mode is
+        then either tied at all nodes or at none, and the tori vary
+        smoothly over the box -> the modes, and the focal lengths of the
+        nodes' starts (estimated here where not given)"""
+        if xp is not numpy:
+            # (a choice: on the host; a rule for the focal length may be one
+            # in xp)
+            host = copy.copy(self)
+            host._pot = host_copy(self._start_pot())
+            mid = self._family["box"].mean(axis=1) ** 2.0
+            mid[1] = self._family["box"][1].mean()
+            given = [None if callable(d) else d for d in delta]
+            with use("numpy", force=True):
+                e = host._start_parameters(*mid, given[0])[1:]
+                pinned, found = host._family_pinned(given, e)
+            return pinned, [d if callable(d) else f for d, f in zip(delta, found)]
+        G = _TorusGrid((16, 16), (3, 3), *e)
+        n, m = numpy.meshgrid(numpy.arange(17), numpy.arange(-32, 33, 2), indexing="ij")
+        div, found = [], []
+        for jr, Lz, jz, d in zip(*self._family["nodes"], delta):
+            d = self._start_parameters(jr, Lz, jz, d)[0]
+            Om = _LiftedTorus(self._pot, Lz, G).frequencies(
+                self._staeckel_torus(jr, Lz, jz, d, G)
+            )
+            found.append(d)
+            div.append((n * Om[0] + m * Om[1]) / numpy.hypot(*Om))
+        div = numpy.array(div)
+        near = (div.min(axis=0) < 2.5 * self._band) & (
+            div.max(axis=0) > -2.5 * self._band
+        )
+        near &= (n > 0) | (m > 0)
+        return tuple(zip(n[near].tolist(), m[near].tolist())), found
+
+    def _left_out(self, G):
+        """The terms left out of the tori of a family with resonant_terms
+        and resonance_band: all multiples of the tied resonances among the
+        modes of the corrections on the grid G, which have twice the modes
+        of the torus"""
+        return tuple(
+            sorted(
+                (k * n, k * m)
+                for n, m in _resonances_of(self._pinned)[0]
+                for k in range(1, 2 * max(G.Mr, G.Mz) + 1)
+                if k * n <= 2 * G.Mr and abs(k * m) <= 2 * G.Mz
+            )
+        )
 
     def _setup_family(self, order, tori, xp=numpy):
         """The tables of a family from its tori: Fourier coefficients,
@@ -1168,6 +1708,20 @@ class actionAngleLiftInverse(actionAngleInverse):
             # resonance has warned)
             terms=table([row(t) for t in tori]),
         )
+        if self._pinned and not self._terms:
+            # (one table of the nodes for each term in turn)
+            half = asarray_on_device(xp, numpy.flatnonzero(nr >= 0), dev)
+            C, O = (
+                xp.moveaxis(table([t["restore"][k] for t in tori]), 1, 0)
+                for k in (1, 2)
+            )
+            fam.update(
+                Om_tied=table([t["restore"][0] for t in tori]),
+                coeffs_tied=xp.reshape(
+                    xp.take(C, half, axis=3), (-1, *fam["coeffs"].shape[1:])
+                ),
+                Om_terms=xp.reshape(O, (-1, 3)),
+            )
 
         # A node counts if its torus converged like the family's tori do and
         # is a torus of the family's Hamiltonian: not one that did not
@@ -1183,12 +1737,24 @@ class actionAngleLiftInverse(actionAngleInverse):
         if xp is not numpy:
             errs = stop_gradient(xp.stack(errs))
             if under_trace(errs):
+                conv = None
+                if self._band is not None:
+                    inside = inside & False
+                    if not self._terms:
+                        conv = xp.stack([t["converged"] for t in tori])
                 return self._bk_family_fit(
-                    xp, [t["errors"] for t in tori], idx, inside, shape
+                    xp, [t["errors"] for t in tori], idx, inside, shape, conv
                 )
             errs = as_numpy(errs)
         errs = numpy.array(errs)[idx]
         good = (errs <= 30.0 * max(numpy.median(errs), self._tol)) & ~inside
+        if self._band is not None and self._terms:
+            # (the terms left out are those of all tied resonances)
+            good = errs <= 30.0 * max(numpy.median(errs), self._tol)
+        elif self._band is not None:
+            # (tori with tied modes are not tori of the potential: their
+            # errors are the tied terms)
+            good = numpy.array([t["converged"] for t in tori])[idx]
         fam["good"] = good
         if good.all():
             return
@@ -1196,8 +1762,9 @@ class actionAngleLiftInverse(actionAngleInverse):
         # action that fits the other nodes best
         fam["degree"] = [max(1, n - 2) for n in shape]
         grid = numpy.array(numpy.meshgrid(*fam["x"], indexing="ij")).reshape((3, -1))
-        basis = self._family_basis(grid[:, good])[0]
-        if numpy.linalg.matrix_rank(basis) < basis.shape[1]:
+        if good.any():
+            basis = self._family_basis(grid[:, good])[0]
+        if not good.any() or numpy.linalg.matrix_rank(basis) < basis.shape[1]:
             raise RuntimeError(
                 f"Only {good.sum()} of the {len(good)} tori of the family converged "
                 "outside of resonances: too few for a family; use a smaller box, a "
@@ -1211,11 +1778,12 @@ class actionAngleLiftInverse(actionAngleInverse):
             galpyWarning,
         )
 
-    def _bk_family_fit(self, xp, errs, idx, inside, shape):
+    def _bk_family_fit(self, xp, errs, idx, inside, shape, conv=None):
         """_setup_family's fit under a trace, where the nodes that count are
         not known: the fit to them (NaN with too few), and whether all count
         (the family then interpolates through all nodes); errs are the tori's
-        errors, padded with NaN after their last, smallest one"""
+        errors, padded with NaN after their last, smallest one; with conv,
+        whether each converged, the nodes that did count"""
         fam = self._family
         errs = stop_gradient(
             xp.stack([xp.min(xp.where(xp.isnan(e), xp.inf, e)) for e in errs])
@@ -1225,6 +1793,8 @@ class actionAngleLiftInverse(actionAngleInverse):
         s, k = xp.sort(errs), len(idx)
         level = xp.clip(0.5 * (s[(k - 1) // 2] + s[k // 2]), min=self._tol)
         good = (errs <= 30.0 * level) & asarray_on_device(xp, ~inside, dev)
+        if conv is not None:
+            good = xp.take(conv, asarray_on_device(xp, idx, dev), axis=0)
         fam["degree"] = [max(1, n - 2) for n in shape]
         grid = numpy.array(numpy.meshgrid(*fam["x"], indexing="ij")).reshape((3, -1))
         basis = asarray_on_device(xp, self._family_basis(grid)[0], dev)
@@ -1352,6 +1922,65 @@ class actionAngleLiftInverse(actionAngleInverse):
             out = tuple(xp.where(fam["all"], w, f) for w, f in zip(out, fit))
         return out if deriv else out[0]
 
+    def _family_tori(self, W, dWs=(), xp=numpy, fam=None):
+        """The family's tori at the weights W [N, nodes] of its nodes, from
+        its tables fam: their Fourier coefficients [N, 5, n, m] and
+        frequencies [N, 3], and the derivatives of the coefficients for the
+        derivatives dWs of the weights. For a family with tied modes, these
+        are restored here: each term of the nodes' Newton step enters with its
+        power of g_b = w(d_b / resonance_band) / d_b, with d_b the distance of
+        the torus from resonance b and w the smooth step that is exactly one
+        for |d_b| > resonance_band, where the step is then Newton's own, and
+        zero at the resonance, where the tied modes stay those of the Staeckel
+        approximation"""
+        fam = self._family if fam is None else fam
+
+        def contract(W, table):
+            flat = xp.reshape(table, (table.shape[0], -1))
+            return xp.reshape(_cast(xp, W, flat.dtype) @ flat, (-1, *table.shape[1:]))
+
+        C, Om = contract(W, fam["coeffs"]), W @ fam["Om"]
+        dC = [contract(dW, fam["coeffs"]) for dW in dWs]
+        if "Om_tied" not in fam:
+            return C, Om, dC
+        bases, pairs = _resonances_of(self._pinned)
+        nT = asarray_on_device(xp, numpy.array(bases, dtype="float").T, device_of(W))
+        # the distance of each resonance and its power of each term: g_b,
+        # g_b^2, g_b g_c
+        Om_t = (W @ fam["Om_tied"])[:, ::2]
+        size = xp.sqrt(xp.sum(Om_t**2, axis=1))[:, None]
+        d = Om_t @ nT / size
+        w, dw = _window(d / self._band, deriv=True, xp=xp)
+        safe = xp.where(d == 0.0, 1.0, d)
+        g = w / safe
+        # (dw is with respect to |d| / resonance_band)
+        dg = (dw * xp.sign(d) / self._band - g) / safe
+        b, c = numpy.array(pairs, dtype="int").reshape((-1, 2)).T
+        if xp is not numpy:
+            b, c = (asarray_on_device(xp, t, device_of(W)) for t in (b, c))
+        gb, gc = xp.take(g, b, axis=1), xp.take(g, c, axis=1)
+        gam = _concat(xp)([g, g**2, gb * gc], axis=1)
+
+        def weights(gam, W):
+            return xp.reshape(gam[:, :, None] * W[:, None, :], (W.shape[0], -1))
+
+        V = weights(gam, W)
+        C = C + contract(V, fam["coeffs_tied"])
+        Om = Om + V @ fam["Om_terms"]
+        for k, dW in enumerate(dWs):
+            dOt = (dW @ fam["Om_tied"])[:, ::2]
+            dgk = (
+                dg * (dOt @ nT - d * xp.sum(Om_t * dOt, axis=1)[:, None] / size) / size
+            )
+            dgam = [
+                dgk,
+                2.0 * g * dgk,
+                xp.take(dgk, b, axis=1) * gc + gb * xp.take(dgk, c, axis=1),
+            ]
+            dV = weights(gam, dW) + weights(_concat(xp)(dgam, axis=1), W)
+            dC[k] = dC[k] + contract(dV, fam["coeffs_tied"])
+        return C, Om, dC
+
     def _family_state(self, jr, Lz, jz, oversample, xp=numpy, dev=None):
         """The family's torus with these actions as the state that a torus
         starts from: on a grid with the family's modes and anomaly"""
@@ -1366,8 +1995,8 @@ class actionAngleLiftInverse(actionAngleInverse):
         )
         if xp is not numpy:
             return self._bk_family_state(xp, dev, G, jr, Lz, jz)
-        W = self._family_weights(*(numpy.atleast_1d(t) for t in (jr, Lz, jz)))[0]
-        half = numpy.einsum("k,kcij->cij", W, fam["coeffs"][:, :4])
+        W = self._family_weights(*(numpy.atleast_1d(t) for t in (jr, Lz, jz)))
+        half = self._family_tori(W)[0][0, :4]
         F = numpy.zeros((4, G.Nr, G.Nz), dtype="complex")
         n, m = fam["n"].astype("int"), fam["m"].astype("int")
         F[:, n[:, None], m[None, :]] = half
@@ -1384,10 +2013,8 @@ class actionAngleLiftInverse(actionAngleInverse):
     def _bk_family_state(self, xp, dev, G, jr, Lz, jz):
         """_family_state in jax/torch (the start: no derivatives)"""
         fam, ftab = self._family, self._bk_tables(xp, dev)["family"]
-        W = self._family_weights(*(xp.reshape(t, (1,)) for t in (jr, Lz, jz)), xp)[0]
-        half = xp.einsum(
-            "k,kcij->cij", xp.astype(W, ftab["coeffs"].dtype), ftab["coeffs"][:, :4]
-        )
+        W = self._family_weights(*(xp.reshape(t, (1,)) for t in (jr, Lz, jz)), xp)
+        half = self._family_tori(W, xp=xp, fam=ftab)[0][0, :4]
         n, m = (asarray_on_device(xp, fam[k].astype("int"), dev) for k in ("n", "m"))
         F = xp.zeros((4, G.Nr, G.Nz), dtype=xp.complex128, device=dev)
         F = set_at(xp, F, (slice(None), n[:, None], m[None, :]), half)
@@ -1409,8 +2036,8 @@ class actionAngleLiftInverse(actionAngleInverse):
         the frequencies [3, N]"""
         fam = self._family
         W, dWr, dWz = self._family_weights(jr, Lz, jz, deriv=True)
-        flat = fam["coeffs"].reshape((W.shape[1], -1))
         x, dx = numpy.empty((5, len(jr))), numpy.empty((4, 4, len(jr)))
+        Om = numpy.empty((3, len(jr)))
         for ii in range(0, len(jr), 256):
             sel = slice(ii, ii + 256)
             tau = _anomaly(fam["e"], thr[sel])
@@ -1418,22 +2045,23 @@ class actionAngleLiftInverse(actionAngleInverse):
             er = fam["weight"] * numpy.exp(1j * fam["n"] * tau[:, None])
             ez = numpy.exp(1j * fam["m"] * zeta[:, None])
 
-            def torus(w, er, ez):
+            def torus(coeffs, er, ez):
                 # each point's torus, summed over its modes
-                coeffs = (w @ flat).reshape((-1,) + fam["coeffs"].shape[1:])
                 return numpy.einsum(
                     "tcj,tj->ct", numpy.einsum("tcij,ti->tcj", coeffs, er), ez
                 ).real
 
-            x[:, sel] = torus(W[sel], er, ez)
-            dx[:, 0, sel] = torus(dWr[sel], er, ez)[:4]
-            dx[:, 1, sel] = torus(dWz[sel], er, ez)[:4]
-            dx[:, 3, sel] = torus(W[sel], er, ez * 1j * fam["m"])[:4]
+            C, Omsel, (dCr, dCz) = self._family_tori(W[sel], (dWr[sel], dWz[sel]))
+            Om[:, sel] = Omsel.T
+            x[:, sel] = torus(C, er, ez)
+            dx[:, 0, sel] = torus(dCr, er, ez)[:4]
+            dx[:, 1, sel] = torus(dCz, er, ez)[:4]
+            dx[:, 3, sel] = torus(C, er, ez * 1j * fam["m"])[:4]
             dx[:, 2, sel] = (
-                torus(W[sel], er * 1j * fam["n"], ez)[:4]
+                torus(C, er * 1j * fam["n"], ez)[:4]
                 - _shear(fam["shear"], tau, deriv=True) * dx[:, 3, sel]
             ) / (1.0 - fam["e"] * numpy.cos(tau))
-        return x, dx, (W @ fam["Om"]).T
+        return x, dx, Om
 
     def _bk_family_point(self, xp, ftab, jr, Lz, jz, thr, thz, deriv=True):
         """_family_point in jax/torch, from the family's tables ftab there:
@@ -1450,6 +2078,24 @@ class actionAngleLiftInverse(actionAngleInverse):
         tau = _anomaly(fam["e"], thr, xp)
         er = weight * xp.exp(1j * n * tau[:, None])
         ez = xp.exp(1j * m * (thz - _shear(fam["shear"], tau, xp=xp))[:, None])
+
+        if "Om_tied" in ftab:
+            # (the restored terms: each point's torus first)
+            C, Om, dC = self._family_tori(
+                W, (dWr, dWz) if deriv else (), xp=xp, fam=ftab
+            )
+
+            def torus(C, er, ez):
+                return xp.real(xp.einsum("tcij,ti,tj->ct", C, er, ez))
+
+            x = torus(C, er, ez)
+            if not deriv:
+                return x, None, Om
+            dz = torus(C, er, ez * 1j * m)
+            dr = torus(C, er * 1j * n, ez)
+            dr = dr - _shear(fam["shear"], tau, deriv=True, xp=xp) * dz
+            dr = dr / (1.0 - fam["e"] * xp.cos(tau))
+            return x, xp.stack([*(torus(c, er, ez) for c in dC), dr, dz], axis=1), Om
 
         def series(er, ez):
             # the tori of the nodes at the points, summed over the modes
@@ -1531,8 +2177,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             Rc = rl(pot, xp.abs(stop_gradient(Lz)), use_physical=False)
             delta = estimateDeltaStaeckel(
                 pot,
-                Rc * asarray_on_device(xp, [0.9, 1.1], dev),
-                Rc * asarray_on_device(xp, [0.1, 0.2], dev),
+                Rc * _as64(xp, [0.9, 1.1], dev),
+                Rc * _as64(xp, [0.1, 0.2], dev),
             )
             if under_jax_trace(delta):
                 # (the Staeckel approximation tabulates on the host)
@@ -1730,21 +2376,59 @@ class actionAngleLiftInverse(actionAngleInverse):
                 "icab,i->cab", prev["dK"], xp.stack([jr, Lz, jz]) - prev["J"]
             )
         J = xp.stack([jr, jz])
+        # (a family's tori are tied in the same modes everywhere; outside
+        # these only the smallest divisors are, or, for a family with
+        # resonant_terms, those within half the band: next to the resonance
+        # of such a family the other modes near it would otherwise grow)
+        band, converged = self._band, True
+        if self._interp and band is not None:
+            band = 0.5 * band if self._terms else self._cut
 
         def lift(detect):
             # the iteration at each number of modes -> the grid, the torus,
             # its frequencies, the errors of all iterates, the terms left out
-            nonlocal modes
+            nonlocal modes, converged
             G, K, errs, drop = G0, K0, None, self._terms
             modes = (G0.Mr, G0.Mz)
             while True:
                 torus = _LiftedTorus(self._pot, Lz, G)
-                K, Om, err, drop = torus.lift(
-                    K, J, self._tol, self._maxiter, self._cut, drop, detect
-                )
+                if band is None:
+                    K, Om, err, drop = torus.lift(
+                        K, J, self._tol, self._maxiter, self._cut, drop, detect
+                    )
+                else:
+                    ref = K0
+                    if G is not G0:
+                        ref = self._start_torus(
+                            jr, Lz, jz, delta, modes, e, xp, dev, aAI
+                        )[1]
+                    # (a step is the error of the iterate before it)
+                    K, Om, err, steps = torus.lift_tied(
+                        K, ref, J, 10.0 * self._tol, self._maxiter, band, self._pinned
+                    )
+                    if self._terms:
+                        # then to the torus without the terms of the tied
+                        # resonances, on which the Hamiltonian is a function
+                        # of their resonant angles alone
+                        drop = self._left_out(G)
+                        K, Om, err2, size = torus.lift_without(
+                            K, Om, J, self._tol, self._maxiter, self._cut, drop
+                        )
+                        err, steps = _concat(xp)([err, err2]), [size]
                 errs = err if errs is None else _concat(xp)([errs, err[1:]])
                 new = more(G.tails(K), self._mode_tol)
                 if new == modes:
+                    if band is not None:
+                        converged = steps[-1] <= 10.0 * self._tol
+                        if has_concrete_truth_value(converged):
+                            converged = concretely_true(converged)
+                            if not converged:
+                                warnings.warn(
+                                    f"The torus (J_R, L_z, J_z) = ({jrf}, {Lzf}, {jzf}) "
+                                    "did not converge: its last step is "
+                                    f"{float(as_numpy(steps[-1])):.1e}",
+                                    galpyWarning,
+                                )
                     return torus, K, Om, errs, drop
                 modes, coarse = new, G
                 G = _TorusGrid(modes, self._oversample, *e, xp=xp, dev=dev)
@@ -1771,7 +2455,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             other = self._setup_torus(jr, Lz, jz, delta, xp, dev, e=efam, nmodes=nmodes)
             if not errs[-1] < other[0]["errors"][-1]:
                 return other
-        if prev is None and failed(errs):
+        if prev is None and band is None and failed(errs):
             # near a resonance there may be no torus to converge to: again
             # without the terms of the resonances that are active
             again = lift(True)
@@ -1797,22 +2481,42 @@ class actionAngleLiftInverse(actionAngleInverse):
                     galpyWarning,
                 )
         G = torus.G
-        Omphi, dphi = torus.azimuth(K, Om, self._cut)
+        if self._terms:
+            # (the torus without its terms is not one with tied modes)
+            band = None
+        Omphi, dphi = torus.azimuth(K, Om, self._cut, band)
         # (a ten times larger cut on the divisors: a mode just above the
         # cut would otherwise put the torus's truncation error, amplified,
         # into the derivatives that a next torus starts from)
-        dK, hess = torus.derivatives(K, Om, 10.0 * self._cut, resonances)
+        dK, hess = torus.derivatives(
+            K,
+            Om,
+            10.0 * self._cut,
+            resonances,
+            band,
+            () if band is None else self._pinned,
+        )
         coeffs, nr, nz = G.coefficients(_concat(xp)([K, dphi[None]]))
+        Om3, restore = (Om[0], Omphi, Om[1]), ()
+        if self._pinned and not self._terms:
+            # the terms of one Newton step from the tied torus, which
+            # restores the tied modes away from their resonances when the
+            # family is evaluated
+            C, O = torus.restoration(K, Om, J, self._cut, self._pinned)
+            restore = (xp.stack(Om3), C[1:], O[1:])
+            coeffs, Om3 = C[0], tuple(O[0, c] for c in range(3))
         return dict(
             coeffs=coeffs,
             nr=nr,
             nz=nz,
             e=G.e,
             shear=G.shear,
-            Om=(Om[0], Omphi, Om[1]),
+            Om=Om3,
+            restore=restore,
             errors=errs,
             hessian=hess,
             resonances=[tuple(int(k) for k in n) for n in resonances],
+            converged=converged,
             terms=xp.abs(torus.terms(K, resonances)),
         ), dict(
             G=G,
@@ -1864,7 +2568,7 @@ class actionAngleLiftInverse(actionAngleInverse):
 
         def on(t, parse, **kw):
             t = parse(t, **kw) if hasattr(t, "unit") else t
-            t = at_least_float64(asarray_on_device(xp, t, dev))
+            t = _as64(xp, t, dev)
             return xp.reshape(t, (1,)) if t.ndim == 0 else t
 
         order = None
@@ -1907,14 +2611,10 @@ class actionAngleLiftInverse(actionAngleInverse):
             "coeffs": [t["coeffs"] for t in tori],
             "nr": [t["nr"] for t in tori],
             "nz": [t["nz"] for t in tori],
-            "e": xp.stack(
-                [asarray_on_device(xp, t["e"], device_of(jrs)) for t in tori]
-            ),
+            "e": xp.stack([_as64(xp, t["e"], device_of(jrs)) for t in tori]),
             "shear": xp.stack(
                 [
-                    xp.stack(
-                        [asarray_on_device(xp, g, device_of(jrs)) for g in t["shear"]]
-                    )
+                    xp.stack([_as64(xp, g, device_of(jrs)) for g in t["shear"]])
                     for t in tori
                 ]
             ),
@@ -1926,7 +2626,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         }
         if self._interp:
             self._bk["family"] = {
-                k: self._family[k] for k in ("coeffs", "Om", "hessian", "terms")
+                k: self._family[k] for k in _FAMILY_TABLES if k in self._family
             }
         if has_concrete_truth_value(jrs[0]):
             self._jrs, self._Lzs, self._jzs = (
@@ -1993,7 +2693,6 @@ class actionAngleLiftInverse(actionAngleInverse):
             inv = inv.ravel()
             order = numpy.argsort(inv, kind="stable")
             first = numpy.searchsorted(inv[order], numpy.arange(len(acts) + 1))
-            flat = fam["coeffs"].reshape((len(fam["Om"]), -1))
 
             def series(sel, coeffs, Om):
                 # the tori coeffs (one, or one for each point) at the points sel
@@ -2013,8 +2712,7 @@ class actionAngleLiftInverse(actionAngleInverse):
 
             for u0 in range(0, len(acts), 256):
                 W = self._family_weights(*acts[u0 : u0 + 256].T)
-                Om = W @ fam["Om"]
-                coeffs = (W @ flat).reshape((-1,) + fam["coeffs"].shape[1:])
+                coeffs, Om, _ = self._family_tori(W)
                 pts = order[first[u0] : first[u0 + len(W)]]
                 u = inv[pts] - u0
                 many = numpy.diff(first[u0 : u0 + len(W) + 1])[u] >= 16
@@ -2059,9 +2757,8 @@ class actionAngleLiftInverse(actionAngleInverse):
                     for t in (jr, jphi, jz)
                 )
             )
-            Om = (
-                self._family_weights(*(t.ravel() for t in acts)) @ self._family["Om"]
-            ).T
+            W = self._family_weights(*(t.ravel() for t in acts))
+            Om = self._family_tori(W)[1].T
         else:
             tori, inv, _ = self._unique_tori(jr, jphi, jz)
             Om = numpy.array([self._tori[ii]["Om"] for ii in tori]).T[:, inv]
@@ -2105,7 +2802,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         if xp is numpy and self._interp:
             W = self._family_weights(*(numpy.atleast_1d(t) for t in acts))[0]
             hess = numpy.einsum("k,kij->ij", W, self._family["hessian"])
-            Om = tuple(W @ self._family["Om"])
+            Om = tuple(self._family_tori(W[None])[1][0])
         elif xp is numpy:
             t = self._torus(*acts)
             hess, Om = t["hessian"], t["Om"]
@@ -2114,7 +2811,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             if self._interp:
                 W = self._family_weights(jr, jphi, jz, xp)[0]
                 hess = xp.einsum("k,kij->ij", W, tabs["family"]["hessian"])
-                Om = W @ tabs["family"]["Om"]
+                Om = self._family_tori(W[None], xp=xp, fam=tabs["family"])[1][0]
             else:
                 ii = self._bk_match(xp, tabs, jr, jphi, jz)[:1]
                 hess = xp.take(tabs["hessian"], ii, axis=0)[0]
@@ -2181,14 +2878,14 @@ class actionAngleLiftInverse(actionAngleInverse):
         Returns
         -------
         list of tuple
-            The resonances (n_R, n_z), with n_R Omega_R + n_z Omega_z close to zero, whose terms were left out: those of resonant_terms= and those within whose islands the torus was found to lie; empty for a torus of the potential itself. A torus within an island does not exist in the potential; the torus that is set up is that of the potential without the Fourier terms (n_R, n_z) of the Hamiltonian, around which the trapped orbits librate. For a family: the terms of resonant_terms=.
+            The resonances (n_R, n_z), with n_R Omega_R + n_z Omega_z close to zero, whose terms were left out: those of resonant_terms= and those within whose islands the torus was found to lie; empty for a torus of the potential itself; for a family with resonance_band=, the modes that are tied to the Staeckel approximation at all nodes. A torus within an island does not exist in the potential; the torus that is set up is that of the potential without the Fourier terms (n_R, n_z) of the Hamiltonian, around which the trapped orbits librate. For a family: the terms of resonant_terms=.
 
         Notes
         -----
         - 2026-12-07 - Written - Bovy (UofT)
         """
         if self._interp:
-            return list(self._terms)
+            return list(self._pinned or self._terms)
         return self._torus(jr, jphi, jz)["resonances"]
 
     def resonance_distance(self, jr, jphi, jz):
@@ -2276,7 +2973,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             }
             if self._interp:
                 cache[key]["family"] = {
-                    k: on(self._family[k]) for k in ("coeffs", "Om", "hessian", "terms")
+                    k: on(self._family[k]) for k in _FAMILY_TABLES if k in self._family
                 }
             if under_trace(cache[key]["e"]):
                 # (constants of a jax.jit trace: not kept)
@@ -2292,9 +2989,7 @@ class actionAngleLiftInverse(actionAngleInverse):
                 (device_of(t) for t in ts if hasattr(t, "shape") and device_of(t)),
                 None,
             )
-        ts = xp.broadcast_arrays(
-            *(at_least_float64(asarray_on_device(xp, t, dev)) for t in ts)
-        )
+        ts = xp.broadcast_arrays(*(_as64(xp, t, dev) for t in ts))
         shape = tuple(ts[0].shape)
         tabs = self._bk_tables(xp, dev, under_trace(*ts))
         return [xp.reshape(t, (-1,)) for t in ts], shape, tabs
@@ -2383,7 +3078,8 @@ class actionAngleLiftInverse(actionAngleInverse):
         scalar = all(len(getattr(t, "shape", ())) == 0 for t in (jr, jphi, jz))
         (jr, jphi, jz), shape, tabs = self._bk_inputs(xp, jr, jphi, jz)
         if self._interp:
-            Om = self._family_weights(jr, jphi, jz, xp) @ tabs["family"]["Om"]
+            W = self._family_weights(jr, jphi, jz, xp)
+            Om = self._family_tori(W, xp=xp, fam=tabs["family"])[1]
         else:
             Om = xp.take(tabs["Om"], self._bk_match(xp, tabs, jr, jphi, jz), axis=0)
         if scalar:
