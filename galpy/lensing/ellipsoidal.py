@@ -2695,7 +2695,12 @@ def _within_range(pot, x, y):
 
     """
     r = numpy.hypot(x, y) / pot.a
-    bad = (r != 0.0) & ((r < _CLOSED_FORM_RMIN) | (r > _CLOSED_FORM_RMAX))
+    # The limits themselves are within the range, also when the rounding of
+    # the radius (which differs between platforms) puts it just beyond one
+    bad = (r != 0.0) & (
+        (r < _CLOSED_FORM_RMIN * (1.0 - 1e-12))
+        | (r > _CLOSED_FORM_RMAX * (1.0 + 1e-12))
+    )
     if not numpy.any(bad):
         return x, y, None
     return numpy.where(bad, pot.a, x), numpy.where(bad, 0.0, y), bad

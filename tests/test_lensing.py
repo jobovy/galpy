@@ -3914,3 +3914,20 @@ def test_elliptical_closed_forms_nan_outside_range():
         assert numpy.all(numpy.isnan(lensing.deflection(pot, x[0], y[0])))
         assert numpy.ndim(lensing.deflection(pot, x[0], y[0])[0]) == 0
         assert ellipsoidal._within_range(ep, numpy.zeros(2), numpy.zeros(2))[2] is None
+        # the limits themselves are inside, also when the radius rounds to
+        # one unit in the last place beyond them (as it does on some
+        # platforms for positions at 1e-150)
+        edge = pot.a * numpy.array(
+            [
+                numpy.nextafter(1e-150, 0.0),
+                1e-150,
+                numpy.nextafter(1e30, numpy.inf),
+                1e30,
+            ]
+        )
+        assert ellipsoidal._within_range(ep, edge, numpy.zeros(4))[2] is None
+        assert numpy.all(
+            ellipsoidal._within_range(
+                ep, pot.a * numpy.array([0.99e-150, 1.01e30]), numpy.zeros(2)
+            )[2]
+        )
