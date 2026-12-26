@@ -1147,15 +1147,19 @@ def _fast_potential(pot, x, y, nu=None):
         # rho_J = rho' - a d rho'/d a with rho' = amp a^2 [1/m^2 - 1/(m [m+a])]
         # (isothermal minus generator), whose potential is homogeneous of
         # degree one in (x, y, a): psi_J = x.alpha' (see _elliptical_jaffe)
-        part = _elliptical_jaffe(pot, x, y, False, without_nfw=True)
-        return None if part is None else x * part[0] + y * part[1]
+        xs, ys, bad = _within_range(pot, x, y)
+        part = _elliptical_jaffe(pot, xs, ys, False, without_nfw=True)
+        if part is None:
+            return None
+        return _nan_outside_range(xs * part[0] + ys * part[1], bad)
     if not issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
         return None
     P, prefac = _projected_shape(pot)
     hernquist = issubclass(kind, TriaxialHernquistPotential)
     if P[0, 1] != 0.0 or P[0, 0] != P[1, 1]:
         if hernquist:
-            return _elliptical_hernquist_potential(pot, x, y)
+            xs, ys, bad = _within_range(pot, x, y)
+            return _nan_outside_range(_elliptical_hernquist_potential(pot, xs, ys), bad)
         nu = _DEFAULT_NU if nu is None else nu
         out, norm = _potential_integral(pot, x, y, nu)
         _warn_if_not_converged(
@@ -2588,7 +2592,7 @@ def _elliptical_jaffe(pot, x, y, hess, without_nfw=False):
 
     and that of the NFW part is subtracted. kappa' / kappa_s = pi / m - 2 F(m) is written beyond the scale ellipse as (2 m arcsin[1/m] - pi / [sqrt(m^2-1) + m]) / (m sqrt[m^2-1]), which does not cancel.
 
-    Checked against quadrature of the one-dimensional deflection integral at 40 digits for axis ratios from 0.1 to 0.9999 and radii from 1e-8 to 1e7 scales: deflection, Hessian and potential agree to about 1e-14 or better (tests: test_elliptical_jaffe_closed_form). Range: squares of the position are formed here and in the NFW part, so the results are finite and vary smoothly only for radii between about 1e-150 and 1e48 scale lengths (Hessian; the deflection to 1e100, the potential from 1e-300 to 1e150), measured for one shape; outside that range they are nan or wrong, although _generator_bracket itself holds from 1e-200 to 1e200.
+    Checked against quadrature of the one-dimensional deflection integral at 40 digits for axis ratios from 0.1 to 0.9999 and radii from 1e-8 to 1e7 scales: deflection, Hessian and potential agree to about 1e-14 or better (tests: test_elliptical_jaffe_closed_form). Range: squares of the position are formed here and in the NFW part, which under- or overflow far from the scale radius; the public functions return nan outside 1e-150 to 1e30 scale radii (see _within_range), although _generator_bracket itself holds from 1e-200 to 1e200.
 
     - 2026-12-25 - Written - Bovy (UofT)
 
@@ -2660,6 +2664,58 @@ def _elliptical_jaffe(pot, x, y, hess, without_nfw=False):
     return [pxx - nxx, pxy - nxy, 2.0 * kappa - pxx - nyy]
 
 
+# Range of radii, in units of the scale radius, over which the closed forms of
+# the elliptical NFW, Hernquist and Jaffe lenses are returned; outside it they
+# form powers of the position that under- or overflow
+_CLOSED_FORM_RMIN = 1e-150
+_CLOSED_FORM_RMAX = 1e30
+
+
+def _within_range(pot, x, y):
+    """
+    Positions at which the closed forms of the elliptical NFW, Hernquist and Jaffe lenses can be evaluated, and those at which they cannot.
+
+    Parameters
+    ----------
+    pot : TwoPowerTriaxialPotential
+        Component with an NFW, Hernquist or Jaffe profile.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+
+    Returns
+    -------
+    tuple
+        (x, y, bad): the positions with those whose radius is nonzero and below 1e-150 or above 1e30 scale radii replaced by (a, 0), and the mask of the replaced positions (None if there are none).
+
+    Notes
+    -----
+    The closed forms form powers of the position, which under- or overflow far from the scale radius; the results are then nan in most places but wrong without a sign of it in some (for example, the Hessian of the NFW lens beyond 1e38 scale radii, where it is of order one in error, and its deflection beyond 1e74, where it is zero). Measured against quadrature at 50 + 5 |log10 r| digits (q = 0.7): deflection and Hessian of the three lenses are within 1e-15 (NFW, Hernquist) and 3e-14 (Jaffe) from 1e-149.5 to 1e36 scale radii, and the potentials of the Hernquist and Jaffe lenses within 3e-15 of the line integral of the deflection from 1e-100 to 1e36. The lower limit is where the squares of the position start to underflow (the nearly round forms are tested at 1e-150 itself); the upper limit leaves eight decades to where the Hessian of the NFW lens fails. The center itself is left alone. See _nan_outside_range.
+
+    - 2026-12-25 - Written - Bovy (UofT)
+
+    """
+    r = numpy.hypot(x, y) / pot.a
+    # The limits themselves are within the range, also when the rounding of
+    # the radius (which differs between platforms) puts it just beyond one
+    bad = (r != 0.0) & (
+        (r < _CLOSED_FORM_RMIN * (1.0 - 1e-12))
+        | (r > _CLOSED_FORM_RMAX * (1.0 + 1e-12))
+    )
+    if not numpy.any(bad):
+        return x, y, None
+    return numpy.where(bad, pot.a, x), numpy.where(bad, 0.0, y), bad
+
+
+def _nan_outside_range(out, bad):
+    # Results of a closed form evaluated at the positions of _within_range,
+    # nan at the positions that it replaced
+    if out is None or bad is None:
+        return out
+    if isinstance(out, list):
+        return [numpy.where(bad, numpy.nan, o)[()] for o in out]
+    return numpy.where(bad, numpy.nan, out)[()]
+
+
 def _checked(pot, x, y, nu, n, hess):
     if issubclass(_kind(pot), PowerTriaxialPotential):
         # Closed form: nothing to check
@@ -2668,14 +2724,19 @@ def _checked(pot, x, y, nu, n, hess):
     if out is not None:
         # Closed form as well
         return out
-    out = _elliptical_nfw(pot, x, y, hess)
-    if out is None:
-        out = _elliptical_hernquist(pot, x, y, hess)
-    if out is None:
-        out = _elliptical_jaffe(pot, x, y, hess)
-    if out is not None:
-        # Closed form as well
-        return out
+    if issubclass(
+        _kind(pot),
+        (TriaxialNFWPotential, TriaxialHernquistPotential, TriaxialJaffePotential),
+    ):
+        xs, ys, bad = _within_range(pot, x, y)
+        out = _elliptical_nfw(pot, xs, ys, hess)
+        if out is None:
+            out = _elliptical_hernquist(pot, xs, ys, hess)
+        if out is None:
+            out = _elliptical_jaffe(pot, xs, ys, hess)
+        if out is not None:
+            # Closed form as well
+            return _nan_outside_range(out, bad)
     return _integrated(pot, x, y, nu, n, hess)
 
 
