@@ -395,16 +395,15 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
         frame, and the rotation matrix used (None when there is none)"""
         xyz = numpy.array([x, y, z])
         if self._center_type is not None:
-            xyz = xyz - self._center_at(t)
+            xyz = (xyz.T - self._center_at(t)).T
         rot = self._rot_at(t)
         xyzp = xyz if rot is None else numpy.dot(rot, xyz)
         if self._offset is not None:
-            xyzp += self._offset
-        if numpy.isinf(x):
-            # at infinity along x (see _evaluate and _dens), a component
-            # without x in it is inf * 0 = nan after the rotation; it is
-            # finite
-            xyzp[numpy.isnan(xyzp)] = 0.0
+            xyzp = (xyzp.T + self._offset).T
+        # at infinity along x (see _evaluate and _dens), a component
+        # without x in it is inf * 0 = nan after the rotation; it is
+        # finite
+        xyzp[numpy.isnan(xyzp) & numpy.isinf(x)] = 0.0
         return xyzp, rot
 
     def _inv_rot_at(self, rot):
@@ -414,12 +413,23 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
     def __getattr__(self, attribute):
         return super().__getattr__(attribute)
 
-    @check_potential_inputs_not_arrays
     def _evaluate(self, R, z, phi=0.0, t=0.0):
-        x, y, z = coords.cyl_to_rect(R, phi, z) if not numpy.isinf(R) else (R, 0.0, z)
-        xyzp, _ = self._to_body(x, y, z, t)
-        Rp, phip, zp = coords.rect_to_cyl(xyzp[0], xyzp[1], xyzp[2])
-        return _evaluatePotentials(self._pot, Rp, zp, phi=phip, t=t)
+        # (takes arrays of positions, but at one time)
+        if numpy.size(t) > 1:
+            raise TypeError(
+                "RotateAndTiltWrapperPotential does not accept arrays of times. "
+                "Please input scalars"
+            )
+        R, z, phi = numpy.broadcast_arrays(R, z, phi)
+        inf = numpy.isinf(R)
+        x = numpy.where(inf, R, R * numpy.cos(phi))
+        y = numpy.where(inf, 0.0, R * numpy.sin(phi))
+        xyzp, _ = self._to_body(x.ravel(), y.ravel(), z.ravel(), t)
+        Rp, phip, zp = coords.rect_to_cyl(*xyzp)
+        if R.size == 1:
+            Rp, phip, zp = Rp[0], phip[0], zp[0]
+        out = _evaluatePotentials(self._pot, Rp, zp, phi=phip, t=t)
+        return out if R.ndim == 0 else numpy.reshape(out, R.shape)
 
     @check_potential_inputs_not_arrays
     def _Rforce(self, R, z, phi=0.0, t=0.0):

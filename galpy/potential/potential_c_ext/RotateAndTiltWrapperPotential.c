@@ -100,6 +100,19 @@ static void RotateAndTiltWrapperPotentialtobody(double * x, double * y,
     *z += *(args+21);
   }
 }
+double RotateAndTiltWrapperPotentialEval(double R, double z, double phi,
+                 double t, struct potentialArg * potentialArgs){
+    double rot[9];
+    bool rotSet;
+    double x, y;
+    cyl_to_rect(R, phi, &x, &y);
+    RotateAndTiltWrapperPotentialtobody(&x, &y, &z, t, rot, &rotSet,
+                                        potentialArgs);
+    rect_to_cyl(x,y,&R,&phi);
+    return *(potentialArgs->args)
+      * calcPotential(R,z,phi,t,potentialArgs->nwrapped,
+                      potentialArgs->wrappedPotentialArg);
+}
 void RotateAndTiltWrapperPotentialxyzforces(double R, double z, double phi,
                  double t, double * Fx, double * Fy, double * Fz,
                  struct potentialArg * potentialArgs){

@@ -8397,6 +8397,57 @@ def test_actionsFreqsAngles_staeckelTriaxial():
     return None
 
 
+# Results are not reused after focal lengths or a rotation are no longer given
+def test_actionsFreqsAngles_staeckelTriaxial_reuse():
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential, PerfectEllipsoidPotential
+
+    vxvv = [1.0, 0.1, 0.4, 0.2, 0.1, 0.5]
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    turn = numpy.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    options = (
+        {},
+        {"delta1": 0.2},
+        {},
+        {"delta2": 0.3},
+        {"delta1": 0.2, "delta2": 0.3},
+        {"delta1": 0.2},
+        {"rotation": turn},
+        {},
+    )
+    o = Orbit(vxvv)
+    for method in ("jr", "Or", "wr", "zmax"):
+        kwargs = {"analytic": True} if method == "zmax" else {}
+        for option in options:
+            tkwargs = {"pot": pot, "type": "staeckelTriaxial", **kwargs, **option}
+            out = getattr(o, method)(**tkwargs)
+            assert numpy.isclose(
+                out, getattr(Orbit(vxvv), method)(**tkwargs), rtol=1e-10
+            )
+    # arrays that are changed in place
+    delta, trot = numpy.array([0.2]), numpy.eye(3)
+    kwargs = {"pot": pot, "type": "staeckelTriaxial", "delta2": 0.4}
+    o.jr(delta1=delta, rotation=trot, **kwargs)
+    delta[0] = 0.6
+    assert numpy.isclose(
+        o.jr(delta1=delta, rotation=trot, **kwargs),
+        Orbit(vxvv).jr(delta1=0.6, **kwargs),
+        rtol=1e-10,
+    )
+    trot[:] = turn
+    assert numpy.isclose(
+        o.jr(delta1=delta, rotation=trot, **kwargs),
+        Orbit(vxvv).jr(delta1=0.6, rotation=turn, **kwargs),
+        rtol=1e-10,
+    )
+    # focal lengths are still necessary when they were given before
+    halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    o.jr(pot=halo, type="staeckelTriaxial", delta1=0.3, delta2=0.4)
+    with pytest.raises(OSError, match="Must specify delta1= and delta2="):
+        o.jr(pot=halo, type="staeckelTriaxial")
+    return None
+
+
 def test_actionsFreqsAngles_staeckelTriaxial_errors():
     from galpy.orbit import Orbit
     from galpy.potential import TriaxialNFWPotential
