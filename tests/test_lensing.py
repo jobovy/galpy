@@ -3972,3 +3972,47 @@ def test_chi2():
     assert numpy.all(
         numpy.abs(ellipsoidal._chi2(small) - ellipsoidal._chi2_series(small)) == 0.0
     )
+
+
+def test_elliptical_jaffe_round_and_rotated():
+    # A round TriaxialJaffePotential (b = c = 1) that is rotated has a
+    # projected shape matrix that is a multiple of the identity only up to
+    # rounding; the closed form of the elliptical lens divides by
+    # sqrt(1-q^2) = 0 for it and returned nan. It has to give the lens of
+    # the spherical JaffePotential
+    from galpy.potential import JaffePotential, TriaxialJaffePotential
+
+    rng = numpy.random.default_rng(4)
+    x, y = rng.uniform(-3.0, 3.0, (2, 30))
+    sph = JaffePotential(amp=1.3, a=1.5)
+    refs = [
+        lensing.deflection(sph, x, y),
+        lensing.hessian(sph, x, y),
+        [lensing.lensing_potential(sph, x, y)],
+    ]
+    for zvec, pa in [
+        ([0.1, 0.2, 0.9], 0.3),
+        ([1.0, 0.0, 0.0], 1.1),
+        ([-0.4, 0.5, 0.2], 2.5),
+    ]:
+        pot = TriaxialJaffePotential(amp=1.3, a=1.5, b=1.0, c=1.0, zvec=zvec, pa=pa)
+        outs = [
+            lensing.deflection(pot, x, y),
+            lensing.hessian(pot, x, y),
+            [lensing.lensing_potential(pot, x, y)],
+        ]
+        for out, ref in zip(outs, refs):
+            scale = numpy.sqrt(sum(r**2.0 for r in ref))
+            for o, r in zip(out, ref):
+                assert numpy.all(numpy.abs(o - r) < 1e-12 * scale), (
+                    "Lens of a rotated, round TriaxialJaffePotential does not agree with that of the JaffePotential"
+                )
+    # the reported case
+    ax, ay = lensing.deflection(
+        TriaxialJaffePotential(a=1.5, b=1.0, c=1.0, zvec=[0.1, 0.2, 0.9], pa=0.3),
+        0.4,
+        0.7,
+    )
+    assert numpy.isfinite(ax) and numpy.isfinite(ay), (
+        "Deflection of a rotated, round TriaxialJaffePotential is not finite"
+    )

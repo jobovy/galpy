@@ -2687,7 +2687,9 @@ def _elliptical_jaffe(pot, x, y, hess, without_nfw=False):
     if not issubclass(_kind(pot), TriaxialJaffePotential):
         return None
     P, mean, diff, q2 = _gaussian_shape(pot)
-    if diff == 0.0:
+    if diff == 0.0 or 1.0 - q2 < _GAUSSIAN_ROUND:
+        # Round, also when rounding in a rotation leaves a shape matrix that
+        # is not exactly a multiple of the identity (then S = 0 below)
         return None
     _, prefac = _projected_shape(pot)
     kappas = 4.0 * numpy.pi * pot._amp * prefac * pot.a
