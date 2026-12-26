@@ -2703,7 +2703,11 @@ def test_lensing_potential_closed_forms():
     # Another profile: neither a closed form nor the integral
     assert (
         ellipsoidal._fast_potential(
-            ellipsoidal._as_ellipsoidal(potential.JaffePotential(a=1.0)), x, y
+            ellipsoidal._as_ellipsoidal(
+                potential.PerfectEllipsoidPotential(a=1.0, b=0.8, c=0.6)
+            ),
+            x,
+            y,
         )
         is None
     )
@@ -3796,8 +3800,15 @@ def test_elliptical_jaffe_potential_closed_form():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         ellipsoidal._fast_potential(pot, x, y, nu=2)
-    # A circular projection has no closed form here
-    assert ellipsoidal._fast_potential(T(a=2.0, b=1.0, c=0.6), x, y) is None
+    # A circular projection has its own closed form (_circular_jaffe)
+    pot = T(amp=1.1, a=2.0, b=1.0, c=0.6)
+    ax, ay = lensing.deflection(pot, x[:, None] * t, y[:, None] * t)
+    ref = ((x[:, None] * ax + y[:, None] * ay) * w).sum(axis=1)
+    assert numpy.all(
+        numpy.fabs(ellipsoidal._fast_potential(pot, x, y) / ref - 1.0) < 1e-12
+    ), (
+        "Closed-form lensing potential of a circular Jaffe component does not agree with the line integral of its deflection"
+    )
 
 
 # Reference values for the deflection alpha_x - i alpha_y = (4 q / S) B, S =
@@ -4016,3 +4027,81 @@ def test_elliptical_jaffe_round_and_rotated():
     assert numpy.isfinite(ax) and numpy.isfinite(ay), (
         "Deflection of a rotated, round TriaxialJaffePotential is not finite"
     )
+
+
+# Functions of the circular Jaffe lens at x = R / a, computed once with
+# mpmath at 500 digits (the far field cancels to 1/x): g(x) = pi - 2 x F(x),
+# with which the projected mass within x is M x g / 2, and its integral from
+# zero P(x) = pi x - 2 [(x^2-1) F(x) + ln(2/x)], with F(x) = arccos(1/x) /
+# sqrt(x^2-1) and its continuation below x = 1
+# fmt: off
+_JAFFE_CIRCULAR_REFERENCE = numpy.array(
+    [
+        [1e-120, 3.1415926535897932385, 3.1415926535897931713e-120],
+        [1e-30, 3.1415926535897932385, 3.1415926535897935003e-30],
+        [1e-8, 3.1415922713132347482, 3.1415924574515140591e-8],
+        [1e-3, 3.1263908415698013507, 0.0031334917492925247083],
+        [0.2, 2.205711343486223097, 0.51537863322700383448],
+        [0.7, 1.3858888026197450701, 1.3786262713651063836],
+        [0.97, 1.1619594704966785189, 1.7207468619348567316],
+        [0.999, 1.1422597205042377892, 1.7541563663495842222],
+        [1.001, 1.1409263866756662221, 1.7564395519234304142],
+        [1.04, 1.1155505351278289396, 1.8004370433176567074],
+        [1.6, 0.84685425569101138317, 2.3428912051639374677],
+        [5, 0.34623821285518543287, 4.1228434161711588558],
+        [300, 0.0066492626118562833596, 12.026499183052656298],
+        [1e6, 1.9999984292050065373e-6, 28.244728325604317718],
+        [1e20, 2.0e-20, 92.717109358641936742],
+        [1e120, 2.00000000000000004e-120, 553.23412795745107351],
+    ]
+)
+# fmt: on
+
+
+def test_circular_jaffe_closed_form():
+    # Deflection, Hessian, and lensing potential of the spherical Jaffe lens
+    # in closed form, against stored values from 1e-120 to 1e120 scale radii
+    # and around the scale radius
+    from galpy.lensing import ellipsoidal
+    from galpy.potential import JaffePotential, TriaxialJaffePotential
+
+    x, g, P = _JAFFE_CIRCULAR_REFERENCE.T
+    assert numpy.all(
+        numpy.fabs(ellipsoidal._circular_jaffe_functions(x, False) - g) < 3e-15 * g
+    ), "Mass function of the circular Jaffe lens does not agree with its reference"
+    assert numpy.all(
+        numpy.fabs(ellipsoidal._circular_jaffe_functions(x, True) - P) < 3e-15 * P
+    ), "Potential function of the circular Jaffe lens does not agree with its reference"
+    # the lens: alpha = 2 M g / a along the radius (M = amp), tangential
+    # eigenvalue of the Hessian alpha / R, lensing potential 2 M P up to a
+    # constant
+    amp, a = 1.3, 1.5
+    pot = JaffePotential(amp=amp, a=a)
+    R = a * x
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ax, ay = lensing.deflection(pot, 0.6 * R, 0.8 * R)
+        hxx, hxy, hyy = lensing.hessian(pot, 0.6 * R, 0.8 * R)
+        psi = lensing.lensing_potential(pot, 0.6 * R, 0.8 * R)
+    alpha = 2.0 * amp * g / a
+    assert numpy.all(numpy.fabs(ax - 0.6 * alpha) < 3e-15 * alpha)
+    assert numpy.all(numpy.fabs(ay - 0.8 * alpha) < 3e-15 * alpha)
+    tangential = 0.64 * hxx - 0.96 * hxy + 0.36 * hyy
+    assert numpy.all(numpy.fabs(tangential - alpha / R) < 1e-14 * alpha / R), (
+        "Hessian of the circular Jaffe lens does not have alpha / R as its tangential eigenvalue"
+    )
+    dpsi = (psi[1:] - psi[:-1]) / (2.0 * amp)
+    dP = P[1:] - P[:-1]
+    assert numpy.all(
+        numpy.fabs(dpsi - dP) < 1e-14 * numpy.maximum(numpy.fabs(psi[1:]) / amp, dP)
+    ), "Lensing potential of the circular Jaffe lens does not agree with its reference"
+    # and the closed form of the elliptical lens goes to it for a nearly
+    # round lens (differences of the order of 1-q^2 = 1e-9), far out as well
+    nearly = TriaxialJaffePotential(amp=amp, a=a, b=numpy.sqrt(1.0 - 1e-9), c=1.0)
+    keep = (x > 1e-9) & (x < 1e9)
+    ex, ey = lensing.deflection(nearly, 0.6 * R[keep], 0.8 * R[keep])
+    assert numpy.all(numpy.fabs(ex - ax[keep]) < 1e-8 * alpha[keep])
+    assert numpy.all(numpy.fabs(ey - ay[keep]) < 1e-8 * alpha[keep])
+    exx, exy, eyy = lensing.hessian(nearly, 0.6 * R[keep], 0.8 * R[keep])
+    for e, h in zip((exx, exy, eyy), (hxx, hxy, hyy)):
+        assert numpy.all(numpy.fabs(e - h[keep]) < 1e-8 * (alpha / R)[keep])
