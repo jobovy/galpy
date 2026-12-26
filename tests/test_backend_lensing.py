@@ -1131,6 +1131,27 @@ def test_elliptical_jaffe_second_derivatives(name):
                 )
 
 
+@pytest.mark.parametrize("q", (0.6, 0.99))
+@pytest.mark.parametrize("name", BACKENDS)
+def test_elliptical_jaffe_potential_parameters(name, q):
+    # The lensing potential for a shape given as arrays, which for a nearly
+    # round lens is built from integrals instead of the closed form: values,
+    # and derivatives with respect to a, b, c, x, and y
+    def psi(p):
+        pot = TriaxialJaffePotential(amp=1.3, a=p[0], b=p[1], c=p[2])
+        return lensing.lensing_potential(pot, p[3], p[4])
+
+    p0 = numpy.array([1.5, q, 0.7, 0.4, -0.7])
+    bp = _arr(name, p0)
+    numpy.testing.assert_allclose(as_numpy(psi(bp)), psi(p0), rtol=1e-11)
+    fd = [
+        (8.0 * (psi(p0 + d) - psi(p0 - d)) - psi(p0 + 2 * d) + psi(p0 - 2 * d)) / 12e-3
+        for d in 1e-3 * numpy.eye(5)
+    ]
+    for jac in _jacobians(name, psi, bp):
+        numpy.testing.assert_allclose(as_numpy(jac), fd, rtol=1e-7, atol=1e-7)
+
+
 @pytest.mark.parametrize("default", ("float32", "float64"))
 @pytest.mark.parametrize("func", (lensing.deflection, lensing.hessian))
 @pytest.mark.parametrize("name", BACKENDS)

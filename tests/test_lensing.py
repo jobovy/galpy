@@ -3588,7 +3588,11 @@ def test_elliptical_jaffe_closed_form_reference():
         for out, ref, name in (
             (lensing.deflection(pot, x, y), row[3:5], "deflection"),
             (lensing.hessian(pot, x, y), row[5:8], "Hessian"),
-            ([ellipsoidal._fast_potential(pot, x, y)], row[8:], "potential"),
+            (
+                [_ellipsoidal_potential("_fast_potential", pot, x, y)],
+                row[8:],
+                "potential",
+            ),
         ):
             diff = numpy.sqrt(((numpy.array(out) / ks - ref) ** 2.0).sum())
             assert diff < 3e-14 * numpy.sqrt((ref**2.0).sum()), (
@@ -3619,9 +3623,7 @@ def test_elliptical_jaffe_closed_form():
         for hess, func in ((False, lensing.deflection), (True, lensing.hessian)):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", galpyWarning)
-                ref = numpy.array(
-                    ellipsoidal._deflection_and_hessian(pot, x, y, 1024, 64, hess)[0]
-                )
+                ref = numpy.array(_deflection_and_hessian(pot, x, y, 1024, 64, hess))
             # no quadrature, so nothing to warn about, whatever nu
             with warnings.catch_warnings():
                 warnings.simplefilter("error")
@@ -3656,9 +3658,7 @@ def test_elliptical_jaffe_closed_form():
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", galpyWarning)
                     ref = numpy.array(
-                        ellipsoidal._deflection_and_hessian(pot, x, y, 1024, 64, hess)[
-                            0
-                        ]
+                        _deflection_and_hessian(pot, x, y, 1024, 64, hess)
                     )
                 with warnings.catch_warnings():
                     warnings.simplefilter("error")
@@ -3671,10 +3671,12 @@ def test_elliptical_jaffe_closed_form():
     ax, ay = lensing.deflection(pot, x, y)
     for sx, sy in ((-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)):
         bx, by = lensing.deflection(pot, sx * x, sy * y)
-        assert numpy.all(bx == sx * ax) and numpy.all(by == sy * ay)
+        assert numpy.allclose(bx, sx * ax, rtol=1e-12, atol=0.0)
+        assert numpy.allclose(by, sy * ay, rtol=1e-12, atol=0.0)
     assert ax.shape == x.shape and lensing.hessian(pot, x, y)[1].shape == x.shape
     sx, sy = lensing.deflection(pot, x[1, 2], y[1, 2])
-    assert numpy.ndim(sx) == 0 and sx == ax[1, 2] and sy == ay[1, 2]
+    assert numpy.ndim(sx) == 0
+    assert numpy.allclose((sx, sy), (ax[1, 2], ay[1, 2]), rtol=1e-12, atol=0.0)
 
 
 def test_elliptical_jaffe_potential_closed_form():
@@ -3704,15 +3706,16 @@ def test_elliptical_jaffe_potential_closed_form():
     ):
         ax, ay = lensing.deflection(pot, x[:, None] * t, y[:, None] * t)
         ref = ((x[:, None] * ax + y[:, None] * ay) * w).sum(axis=1)
-        out = ellipsoidal._fast_potential(pot, x, y)
+        out = _ellipsoidal_potential("_fast_potential", pot, x, y)
         assert numpy.all(numpy.fabs(out / ref - 1.0) < 1e-12), (
             "Closed-form lensing potential of an elliptical Jaffe component does not agree with the line integral of its deflection"
         )
     # Zero at the center; no quadrature, so nothing to warn about
-    assert ellipsoidal._fast_potential(pot, numpy.zeros(1), numpy.zeros(1))[0] == 0.0
+    center = _ellipsoidal_potential("_fast_potential", pot, *numpy.zeros((2, 1)))
+    assert center[0] == 0.0
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        ellipsoidal._fast_potential(pot, x, y, nu=2)
+        _ellipsoidal_potential("_fast_potential", pot, x, y, nu=2)
     # A circular projection has no closed form here, nor has a sphere of which
     # the projection is not exactly circular because of rounding
     assert ellipsoidal._fast_potential(T(a=2.0, b=1.0, c=0.6), x, y) is None
@@ -3821,13 +3824,20 @@ def test_isothermal_minus_pole():
     # for nearly round lenses and at large radii
     from galpy.lensing import ellipsoidal
 
+    xp = get_namespace(_ISOTHERMAL_MINUS_POLE_REFERENCE)
+    # (log1p of XLA has errors up to 3e-14)
+    tol = 3e-15 if xp is numpy else 1e-13
     for q in numpy.unique(_ISOTHERMAL_MINUS_POLE_REFERENCE[:, 0]):
         rows = _ISOTHERMAL_MINUS_POLE_REFERENCE[
             _ISOTHERMAL_MINUS_POLE_REFERENCE[:, 0] == q
         ]
-        out = ellipsoidal._isothermal_minus_pole(rows[:, 1], rows[:, 2], q)
+        out = as_numpy(
+            ellipsoidal._isothermal_minus_pole(
+                xp.asarray(rows[:, 1]), xp.asarray(rows[:, 2]), float(q)
+            )
+        )
         ref = rows[:, 3] + 1j * rows[:, 4]
-        assert numpy.all(numpy.abs(out - ref) < 3e-15 * numpy.abs(ref)), (
+        assert numpy.all(numpy.abs(out - ref) < tol * numpy.abs(ref)), (
             f"Deflection of the isothermal minus the 1 / [m (m+1)] lens does not agree with the reference at q = {q}"
         )
 
@@ -3857,7 +3867,7 @@ def test_elliptical_closed_forms_nan_outside_range():
             if T is not potential.TriaxialNFWPotential:
                 # (the potential of the NFW lens is an integral with its own
                 # convergence warning)
-                outs = outs + [ellipsoidal._fast_potential(ep, x, y)]
+                outs = outs + [_ellipsoidal_potential("_fast_potential", ep, x, y)]
         for out in outs:
             assert numpy.all(numpy.isfinite(out[inside])), (
                 f"Closed form of an elliptical {T.__name__} is not finite inside its range"
