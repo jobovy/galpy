@@ -1100,7 +1100,96 @@ def _elliptical_hernquist_potential(pot, x, y):
     return numpy.where(center, 0.0, 0.5 * (xs * ax + y * ay))
 
 
+# Nodes and weights on [0, 1] of the short step of _elliptical_nfw_potential,
+# and the |Y| below which it is used
+_NFW_POTENTIAL_NODES, _NFW_POTENTIAL_WEIGHTS = (
+    0.5 * (numpy.polynomial.legendre.leggauss(12)[0] + 1.0),
+    0.5 * numpy.polynomial.legendre.leggauss(12)[1],
+)
+_NFW_POTENTIAL_SMALL = 0.1
+
+
+def _elliptical_nfw_potential(pot, x, y):
+    """
+    Lensing potential in closed form of a component with an NFW profile whose projection is not circular.
+
+    Parameters
+    ----------
+    pot : TriaxialNFWPotential
+        Component with an NFW profile and a projection that is not circular.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+
+    Returns
+    -------
+    numpy.ndarray
+        Lensing potential, zero at the center.
+
+    Notes
+    -----
+    Not from a paper. In the frame of the major axis, with positions in units of the semi-major axis of the projected scale ellipse, folded to the first quadrant (the potential is even in both coordinates), and with z = x1 + i x2, zeta = q x1 + i x2 / q, m^2 = x1^2 + x2^2 / q^2 and w = sqrt(1 - m^2), the potential of the lens with convergence 2 kappa_s (1 - F[m]) / (m^2 - 1) is
+
+    psi = 2 q kappa_s Re{ pi^2/6 + Li2(u0) - Li2(u0 + Y) - Li2(1 - Y) } ,  u0 = (zeta - z) / (zeta + z) ,  Y = (1 - w) z / (zeta + z) ,
+
+    with the principal dilogarithm; it is even in w, so that the sign of the root outside m = 1 is immaterial, and regular at the foci (where u0 + Y = 0).
+
+    Derivation: the potential is the sum over homoeoids of semi-major axis t, each of which contributes Re ln([z + sqrt(z^2 - S^2 t^2)] / [t (1 + q)]) inside its ellipse and nothing outside (S^2 = 1 - q^2; Bourassa & Kantowski 1975, ApJ 195, 13, for the complex formulation), so that with the projected mass M(t) = 2 [ln(t/2) + F(t)] of the circular profile, after an integration by parts, psi = 4 q Re int_0^m [ln(t/2) + F(t)] z dt / (t sqrt[z^2 - S^2 t^2]). The variable (1 - sqrt[1 - t^2]) / (1 + sqrt[1 - S^2 t^2 / z^2]) makes both roots rational and turns every term into a logarithm times the differential of a logarithm, which integrates to dilogarithms; the five-term relation and the reflection formula reduce them to the three above. For q -> 1 this becomes 2 kappa_s ln([1-w]/2) ln([1+w]/2), the circular form (_circular_potential).
+
+    As written the terms cancel towards the center (Y -> 0). For |Y| < 0.1 the equivalent
+
+    pi^2/6 - Li2(1 - Y) = Li2(Y) + ln(Y) ln(1 - Y) ,  Li2(u0) - Li2(u0 + Y) = int_0^Y ln(1 - u0 - t) / (u0 + t) dt
+
+    is used, with the short integral from a 12-point Gauss-Legendre rule (its integrand is smooth: |u0| <= 1 and the logarithm is that of a number near one when the denominator is small).
+
+    Checks: the formula agrees with the one-dimensional integral over the projected mass (see _potential_integral) evaluated at 50 digits, to the precision of that reference, for axis ratios 0.3 to 0.95 and radii from 1e-3 to 1e3 scale radii, including the foci and the ellipse m = 1. This implementation agrees with the formula in arbitrary precision (raised towards the center) to 3e-15 for axis ratios from 0.3 to 1 - 1e-12 and to 1.2e-14 for an axis ratio of 0.05, at radii from 1e-150 to 1e30 scale radii, and with _potential_integral to its accuracy (1e-13) for rotated and inclined shapes (tests: test_elliptical_nfw_potential_closed_form).
+
+    - 2026-12-26 - Written - Bovy (UofT)
+
+    """
+    P, mean, diff, q2 = _gaussian_shape(pot)
+    _, prefac = _projected_shape(pot)
+    kappas = 4.0 * numpy.pi * pot._amp * prefac * pot.a
+    q = numpy.sqrt(q2)
+    major = pot.a * numpy.sqrt(mean + diff)
+    rot = numpy.exp(0.5j * numpy.arctan2(2.0 * P[0, 1], P[0, 0] - P[1, 1]))
+    shape = numpy.shape(x + y)
+    z = numpy.atleast_1d((x + 1j * y) * numpy.conj(rot) / major).ravel()
+    x1, x2 = numpy.fabs(z.real), numpy.fabs(z.imag)
+    center = (x1 == 0.0) & (x2 == 0.0)
+    # A position that is not a number gives nan, without numerical warnings
+    nan = numpy.isnan(x1) | numpy.isnan(x2)
+    x1 = numpy.where(center | nan, 1.0, x1)
+    x2 = numpy.where(nan, 0.0, x2)
+    z = x1 + 1j * x2
+    m = numpy.hypot(x1, x2 / q)
+    w = numpy.sqrt((1.0 - m) * (1.0 + m) + 0.0j)
+    d = (1.0 + q) * (x1 + 1j * x2 / q)
+    u0 = -(1.0 - q) * (x1 - 1j * x2 / q) / d
+    # (z / d is of order one: no product of three small numbers)
+    Y = m * (m / (1.0 + w)) * (z / d)
+    small = numpy.absolute(Y) < _NFW_POTENTIAL_SMALL
+    out = numpy.empty(z.shape)
+    if not numpy.all(small):
+        b = ~small
+        out[b] = (
+            numpy.pi**2.0 / 6.0
+            + _dilog(u0[b])
+            - _dilog(u0[b] + Y[b])
+            - _dilog((q * x1[b] + 1j * x2[b] / q + w[b] * z[b]) / d[b])
+        ).real
+    if numpy.any(small):
+        us, Ys = u0[small], Y[small]
+        t = us[:, None] + Ys[:, None] * _NFW_POTENTIAL_NODES
+        step = Ys * numpy.sum(_NFW_POTENTIAL_WEIGHTS * _clog1p(-t) / t, axis=1)
+        out[small] = (step + _dilog(Ys) + numpy.log(Ys) * _clog1p(-Ys)).real
+    out = 2.0 * q * kappas * major**2.0 * numpy.where(center, 0.0, out)
+    return numpy.where(nan, numpy.nan, out).reshape(shape)[()]
+
+
 def _potential_integral(pot, x, y, nu):
+    # (Not used by the module itself since the closed forms
+    # _elliptical_nfw_potential and _elliptical_hernquist_potential: kept as
+    # the independent check of both in the tests.)
     # Lensing potential of a component with an NFW or Hernquist profile as
     # the integral over u of M(<xi[u]) / u (see _fast_potential), and the
     # integral of the absolute value of its integrand
@@ -1255,7 +1344,7 @@ def _fast_potential(pot, x, y, nu=None):
 
     Notes
     -----
-    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. NFW and Hernquist otherwise: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass). A ``galpyWarning`` is issued when halving the number of nodes changes it by more than 1e-6.
+    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. NFW and Hernquist otherwise: closed forms, see _elliptical_nfw_potential and _elliptical_hernquist_potential; ``nu`` is not used. They are tested against a one-dimensional integral (_potential_integral): in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass).
 
     - 2026-12-23 - Written - Bovy (UofT)
 
@@ -1284,12 +1373,8 @@ def _fast_potential(pot, x, y, nu=None):
         if hernquist:
             xs, ys, bad = _within_range(pot, x, y)
             return _nan_outside_range(_elliptical_hernquist_potential(pot, xs, ys), bad)
-        nu = _DEFAULT_NU if nu is None else nu
-        out, norm = _potential_integral(pot, x, y, nu)
-        _warn_if_not_converged(
-            [out], [norm], {"nu": [_potential_integral(pot, x, y, nu // 2)[0]]}
-        )
-        return out
+        xs, ys, bad = _within_range(pot, x, y)
+        return _nan_outside_range(_elliptical_nfw_potential(pot, xs, ys), bad)
     return (
         8.0
         * numpy.pi
