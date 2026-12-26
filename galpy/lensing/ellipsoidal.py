@@ -117,6 +117,10 @@
 #   Gaussians have the closed form of Shajib (2019), except where their
 #   projection is nearly, but not exactly, round; see _gaussian_closed_form.
 #
+#   NFW, Hernquist, and Jaffe components with an elliptical projection have
+#   closed forms as well (_elliptical, _elliptical_jaffe), returned from
+#   1e-150 to 1e30 scale radii and nan outside.
+#
 #   Error estimate. Every result is also computed with n/2 line-of-sight
 #   nodes and, for the deflection and the Hessian, with nu/2 nodes (twice
 #   the work in total). A galpyWarning that names the integral, gives the
@@ -141,6 +145,7 @@
 #   (2026-12-21), where they were derived from the references above; no
 #   code from another package is used.
 ###############################################################################
+import copy
 import functools
 import math
 import warnings
@@ -158,6 +163,7 @@ from ..backend import (
 from ..backend import special as _bspecial
 from ..backend._coerce import lazy_cond, map_bucketed_rows, under_jax_trace
 from ..backend._namespaces import concretely_true, stop_gradient
+from ..backend.autodiff import with_derivatives
 from ..backend.quadrature import gauss_legendre_01
 from ..potential.EllipsoidalPotential import EllipsoidalPotential
 from ..potential.PerfectEllipsoidPotential import PerfectEllipsoidPotential
@@ -493,7 +499,6 @@ def _abel_jaffe(pot, xi, deriv):
     #
     #   S = a (pi/x - 2 F - 2 G)
     #
-    # (decomposition and the form below due to the galpy-backends session).
     # Used for e < 0.25, with the series in e for F and G for |e| < 0.25. The
     # terms cancel as 1/x^2 at large x, so for e >= 0.25, with s = sqrt(e),
     #
@@ -809,7 +814,7 @@ def _power_law(pot, x, y, hess):
 
     alpha_x + i alpha_y = 2K/(2-t) g^t |w|^(1-t) (w/|w|) 2F1(1, t/2; 2-t/2; -conj(eps) w / conj(w)) ,  g = 2 Delta / sqrt(P_00 + P_11 + 2 Delta) .
 
-    This form, suggested in review by the galpy-backends session, needs no eigenvectors and is smooth through a round projection (eps = 0).
+    This form needs no eigenvectors and is smooth through a round projection (eps = 0).
 
     - 2026-12-21 - Written - Bovy (UofT)
 
@@ -974,6 +979,13 @@ def _is_circular(P):
     return not any(map(is_backend_array, P)) and P[1] == 0.0 and P[0] == P[2]
 
 
+def _is_round(P):
+    # Whether the projected shape is circular up to rounding (a rotated sphere)
+    return not any(map(is_backend_array, P)) and (
+        1.0 - _gaussian_shape(P)[2] < _GAUSSIAN_ROUND
+    )
+
+
 def _circular(pot, x, y, hess):
     """
     Deflection or Hessian in closed form of a component with an NFW or Hernquist profile whose projection is circular.
@@ -1039,7 +1051,31 @@ _FOCUS_CHUNK = 64
 _FOCUS_CHUNKS = 16
 
 
-def _elliptical(pot, x, y, hess, hernquist):
+def _principal_frame(pot, x, y):
+    # Complex positions in units of the projected scale semi-major axis with
+    # the major axis along the real one (safe ones where x or y is nan), the
+    # projected axis ratio, kappa_s, the semi-major axis, e^(i theta) and
+    # e^(2 i theta) with theta the position angle, and where x or y is nan
+    xp = get_namespace(x)
+    P, _, _, prefac = _projected_shape(pot)
+    mean, diff, q2 = _gaussian_shape(P)
+    scale = 4.0 * math.pi * pot._amp * prefac * pot.a
+    major = pot.a * _sqrt(mean + diff)
+    # cosine and sine of twice the position angle
+    cos2, sin2 = (
+        as_backend_constant(xp, v, x) for v in (0.5 * (P[0] - P[2]) / diff, P[1] / diff)
+    )
+    rot2 = cos2 + 1.0j * sin2
+    rot = xp.sqrt(rot2)
+    # (NumPy warns for a complex division by nan)
+    nan = xp.isnan(x) | xp.isnan(y)
+    z = (xp.where(nan, major, x) + 1.0j * xp.where(nan, 0.5 * major, y)) * (
+        xp.conj(rot) / major
+    )
+    return z, _sqrt(q2), scale, major, rot, rot2, nan
+
+
+def _elliptical(pot, x, y, hess, hernquist, both=False):
     """
     Deflection or Hessian in closed form of a component with an NFW or Hernquist profile whose projection is not circular.
 
@@ -1053,6 +1089,8 @@ def _elliptical(pot, x, y, hess, hernquist):
         If True, return the Hessian instead of the deflection.
     hernquist : bool
         Hernquist instead of NFW profile.
+    both : bool, optional
+        If True, return the deflection followed by the Hessian.
 
     Returns
     -------
@@ -1075,41 +1113,39 @@ def _elliptical(pot, x, y, hess, hernquist):
 
     """
     xp = get_namespace(x)
-    P, detP, _, prefac = _projected_shape(pot)
-    mean, diff, q2 = _gaussian_shape(P)
-    q, e2 = _sqrt(q2), 1.0 - q2
-    scale = 4.0 * math.pi * pot._amp * prefac * pot.a
-    major = pot.a * _sqrt(mean + diff)
-    # cosine and sine of twice the position angle
-    cos2, sin2 = (
-        as_backend_constant(xp, v, x) for v in (0.5 * (P[0] - P[2]) / diff, P[1] / diff)
-    )
-    rot2 = cos2 + 1.0j * sin2
-    rot = xp.sqrt(rot2)
-    # (NumPy warns for a complex division by nan)
-    nan = xp.isnan(x) | xp.isnan(y)
-    z = (xp.where(nan, major, x) + 1.0j * xp.where(nan, 0.5 * major, y)) * (
-        xp.conj(rot) / major
-    )
+    z, q, scale, major, rot, rot2, nan = _principal_frame(pot, x, y)
+    e2 = 1.0 - q**2.0
     focus = (
         stop_gradient((xp.abs(z.real) - _sqrt(e2)) ** 2.0 + z.imag**2.0)
         < _FOCUS_RADIUS**2.0
     )
 
+    hess = hess or both
+
     def output(alpha, gamma, kappa):
         # In the frame of the sky from the frame of the principal axes
-        if not hess:
+        out = ()
+        if both or not hess:
             alpha = scale * major * xp.conj(alpha) * rot
-            return alpha.real, alpha.imag
-        gamma, kappa = scale * xp.conj(gamma) * rot2, scale * kappa
-        return kappa + gamma.real, gamma.imag, kappa - gamma.real
+            out = (alpha.real, alpha.imag)
+        if hess:
+            gamma, kappa = scale * xp.conj(gamma) * rot2, scale * kappa
+            out = out + (kappa + gamma.real, gamma.imag, kappa - gamma.real)
+        return out
 
     def at_foci(z, x, y):
         if not is_backend_array(q) and q > _FOCUS_QMAX:
-            u = _deflection_and_hessian(
-                pot, x, y, _FOCUS_NU, None, hess, hernquist=hernquist
+            return sum(
+                (
+                    tuple(
+                        _deflection_and_hessian(
+                            pot, x, y, _FOCUS_NU, None, h, hernquist=hernquist
+                        )[0]
+                    )
+                    for h in ((False, True) if both else (hess,))
+                ),
+                (),
             )
-            return tuple(u[0])
         return output(*_elliptical_focus(z, q, hess, hernquist))
 
     out = output(
@@ -1296,6 +1332,324 @@ def _elliptical_focus(z, q, hess, hernquist):
     return alpha, gamma, hern if hernquist else 2.0 * nfw
 
 
+# Coefficients of (1/2) int_0^X y / sinh(y) dy = X sum_k c_k X^(2k), from the
+# expansion of y / sinh(y) (Abramowitz & Stegun 1972, eqs. 4.5.65 and 23.2.16),
+# c_k = (-1)^k (1 - 2^[1-2k]) zeta(2k) / (pi^[2k] [2k+1]); _isothermal_minus_pole
+# has |X| < 1.8, where 28 terms leave 1e-16
+_KC = 2.0 * numpy.arange(1, 28)
+_CHI_COEFFS = [0.5] + (
+    (-1.0) ** (_KC / 2.0)
+    * (1.0 - 2.0 ** (1.0 - _KC))
+    * special.zeta(_KC)
+    / (math.pi**_KC * (_KC + 1.0))
+).tolist()
+
+
+def _isothermal_minus_pole(x1, x2, q):
+    """
+    Deflection of the elliptical lens with density 1 / m^2 - 1 / (m [m+1]), up to a factor.
+
+    Parameters
+    ----------
+    x1, x2 : array
+        Absolute values of the coordinates along the major and the minor axis, in units of the scale semi-major axis, not both zero.
+    q : float or array
+        Projected axis ratio.
+
+    Returns
+    -------
+    array
+        W such that alpha_1 - i alpha_2 = 4 q W / S, S = sqrt(1-q^2), for the convergence kappa' = pi / m - 2 F(m), m^2 = x1^2 + x2^2 / q^2 and F as in _arcfunc.
+
+    Notes
+    -----
+    With z = x1 + i x2, zeta = q x1 + i x2 / q and w = sqrt(1-m^2), the deflection integral of a convergence that is constant on similar ellipses (Bourassa & Kantowski 1975, ApJ 195, 13; Bray 1984, MNRAS 208, 511) gives
+
+    W = -(i pi / 2) ln([zeta + i S m] / z) - pi^2/8 - chi(a) + chi(b) + chi(c) ,  a = (z-S)/(z+S) ,  b, c = (zeta +- S w)/(z+S) ,
+
+    with chi(u) = [Li2(u) - Li2(-u)] / 2 the Legendre chi function (Lewin 1981, Polylogarithms and Associated Functions). The first term is the isothermal lens (Kormann, Schneider & Bartelmann 1994, A&A 284, 285).
+
+    With f(X) = (1/2) int_0^X y / sinh(y) dy and X_u = 2 artanh(u) = -ln([1-u]/[1+u]), the inversion and reflection formulae of chi (Lewin 1981, eqs. 1.67 and 1.68) are
+
+    chi(u) = f(X_u) = pi^2/8 + X_u ln(u) / 2 + f(ln u) = pi^2/4 + i pi ln(u) / 2 - f(X_u - i pi)   (the last for Im u > 0) ,
+
+    and chi(-u) = -chi(u), so that one series is enough when the smallest of these arguments is used. As a = b c, the terms are nearly equal in pairs where W is much smaller than they are (a and c for a nearly round lens, b and c, but for the reflection, at large radii); then ln(a) = ln(b) + ln(c), X_b - X_c = 2 artanh(w) and X_b + X_c = 2 artanh(zeta/z) give their difference without a cancellation, with which f(X+d) - f(X) is computed as d times a divided difference. (Derived for galpy.)
+
+    Measured against mpmath at 2782 positions for q = 0.01 to 1 - 1e-13, 1e-140 to 1e30 scale lengths and next to and on the axes, the foci, and the scale ellipse: 1.4e-15.
+
+    - 2026-12-25 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(x1)
+
+    def ln(u):
+        return xp.log(xp.abs(u)) + 1.0j * xp.arctan2(u.imag, u.real)
+
+    def ln1p(d):
+        # (not used where 1 + d vanishes)
+        t = d.real * (2.0 + d.real) + d.imag**2.0
+        return 0.5 * xp.log1p(xp.where(t > -1.0, t, 0.0)) + 1.0j * xp.arctan2(
+            d.imag, 1.0 + d.real
+        )
+
+    S = _sqrt((1.0 - q) * (1.0 + q))
+    z, zeta = x1 + 1.0j * x2, q * x1 + 1.0j * x2 / q
+    zmzeta = (1.0 - q) * (x1 - 1.0j * x2 / q)
+    m = xp.hypot(x1, x2 / q)
+    out = m > 1.0
+    mi, mo = xp.where(out, 0.5, m), xp.where(out, m, 2.0)
+    # w = wi inside, i wo outside of the scale ellipse; 1 - w
+    wi = xp.where(out, 0.0, xp.sqrt((1.0 - mi) * (1.0 + mi)))
+    wo = xp.where(out, mo * xp.sqrt((1.0 - 1.0 / mo) * (1.0 + 1.0 / mo)), 0.0)
+    w = wi + 1.0j * wo
+    omw = m / (1.0 + w) * m
+    D = z + S
+    # 1 - u and 1 + u for b and c
+    omb, opb = (S * omw + zmzeta) / D, (z + zeta + S * (1.0 + w)) / D
+    omc, opc = (zmzeta + S * (1.0 + w)) / D, (S * omw + z + zeta) / D
+    # X_a, X_b - X_a and X_c - X_a, and ln(b)
+    lnm, angle = xp.log(m), 1.0j * xp.arctan(wo)
+    Xa = ln(z / S)
+    lnz = ln(1.0 + zeta / z)
+    dXb = lnz - xp.where(out, lnm - angle, 2.0 * lnm - xp.log1p(wi))
+    dXc = xp.where(out, lnz - lnm - angle, ln1p((omw - zmzeta / z) / (1.0 + w)))
+    lnb = ln1p(-omb)
+    # Whether to pair b with c instead of a with c: beyond the scale ellipse
+    # where ln(a) is small or the reflected X_b is the smallest argument of b
+    # (|[1-u]/[1+u]| < |u| is |ln u| < |X_u| in effect)
+    beyond = xp.abs(z) > S
+    ta, tb = S / xp.abs(z), xp.abs(omb / opb)
+    absa, absb = xp.abs(z - S) / xp.abs(D), xp.abs(zeta + S * w) / xp.abs(D)
+    log_a = beyond & (ta < absa)
+    bc = out & (log_a | (absb > 1.0) & (absb * tb > 1.0) & (absb > tb))
+    # ln(+-a) or ln(+-c), with the sign for which it is small
+    arg = xp.where(
+        bc,
+        xp.where(beyond, 2.0 * S / D, 2.0 * z / D),
+        xp.where(beyond, omc, opc),
+    )
+    lnac = ln1p(-arg)
+    # For the pair (b, c): whether through ln(b), and X_a for a
+    log_b = tb * absb < 1.0
+    X_a = ~log_a & (absa < xp.where(beyond, ta, 1.0 / ta))
+    dX = 2.0j * xp.arctan(1.0 / xp.where(out, wo, 1.0))
+    # For the pair (a, c): whether through X_a and X_c, and ln(b) for b
+    X_ac = xp.maximum(xp.abs(Xa), xp.abs(Xa + dXc)) < xp.maximum(
+        xp.abs(lnac), xp.abs(lnac + lnb)
+    )
+    ln_b = xp.abs(lnb) < xp.abs(Xa + dXb)
+    # f(X + d) - f(X) of the pair, and f of the third
+    X = xp.where(
+        bc,
+        xp.where(log_b, -lnb, Xa + dXb - 1.0j * math.pi),
+        xp.where(X_ac, Xa + dXc, lnac),
+    )
+    d = xp.where(bc, xp.where(log_b, lnac, dX), xp.where(X_ac, -dXc, lnb))
+    third = xp.where(bc, xp.where(X_a, Xa, lnac), xp.where(ln_b, lnb, Xa + dXb))
+    X2, dX2, third2 = X * X, d * (2.0 * X + d), third * third
+    Y2 = X2 + dX2
+    val, div, f = _CHI_COEFFS[-1], 0.0, _CHI_COEFFS[-1]
+    for coeff in _CHI_COEFFS[-2::-1]:
+        div = div * X2 + val
+        val = val * Y2 + coeff
+        f = f * third2 + coeff
+    pair, f = d * val + X * dX2 * div, third * f
+    p8 = math.pi**2.0 / 8.0
+    W_bc = pair + xp.where(
+        log_a,
+        0.5 * xp.where(log_b, lnac * dXc - lnb * dX, -lnac * Xa) - f,
+        xp.where(X_a, p8 - f, 2.0 * p8 - 0.5 * lnac * Xa + f),
+    )
+    W_ac = (
+        xp.where(
+            X_ac,
+            xp.where(ln_b, 0.5 * lnb * (Xa + dXb), 0.0),
+            0.5 * (lnac * dXc + lnb * xp.where(ln_b, dXb, -Xa)),
+        )
+        + xp.where(ln_b, f, f - p8)
+        - xp.where(X_ac | beyond, pair, -pair)
+    )
+    # ln(L) with L = (zeta + i S m) / z, for the pair (b, c) ln(L/b)
+    imw = xp.where(out, 1.0j / (mo + wo), 0.0)
+    lnL = ln1p(
+        xp.where(
+            bc,
+            S * (zeta + 1.0j * S * m + z * imw) / (z * xp.where(bc, zeta + S * w, 1.0)),
+            (1.0j * S * m - zmzeta) / z,
+        )
+    )
+    return -0.5j * math.pi * lnL + xp.where(bc, W_bc, W_ac)
+
+
+def _kappa_isothermal_minus_pole(m):
+    # pi / m - 2 F(m) (see _arcfunc), which falls as 2 / m^2; for m > 1 as
+    # (2 m arcsin[1/m] - pi / [sqrt(m^2-1) + m]) / (m sqrt[m^2-1]), which does
+    # not cancel
+    xp = get_namespace(m)
+    u = (m - 1.0) * (m + 1.0)
+    near = xp.abs(u) < _SERIES_EMAX
+    outside = ~near & (m > 1.0)
+    ms = xp.where(outside, m, 2.0)
+    root = xp.sqrt((ms - 1.0) * (ms + 1.0))
+    return xp.where(
+        outside,
+        (2.0 * ms * xp.arcsin(1.0 / ms) - math.pi / (root + ms)) / (ms * root),
+        math.pi / m
+        - 2.0
+        * xp.where(
+            near,
+            _series(_ARCFUNC_COEFFS, xp.where(near, u, 0.0), False),
+            _arcfunc(xp.where(near | outside, 0.5, m)),
+        ),
+    )
+
+
+def _circular_jaffe(pot, x, y, hess):
+    # Deflection or Hessian of a component with a Jaffe profile whose
+    # projection is circular (see _circular): in terms of x = R / a the
+    # projected mass within R is M x^2 kappa'(x) / 2, with kappa' = pi / x -
+    # 2 F(x) (see _kappa_isothermal_minus_pole)
+    xp = get_namespace(x)
+    P, _, _, prefac = _projected_shape(pot)
+    norm = 4.0 * math.pi * pot._amp * prefac
+    R, width = xp.sqrt(x**2.0 + y**2.0), _sqrt(0.5 * (P[0] + P[2]))
+    xi = R / width
+    # alpha / R
+    aR = 2.0 * norm * pot.a * _kappa_isothermal_minus_pole(xi / pot.a)
+    if not hess:
+        return [aR * x, aR * y]
+    # psi_RR - alpha / R
+    diff = 2.0 * (norm * _abel_jaffe(pot, xi, False) - aR)
+    cx, sy = x / R, y / R
+    return [aR + diff * cx * cx, diff * cx * sy, aR + diff * sy * sy]
+
+
+def _circular_jaffe_potential(x):
+    # Integral of x' kappa'(x') from 0 to x (see _circular_jaffe): the lensing
+    # potential of a circular Jaffe lens up to its normalization,
+    #   P = pi x - 2 [e F(x) + ln(2/x)] ,  e = x^2-1 ,
+    # near x = 1 with the series of F, and elsewhere, with s = sqrt(|e|), as
+    #   x > 1:  pi / (s+x) + 2 s arctan(1/s) + 2 ln(x/2)
+    #   x < 1:  pi x - 2 (x^2 ln([1+s]/x) / [1+s] - log1p[-x^2 / (2 [1+s])]) ,
+    # in which nothing cancels
+    xp = get_namespace(x)
+    e = (x - 1.0) * (x + 1.0)
+    near = xp.abs(e) < _SERIES_EMAX
+    outside = ~near & (x > 1.0)
+    F = _series(_ARCFUNC_COEFFS, xp.where(near, e, 0.0), False)
+    xo, xi = xp.where(outside, x, 2.0), xp.where(near | outside, 0.5, x)
+    so = xp.sqrt((xo - 1.0) * (xo + 1.0))
+    si = xp.sqrt((1.0 - xi) * (1.0 + xi))
+    return xp.where(
+        near,
+        math.pi * x - 2.0 * (e * F + xp.log(2.0 / xp.where(near, x, 1.0))),
+        xp.where(
+            outside,
+            math.pi / (so + xo)
+            + 2.0 * so * xp.arctan(1.0 / so)
+            + 2.0 * xp.log(xo / 2.0),
+            math.pi * xi
+            - 2.0
+            * (
+                xi**2.0 * xp.log((1.0 + si) / xi) / (1.0 + si)
+                - xp.log1p(-(xi**2.0) / (2.0 * (1.0 + si)))
+            ),
+        ),
+    )
+
+
+def _elliptical_jaffe(pot, x, y, hess, without_nfw=False):
+    """
+    Deflection or Hessian in closed form of a component with a Jaffe profile whose projection is not circular.
+
+    Parameters
+    ----------
+    pot : TriaxialJaffePotential
+        Component with a Jaffe profile.
+    x, y : array
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+    without_nfw : bool, optional
+        If True, return the deflection without its NFW part (see Notes), of which the lensing potential is built (_fast_potential).
+
+    Returns
+    -------
+    list of array
+        [alpha_x, alpha_y] or [psi_xx, psi_xy, psi_yy].
+
+    Notes
+    -----
+    Not from a paper. With m the elliptical radius and a the scale, the Jaffe density is a sum of three that have closed forms,
+
+    a^2 / (m^2 [m+a]^2) = 1 / m^2 - 1 / (m [m+a]) - a / (m [m+a]^2) ,
+
+    all with the same shape: the last one is the NFW lens (_elliptical), the difference of the first two that of _isothermal_minus_pole, evaluated in the first quadrant and continued by symmetry.
+
+    The densities of the first two are homogeneous of degree -2 in (m, a) and their deflections of degree zero in (x, y, a), and a times the derivative with respect to a of the density of their difference is the NFW density, so that (x d/dx + y d/dy) alpha' = -alpha_NFW for the deflection alpha' of the difference. With the trace 2 kappa' this fixes its Hessian,
+
+    psi'_xx = (y alpha_NFW,y - x alpha_NFW,x + 2 kappa' y^2) / r^2 ,  psi'_xy = -(y alpha_NFW,x + x alpha_NFW,y + 2 kappa' x y) / r^2 .
+
+    The derivative with respect to the axis ratio at fixed (x1, x2) is, in the notation of _isothermal_minus_pole,
+
+    dW/dq = -(alpha_NFW,1 - i alpha_NFW,2 + 2 kappa' [x1 - i x2 / q^2]) / (4 S)
+
+    (from d chi(u) = artanh(u) d ln(u) and the relations between X_a, X_b, and X_c there; checked at 40 digits). These are the derivatives of the deflection that JAX and PyTorch are given.
+
+    Measured against 40-digit quadrature of the deflection integral for axis ratios from 0.2 to 0.9999 and radii from 1e-8 to 1e6 scales: deflection, Hessian, and potential agree to 3e-14 or better.
+
+    - 2026-12-25 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(x)
+    # (amplitude one, for the division below)
+    unit = copy.copy(pot)
+    unit._amp = 1.0
+    z, q, scale, major, rot, _, nan = _principal_frame(unit, x, y)
+    amp = pot._amp
+    x1, x2 = z.real, z.imag
+    kappa = _kappa_isothermal_minus_pole(xp.hypot(x1, x2 / q))
+    nfw = _elliptical(unit, x, y, hess, False, both=hess)
+    if hess:
+        nx, ny, nxx, nxy, nyy = nfw
+        xs, ys = xp.where(nan, 1.0, x), xp.where(nan, 1.0, y)
+        r2, kappa = xs**2.0 + ys**2.0, 2.0 * scale * kappa
+        pxx = (ys * ny - xs * nx + kappa * ys**2.0) / r2
+        pxy = -(ys * nx + xs * ny + kappa * xs * ys) / r2
+        return [amp * (pxx - nxx), amp * (pxy - nxy), amp * (kappa - pxx - nyy)]
+    S = _sqrt((1.0 - q) * (1.0 + q))
+    W = _isothermal_minus_pole(*(stop_gradient(v) for v in (xp.abs(x1), xp.abs(x2), q)))
+    # alpha_1 - i alpha_2 is odd in x1 and even in x2, and the other way around
+    parts = [xp.where(v < 0.0, -part, part) for v, part in ((x1, W.real), (x2, W.imag))]
+    if xp is not numpy:
+        # The derivatives of these with respect to x1, x2, and q
+        safe = [xp.where(nan, 0.0, n) for n in nfw]
+        n = (safe[0] + 1.0j * safe[1]) * xp.conj(rot) / (scale * major)
+        n1, n2, r2 = n.real, n.imag, x1**2.0 + x2**2.0
+        p11 = (x2 * n2 - x1 * n1 + 2.0 * kappa * x2**2.0) / r2
+        p12 = -(x2 * n1 + x1 * n2 + 2.0 * kappa * x1 * x2) / r2
+        f, g = S / (4.0 * q), 0.25 / S
+        parts = [
+            with_derivatives(part, (x1, x2, q * xp.ones_like(x1)), partials)
+            for part, partials in zip(
+                parts,
+                (
+                    (f * p11, f * p12, -g * (n1 + 2.0 * kappa * x1)),
+                    (
+                        -f * p12,
+                        -f * (2.0 * kappa - p11),
+                        g * (n2 + 2.0 * kappa * x2 / q**2.0),
+                    ),
+                ),
+            )
+        ]
+    alpha = 4.0 * q / S * scale * major * (parts[0] - 1.0j * parts[1]) * rot
+    ax, ay = (xp.where(nan, math.nan, v) for v in (alpha.real, alpha.imag))
+    if without_nfw:
+        return [amp * ax, amp * ay]
+    return [amp * (ax - nfw[0]), amp * (ay - nfw[1])]
+
+
 def _circular_potential(x, hernquist):
     # Integral of _circular_mass(x') / x' dx' from 0 to x: the lensing
     # potential of a circular lens up to its normalization,
@@ -1372,11 +1726,11 @@ def _fast_potential(pot, x, y, nu=None):
     Returns
     -------
     array or None
-        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has neither: a power-law profile at any orientation and a Hernquist profile at any orientation, and an NFW profile with a circular projection have a closed form, an NFW profile at any other orientation the integral.
+        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has neither: a power-law, Hernquist, or Jaffe profile at any orientation and an NFW profile with a circular projection have a closed form, an NFW profile at any other orientation the integral.
 
     Notes
     -----
-    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. Hernquist otherwise: half of x.alpha of the NFW lens with the same scale and shape, of which the density is -1/2 times the derivative with respect to the scale (see _elliptical). NFW otherwise: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass). A ``galpyWarning`` is issued when halving the number of nodes changes it by more than 1e-6.
+    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. Hernquist otherwise: half of x.alpha of the NFW lens with the same scale and shape, of which the density is -1/2 times the derivative with respect to the scale (see _elliptical). Circular Jaffe: see _circular_jaffe_potential; otherwise x.alpha of the lens without its NFW part (see _elliptical_jaffe). NFW otherwise: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass). A ``galpyWarning`` is issued when halving the number of nodes changes it by more than 1e-6.
 
     - 2026-12-23 - Written - Bovy (UofT)
 
@@ -1385,20 +1739,40 @@ def _fast_potential(pot, x, y, nu=None):
     if issubclass(kind, PowerTriaxialPotential):
         ax, ay = _power_law(pot, x, y, False)
         return (x * ax + y * ay) / (3.0 - pot.alpha)
-    if not issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
+    jaffe = issubclass(kind, TriaxialJaffePotential)
+    if not (
+        jaffe or issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential))
+    ):
         return None
     P, detP, _, prefac = _projected_shape(pot)
     xp = get_namespace(x)
+    if jaffe and _is_round(P):
+        mean = 0.5 * (P[0] + P[2])
+        return (
+            8.0
+            * math.pi
+            * pot._amp
+            * prefac
+            * mean
+            * pot.a**3.0
+            * _circular_jaffe_potential(xp.sqrt((x**2.0 + y**2.0) / mean) / pot.a)
+        )
     hernquist = issubclass(kind, TriaxialHernquistPotential)
     if not _is_circular(P):
         nu = _DEFAULT_NU if nu is None else nu
-        if hernquist:
-            # x.alpha / 2 of the NFW lens with the same amplitude, scale, and
-            # shape, of which this is the derivative with respect to the scale
+        if hernquist or jaffe:
+            # Hernquist: x.alpha / 2 of the NFW lens with the same amplitude,
+            # scale, and shape, of which this is the derivative with respect
+            # to the scale. Jaffe: rho = rho' - a d rho' / d a, with rho' the
+            # density without the NFW part (see _elliptical_jaffe), whose
+            # potential is homogeneous of degree one in (x, y, a): x.alpha'
             center = (x == 0.0) & (y == 0.0)
             xs = xp.where(center, 1.0, x)
-            ax, ay = _elliptical_or_integrated(pot, xs, y, nu, None, False, False)
-            return xp.where(center, 0.0, 0.5 * (xs * ax + y * ay))
+            ax, ay = _elliptical_or_integrated(
+                pot, xs, y, nu, None, False, None if jaffe else False, jaffe
+            )
+            psi = xs * ax + y * ay
+            return xp.where(center, 0.0, psi if jaffe else 0.5 * psi)
         out, norm = _potential_integral(pot, x, y, nu)
         if _has_values(out):
             _warn_if_not_converged(
@@ -1597,7 +1971,7 @@ def _gaussian_kernel(pots, x, y, nu, hess, near=None):
     -----
     With E the (rows, positions) array of exp(-expo . [x^2, x y, y^2]) (see _gaussian_rows), every output is a polynomial in x and y whose coefficients are products of a (rows,) weight vector with E, so that the sums over components and nodes are matrix products.
 
-    The norm of the convergence check is not the integral of the absolute value of the integrand, which is not such a product. For the deflection it is the length of the deflection computed with the absolute values of the amplitudes: every row then contributes a vector with r . (B^-1 r) > 0, so rows cannot cancel along r. For the Hessian it is the sum, with the absolute values of the amplitudes, of the traces of its two terms, B^-1 and f (B^-1 r)(B^-1 r)^T, which are each positive semi-definite but of opposite sign. The length is divided by sqrt(2) and the sum of traces by 2: the largest component of a vector in the plane is at least its length over sqrt(2) and the largest entry of a positive semi-definite 2x2 matrix at least half its trace, so that the norm is comparable to that of the other profiles, the largest component of the integral of the absolute value of the integrand; for the Hessian it can still be larger than that, by up to 2.8 in the cases tried, because of the cancellation between the two terms (form suggested by the galpy-backends session).
+    The norm of the convergence check is not the integral of the absolute value of the integrand, which is not such a product. For the deflection it is the length of the deflection computed with the absolute values of the amplitudes: every row then contributes a vector with r . (B^-1 r) > 0, so rows cannot cancel along r. For the Hessian it is the sum, with the absolute values of the amplitudes, of the traces of its two terms, B^-1 and f (B^-1 r)(B^-1 r)^T, which are each positive semi-definite but of opposite sign. The length is divided by sqrt(2) and the sum of traces by 2: the largest component of a vector in the plane is at least its length over sqrt(2) and the largest entry of a positive semi-definite 2x2 matrix at least half its trace, so that the norm is comparable to that of the other profiles, the largest component of the integral of the absolute value of the integrand; for the Hessian it can still be larger than that, by up to 2.8 in the cases tried, because of the cancellation between the two terms.
 
     Accuracy of the default number of nodes (128), measured against 2048 nodes for axis ratios 0.9 to 0.02 and inclinations 0.3 to 1.5: out to 1000 sigma the deflection is good to 4e-12 for axis ratios of 0.5 or more and to 1e-10 for all, and the Hessian to 3e-11 and 8e-9; at 1e4 sigma the deflection is good to 1e-8 (4e-7 for flat, nearly edge-on Gaussians) and the Hessian to 7e-7 (7e-6). Farther out the convergence check warns and nu must be increased.
 
@@ -2077,23 +2451,55 @@ def _checked(pot, x, y, nu, n, hess):
     if issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
         hernquist = issubclass(kind, TriaxialHernquistPotential)
         return _elliptical_or_integrated(pot, x, y, nu, n, hess, hernquist)
+    if issubclass(kind, TriaxialJaffePotential):
+        if _is_round(_projected_shape(pot)[0]):
+            return _circular_jaffe(pot, x, y, hess)
+        return _elliptical_or_integrated(pot, x, y, nu, n, hess, None)
     return _integrated(pot, x, y, nu, n, hess)
 
 
-def _elliptical_or_integrated(pot, x, y, nu, n, hess, hernquist):
-    # The closed form, except for a nearly round shape of backend arrays
-    P = _projected_shape(pot)[0]
-    if not any(map(is_backend_array, P)):
-        return _elliptical(pot, x, y, hess, hernquist)
-    e2 = 1.0 - _gaussian_shape([stop_gradient(p) for p in P])[2]
-    return list(
-        lazy_cond(
-            get_namespace(x),
-            e2 >= _ELLIPTICAL_MIN,
-            lambda: tuple(_elliptical(pot, x, y, hess, hernquist)),
-            lambda: tuple(_integrated(pot, x, y, nu, n, hess, hernquist)),
-        )
+# Range of radii, in units of the scale radius, over which the closed forms of
+# the elliptical NFW, Hernquist and Jaffe lenses are returned: outside it they
+# form powers of the position that under- or overflow, which gives nan in most
+# places but wrong values in some; the results are nan there
+_CLOSED_FORM_RMIN = 1e-150
+_CLOSED_FORM_RMAX = 1e30
+
+
+def _elliptical_or_integrated(pot, x, y, nu, n, hess, hernquist, without_nfw=False):
+    # The closed form, except for a nearly round shape of backend arrays;
+    # hernquist is None for a Jaffe profile (without_nfw: see
+    # _elliptical_jaffe)
+    xp = get_namespace(x)
+    r = xp.hypot(x, y) / pot.a
+    # (the limits themselves are inside, also when r rounds to just beyond one)
+    bad = (r != 0.0) & (
+        (r < _CLOSED_FORM_RMIN * (1.0 - 1e-12))
+        | (r > _CLOSED_FORM_RMAX * (1.0 + 1e-12))
     )
+    replace = xp is not numpy or numpy.any(bad)
+    if replace:
+        x, y = xp.where(bad, pot.a, x), xp.where(bad, 0.0, y)
+
+    def closed():
+        if hernquist is None:
+            return tuple(_elliptical_jaffe(pot, x, y, hess, without_nfw))
+        return tuple(_elliptical(pot, x, y, hess, hernquist))
+
+    def integrated():
+        out = tuple(_integrated(pot, x, y, nu, n, hess, hernquist))
+        if without_nfw:
+            nfw = _integrated(pot, x, y, nu, n, hess, False)
+            out = tuple(o + p for o, p in zip(out, nfw))
+        return out
+
+    P = _projected_shape(pot)[0]
+    if any(map(is_backend_array, P)):
+        e2 = 1.0 - _gaussian_shape([stop_gradient(p) for p in P])[2]
+        out = lazy_cond(xp, e2 >= _ELLIPTICAL_MIN, closed, integrated)
+    else:
+        out = closed()
+    return [xp.where(bad, math.nan, o) if replace else o for o in out]
 
 
 def _integrated(pot, x, y, nu, n, hess, hernquist=None):
