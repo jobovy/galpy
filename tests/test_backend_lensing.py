@@ -78,7 +78,11 @@ def _jacobians(name, f, x):
     # forward and reverse mode
     if name == "jax":
         return jax.jacfwd(f)(x), jax.jacrev(f)(x)
-    return torch.func.jacfwd(f)(x), torch.func.jacrev(f)(x)
+    with warnings.catch_warnings():
+        # torch-internal, under -W error: the first jvp loads its
+        # decompositions with torch.jit.script, which warns on Python 3.14
+        warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+        return torch.func.jacfwd(f)(x), torch.func.jacrev(f)(x)
 
 
 @pytest.mark.parametrize(
@@ -416,6 +420,37 @@ def test_spherical_power_law_slope_range(name):
         numpy.testing.assert_allclose(
             _np(compiled(_arr(name, 1.8))), f(1.8), rtol=1e-12
         )
+
+
+@pytest.mark.parametrize("alpha", (1.6, 2.0, 2.7))
+@pytest.mark.parametrize("name", BACKENDS)
+def test_circular_power_law(name, alpha):
+    # Values, single precision, and the derivatives with respect to the
+    # position and the slope of the form for a circular projection
+    pot = PowerSphericalPotential(amp=1.3, alpha=alpha)
+    x, y = numpy.array([0.4, -30.0, 1e-3]), numpy.array([0.7, 2.0, 0.0])
+    for func in (lensing.deflection, lensing.hessian):
+        ref = numpy.array(func(pot, x, y))
+        out = func(pot, _arr(name, x), _arr(name, y))
+        numpy.testing.assert_allclose([_np(o) for o in out], ref, rtol=1e-13)
+        convert = jnp.asarray if name == "jax" else torch.as_tensor
+        single = [convert(v.astype("float32")) for v in (x, y)]
+        size = numpy.sqrt((ref**2.0).sum(axis=0))
+        for o, r in zip(func(pot, *single), ref):
+            assert _np(o).dtype == numpy.float32
+            assert numpy.all(numpy.abs(_np(o) - r) < 1e-6 * size)
+
+    def f(p, i):
+        return lensing.deflection(
+            PowerSphericalPotential(amp=1.3, alpha=p[2]), p[0], p[1]
+        )[i]
+
+    h, eps = lensing.hessian(pot, 0.4, 0.7), 1e-5
+    for i in range(2):
+        up, down = (f((0.4, 0.7, alpha + d), i) for d in (eps, -eps))
+        expected = [h[i], h[i + 1], (up - down) / (2.0 * eps)]
+        for jac in _jacobians(name, lambda p: f(p, i), _arr(name, [0.4, 0.7, alpha])):
+            numpy.testing.assert_allclose(_np(jac), expected, rtol=1e-8)
 
 
 @pytest.mark.parametrize("name", BACKENDS)
