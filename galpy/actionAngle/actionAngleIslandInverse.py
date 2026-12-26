@@ -222,10 +222,14 @@ class actionAngleIslandInverse(actionAngleInverse):
             ).reshape((2, 2))
 
         for _ in range(2):
-            # the torus that passes through the orbit's initial point
+            # the torus that passes through the orbit's initial point, unless
+            # the step toward it spoils a torus that did not converge
             dK, dOm, _ = LT.step(K, Om, LT.actions(K) + offset()[1], cut)
-            K, Om = G.trunc(K + dK), Om + dOm
-            errors = numpy.append(errors, LT.error(K, Om))
+            Kn, Omn = G.trunc(K + dK), Om + dOm
+            err = LT.error(Kn, Omn)
+            if not err < max(tol, 10.0 * errors[-1]):
+                break
+            K, Om, errors = Kn, Omn, numpy.append(errors, err)
 
         def newton(K, Om, J, tol):
             # full Newton steps at the actions J, until the error no longer
