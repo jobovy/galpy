@@ -156,7 +156,7 @@ from ..backend import (
     is_backend_array,
 )
 from ..backend import special as _bspecial
-from ..backend._coerce import lazy_cond
+from ..backend._coerce import lazy_cond, map_bucketed_rows, under_jax_trace
 from ..backend._namespaces import concretely_true, stop_gradient
 from ..backend.quadrature import gauss_legendre_01
 from ..potential.EllipsoidalPotential import EllipsoidalPotential
@@ -1033,6 +1033,10 @@ _HERNQUIST_DE_COEFFS = (
 _FOCUS_RADIUS = 0.1
 _FOCUS_QMAX = 0.98
 _FOCUS_NU = 32
+# Backends evaluate that integral in chunks of positions, skipping those without
+# one near a focus: the smallest size and the largest number of the chunks
+_FOCUS_CHUNK = 64
+_FOCUS_CHUNKS = 16
 
 
 def _elliptical(pot, x, y, hess, hernquist):
@@ -1120,14 +1124,31 @@ def _elliptical(pot, x, y, hess, hernquist):
         # Safe positions (near a focus) elsewhere
         safe = 0.05 + _sqrt(e2)
         xs, ys = (safe * major * (rot * (1.0 + 0.0j)).real, safe * major * rot.imag)
+        args = (
+            xp.where(focus, z, safe + 0.0j * z),
+            xp.where(focus, x, xs),
+            xp.where(focus, y, ys),
+        )
+
+        def some_at_foci():
+            # Only for the chunks of positions that have one near a focus
+            if not under_jax_trace(focus) and not has_concrete_truth_value(
+                xp.any(focus)
+            ):
+                return at_foci(*args)
+            rows = map_bucketed_rows(
+                xp,
+                [lambda z, x, y: tuple(xp.zeros_like(x) for _ in out), at_foci],
+                xp.where(focus, 1, 0).reshape(-1),
+                tuple(arg.reshape(-1) for arg in args),
+                max(_FOCUS_CHUNK, -(-math.prod(focus.shape) // _FOCUS_CHUNKS)),
+            )
+            return tuple(row.reshape(focus.shape) for row in rows)
+
         near = lazy_cond(
             xp,
             xp.any(focus),
-            lambda: at_foci(
-                xp.where(focus, z, safe + 0.0j * z),
-                xp.where(focus, x, xs),
-                xp.where(focus, y, ys),
-            ),
+            some_at_foci,
             lambda: tuple(xp.zeros_like(o) for o in out),
         )
         out = [xp.where(focus, n, o) for n, o in zip(near, out)]
