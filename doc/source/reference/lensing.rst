@@ -29,6 +29,24 @@ are integrated numerically along the line of sight. Use
 or ``method="ellipsoidal"`` to require the fast expressions for all
 components.
 
+Deflection and Hessian are closed forms, without a numerical integral
+that has to converge, for the following ellipsoidal potentials, whatever
+their axis ratios and orientation: ``PowerTriaxialPotential`` (including
+the isothermal ellipsoid, ``alpha=2``), ``TriaxialNFWPotential``,
+``TriaxialHernquistPotential``, and ``TriaxialJaffePotential``. Close to
+the two foci of the projected ellipse with the scale radius as its
+semi-major axis, where the closed forms of the last three are
+differences of large terms, a quadrature with a fixed number of nodes
+is used instead. For ``TriaxialGaussianPotential``, deflection and
+Hessian are closed forms unless the projection is nearly, but not
+exactly, round. The lensing potential is a closed form for
+``PowerTriaxialPotential``, ``TriaxialHernquistPotential``, and
+``TriaxialJaffePotential``; for the others it is a one-dimensional
+integral. The closed forms of ``TriaxialNFWPotential``,
+``TriaxialHernquistPotential``, and ``TriaxialJaffePotential`` have been
+checked between 1e-150 and 1e30 scale radii from the center and return
+``nan`` at positions outside this range (the center itself excepted).
+
 The distance-dependent functions combine these projections with the
 angular-diameter distances from the observer to the deflector (``Dd``),
 from the observer to the source (``Ds``), and from the deflector to the
