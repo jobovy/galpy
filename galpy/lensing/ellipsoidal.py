@@ -1117,8 +1117,8 @@ def _potential_integral(pot, x, y, nu):
 def _circular_jaffe_functions(x, potential):
     # For the projected Jaffe profile S of _abel_jaffe with a = 1:
     # - the integral of S(x') x' dx' from 0 to x (the projected mass within
-    #   x, divided by 2 pi), x [pi - 2 x F(x)] (Jaffe 1983, MNRAS 202, 995,
-    #   eq. 5, integrated; F as in _arcfunc), divided by x: g = pi - 2 x F;
+    #   x, divided by 2 pi), x [pi - 2 x F(x)] (checked against the nearly
+    #   round elliptical lens; F as in _arcfunc), divided by x: g = pi - 2 x F;
     # - or, if potential, the integral of g from 0 to x (the lensing
     #   potential up to its normalization),
     #     P = pi x - 2 [e F + ln(2/x)] ,  e = x^2-1
