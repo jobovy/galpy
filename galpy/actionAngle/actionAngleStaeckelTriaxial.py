@@ -512,7 +512,14 @@ class actionAngleStaeckelTriaxial(actionAngle):
             limits = self._limits(sub)
             is_long = limits[2][3] if long_axis is None else long_axis
             new = numpy.empty((3, len(todo)))
-            new[0], new[1], new[2] = _reference(*(lim[:2] for lim in limits), is_long)
+            with numpy.errstate(divide="ignore", invalid="ignore"):
+                new[0], new[1], new[2] = _reference(
+                    *(lim[:2] for lim in limits), is_long
+                )
+            # no torus for a point without a range in u or p, such as one at rest at
+            # the center: stop with any valid reference point
+            none = ~((new[0] > 0.0) & (new[1] > 0.0) & (new[1] < numpy.pi / 2.0))
+            new[:, none] = 0.5
             if ii > 0:
                 diff = new - ref[:, todo]
                 change[todo] = numpy.max(numpy.fabs(diff), axis=0)
@@ -546,7 +553,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 new[2] = numpy.clip(new[2], ref[2, todo] / 2.0, numpy.pi / 4.0)
                 new[2] = numpy.where(fixed, q0, new[2])
             ref[:, todo] = new
-            done = change[todo] <= 1e-10
+            change[todo[none]] = numpy.inf
+            done = (change[todo] <= 1e-10) | none
             if long_axis is not None:
                 change[todo[done & (limits[2][3] != long_axis)]] = numpy.inf
             todo = todo[~done]
