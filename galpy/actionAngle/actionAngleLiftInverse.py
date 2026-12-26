@@ -558,16 +558,25 @@ class _LiftedTorus:
         does not go to zero, and the iteration is that of a fixed point,
         accelerated with the last depth steps while these shrink slowly
         (Anderson, 1965); it stops
-        when a step is smaller than tol or after maxiter steps"""
+        when a step is smaller than tol or after maxiter steps, and, when
+        a step is as large as the torus itself or not finite (the
+        iteration diverges), at the iterate with the smallest step"""
         G = self.G
         K, ref = G.trunc(K0), G.trunc(ref)
         Om = self.frequencies(K)
         scale = numpy.sqrt(G.mean((ref**2).sum(axis=0)))
         errs, steps, xs, fs = [self.error(K, Om)], [], [], []
+        best = (numpy.inf, K, Om)
         for _ in range(maxiter):
             dK, dOm, _ = self.step(K, Om, J, 0.0, band=band, ref=ref, pinned=pinned)
             dK = G.trunc(dK)
             steps.append(numpy.sqrt(G.mean((dK**2).sum(axis=0))) / scale)
+            if steps[-1] < best[0]:
+                best = (steps[-1], K, Om)
+            if not steps[-1] < 1.0:
+                K, Om = best[1:]
+                errs.append(self.error(K, Om))
+                break
             if len(steps) > 1 and steps[-1] < 0.1 * steps[-2]:
                 # (steps that shrink this fast are Newton's own)
                 xs, fs = [], []
@@ -1315,8 +1324,9 @@ class actionAngleLiftInverse(actionAngleInverse):
         # action that fits the other nodes best
         fam["degree"] = [max(1, n - 2) for n in shape]
         grid = numpy.array(numpy.meshgrid(*fam["x"], indexing="ij")).reshape((3, -1))
-        basis = self._family_basis(grid[:, good])[0]
-        if numpy.linalg.matrix_rank(basis) < basis.shape[1]:
+        if good.any():
+            basis = self._family_basis(grid[:, good])[0]
+        if not good.any() or numpy.linalg.matrix_rank(basis) < basis.shape[1]:
             raise RuntimeError(
                 f"Only {good.sum()} of the {len(good)} tori of the family converged "
                 "outside of resonances: too few for a family; use a smaller box, a "
@@ -1717,7 +1727,7 @@ class actionAngleLiftInverse(actionAngleInverse):
                     K, Om, err2, size = torus.lift_without(
                         K, Om, J, self._tol, self._maxiter, self._cut, drop
                     )
-                    err, steps = numpy.append(err, err2), [0.0]
+                    err, steps = numpy.append(err, err2), [size]
                 errs = numpy.append(errs, err[len(errs) > 0 :])
                 new = more(G.tails(K), self._mode_tol)
                 if new == modes:
