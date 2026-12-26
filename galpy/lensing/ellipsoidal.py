@@ -1114,6 +1114,120 @@ def _potential_integral(pot, x, y, nu):
     return numpy.sum(integrand, axis=-1), numpy.sum(numpy.fabs(integrand), axis=-1)
 
 
+def _circular_jaffe_functions(x, potential):
+    # For the projected Jaffe profile S of _abel_jaffe with a = 1:
+    # - the integral of S(x') x' dx' from 0 to x (the projected mass within
+    #   x, divided by 2 pi), x [pi - 2 x F(x)] (checked against the nearly
+    #   round elliptical lens; F as in _arcfunc), divided by x: g = pi - 2 x F;
+    # - or, if potential, the integral of g from 0 to x (the lensing
+    #   potential up to its normalization),
+    #     P = pi x - 2 [e F + ln(2/x)] ,  e = x^2-1
+    #   (from int x F dx = e F - ln x, by parts with d arccos(1/x) / dx
+    #   = 1 / [x sqrt(e)]).
+    # Written so that nothing cancels at small and large x, with
+    # s = sqrt(|e|):
+    #   x > 1:  g = [2 x arctan(1/s) - pi / (s+x)] / s ,
+    #           P = pi / (s+x) + 2 s arctan(1/s) + 2 ln(x/2)
+    #   x < 1:  g = pi - 2 x ln([1+s]/x) / s ,
+    #           P = pi x - 2 (x^2 ln([1+s]/x) / [1+s] - log1p[-x^2 / (2 [1+s])])
+    # and from the series of F in e near x = 1
+    x = numpy.asarray(x, dtype=float)
+    e = (x - 1.0) * (x + 1.0)
+    near = numpy.fabs(e) < _SERIES_EMAX
+    outside = ~near & (x > 1.0)
+    Fn = _series(_ARCFUNC_COEFFS, numpy.where(near, e, 0.0), False)
+    xo = numpy.where(outside, x, 2.0)
+    so = numpy.sqrt((xo - 1.0) * (xo + 1.0))
+    xi = numpy.where(near | outside, 0.5, x)
+    si = numpy.sqrt((1.0 - xi) * (1.0 + xi))
+    with numpy.errstate(divide="ignore", invalid="ignore"):
+        Li = numpy.log((1.0 + si) / xi)
+        if potential:
+            return numpy.where(
+                near,
+                numpy.pi * x
+                - 2.0 * (e * Fn + numpy.log(2.0 / numpy.where(near, x, 1.0))),
+                numpy.where(
+                    outside,
+                    numpy.pi / (so + xo)
+                    + 2.0 * so * numpy.arctan(1.0 / so)
+                    + 2.0 * numpy.log(xo / 2.0),
+                    numpy.pi * xi
+                    - 2.0
+                    * (
+                        xi**2.0 * Li / (1.0 + si)
+                        - numpy.log1p(-(xi**2.0) / (2.0 * (1.0 + si)))
+                    ),
+                ),
+            )
+        return numpy.where(
+            near,
+            numpy.pi - 2.0 * x * Fn,
+            numpy.where(
+                outside,
+                (2.0 * xo * numpy.arctan(1.0 / so) - numpy.pi / (so + xo)) / so,
+                numpy.pi - 2.0 * xi * Li / si,
+            ),
+        )
+
+
+def _circular_jaffe(pot, x, y, hess, potential=False):
+    """
+    Deflection, Hessian, or lensing potential in closed form of a component with a Jaffe profile whose projection is circular.
+
+    Parameters
+    ----------
+    pot : TriaxialJaffePotential or _SphericalProfile
+        Component with a Jaffe profile.
+    x, y : numpy.ndarray
+        Lens-plane positions.
+    hess : bool
+        If True, return the Hessian instead of the deflection.
+    potential : bool, optional
+        If True, return the lensing potential (zero at the center) instead.
+
+    Returns
+    -------
+    list of numpy.ndarray, numpy.ndarray, or None
+        [alpha_x, alpha_y], [psi_xx, psi_xy, psi_yy], or psi; None if the component does not have a Jaffe profile or if its projection is not circular. A projection with an axis ratio q with 1-q^2 < _GAUSSIAN_ROUND counts as circular, with the mean of its two widths: rotating a spherical component leaves a shape matrix that is round only up to rounding, for which the closed form of the elliptical lens (_elliptical_jaffe) divides by zero.
+
+    Notes
+    -----
+    As for the NFW and Hernquist profiles (_circular): the deflection is 4 M(<R) / R in terms of the projected mass within R, the Hessian follows from it and the surface density, and the lensing potential is the integral of the deflection. The functions of the Jaffe profile are in _circular_jaffe_functions; they are written such that the far field, alpha -> 4 M (1 - pi a / [4 R]) / R, and the center, alpha -> constant, do not cancel.
+
+    - 2026-12-25 - Written - Bovy (UofT)
+
+    """
+    if not issubclass(_kind(pot), TriaxialJaffePotential):
+        return None
+    P, mean, diff, q2 = _gaussian_shape(pot)
+    if diff != 0.0 and 1.0 - q2 >= _GAUSSIAN_ROUND:
+        return None
+    _, prefac = _projected_shape(pot)
+    norm = 4.0 * numpy.pi * pot._amp * prefac
+    R = numpy.sqrt(x**2.0 + y**2.0)
+    xi = R / numpy.sqrt(mean)
+    if potential:
+        return (
+            2.0 * norm * mean * pot.a**3.0 * _circular_jaffe_functions(xi / pot.a, True)
+        )
+    # alpha / R
+    aR = (
+        2.0
+        * norm
+        * numpy.sqrt(mean)
+        * pot.a**2.0
+        * _circular_jaffe_functions(xi / pot.a, False)
+        / R
+    )
+    if not hess:
+        return [aR * x, aR * y]
+    # psi_RR - alpha / R
+    diff = 2.0 * (norm * _abel_jaffe(pot, xi, False) - aR)
+    cx, sy = x / R, y / R
+    return [aR + diff * cx * cx, diff * cx * sy, aR + diff * sy * sy]
+
+
 def _fast_potential(pot, x, y, nu=None):
     """
     Lensing potential of a component that has it in closed form or as a one-dimensional integral, up to a constant.
@@ -1147,6 +1261,9 @@ def _fast_potential(pot, x, y, nu=None):
         # rho_J = rho' - a d rho'/d a with rho' = amp a^2 [1/m^2 - 1/(m [m+a])]
         # (isothermal minus generator), whose potential is homogeneous of
         # degree one in (x, y, a): psi_J = x.alpha' (see _elliptical_jaffe)
+        out = _circular_jaffe(pot, x, y, False, potential=True)
+        if out is not None:
+            return out
         xs, ys, bad = _within_range(pot, x, y)
         part = _elliptical_jaffe(pot, xs, ys, False, without_nfw=True)
         if part is None:
@@ -2810,6 +2927,8 @@ def _checked(pot, x, y, nu, n, hess):
         # Closed form: nothing to check
         return _power_law(pot, x, y, hess)
     out = _circular(pot, x, y, hess)
+    if out is None:
+        out = _circular_jaffe(pot, x, y, hess)
     if out is not None:
         # Closed form as well
         return out
