@@ -19593,7 +19593,7 @@ def test_actionAngleStaeckelTriaxialInverse_errors():
         "jphis": 0.05,
         "jzs": 0.13,
     }
-    for key in kw:
+    for key in ("pot", "jrs", "jphis", "jzs"):
         with pytest.raises(OSError, match=f"Must specify .*{key}="):
             actionAngleStaeckelTriaxialInverse(**{k: kw[k] for k in kw if k != key})
     with pytest.raises(ValueError, match="orbit_class has to be one of"):
@@ -20445,6 +20445,63 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_c():
         )
         assert numpy.array_equal(jf, jfa[:6], equal_nan=True)
         assert numpy.array_equal(j, jfa[:3], equal_nan=True)
+    return None
+
+
+# Test that the orbit class of tori with given actions is found if it is not given, also
+# for tori of different classes in one instance
+def test_actionAngleStaeckelTriaxialInverse_find_class():
+    import pickle
+
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.23,
+        "delta2": 0.3,
+    }
+    classes = {
+        "box": (0.4, 0.1, 0.15),
+        "short-axis tube": (0.06, -0.8, 0.1),
+        "inner long-axis tube": (0.486, 0.0094, 0.385),
+        "outer long-axis tube": (0.05, 0.1, -0.9),
+    }
+    jrs, jphis, jzs = numpy.array(list(classes.values())).T
+    aAI = actionAngleStaeckelTriaxialInverse(jrs=jrs, jphis=jphis, jzs=jzs, **kw)
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    angles = numpy.random.RandomState(4).uniform(0.0, 2.0 * numpy.pi, size=(3, 10))
+    for orbit_class, js in classes.items():
+        xv = numpy.array(aAI(*js, *angles))
+        given = actionAngleStaeckelTriaxialInverse(
+            orbit_class=orbit_class, jrs=js[0], jphis=js[1], jzs=js[2], **kw
+        )
+        assert numpy.all(numpy.fabs(xv - numpy.array(given(*js, *angles))) < 1e-10), (
+            f"The torus found without the class is not that of the {orbit_class}"
+        )
+        assert numpy.all(aA.orbit_class(*xv) == orbit_class)
+        jfa = numpy.array(aA.actionsFreqsAngles(*xv))
+        dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(jfa[:3].T - js) < 1e-7), (
+            f"from_inverse does not give the actions of the {orbit_class}"
+        )
+        assert numpy.all(numpy.fabs(dangle) < 1e-5), (
+            f"from_inverse does not give the angles of the {orbit_class}"
+        )
+    # the instance can be pickled
+    xv = numpy.array(aAI(*classes["box"], *angles))
+    aAI = pickle.loads(pickle.dumps(aAI))
+    assert numpy.all(xv == numpy.array(aAI(*classes["box"], *angles)))
+    # signs that no class has
+    for js in ((-0.1, 0.8, 0.1), (0.1, -0.8, -0.1)):
+        with pytest.raises(ValueError, match="actions have to be positive"):
+            actionAngleStaeckelTriaxialInverse(jrs=js[0], jphis=js[1], jzs=js[2], **kw)
+    # a family is always that of one class
+    with pytest.raises(OSError, match="Must specify orbit_class="):
+        actionAngleStaeckelTriaxialInverse(setup_interp=True, **kw)
     return None
 
 
