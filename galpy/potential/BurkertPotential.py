@@ -17,6 +17,11 @@ from .SphericalPotential import SphericalPotential
 _BURKERT_SMALL_X = 0.25
 _BURKERT_NTERMS = 10
 
+# Below this |y|, arctan(sqrt(y)) / sqrt(y) is its series in y, of which 12
+# terms reach round-off
+_ARCTANC_SMALL_Y = 0.05
+_ARCTANC_COEFFS = tuple((-1.0) ** k / (2 * k + 1) for k in range(12))
+
 
 class BurkertPotential(SphericalPotential):
     """BurkertPotential.py: Potential with a Burkert density
@@ -224,77 +229,61 @@ class BurkertPotential(SphericalPotential):
 
         return radial_limits(r, dens, atinf=0.0)
 
+    # With r^2 = R^2 + z^2, p^2 = R^2 + a^2, and m^2 = R^2 - a^2, the surface
+    # density is a^2 {[arcsinh(v) + arctan(z / p)] / p - arctan(s m) / m} with
+    #
+    #   v = a z / [R sqrt(r^2 + a^2)] and s = z / (R^2 + a r),
+    #
+    # where arctan(s m) / m is a function of m^2 that is regular at R = a, and
+    # equal to arcsinh(u |m|) / |m| with u = z / [R (r + a)] for R < a. These
+    # forms do not cancel at r = a or for R -> 0
+    def _surfdens_terms(self, xp, R, s, u, v, arctan_zp):
+        m2 = (R - self.a) * (R + self.a)
+        y = s**2.0 * m2
+        small = xp.abs(y) < _ARCTANC_SMALL_Y
+
+        def series():
+            out = 0.0
+            for c in _ARCTANC_COEFFS[::-1]:
+                out = out * y + c
+            return s * out
+
+        def closed():
+            # (stand-ins where another expression is used)
+            m = xp.sqrt(xp.where(small, 1.0, xp.abs(m2)))
+            return xp.where(m2 > 0.0, xp.arctan(s * m), xp.arcsinh(u * m)) / m
+
+        return self.a**2.0 * (
+            (xp.arcsinh(v) + arctan_zp) / xp.sqrt(R**2.0 + self.a**2.0)
+            - branch_where(xp, small, series, closed)
+        )
+
+    def _surfdens_offaxis(self, xp, R):
+        # (u and v diverge on the axis, but the surface density differs from
+        # its value there by O(R^2 ln R) only)
+        return xp.where(R < 1e-20 * self.a, 1e-20 * self.a, R)
+
     def _surfdens_infinite(self, R):
         # The limit z -> +infinity of _surfdens: the projection along the
-        # entire line of sight. See _surfdens_finite for R = a
+        # entire line of sight
         xp = get_namespace(R, self.a)
-        at_edge = R == self.a
-        d2 = R**2.0 - self.a**2.0
-        Rma = xp.sqrt(xp.astype(xp.where(at_edge, 1.0 + 0.0 * d2, d2), xp.complex128))
-        Rpa = xp.sqrt(R**2.0 + self.a**2.0)
-        generic = self.a**2.0 * xp.real(
-            xp.arctan(self.a / Rma) / Rma
-            + xp.arctanh(self.a / Rpa) / Rpa
-            - math.pi / 2.0 / Rma
-            + math.pi / 2.0 / Rpa
+        R = self._surfdens_offaxis(xp, R)
+        return self._surfdens_terms(
+            xp, R, 1.0 / self.a, 1.0 / R, self.a / R, math.pi / 2.0
         )
-        edge = (
-            self.a
-            / 2.0
-            * (
-                math.pi / math.sqrt(2.0)
-                - 2.0
-                + math.sqrt(2.0) * math.atanh(1.0 / math.sqrt(2.0))
-            )
-        )
-        return xp.where(at_edge, edge + 0.0 * d2, generic)
 
     def _surfdens(self, R, z, phi=0.0, t=0.0):
         return _surfdens_all_heights(self, R, z)
 
     def _surfdens_finite(self, R, z):
         xp = get_namespace(R, z)
+        R = self._surfdens_offaxis(xp, R)
         r = xp.sqrt(R**2.0 + z**2.0)
-        x = r / self.a
-        Rpa = xp.sqrt(R**2.0 + self.a**2.0)
-        # R == a is a removable singularity of the generic (Rma != 0) branch:
-        # there Rma -> 0 and the arctan/Rma terms blow up, so we use a separate
-        # closed-form limit. xp.where evaluates BOTH branches, so the generic
-        # branch must stay NaN-free at the edge: build Rma from a safe argument
-        # that is never zero there (so 1/Rma, arctan(z/x/Rma) etc. stay finite).
-        at_edge = R == self.a
-        d2 = R**2.0 - self.a**2.0
-        safe_d2 = xp.where(at_edge, xp.ones_like(d2 * 1.0), d2)
-        Rma = xp.sqrt(xp.astype(safe_d2, xp.complex128))
-        # Edge (R == a) branch. It carries a 1/z that is singular at z == 0;
-        # under the eager xp.where it is evaluated everywhere, so in its DEAD
-        # region (generic, R != a) it must use a finite z or it NaN-poisons
-        # reverse-mode gradients at z == 0 (a valid, finite input where surfdens
-        # == 0). Use the real z on the edge (live) and 1 in the generic region
-        # (dead). At the genuine edge point R == a, z == 0 the limb singularity
-        # is real (kept).
-        z_edge = xp.where(at_edge, z, xp.ones_like(z * 1.0))
-        za = z_edge / self.a
-        edge = (
-            self.a**2.0
-            / 2.0
-            * (
-                (
-                    2.0
-                    - 2.0 * xp.sqrt(za**2.0 + 1)
-                    + 2.0**0.5 * za * xp.arctan(za / 2.0**0.5)
-                )
-                / z_edge
-                + xp.sqrt(2 * za**2.0 + 2.0)
-                * xp.arctanh(za / xp.sqrt(2.0 * (za**2.0 + 1)))
-                / xp.sqrt(self.a**2.0 + z_edge**2.0)
-            )
+        return self._surfdens_terms(
+            xp,
+            R,
+            z / (R**2.0 + self.a * r),
+            z / R / (r + self.a),
+            self.a * z / R / xp.sqrt(r**2.0 + self.a**2.0),
+            xp.arctan(z / xp.sqrt(R**2.0 + self.a**2.0)),
         )
-        # Generic (R != a) branch; .real of the complex combination
-        generic = self.a**2.0 * xp.real(
-            xp.arctan(z / x / Rma) / Rma
-            + xp.arctanh(z / x / Rpa) / Rpa
-            - xp.arctan(z / Rma) / Rma
-            + xp.arctan(z / Rpa) / Rpa
-        )
-        return xp.where(at_edge, edge, generic)
