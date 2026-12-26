@@ -453,6 +453,46 @@ def test_circular_power_law(name, alpha):
             numpy.testing.assert_allclose(_np(jac), expected, rtol=1e-8)
 
 
+@pytest.mark.parametrize("q", (0.7, 0.99))
+@pytest.mark.parametrize("name", BACKENDS)
+def test_elliptical_few_positions_near_foci(name, q):
+    # The form for positions near a focus is evaluated for the chunks of
+    # positions that have one there: many positions, of which none, a few, or
+    # many are near a focus, in any order and shape; also under jit and vmap
+    rng = numpy.random.default_rng(6)
+    x, y = rng.uniform(1.0, 5.0, (2, 10, 30))
+    focus = 1.5 * numpy.sqrt(1.0 - q**2.0)
+    if name == "jax":
+        jit, vmap, grad = jax.jit, jax.vmap, jax.grad
+    else:
+        jit = lambda f: torch.compile(f, backend="eager")  # noqa: E731
+        vmap, grad = torch.func.vmap, torch.func.grad
+    for cls in (TriaxialNFWPotential, TriaxialHernquistPotential):
+        pot = cls(amp=1.3, a=1.5, b=q, c=q)
+        # (compiled once)
+        wrapped = [
+            (func, [w(functools.partial(func, pot)) for w in (lambda f: f, jit, vmap)])
+            for func in (lensing.deflection, lensing.hessian)
+        ]
+        for number in (0, 3, 200):
+            near = rng.permutation(300)[:number]
+            x.flat[near] = focus + rng.uniform(-0.05, 0.05, number)
+            y.flat[near] = rng.uniform(-0.05, 0.05, number)
+            bx, by = _arr(name, x), _arr(name, y)
+            for func, evaluations in wrapped:
+                ref = numpy.array(func(pot, x, y))
+                for evaluate in evaluations:
+                    out = evaluate(bx, by)
+                    out = numpy.stack([_np(o) for o in out])
+                    diff = numpy.abs(out - ref) / numpy.abs(ref).max(axis=0)
+                    assert numpy.all(diff < 1e-12)
+        # the derivative of the deflection, through the chunks
+        jac = grad(lambda x: lensing.deflection(pot, x, by)[0].sum())(bx)
+        numpy.testing.assert_allclose(
+            _np(jac), lensing.hessian(pot, x, y)[0], rtol=1e-9, atol=1e-9
+        )
+
+
 @pytest.mark.parametrize("name", BACKENDS)
 def test_second_line_of_sight_rule(name):
     # Far inside of the scales of the potential, the first line-of-sight rule
