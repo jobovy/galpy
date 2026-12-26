@@ -2472,7 +2472,11 @@ def _elliptical_or_integrated(pot, x, y, nu, n, hess, hernquist, without_nfw=Fal
     # _elliptical_jaffe)
     xp = get_namespace(x)
     r = xp.hypot(x, y) / pot.a
-    bad = (r != 0.0) & ((r < _CLOSED_FORM_RMIN) | (r > _CLOSED_FORM_RMAX))
+    # (the limits themselves are inside, also when r rounds to just beyond one)
+    bad = (r != 0.0) & (
+        (r < _CLOSED_FORM_RMIN * (1.0 - 1e-12))
+        | (r > _CLOSED_FORM_RMAX * (1.0 + 1e-12))
+    )
     replace = xp is not numpy or numpy.any(bad)
     if replace:
         x, y = xp.where(bad, pot.a, x), xp.where(bad, 0.0, y)

@@ -3885,6 +3885,20 @@ def test_elliptical_closed_forms_nan_outside_range():
         # scalars stay scalars
         assert numpy.all(numpy.isnan(lensing.deflection(pot, x[0], y[0])))
         assert numpy.ndim(lensing.deflection(pot, x[0], y[0])[0]) == 0
+        # the limits themselves are inside, also when the radius rounds to
+        # one unit in the last place beyond them
+        edge = numpy.array(
+            [
+                numpy.nextafter(1e-150, 0.0),
+                1e-150,
+                numpy.nextafter(1e30, numpy.inf),
+                1e30,
+                0.99e-150,
+                1.01e30,
+            ]
+        )
+        out = lensing.deflection(pot, a * edge, numpy.zeros(6))[0]
+        assert numpy.all(numpy.isfinite(out) == [True, True, True, True, False, False])
 
 
 # Functions of the circular Jaffe lens at x = R / a, computed once with
