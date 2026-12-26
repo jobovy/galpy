@@ -19460,11 +19460,11 @@ def test_actionAngleIslandInverse_interface(island_inverse):
         phys[1], 220.0 * out[1]
     ), "Physical outputs of actionAngleIslandInverse are off"
     # only the orbit's torus, and a potential is required
-    with pytest.raises(ValueError, match="evaluates the torus of its orbit"):
+    with pytest.raises(ValueError, match="evaluates the tori of its orbit"):
         aA(1.1 * aA.actions[0], *aA.actions[1:], 0.0, 0.0, 0.0)
-    with pytest.raises(ValueError, match="evaluates the torus of its orbit"):
+    with pytest.raises(ValueError, match="evaluates the tori of its orbit"):
         aA.Freqs(aA.actions[0], aA.actions[1], 2.0 * aA.actions[2])
-    with pytest.raises(ValueError, match="evaluates the torus of its orbit"):
+    with pytest.raises(ValueError, match="evaluates the tori of its orbit"):
         aA.invariance_error(aA.actions[0], 0.0, aA.actions[2])
     with pytest.raises(OSError, match="Must specify pot="):
         actionAngleIslandInverse(orbit=None)
@@ -19489,4 +19489,62 @@ def test_actionAngleIslandInverse_loop_of_several_crossings():
         "The torus of an orbit trapped by the 2:3 resonance is far from invariant"
     )
     _check_island_orbit(aA, Orbit([*vxvv, 0.0]), MWPotential2014, 3e-4)
+    return None
+
+
+def test_actionAngleIslandInverse_family(island_orbit):
+    # A family of tori of the island in the libration amplitude: the tori
+    # at and between those of the family follow orbits, the torus at the
+    # highest amplitude does not converge with these few modes (a warning)
+    # and the family ends before it
+    from galpy.actionAngle import actionAngleIslandInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    with pytest.warns(galpyWarning, match=r"amplitudes \[1.3\] did not converge"):
+        aA = actionAngleIslandInverse(
+            pot=MWPotential2014,
+            orbit=island_orbit,
+            nmodes=(12, 128),
+            nloops=150,
+            tol=1e-6,
+            amplitudes=(0.7, 1.3),
+            nnodes=5,
+        )
+    assert numpy.allclose(aA.amplitudes, [0.7, 0.85, 1.0, 1.15]), (
+        "The amplitudes of the tori of an island family are off"
+    )
+    jl, Lz, jf = aA.actions
+    for a in aA.amplitudes:
+        assert aA.invariance_error(a**2.0 * jl, Lz, jf)[-1] < 3e-6, (
+            "A torus of an island family is not invariant"
+        )
+    Ols = aA.Freqs(aA.amplitudes**2.0 * jl, Lz, jf)[0]
+    assert numpy.all(numpy.diff(numpy.fabs(Ols)) < 0.0), (
+        "The libration frequency does not decrease with the libration action"
+    )
+    amps = numpy.array([0.7, 0.78, 0.93, 1.0, 1.08])
+    th0 = numpy.array([[0.3], [0.0], [1.0]]) * numpy.ones(len(amps))
+    Om = numpy.array(aA.Freqs(amps**2.0 * jl, Lz, jf))
+    ts = numpy.linspace(0.0, 3.0 * 2.0 * numpy.pi / numpy.amin(Om[2]), 301)
+    xv = aA(
+        (amps**2.0 * jl)[:, None],
+        Lz,
+        jf,
+        *(th0[:, :, None] + Om[:, :, None] * ts),
+    )
+    for ii, a in enumerate(amps):
+        o = Orbit([x[ii, 0] for x in xv])
+        o.integrate(ts, MWPotential2014, method="dop853_c", rtol=1e-12, atol=1e-12)
+        tol = 1e-4 if a in aA.amplitudes else 1e-3
+        for x, xo in zip(xv[:5], (o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts))):
+            assert numpy.amax(numpy.fabs(x[ii] - xo)) < tol, (
+                f"The torus at {a} times the orbit's libration amplitude does not follow its orbit"
+            )
+    # outside of the family's range
+    with pytest.raises(ValueError, match="evaluates the tori of its orbit"):
+        aA(1.5**2.0 * jl, Lz, jf, 0.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="evaluates the tori of its orbit"):
+        aA.Freqs(0.6**2.0 * jl, Lz, jf)
     return None
