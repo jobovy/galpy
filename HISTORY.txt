@@ -960,6 +960,51 @@ at release.]
   C, including orbit integration, and, for up to about a thousand positions, in
   Python.
 
+- The surface density ``surfdens(R, z)`` of ``BurkertPotential`` no longer
+  loses digits next to ``R = a`` (relative errors up to 5e-9) and next to the
+  axis (1e-6 at ``R = 1e-4 a``), is finite at ``R = 0``, where it was nan, and
+  accepts arrays of ``R``.
+
+- [slot 80]
+
+- [slot 81]
+
+- [slot 82]
+
+- [slot 83]
+
+- [slot 84]
+
+- [slot 85]
+
+- [slot 86]
+
+- [slot 87]
+
+- [slot 88]
+
+- [slot 89]
+
+- [slot 90]
+
+- [slot 91]
+
+- [slot 92]
+
+- [slot 93]
+
+- [slot 94]
+
+- [slot 95]
+
+- [slot 96]
+
+- [slot 97]
+
+- [slot 98]
+
+- [slot 99]
+
 - Fixed actionAngleAdiabaticApproxInverse.from_forward and
   actionAngleAdiabaticApprox.from_inverse using uncalibrated angles for an
   instance that was set up with calibrate_angles=True: the class methods now
