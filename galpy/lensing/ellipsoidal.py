@@ -1504,6 +1504,60 @@ def _kappa_isothermal_minus_pole(m):
     )
 
 
+def _circular_jaffe(pot, x, y, hess):
+    # Deflection or Hessian of a component with a Jaffe profile whose
+    # projection is circular (see _circular): in terms of x = R / a the
+    # projected mass within R is M x^2 kappa'(x) / 2, with kappa' = pi / x -
+    # 2 F(x) (see _kappa_isothermal_minus_pole)
+    xp = get_namespace(x)
+    P, _, _, prefac = _projected_shape(pot)
+    norm = 4.0 * math.pi * pot._amp * prefac
+    R, width = xp.sqrt(x**2.0 + y**2.0), _sqrt(0.5 * (P[0] + P[2]))
+    xi = R / width
+    # alpha / R
+    aR = 2.0 * norm * pot.a * _kappa_isothermal_minus_pole(xi / pot.a)
+    if not hess:
+        return [aR * x, aR * y]
+    # psi_RR - alpha / R
+    diff = 2.0 * (norm * _abel_jaffe(pot, xi, False) - aR)
+    cx, sy = x / R, y / R
+    return [aR + diff * cx * cx, diff * cx * sy, aR + diff * sy * sy]
+
+
+def _circular_jaffe_potential(x):
+    # Integral of x' kappa'(x') from 0 to x (see _circular_jaffe): the lensing
+    # potential of a circular Jaffe lens up to its normalization,
+    #   P = pi x - 2 [e F(x) + ln(2/x)] ,  e = x^2-1 ,
+    # near x = 1 with the series of F, and elsewhere, with s = sqrt(|e|), as
+    #   x > 1:  pi / (s+x) + 2 s arctan(1/s) + 2 ln(x/2)
+    #   x < 1:  pi x - 2 (x^2 ln([1+s]/x) / [1+s] - log1p[-x^2 / (2 [1+s])]) ,
+    # in which nothing cancels
+    xp = get_namespace(x)
+    e = (x - 1.0) * (x + 1.0)
+    near = xp.abs(e) < _SERIES_EMAX
+    outside = ~near & (x > 1.0)
+    F = _series(_ARCFUNC_COEFFS, xp.where(near, e, 0.0), False)
+    xo, xi = xp.where(outside, x, 2.0), xp.where(near | outside, 0.5, x)
+    so = xp.sqrt((xo - 1.0) * (xo + 1.0))
+    si = xp.sqrt((1.0 - xi) * (1.0 + xi))
+    return xp.where(
+        near,
+        math.pi * x - 2.0 * (e * F + xp.log(2.0 / xp.where(near, x, 1.0))),
+        xp.where(
+            outside,
+            math.pi / (so + xo)
+            + 2.0 * so * xp.arctan(1.0 / so)
+            + 2.0 * xp.log(xo / 2.0),
+            math.pi * xi
+            - 2.0
+            * (
+                xi**2.0 * xp.log((1.0 + si) / xi) / (1.0 + si)
+                - xp.log1p(-(xi**2.0) / (2.0 * (1.0 + si)))
+            ),
+        ),
+    )
+
+
 def _elliptical_jaffe(pot, x, y, hess, without_nfw=False):
     """
     Deflection or Hessian in closed form of a component with a Jaffe profile whose projection is not circular.
@@ -1672,11 +1726,11 @@ def _fast_potential(pot, x, y, nu=None):
     Returns
     -------
     array or None
-        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has neither: a power-law or Hernquist profile at any orientation, an NFW profile with a circular projection, and a Jaffe profile with any other have a closed form, an NFW profile at any other orientation the integral.
+        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has neither: a power-law, Hernquist, or Jaffe profile at any orientation and an NFW profile with a circular projection have a closed form, an NFW profile at any other orientation the integral.
 
     Notes
     -----
-    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. Hernquist otherwise: half of x.alpha of the NFW lens with the same scale and shape, of which the density is -1/2 times the derivative with respect to the scale (see _elliptical). Jaffe: x.alpha of the lens without its NFW part (see _elliptical_jaffe). NFW otherwise: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass). A ``galpyWarning`` is issued when halving the number of nodes changes it by more than 1e-6.
+    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. Hernquist otherwise: half of x.alpha of the NFW lens with the same scale and shape, of which the density is -1/2 times the derivative with respect to the scale (see _elliptical). Circular Jaffe: see _circular_jaffe_potential; otherwise x.alpha of the lens without its NFW part (see _elliptical_jaffe). NFW otherwise: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass). A ``galpyWarning`` is issued when halving the number of nodes changes it by more than 1e-6.
 
     - 2026-12-23 - Written - Bovy (UofT)
 
@@ -1691,9 +1745,18 @@ def _fast_potential(pot, x, y, nu=None):
     ):
         return None
     P, detP, _, prefac = _projected_shape(pot)
-    if jaffe and _is_round(P):
-        return None
     xp = get_namespace(x)
+    if jaffe and _is_round(P):
+        mean = 0.5 * (P[0] + P[2])
+        return (
+            8.0
+            * math.pi
+            * pot._amp
+            * prefac
+            * mean
+            * pot.a**3.0
+            * _circular_jaffe_potential(xp.sqrt((x**2.0 + y**2.0) / mean) / pot.a)
+        )
     hernquist = issubclass(kind, TriaxialHernquistPotential)
     if not _is_circular(P):
         nu = _DEFAULT_NU if nu is None else nu
@@ -2388,9 +2451,9 @@ def _checked(pot, x, y, nu, n, hess):
     if issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
         hernquist = issubclass(kind, TriaxialHernquistPotential)
         return _elliptical_or_integrated(pot, x, y, nu, n, hess, hernquist)
-    if issubclass(kind, TriaxialJaffePotential) and not _is_round(
-        _projected_shape(pot)[0]
-    ):
+    if issubclass(kind, TriaxialJaffePotential):
+        if _is_round(_projected_shape(pot)[0]):
+            return _circular_jaffe(pot, x, y, hess)
         return _elliptical_or_integrated(pot, x, y, nu, n, hess, None)
     return _integrated(pot, x, y, nu, n, hess)
 
