@@ -3931,3 +3931,44 @@ def test_elliptical_closed_forms_nan_outside_range():
                 ep, pot.a * numpy.array([0.99e-150, 1.01e30]), numpy.zeros(2)
             )[2]
         )
+
+
+# Reference values of the Legendre chi function chi2(u) = [Li2(u) - Li2(-u)]
+# / 2 at complex u (real part, imaginary part, then those of chi2), computed
+# once with mpmath at 40 digits: inside and outside the unit circle, and
+# near u = +-1, in each of the ways _chi2 evaluates it
+# fmt: off
+_CHI2_REFERENCE = numpy.array(
+    [
+        [0.3, 0.1, 0.30199073101107621844, 0.10302038426263762983],
+        [0.6, 0.6, 0.54498121837241650766, 0.63335266933483648645],
+        [-0.2, -0.9, -0.16279622702436740267, -0.84183253908833422408],
+        [0.95, 0.0, 1.1140995779290523959, 5.6051938572992682837e-45],
+        [-0.9, 0.01, -1.0257378281010478482, 0.016350277577509477017],
+        [3.0, 4.0, 0.89164189623327247753, 2.6883993461737153434],
+        [0.3, -2.0, 0.16563677613848861929, -1.5839513699256311526],
+        [-40.0, 0.001, -2.4423600938779487578, 5.7944789221324651811],
+        [1.02, 0.05, 1.2338784733377103645, 0.13401797057589759681],
+        [1000.0, -1000.0, 1.2332005501639476101, -11.395573141226875524],
+    ]
+)
+# fmt: on
+
+
+def test_chi2():
+    # The Legendre chi function of the closed-form deflection of the lens
+    # with density 1 / [m (m+1)], against stored values
+    from galpy.lensing import ellipsoidal
+
+    u = _CHI2_REFERENCE[:, 0] + 1j * _CHI2_REFERENCE[:, 1]
+    ref = _CHI2_REFERENCE[:, 2] + 1j * _CHI2_REFERENCE[:, 3]
+    out = ellipsoidal._chi2(u)
+    assert numpy.all(numpy.abs(out - ref) < 1e-15 * numpy.abs(ref)), (
+        "Legendre chi function does not agree with its reference values"
+    )
+    # odd, and all arguments within the radius of the power series
+    assert numpy.all(numpy.abs(ellipsoidal._chi2(-u) + out) < 1e-15 * numpy.abs(ref))
+    small = 0.4 * u / numpy.abs(u)
+    assert numpy.all(
+        numpy.abs(ellipsoidal._chi2(small) - ellipsoidal._chi2_series(small)) == 0.0
+    )
