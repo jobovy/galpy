@@ -19524,6 +19524,18 @@ def test_actionAngleStaeckelTriaxialInverse_errors():
         actionAngleStaeckelTriaxialInverse(**dict(kw, jrs=0.06, jphis=0.07, jzs=0.61))
     with pytest.raises(RuntimeError, match="No box found"):
         actionAngleStaeckelTriaxialInverse(**dict(kw, maxiter=1))
+    # for which steps go to where there are no tubes, so smaller ones are tried
+    with pytest.raises(RuntimeError, match="No short-axis tube found"):
+        actionAngleStaeckelTriaxialInverse(
+            pot=LogarithmicHaloPotential(normalize=1.0, b=0.7, q=0.5, core=0.05),
+            delta1=0.5,
+            delta2=0.6,
+            orbit_class="short-axis tube",
+            jrs=0.0052,
+            jphis=0.02,
+            jzs=0.0022,
+            maxiter=3,
+        )
     aAI = actionAngleStaeckelTriaxialInverse(**kw)
     with pytest.raises(ValueError, match="is not one of the set-up tori"):
         aAI.Freqs(0.08, 0.05, 0.13)
