@@ -1503,8 +1503,8 @@ class _Family:
 
     # the torus through a point
 
-    def invert(self, y, p, signs, limits):
-        """(J,Omega,theta), NaN if there is no torus of the family, at coordinates
+    def invert(self, y, p, signs, limits, nout=9):
+        """The first nout of (J,Omega,theta), NaN if there is no torus of the family, at coordinates
         (u,p,q) and momenta y and p for a point reflected to x,y,z >= 0 by signs, from
         the limits of (u,p,q) in a similar potential"""
         # the tori: p_k^2(y_k;x) = p_k^2
@@ -1513,7 +1513,7 @@ class _Family:
             foci = (self.d1, self.Dy)
             point = numpy.array([_position(y, *foci), _velocity(y, p, *foci)])
         x, bad = self._find_torus(point, limits)
-        t = self._tori(x, integrals=True)
+        t = self._tori(x, integrals=nout > 3)
         y, p = self._point(point, t["variables"][3:])
         # the coordinates and momenta for the positive sense of rotation
         signs = signs.copy()
@@ -1524,7 +1524,20 @@ class _Family:
         if rotates > 0:
             sign[rotates] = rotation
             signs[rotates] *= rotation
-        phi = numpy.empty_like(x)
+        out = [t["J"] * sign]
+        if nout > 3:
+            out.append(self._frequencies(t) * sign)
+        if nout > 6:
+            phi = self._phases_at(t, y, p, signs)
+            out.append((self._angles(t, phi)[0] * sign) % (2.0 * numpy.pi))
+        out = numpy.vstack(out)
+        out[:, bad] = numpy.nan
+        return out
+
+    def _phases_at(self, t, y, p, signs):
+        """The phases of the tori t at coordinates y with momenta p, for points that
+        are reflected by signs"""
+        phi = numpy.empty_like(t["x"])
         for k, motion in enumerate(self._motions):
             width, s0, m1, K = t["motion"][k]
             tau, tx, ty = _tau(k, y[k], *t["variables"][3:])
@@ -1551,15 +1564,7 @@ class _Family:
                 back, forth = signs[k], signs[k - 1]
             v = _HALFPI * numpy.where(forth < 0.0, 2.0 - phase, phase)
             phi[k] = numpy.where(back < 0.0, 2.0 * numpy.pi - v, v)
-        out = numpy.vstack(
-            (
-                t["J"] * sign,
-                self._frequencies(t) * sign,
-                (self._angles(t, phi)[0] * sign) % (2.0 * numpy.pi),
-            )
-        )
-        out[:, bad] = numpy.nan
-        return out
+        return phi
 
     def _momenta2(self, x, y):
         """p_k^2 at y_k and the derivatives with respect to the labels [k,label]"""
@@ -1625,25 +1630,29 @@ class _Family:
         Newton's method from the labels that correspond to the limits and then from the
         tori of the grid that are closest"""
         x, bad = self._newton_torus(point, self._limits_labels(limits))
-        todo = numpy.flatnonzero(bad)
-        if len(todo) > 0:
-            nodes = self._nodes[0]
-            n = nodes.shape[1]
-            misfit = []
-            for i in todo:
-                diff, deriv = self._misfit(
-                    nodes, numpy.repeat(point[:, :, i : i + 1], n, axis=2)
-                )
-                size = numpy.sum(numpy.fabs(deriv), axis=1)
-                misfit.append(numpy.sum((diff / size) ** 2.0, axis=0))
+        nodes, todo = self._nodes[0], numpy.flatnonzero(bad)
+        n = nodes.shape[1]
+        # (a number of points at a time, to limit the memory)
+        for i in range(0, len(todo), 64):
+            some = todo[i : i + 64]
+            diff, deriv = self._misfit(
+                numpy.tile(nodes, len(some)), numpy.repeat(point[..., some], n, axis=2)
+            )
+            size = numpy.sum(numpy.fabs(deriv), axis=1)
+            misfit = numpy.sum((diff / size) ** 2.0, axis=0).reshape((-1, n))
             starts = numpy.argsort(misfit, axis=1)[:, : 8 * _NSTART]
-            for start in starts.T:
-                left = bad[todo]
+            # the first start that works, with a number of them at a time
+            for group in numpy.split(starts, (1, _NSTART), axis=1):
+                left = bad[some]
                 if numpy.any(left):
-                    idx = todo[left]
-                    x[:, idx], bad[idx] = self._newton_torus(
-                        point[:, :, idx], nodes[:, start[left]]
+                    idx, m = some[left], group.shape[1]
+                    new, failed = self._newton_torus(
+                        numpy.repeat(point[..., idx], m, axis=2),
+                        nodes[:, group[left].ravel()],
                     )
+                    failed = failed.reshape((-1, m))
+                    first = numpy.argmin(failed, axis=1) + m * numpy.arange(len(idx))
+                    x[:, idx], bad[idx] = new[:, first], failed.ravel()[first]
         return x, bad
 
     def _newton_torus(self, point, x, maxiter=50):

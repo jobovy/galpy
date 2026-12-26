@@ -20403,6 +20403,51 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family(orbit_class):
     return None
 
 
+# Test that the search for the tori of a family that starts from the turning points from C
+# gives the same as that from those from Python, also with unbound points, and that the
+# actions and frequencies do not depend on whether the angles are computed
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_c():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import TriaxialNFWPotential
+
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=TriaxialNFWPotential(normalize=1.0, a=2.0, b=0.9, c=0.75),
+        delta1=0.3,
+        delta2=0.4,
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.5,
+        nR=3,
+        nshape=4,
+        shape_max=0.7,
+    )
+    js = numpy.array([0.1346, 0.6681, 0.4081])
+    angles = numpy.random.RandomState(3).uniform(0.0, 2.0 * numpy.pi, size=(3, 5))
+    xv = numpy.array(aAI(*js, *angles))
+    unbound = numpy.array([[1.0, 0.0, 10.0, 0.1, 0.1, 0.3]]).T
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    aA_py = actionAngleStaeckelTriaxial.from_inverse(aAI, c=False)
+    for points in (xv, numpy.hstack((xv, unbound))):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*not on a torus of the family")
+            jfa = numpy.array(aA.actionsFreqsAngles(*points))
+            jfa_py = numpy.array(aA_py.actionsFreqsAngles(*points))
+            jf = numpy.array(aA.actionsFreqs(*points))
+            j = numpy.array(aA(*points))
+        assert numpy.all(numpy.isnan(jfa[0]) == (numpy.arange(points.shape[1]) > 4))
+        assert numpy.all(numpy.fabs(jfa[:3, :5].T - js) < 1e-8)
+        assert numpy.all(numpy.fabs(jfa - jfa_py)[:, :5] < 1e-9), (
+            "from_inverse for a family differs between C and Python"
+        )
+        assert numpy.array_equal(jf, jfa[:6], equal_nan=True)
+        assert numpy.array_equal(j, jfa[:3], equal_nan=True)
+    return None
+
+
 # Test families of tori with focal lengths that are fitted for each torus: the Hamiltonian
 # varies less over the tori than for constant focal lengths, the transformation is
 # canonical, and from_inverse is its inverse
