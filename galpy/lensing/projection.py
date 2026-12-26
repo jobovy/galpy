@@ -1239,7 +1239,7 @@ def _lensing_potential(
     x, y : float, array, or Quantity
         Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     ref : tuple of float or Quantity, optional
-        Lens-plane position (x,y), in internal units or as Quantities with units of length, where the result is zero; cannot be the center (default: (1.0, 0.0)).
+        Lens-plane position (x,y), in internal units or as Quantities with units of length, where the result is zero; for the center, the potential of a component that is integrated along a path is zero at (rmin, 0) instead (default: (1.0, 0.0)).
     t : float, optional
         Time (default: 0.0).
     n : int, optional
@@ -1299,8 +1299,11 @@ def _lensing_potential(
             "galpy.lensing.lensing_potential: npath must be an even integer of at least 4"
         )
     # Components with a lensing potential in closed form or as a
-    # one-dimensional integral; the path integral is for the others
+    # one-dimensional integral, which are all zero at the center (where their
+    # expressions are 0 x infinity); the path integral is for the others
     closed = 0.0
+    center = (xref == 0.0) & (yref == 0.0)
+    xsafe = xp.where(center, 1.0, xref)
     # (also checks method, which the path integral may not get to see)
     _split_components(Pot, method)
     if method != "los":
@@ -1315,9 +1318,8 @@ def _lensing_potential(
             if value is None:
                 rest.append(component)
             else:
-                closed = (
-                    closed + value - ellipsoidal._fast_potential(form, xref, yref, nu)
-                )
+                zero = ellipsoidal._fast_potential(form, xsafe, yref, nu)
+                closed = closed + value - xp.where(center, 0.0, zero)
         if len(rest) == 0:
             out = closed + xp.zeros_like(x0)
             return out[()] if scalar else out
@@ -1325,6 +1327,8 @@ def _lensing_potential(
             Pot = rest[0] if len(rest) == 1 else functools.reduce(operator.add, rest)
     # Polar coordinates, for the path integral of the other components
     R, phi = xp.sqrt(x0**2.0 + y0**2.0), xp.arctan2(y0, x0)
+    # (the path cannot start at the center, where the deflection may be singular)
+    xref, yref = _replace_center(xp, xref, yref, rmin)
     Rref, phiref = xp.sqrt(xref**2.0 + yref**2.0), xp.arctan2(yref, xref)
     shape = R.shape
     R, phi = xp.reshape(R, (-1,)), xp.reshape(phi, (-1,))

@@ -1152,6 +1152,29 @@ def test_elliptical_jaffe_potential_parameters(name, q):
         numpy.testing.assert_allclose(as_numpy(jac), fd, rtol=1e-7, atol=1e-7)
 
 
+@pytest.mark.parametrize("name", BACKENDS)
+def test_lensing_potential_reference_at_center(name):
+    # Also with the reference position as arrays, compiled, and the derivatives
+    # with respect to the position
+    pot = TriaxialNFWPotential(a=1.5, b=0.7, c=0.6) + MiyamotoNagaiPotential(b=0.1)
+    p0 = numpy.array([0.4, -0.7])
+
+    def psi(p, ref):
+        return lensing.lensing_potential(pot, p[0], p[1], ref=(ref[0], ref[1]))
+
+    want = psi(p0, (1e-8, 0.0))
+    p, ref = _arr(name, p0), _arr(name, numpy.zeros(2))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*at the center.*")
+        numpy.testing.assert_allclose(as_numpy(psi(p, ref)), want, rtol=1e-11)
+        if name == "jax":
+            numpy.testing.assert_allclose(jax.jit(psi)(p, ref), want, rtol=1e-11)
+        for jac in _jacobians(name, lambda p: psi(p, ref), p):
+            numpy.testing.assert_allclose(
+                as_numpy(jac), _np(lensing.deflection(pot, *p0)), rtol=1e-10
+            )
+
+
 @pytest.mark.parametrize("default", ("float32", "float64"))
 @pytest.mark.parametrize("func", (lensing.deflection, lensing.hessian))
 @pytest.mark.parametrize("name", BACKENDS)
