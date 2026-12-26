@@ -467,7 +467,11 @@ def test_elliptical_few_positions_near_foci(name, q):
     else:
         jit = lambda f: torch.compile(f, backend="eager")  # noqa: E731
         vmap, grad = torch.func.vmap, torch.func.grad
-    for cls in (TriaxialNFWPotential, TriaxialHernquistPotential):
+    for cls in (
+        TriaxialNFWPotential,
+        TriaxialHernquistPotential,
+        TriaxialJaffePotential,
+    ):
         pot = cls(amp=1.3, a=1.5, b=q, c=q)
         # (compiled once)
         wrapped = [
@@ -1014,7 +1018,13 @@ def test_center(name):
 
 
 @pytest.mark.parametrize(
-    "cls", (TriaxialNFWPotential, TriaxialHernquistPotential, PowerTriaxialPotential)
+    "cls",
+    (
+        TriaxialNFWPotential,
+        TriaxialHernquistPotential,
+        TriaxialJaffePotential,
+        PowerTriaxialPotential,
+    ),
 )
 @pytest.mark.parametrize("name", BACKENDS)
 def test_elliptical_closed_forms(name, cls):
@@ -1091,6 +1101,36 @@ def test_elliptical_closed_forms(name, cls):
                 assert numpy.all(diff < 1e-6 * scale)
 
 
+@pytest.mark.parametrize("name", BACKENDS)
+def test_elliptical_jaffe_second_derivatives(name):
+    # The deflection carries its derivatives in closed form: the second ones,
+    # forward over reverse and reverse over reverse, are the first ones of the
+    # Hessian; also on the scale ellipse and at a focus
+    pot = TriaxialJaffePotential(amp=1.3, a=1.5, b=0.6, c=0.6)
+    if name == "jax":
+        fwd, rev = jax.jacfwd, jax.jacrev
+    else:
+        fwd, rev = torch.func.jacfwd, torch.func.jacrev
+
+    def alpha(p):
+        return _stacked(name, lensing.deflection(pot, p[0], p[1]))
+
+    def hess(p):
+        return _stacked(name, lensing.hessian(pot, p[0], p[1]))
+
+    for pos in ((0.4, -0.7), (1.5, 0.0), (1.2, 0.01), (20.0, 3.0)):
+        p = _arr(name, numpy.array(pos))
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+            want = as_numpy(fwd(hess)(p))
+            for second in (fwd(rev(alpha)), rev(rev(alpha))):
+                got = as_numpy(second(p))
+                got = numpy.stack((got[0, 0], got[0, 1], got[1, 1]))
+                numpy.testing.assert_allclose(
+                    got, want, rtol=1e-9, atol=1e-9 * numpy.fabs(want).max()
+                )
+
+
 @pytest.mark.parametrize("default", ("float32", "float64"))
 @pytest.mark.parametrize("func", (lensing.deflection, lensing.hessian))
 @pytest.mark.parametrize("name", BACKENDS)
@@ -1109,6 +1149,7 @@ def test_single_precision_closed_forms(name, func, default, request):
     for pot in (
         TriaxialNFWPotential(a=1.0, **kwargs),
         TriaxialHernquistPotential(a=1.0, **kwargs),
+        TriaxialJaffePotential(a=1.0, **kwargs),
         PowerTriaxialPotential(alpha=2.0, **kwargs),
         TriaxialGaussianPotential(sigma=1.0, **kwargs),
     ):

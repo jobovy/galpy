@@ -90,7 +90,7 @@
 #   agree on the rest: a thin disk (thickness 1e-6 to 0.3 scale lengths)
 #   in a halo was missed without a warning in about 5% of random cases,
 #   with errors up to 100%, and in none when integrated per component
-#   (surface density; measured by the galpy-backends session, 12000 cases,
+#   (surface density; measured, 12000 cases,
 #   R = 1e-8 to 100). For the deflection and the Hessian a few such cases
 #   remain, nearly edge-on disks thinner than 1e-4 scale lengths: of 3500
 #   cases (R = 1e-5 to 100), 12 deflections are wrong by more than 1e-6
@@ -120,7 +120,7 @@
 #   is small without being noise and on the axis it is zero, so that only
 #   the radial force can show a failure, and its rules with n and n/2
 #   nodes can agree by accident. Measured for 900 inclined Miyamoto-Nagai
-#   disks (a=1, b=1e-3 to 0.5, R=2 to 100; by the galpy-backends session):
+#   disks (a=1, b=1e-3 to 0.5, R=2 to 100):
 #   deflection errors above 1e-6 without a warning at 7 positions on an
 #   axis (largest 1e-5; 4 and 1.7e-6 when rounding noise still triggered
 #   warnings, 56 of 442 of which were for results right to 1e-9), none
@@ -1289,13 +1289,11 @@ def _lensing_potential(
     # On a backend the path ends at constants: the derivatives with respect to
     # x and y come from the deflection there, added below
     x0, y0 = stop_gradient(x), stop_gradient(y)
-    R, phi = xp.sqrt(x0**2.0 + y0**2.0), xp.arctan2(y0, x0)
     if xp is numpy:
         xref, yref = map(numpy.asarray, ref)
     else:
         # (in the precision of x and y)
-        xref, yref = (xp.astype(v, R.dtype) for v in coerce_coords(xp, x, y, *ref)[2:])
-    Rref, phiref = xp.sqrt(xref**2.0 + yref**2.0), xp.arctan2(yref, xref)
+        xref, yref = (xp.astype(v, x0.dtype) for v in coerce_coords(xp, x, y, *ref)[2:])
     if npath < 4 or npath % 2:
         raise ValueError(
             "galpy.lensing.lensing_potential: npath must be an even integer of at least 4"
@@ -1321,10 +1319,13 @@ def _lensing_potential(
                     closed + value - ellipsoidal._fast_potential(form, xref, yref, nu)
                 )
         if len(rest) == 0:
-            out = closed + xp.zeros_like(R)
+            out = closed + xp.zeros_like(x0)
             return out[()] if scalar else out
         if len(rest) < len(components):
             Pot = rest[0] if len(rest) == 1 else functools.reduce(operator.add, rest)
+    # Polar coordinates, for the path integral of the other components
+    R, phi = xp.sqrt(x0**2.0 + y0**2.0), xp.arctan2(y0, x0)
+    Rref, phiref = xp.sqrt(xref**2.0 + yref**2.0), xp.arctan2(yref, xref)
     shape = R.shape
     R, phi = xp.reshape(R, (-1,)), xp.reshape(phi, (-1,))
     # Leg 1: along the circle R=Rref from phiref to phi, the short way around

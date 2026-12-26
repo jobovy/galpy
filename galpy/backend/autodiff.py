@@ -46,3 +46,20 @@ def graft_derivative(x, value, deriv, higher):
     else:
         from ._jax.graft import graft_derivative as _graft
     return _graft(x, value, deriv, higher)
+
+
+def with_derivatives(value, args, partials):
+    """Backend array equal to ``value`` whose derivatives w.r.t. ``args`` are
+    ``partials`` (real arrays, all of the shape of ``value``).
+
+    For a quantity whose derivatives are known in closed form but cannot be
+    taken through its evaluation (or cost more that way), which is then done on
+    ``stop_gradient(args)``. The derivatives of ``partials`` are followed, so
+    that every order is right in forward and in reverse mode (jax:
+    ``jax.custom_jvp``; torch: an autograd.Function).
+    """
+    if "torch" in type(value).__module__:
+        from ._torch.with_derivatives import with_derivatives as _with
+    else:
+        from ._jax.with_derivatives import with_derivatives as _with
+    return _with(value, tuple(args), tuple(partials))
