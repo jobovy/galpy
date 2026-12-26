@@ -19949,6 +19949,36 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_otherclass():
     return None
 
 
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_unbound():
+    # The second point is unbound in a Staeckel potential of the iteration that
+    # finds its torus, which should not affect the first point
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import MWPotential2014, TriaxialNFWPotential
+
+    js = (0.056335374963237234, 0.1174981553941238, 0.005221929472421878)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=MWPotential2014[0]
+        + MWPotential2014[1]
+        + TriaxialNFWPotential(a=2.0, b=0.9, c=0.8, normalize=0.35),
+        delta1=0.3,
+        delta2=0.4,
+        orbit_class="box",
+        jrs=js[0],
+        jphis=js[1],
+        jzs=js[2],
+    )
+    angles = numpy.array([[0.3, 0.4, 0.5], [6.15964593, 1.41846001, 1.02705265]]).T
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    out = numpy.array(aA(*aAI(*js, *angles)))
+    assert numpy.all(numpy.fabs(out[:, 0] - js) < 1e-8), (
+        "from_inverse does not give the actions of the torus"
+    )
+    return None
+
+
 def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
     from galpy.actionAngle import (
         actionAngleStaeckelTriaxial,
