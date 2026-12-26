@@ -121,6 +121,8 @@ class actionAngleIslandInverse(actionAngleInverse):
         orbit=None,
         nmodes=(32, 512),
         nloops=400,
+        amplitudes=None,
+        nnodes=17,
         tol=1e-10,
         maxiter=20,
         cut=1e-3,
@@ -140,8 +142,12 @@ class actionAngleIslandInverse(actionAngleInverse):
             Number of Fourier modes of the torus in its two angles: that of the libration around the resonant periodic orbit and that of the loop (the orbit's path in the meridional plane, which nearly closes after a few radial and vertical periods).
         nloops : int, optional
             Number of loops of the orbit that the torus is fitted to; at least a few times the number of coefficients in the libration angle, 2 nmodes[0] + 1.
+        amplitudes : tuple of float, optional
+            If set, the range (lowest, highest) of a family of tori of the island with the orbit's angular momentum and loop action: libration amplitudes relative to that of the orbit's torus (the libration action is proportional to the amplitude squared), e.g., (0.5, 1.5). The instance then evaluates the tori with libration actions in this range.
+        nnodes : int, optional
+            Number of tori of the family, at amplitudes that are uniform over the range; each is set up from the previous one, away from the orbit's torus in both directions, and the family is interpolated between them (the interpolation error decreases as the fourth power of the spacing).
         tol : float, optional
-            Invariance error at which the Newton iteration stops.
+            Invariance error at which the Newton iteration stops. A torus of the family is kept when its error is below tol or below ten times the error of the orbit's torus.
         maxiter : int, optional
             Maximum number of Newton steps.
         cut : float, optional
@@ -154,6 +160,7 @@ class actionAngleIslandInverse(actionAngleInverse):
         Notes
         -----
         - The actions of the torus are (J_l, L_z, J_f): the action of the libration, the angular momentum, and the action of the loop; they and the angles of the orbit's initial point are the attributes ``actions`` and ``angles`` (internal units). The libration action is positive; the libration frequency has the sign of the derivative of the energy with respect to it and can be negative.
+        - A torus of the family that does not converge is left out with a warning; the attribute ``amplitudes`` holds the amplitudes of the family's tori (that of the orbit's torus, 1, is always among them). Close to the edge of the island the tori do not converge.
         - The methods take the actions and angles in the order of the other inverse transformations, (jr, jphi, jz, angler, anglephi, anglez), with the libration in the place of the radial motion and the loop in that of the vertical motion.
         - 2026-12-26 - Written - Bovy (UofT)
 
@@ -219,6 +226,22 @@ class actionAngleIslandInverse(actionAngleInverse):
             dK, dOm, _ = LT.step(K, Om, LT.actions(K) + offset()[1], cut)
             K, Om = G.trunc(K + dK), Om + dOm
             errors = numpy.append(errors, LT.error(K, Om))
+
+        def newton(K, Om, J, tol):
+            # full Newton steps at the actions J, until the error no longer
+            # halves -> the best iterate (error, K, Om) and the errors
+            errs, best = [], (numpy.inf, K, Om)
+            for _ in range(maxiter):
+                with numpy.errstate(all="ignore"):
+                    dK, dOm, _ = LT.step(K, Om, J, cut)
+                    K, Om = G.trunc(K + dK), Om + dOm
+                    errs.append(LT.error(K, Om))
+                if errs[-1] < best[0]:
+                    best = (errs[-1], K, Om)
+                if errs[-1] < tol or not errs[-1] < 0.5 * max(errs[-2:-1] + [1.0]):
+                    break
+            return best, errs
+
         th = offset()[0]
         if not errors[-1] < tol:
             warnings.warn(
@@ -228,58 +251,134 @@ class actionAngleIslandInverse(actionAngleInverse):
                 "of the orbit (nloops=)",
                 galpyWarning,
             )
-        Omphi, dphi = LT.azimuth(K, Om, cut)
         J = LT.actions(K)
-        self._errors = errors
-        self._coeffs, self._nl, self._nf = G.coefficients(numpy.array([*K, dphi]))
-        self._Om = numpy.array([Om[0], Omphi, Om[1]])
         self.actions = numpy.array([J[0], Lz, J[1]])
+        # the family's tori, from the orbit's torus outwards and inwards
+        nodes = {1.0: (K, Om, errors)}
+        amps = numpy.linspace(*(amplitudes or (1.0, 1.0)), nnodes)
+        node_tol = max(tol, 10.0 * errors[-1])
+        for line in (amps[amps > 1.0], amps[amps < 1.0][::-1]):
+            good = [1.0]
+            for a in line:
+                # from the last torus, with its libration harmonics scaled,
+                # and when that fails from the ones before it
+                Ja = J * numpy.array([a * a, 1.0])
+                for a0 in good[::-1][:3]:
+                    best, errs = newton(
+                        self._scaled(G, nodes[a0][0], a / a0), nodes[a0][1], Ja, tol
+                    )
+                    if best[0] < node_tol:
+                        nodes[a] = (best[1], best[2], numpy.array(errs))
+                        good.append(a)
+                        break
+        if len(nodes) < len(set(amps) | {1.0}):
+            warnings.warn(
+                "actionAngleIslandInverse: the family's tori at the amplitudes "
+                f"{[round(float(a), 6) for a in sorted(set(amps) - set(nodes))]} did not "
+                "converge and are left out",
+                galpyWarning,
+            )
+        self.amplitudes = numpy.array(sorted(nodes))
+        self._node_errors = [nodes[a][2] for a in self.amplitudes]
+        coeffs, Oms = [], []
+        for a in self.amplitudes:
+            Omphi, dphi = LT.azimuth(nodes[a][0], nodes[a][1], cut)
+            c, self._nl, self._nf = G.coefficients(numpy.array([*nodes[a][0], dphi]))
+            coeffs.append(c / self._power(a))
+            Oms.append([nodes[a][1][0], Omphi, nodes[a][1][1]])
+        self._coeffs, self._Oms = numpy.array(coeffs), numpy.array(Oms)
         # the angles of the orbit's initial point, next to the origin
+        dphi = LT.azimuth(K, Om, cut)[1]
         phi0 = orbit.phi(use_physical=False) if orbit.phasedim() == 6 else 0.0
         dphi0 = dphi[0, 0] + sum(d[0, 0] * t for d, t in zip(G.d(dphi), th))
         self.angles = numpy.array([th[0], phi0 - dphi0, th[1]])
 
+    def _power(self, a):
+        """a^min(|k|, 8) for the libration harmonics k: the size of a
+        harmonic as a function of the libration amplitude"""
+        return a ** numpy.minimum(numpy.fabs(self._nl), 8.0)[None, :, None]
+
+    @staticmethod
+    def _scaled(G, K, s):
+        """The torus K with its libration harmonic k scaled by s^min(|k|, 8)"""
+        F, nl, nf = G.coefficients(K)
+        F = F * s ** numpy.minimum(numpy.fabs(nl), 8.0)[None, :, None]
+        out = numpy.zeros(K.shape, dtype="complex")
+        out[:, nl.astype("int")[:, None], nf.astype("int")[None, :]] = F
+        return numpy.fft.ifft2(out).real * G.Nr * G.Nz
+
     def _check_actions(self, jr, jphi, jz):
-        if not all(
-            numpy.allclose(j, a, rtol=1e-8, atol=1e-12)
-            for j, a in zip((jr, jphi, jz), self.actions)
+        lo, hi = self.actions[0] * self.amplitudes[[0, -1]] ** 2.0
+        if not (
+            numpy.allclose(jphi, self.actions[1], rtol=1e-8, atol=1e-12)
+            and numpy.allclose(jz, self.actions[2], rtol=1e-8, atol=1e-12)
+            and numpy.all(numpy.asarray(jr) >= lo * (1.0 - 1e-8))
+            and numpy.all(numpy.asarray(jr) <= hi * (1.0 + 1e-8))
         ):
             raise ValueError(
-                "actionAngleIslandInverse evaluates the torus of its orbit: the "
-                "actions must be those of the attribute actions"
+                "actionAngleIslandInverse evaluates the tori of its orbit's island "
+                "with the angular momentum and the loop action of the attribute "
+                "actions, and with a libration action in the family's range (that "
+                "of the orbit's torus alone without amplitudes=)"
             )
+
+    def _torus(self, jr):
+        """The Fourier coefficients and frequencies of the torus with the
+        libration action jr: those of the four nearest tori of the family,
+        with the harmonics' powers of the amplitude divided out,
+        interpolated in the libration action"""
+        x, xs = jr / self.actions[0], self.amplitudes**2.0
+        near = numpy.argsort(numpy.fabs(xs - x))[:4]
+        w = numpy.array(
+            [
+                numpy.prod([(x - xs[m]) / (xs[n] - xs[m]) for m in near if m != n])
+                for n in near
+            ]
+        )
+        return (
+            numpy.tensordot(w, self._coeffs[near], axes=1) * self._power(numpy.sqrt(x)),
+            w @ self._Oms[near],
+        )
 
     def _evaluate(self, jr, jphi, jz, angler, anglephi, anglez, **kwargs):
         return self._xvFreqs(jr, jphi, jz, angler, anglephi, anglez, **kwargs)[:6]
 
     def _xvFreqs(self, jr, jphi, jz, angler, anglephi, anglez, **kwargs):
         self._check_actions(jr, jphi, jz)
+        scalar = all(numpy.ndim(t) == 0 for t in (jr, jphi, jz))
         shape = numpy.broadcast_shapes(
             *(numpy.shape(t) for t in (jr, jphi, jz, angler, anglephi, anglez))
         )
-        thl, thp, thf = (
+        jl, thl, thp, thf = (
             numpy.broadcast_to(numpy.asarray(t, dtype="float"), shape).ravel()
-            for t in (angler, anglephi, anglez)
+            for t in (jr, angler, anglephi, anglez)
         )
-        out = numpy.empty((5, thl.size))
-        for ii in range(0, thl.size, 4096):
-            sel = slice(ii, ii + 4096)
-            out[:, sel] = _fourier_sum(
-                self._coeffs,
-                numpy.exp(1j * self._nl[None, :] * thl[sel, None]),
-                numpy.exp(1j * self._nf[None, :] * thf[sel, None]),
-            ).real
-        R, z, pR, pz, dphi = (o.reshape(shape) for o in out)
-        return (R, pR, self.actions[1] / R, z, pz, thp.reshape(shape) + dphi) + (
-            self._Freqs(jr, jphi, jz)
-        )
+        out = numpy.empty((8, jl.size))
+        for j in numpy.unique(jl):
+            coeffs, Om = self._torus(j)
+            pts = numpy.flatnonzero(jl == j)
+            for ii in range(0, len(pts), 4096):
+                sel = pts[ii : ii + 4096]
+                out[:5, sel] = _fourier_sum(
+                    coeffs,
+                    numpy.exp(1j * self._nl[None, :] * thl[sel, None]),
+                    numpy.exp(1j * self._nf[None, :] * thf[sel, None]),
+                ).real
+            out[5:, pts] = Om[:, None]
+        R, z, pR, pz, dphi = (o.reshape(shape) for o in out[:5])
+        xv = (R, pR, self.actions[1] / R, z, pz, thp.reshape(shape) + dphi)
+        if scalar:
+            return xv + tuple(out[5:, 0])
+        return xv + tuple(o.reshape(shape) for o in out[5:])
 
     def _Freqs(self, jr, jphi, jz, **kwargs):
         self._check_actions(jr, jphi, jz)
         shape = numpy.broadcast_shapes(*(numpy.shape(t) for t in (jr, jphi, jz)))
+        jl = numpy.broadcast_to(numpy.asarray(jr, dtype="float"), shape)
+        Om = numpy.array([self._torus(j)[1] for j in jl.ravel()]).T
         if shape == ():
-            return tuple(self._Om)
-        return tuple(numpy.full(shape, o) for o in self._Om)
+            return tuple(Om[:, 0])
+        return tuple(o.reshape(shape) for o in Om)
 
     def invariance_error(self, jr, jphi, jz):
         """
@@ -297,11 +396,12 @@ class actionAngleIslandInverse(actionAngleInverse):
         Returns
         -------
         numpy.ndarray
-            The rms over the torus of the difference between the flow of the potential and the motion along the torus at its frequencies, relative to the rms flow, within the modes that the torus holds: for the torus fitted to the orbit and after each Newton step (the last two steps move the torus onto the orbit's initial point).
+            The rms over the torus of the difference between the flow of the potential and the motion along the torus at its frequencies, relative to the rms flow, within the modes that the torus holds: for the orbit's torus, for the torus fitted to the orbit and after each Newton step (the last two steps move the torus onto the orbit's initial point); for another torus of a family, of the family's nearest torus: after the step from the previous torus and after each further Newton step.
 
         Notes
         -----
         - 2026-12-26 - Written - Bovy (UofT)
         """
         self._check_actions(jr, jphi, jz)
-        return self._errors
+        near = numpy.argmin(numpy.fabs(self.amplitudes**2.0 - jr / self.actions[0]))
+        return self._node_errors[near]
