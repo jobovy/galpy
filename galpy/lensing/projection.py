@@ -1110,10 +1110,6 @@ def _lensing_potential(
     ref = (xref, yref)
     x, y, scalar = _parse_xy(x, y)
     x, y = _replace_center(x, y, rmin)
-    R = numpy.sqrt(x**2.0 + y**2.0)
-    phi = numpy.arctan2(y, x)
-    Rref = numpy.sqrt(ref[0] ** 2.0 + ref[1] ** 2.0)
-    phiref = numpy.arctan2(ref[1], ref[0])
     if npath < 4 or npath % 2:
         raise ValueError(
             "galpy.lensing.lensing_potential: npath must be an even integer of at least 4"
@@ -1143,10 +1139,16 @@ def _lensing_potential(
                     )
                 )
         if len(rest) == 0:
-            out = closed + numpy.zeros(R.shape)
+            out = closed + numpy.zeros(x.shape)
             return out[()] if scalar else out
         if len(rest) < len(components):
             Pot = rest[0] if len(rest) == 1 else functools.reduce(operator.add, rest)
+    # Polar coordinates of the positions and of the reference point, for the
+    # path integral of the components without a closed form
+    R = numpy.sqrt(x**2.0 + y**2.0)
+    phi = numpy.arctan2(y, x)
+    Rref = numpy.sqrt(ref[0] ** 2.0 + ref[1] ** 2.0)
+    phiref = numpy.arctan2(ref[1], ref[0])
     shape = R.shape
     R, phi = R.ravel(), phi.ravel()
     # Leg 1: along the circle R=Rref from phiref to phi, the short way around
