@@ -847,7 +847,7 @@ def _power_law(pot, x, y, hess):
 
     alpha_x + i alpha_y = 2K/(2-t) g^t |w|^(1-t) (w/|w|) 2F1(1, t/2; 2-t/2; -conj(eps) w / conj(w)) ,  g = 2 Delta / sqrt(P_00 + P_11 + 2 Delta) .
 
-    This form, needs no eigenvectors and is smooth through a round projection (eps = 0).
+    This form needs no eigenvectors and is smooth through a round projection (eps = 0).
 
     - 2026-12-21 - Written - Bovy (UofT)
 
@@ -2560,7 +2560,7 @@ def _generator_bracket(z, q, isothermal=False):
 
     Notes
     -----
-    The form of B follows from the deflection integral of a lens with a convergence that is constant on similar ellipses (Bourassa & Kantowski 1975, ApJ 195, 13; Bray 1984, MNRAS 208, 511), alpha* = 2 q int_0^m kappa(m') m' dm' / sqrt(z^2 - S^2 m'^2), and checked against that integral to 30 digits. As written it cannot be used in double precision: at the centre and for a nearly round lens the four terms are +-pi^2/8 and cancel, to a relative 1/r and 1/(1-q^2). Here
+    The form of B follows from the deflection integral of a lens with a convergence that is constant on similar ellipses (Bourassa & Kantowski 1975, ApJ 195, 13; Bray 1984, MNRAS 208, 511), alpha* = 2 q int_0^m kappa(m') m' dm' / sqrt(z^2 - S^2 m'^2), and was checked against that integral to 30 digits. As written it cannot be used in double precision: at the centre and for a nearly round lens the four terms are +-pi^2/8 and cancel, to a relative 1/r and 1/(1-q^2). Here A Legendre chi function also appears in the deflection of the elliptical broken power-law lens when one of its slopes is two (Du et al. 2020, ApJ 892, 62, eqs. 20 and 21, written there as [Li2(sqrt z) - Li2(-sqrt z)] / [2 sqrt z]); that is a different mass model and its form is not used here.
 
     - each chi2(x) with x near +-1 is written as n pi^2/8 plus a remainder (_chi2_reduced) with 1-x and 1+x formed without a cancellation, and the integers n are summed exactly;
     - the arguments obey a = b+ b- exactly (because zeta^2 + S^2 m^2 = z^2), so that ln(a) = ln(b+) + ln(b-), and for the reduced arguments t = (1-x)/(1+x) that artanh(t_a) = artanh(t_b) + artanh(t_c). Where b+ is near 1 (the centre, a nearly round lens, and large radii) two of the three chi2 are therefore nearly equal: their difference is computed as a short step (_chi2_step) and the large logarithms are combined before they are multiplied.
