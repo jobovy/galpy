@@ -4105,3 +4105,43 @@ def test_circular_jaffe_closed_form():
     exx, exy, eyy = lensing.hessian(nearly, 0.6 * R[keep], 0.8 * R[keep])
     for e, h in zip((exx, exy, eyy), (hxx, hxy, hyy)):
         assert numpy.all(numpy.fabs(e - h[keep]) < 1e-8 * (alpha / R)[keep])
+
+
+def test_lensing_potential_reference_at_center():
+    # The reference position of lensing_potential may be the center: the
+    # potentials in closed form (or as a one-dimensional integral) vanish
+    # there, although their expressions are 0 x infinity; the path integral
+    # of the other components starts at (rmin, 0) instead, with the warning
+    # for a position at the center. This returned nan
+    x, y = numpy.array([0.4, 2.0, -30.0]), numpy.array([0.7, -1.0, 4.0])
+    for pot in (
+        potential.NFWPotential(a=1.5, amp=2.0),
+        potential.HernquistPotential(a=1.5, amp=2.0),
+        potential.JaffePotential(a=1.5, amp=2.0),
+        potential.PowerSphericalPotential(alpha=1.8),
+        potential.TriaxialNFWPotential(a=1.5, b=0.7, c=0.6),
+        potential.TriaxialHernquistPotential(a=1.5, b=0.7, c=0.6),
+        potential.TriaxialJaffePotential(a=1.5, b=0.7, c=0.6),
+        potential.PowerTriaxialPotential(alpha=2.0, b=0.7, c=0.6),
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            psi = lensing.lensing_potential(pot, x, y, ref=(0.0, 0.0))
+            # the potential at a point very close to the center is far below
+            # the rounding of the result
+            near = lensing.lensing_potential(pot, x, y, ref=(1e-40, 0.0))
+        assert numpy.all(numpy.isfinite(psi)), (
+            "lensing_potential with the reference position at the center is not finite"
+        )
+        assert numpy.all(numpy.fabs(psi - near) < 1e-14 * numpy.fabs(psi)), (
+            "lensing_potential with the reference position at the center does not agree with that for a reference position next to it"
+        )
+    # A component without a closed form: the path starts at (rmin, 0)
+    disk = potential.MiyamotoNagaiPotential(a=0.5, b=0.1, normalize=1.0)
+    for pot in (disk, potential.NFWPotential(a=1.5, amp=2.0) + disk):
+        with pytest.warns(galpyWarning, match="exactly at the center"):
+            psi = lensing.lensing_potential(pot, x, y, ref=(0.0, 0.0))
+        near = lensing.lensing_potential(pot, x, y, ref=(1e-8, 0.0))
+        assert numpy.all(numpy.fabs(psi - near) < 1e-13 * numpy.fabs(psi)), (
+            "lensing_potential with the reference position at the center does not start its path at (rmin, 0)"
+        )

@@ -819,7 +819,7 @@ class Lens:
         y : float, numpy.ndarray, or Quantity
             Angle on the sky along y, as x.
         **kwargs
-            ref: tuple of angles (as x, y) where the result is zero; cannot be the center (default: the angle of one internal unit of length in the lens plane along x). Also the keywords of galpy.lensing.lensing_potential (t, n, rmin, npath, method, nu, n_ellipsoidal) and of galpy's physical output (use_physical, quantity).
+            ref: tuple of angles (as x, y) where the result is zero; for the center, the potential of a component that is integrated along a path is zero at (rmin, 0) instead (default: the angle of one internal unit of length in the lens plane along x). Also the keywords of galpy.lensing.lensing_potential (t, n, rmin, npath, method, nu, n_ellipsoidal) and of galpy's physical output (use_physical, quantity).
 
         Returns
         -------

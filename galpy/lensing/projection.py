@@ -1060,7 +1060,7 @@ def _lensing_potential(
     x, y : float, numpy.ndarray, or Quantity
         Lens-plane position(s), lengths in the lens plane, in internal units or as Quantities with units of length (can be arrays that broadcast against each other).
     ref : tuple of float or Quantity, optional
-        Lens-plane position (x,y), in internal units or as Quantities with units of length, where the result is zero; cannot be the center (default: (1.0, 0.0)).
+        Lens-plane position (x,y), in internal units or as Quantities with units of length, where the result is zero; for the center, the potential of a component that is integrated along a path is zero at (rmin, 0) instead (default: (1.0, 0.0)).
     t : float, optional
         Time (default: 0.0).
     n : int, optional
@@ -1110,6 +1110,7 @@ def _lensing_potential(
     ref = (xref, yref)
     x, y, scalar = _parse_xy(x, y)
     x, y = _replace_center(x, y, rmin)
+    ref_at_center = bool(numpy.all(ref[0] == 0.0) and numpy.all(ref[1] == 0.0))
     if npath < 4 or npath % 2:
         raise ValueError(
             "galpy.lensing.lensing_potential: npath must be an even integer of at least 4"
@@ -1131,13 +1132,13 @@ def _lensing_potential(
             if value is None:
                 rest.append(component)
             else:
-                closed = (
-                    closed
-                    + value
-                    - ellipsoidal._fast_potential(
+                # These potentials all vanish at the center, where their
+                # expressions are 0 x infinity
+                closed = closed + value
+                if not ref_at_center:
+                    closed = closed - ellipsoidal._fast_potential(
                         form, numpy.asarray(ref[0]), numpy.asarray(ref[1]), nu
                     )
-                )
         if len(rest) == 0:
             out = closed + numpy.zeros(x.shape)
             return out[()] if scalar else out
@@ -1147,6 +1148,10 @@ def _lensing_potential(
     # path integral of the components without a closed form
     R = numpy.sqrt(x**2.0 + y**2.0)
     phi = numpy.arctan2(y, x)
+    if ref_at_center:
+        # The path cannot start at the center (it is radial in ln R, and the
+        # deflection may be singular there): as for the positions
+        ref = _replace_center(numpy.asarray(ref[0]), numpy.asarray(ref[1]), rmin)
     Rref = numpy.sqrt(ref[0] ** 2.0 + ref[1] ** 2.0)
     phiref = numpy.arctan2(ref[1], ref[0])
     shape = R.shape
