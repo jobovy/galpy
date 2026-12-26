@@ -4145,3 +4145,33 @@ def test_lensing_potential_reference_at_center():
         assert numpy.all(numpy.fabs(psi - near) < 1e-13 * numpy.fabs(psi)), (
             "lensing_potential with the reference position at the center does not start its path at (rmin, 0)"
         )
+
+
+def test_isothermal_angular_function_forms():
+    # The angular function of the isothermal deflection,
+    # 2F1(1, 1/2; 3/2; -u) = arctan(sqrt[u]) / sqrt(u), is computed from its
+    # series for |u| < 0.01 and from the arctangent otherwise; for one lens
+    # all positions have the same |u|, so that only one of the two is
+    # evaluated. All three cases (series only, arctangent only, both) must
+    # give the general hypergeometric function
+    from scipy import special
+
+    from galpy.lensing.ellipsoidal import _power_law_hyp2f1
+
+    phase = numpy.exp(1j * numpy.linspace(-numpy.pi, numpy.pi, 41))
+    for mods in ([0.0, 1e-8, 0.003, 0.0099], [0.0101, 0.2, 0.7, 0.99], [1e-5, 0.9]):
+        u = numpy.concatenate([m * phase for m in mods])
+        ref = special.hyp2f1(1.0, 0.5, 1.5, -u)
+        assert numpy.all(
+            numpy.absolute(_power_law_hyp2f1(1.0, u) / ref - 1.0) < 1e-13
+        ), "Isothermal angular function does not agree with the hypergeometric function"
+    # A scalar and the shape of the input
+    assert (
+        numpy.absolute(
+            _power_law_hyp2f1(1.0, 0.5 + 0.0j)
+            - numpy.arctan(numpy.sqrt(0.5)) / numpy.sqrt(0.5)
+        )
+        < 1e-15
+    )
+    u = (0.3 * phase[:40]).reshape(5, 8)
+    assert _power_law_hyp2f1(1.0, u).shape == (5, 8)
