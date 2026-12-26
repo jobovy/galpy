@@ -604,17 +604,24 @@ class _LiftedTorus:
         invariance errors without the terms of the iterates, and the size
         of the smallest step (rms over the torus relative to the rms of K),
         whose torus is returned; the iteration stops when a step is smaller
-        than tol, when the steps grow, or after maxiter steps"""
+        than tol, when the steps grow, after three steps in a row that are
+        not smaller than 0.9 times the smallest one before them, or after
+        maxiter steps"""
         G = self.G
         scale = numpy.sqrt(G.mean((K**2).sum(axis=0)))
         errs, xs, fs, best = [self.error(K, Om, drop)], [], [], (numpy.inf, K, Om)
+        stalled = 0
         for _ in range(maxiter):
             dK, dOm, _ = self.step(K, Om, J, cut, drop, lagrangian=True)
             dK = G.trunc(dK)
             size = numpy.sqrt(G.mean((dK**2).sum(axis=0))) / scale
-            if size < best[0]:
-                best = (size, K, Om)
-            if size < tol or not size < 30.0 * best[0]:
+            # (steps that stop shrinking have reached their floor: further
+            # ones only move the torus along the directions that the
+            # equation leaves free, by rounding)
+            stalled += 1
+            if size < 0.9 * best[0]:
+                best, stalled = (size, K, Om), 0
+            if size < tol or not size < 30.0 * best[0] or stalled == 3:
                 break
             xs.append(numpy.concatenate([K.ravel(), Om]))
             fs.append(numpy.concatenate([dK.ravel(), dOm]))
