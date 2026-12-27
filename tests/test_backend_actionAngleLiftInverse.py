@@ -6,6 +6,7 @@
 # and in the actions against finite differences of the numpy set-up, and
 # jit of the evaluation and of the set-up.
 ###############################################################################
+import copy
 import warnings
 
 import numpy
@@ -1092,3 +1093,99 @@ def test_jit_setup_resonance_band_family(terms):
         return jnp.stack(fam.xvFreqs(*J, *_TH))
 
     assert numpy.amax(numpy.fabs(numpy.array(f(jnp.array(_JBF[0]))) - ref)) < 1e-10
+
+
+# (at the 1:1 resonance; J_z of a trapped torus and of one that is not)
+_RT = {"jrs": [0.036, 0.044], "Lzs": [0.79, 0.81], "jzs": [0.045, 0.065]}
+_RT_J = {True: (0.04, 0.8, 0.056), False: (0.04, 0.8, 0.05)}
+_RT_KW = {"angle": 0.5, "ngrid": (17, 64, 16)}
+
+
+def _numpy_family_trap():
+    if "famtrap" not in _NUMPY:
+        _NUMPY["famtrap"] = _family(nmodes=(16, 32), resonant_terms=[(2, -2)], **_RT)
+    return _NUMPY["famtrap"]
+
+
+def _torus_and_freqs(torus, *angles):
+    return [*torus(*angles), *torus.Freqs()]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("trapped", [True, False])
+def test_resonant_torus(backend, trapped):
+    # The torus at a resonance set up on a backend is that of numpy, whose
+    # slow motion scipy integrates, and so is numpy's torus evaluated at
+    # backend angles; its derivatives in the actions and the resonant angle
+    # are those of numpy's torus
+    fam, J = _numpy_family_trap(), _RT_J[trapped]
+    ref = fam.resonant_torus(*J, **_RT_KW)
+    assert ref.trapped == trapped
+    th = numpy.linspace(-9.0, 40.0, 12).reshape((3, 4))
+    bth = _arr(backend, th)
+    x = numpy.array(ref(th, 0.3, 1.0 + 2.0 * th))
+    acts = [_arr(backend, j) for j in J]
+    torus = fam.resonant_torus(*acts, **_RT_KW)
+    assert torus.trapped == trapped
+    for t in (torus, ref, ref):
+        out = t(bth, 0.3, 1.0 + 2.0 * bth)
+        for o, r in zip(out, x):
+            assert o.shape == th.shape
+            assert numpy.amax(numpy.fabs(as_numpy(o) - r)) < 1e-8
+    for o, r in zip(torus.Freqs(), ref.Freqs()):
+        assert numpy.fabs(as_numpy(o) / r - 1.0) < 1e-8
+    # (the grid of the motion at the resonance is kept)
+    n = len(fam._charts)
+    fam.resonant_torus(*acts, **{**_RT_KW, "angle": 0.45})
+    assert len(fam._charts) == n
+    with pytest.raises(ValueError, match="leaves the box"):
+        fam.resonant_torus(_arr(backend, 0.037), J[1], 0.055, **_RT_KW)
+
+    def f(x):
+        kw = {**_RT_KW, "angle": x[3]}
+        return fam.resonant_torus(x[0], x[1], x[2], **kw).Freqs()
+
+    x0, h = numpy.array([*J, _RT_KW["angle"]]), (1e-6, 1e-6, 1e-6, 1e-4)
+    fd = numpy.array(
+        [
+            _fd(lambda v: numpy.array(f([*x0[:k], v, *x0[k + 1 :]])), x0[k], h[k])
+            for k in range(4)
+        ]
+    ).T
+    if backend == "jax":
+        g = numpy.asarray(jax.jacfwd(lambda x: jnp.stack(f(x)))(jnp.asarray(x0)))
+    else:
+        xt = torch.tensor(x0, requires_grad=True)
+        g = [torch.autograd.grad(o, xt, retain_graph=True)[0] for o in f(xt)]
+        g = numpy.array([as_numpy(v) for v in g])
+    assert numpy.all(numpy.fabs(g - fd) < 1e-4 * numpy.amax(numpy.fabs(fd), axis=0))
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_jit_resonant_torus():
+    # Under jax.jit the torus is set up for traced actions, whether it is
+    # trapped or not; one that does not close in the box is nan, and the
+    # resonance is needed when the family has several
+    fam = _numpy_family_trap()
+    th = (1.3, 0.3, 2.1)
+
+    def f(*J):
+        return jnp.stack(_torus_and_freqs(fam.resonant_torus(*J, **_RT_KW), *th))
+
+    jf = jax.jit(f)
+    for J in _RT_J.values():
+        ref = numpy.array(_torus_and_freqs(fam.resonant_torus(*J, **_RT_KW), *th))
+        assert numpy.amax(numpy.fabs(numpy.asarray(jf(*J)) - ref)) < 1e-8
+    assert numpy.all(numpy.isnan(numpy.asarray(jf(0.037, 0.8, 0.055))))
+    # numpy's torus at traced angles
+    torus = fam.resonant_torus(*_RT_J[False], **_RT_KW)
+    ref = numpy.array(torus(*th))
+    out = jax.jit(lambda a: jnp.stack(torus(a, *th[1:])))(th[0])
+    assert numpy.amax(numpy.fabs(numpy.asarray(out) - ref)) < 1e-8
+    two = copy.copy(fam)
+    two._terms = ((2, -2), (4, -2))
+    J = _RT_J[False]
+    same = two.resonant_torus(*(jnp.asarray(j) for j in J), **_RT_KW)
+    assert numpy.fabs(float(same.Freqs()[0]) - float(torus.Freqs()[0])) < 1e-8
+    with pytest.raises(ValueError, match="needs term="):
+        jax.jit(lambda jr: two.resonant_torus(jr, *J[1:], **_RT_KW).Freqs()[0])(J[0])

@@ -16,11 +16,13 @@
 #   which the series of an eccentric torus is short.
 ###############################################################################
 import copy
+import math
 import warnings
 from math import gcd
 
 import numpy
 from numpy.polynomial import chebyshev
+from scipy import integrate, interpolate
 
 from ..backend import (
     as_numpy,
@@ -31,11 +33,13 @@ from ..backend import (
     get_namespace,
     has_concrete_truth_value,
     lazy_cond,
+    map_row_chunks,
     use,
 )
 from ..backend._namespaces import (
     host_copy,
     is_backend_array,
+    name_of_namespace,
     requires_backend_grad,
     set_at,
     stop_gradient,
@@ -1282,6 +1286,647 @@ class _LiftedTorus:
         return self.G.mean(rate), self.G.solve(rate, Om, cut, band=band)
 
 
+class _ResonantChart:
+    """The motion at a resonance n = (n_R, n_z) on the tori of a family that
+    leaves the resonance's terms out, at given L_z and fast action
+    F = J_z - (n_z / n_R) J_R. At each point of a family torus, the flow of
+    the potential is written as rates of the family's actions and angles;
+    averaged over the fast angle (theta_z at fixed psi = theta_R +
+    (n_z / n_R) theta_z) they are the slow flow of (I = J_R, psi), with
+    the rates of the fast angle and of theta_phi along it, and their
+    parts that vary with the fast angle are periodic shifts of the
+    angles"""
+
+    def __init__(self, aA, n, Lz, F, ngrid):
+        fam = aA._family
+        NI, NP, NF = ngrid
+        self.aA, self.Lz, self.F, self.c = aA, Lz, F, n[1] / n[0]
+        self.xp, self.n, self.ngrid = numpy, n, ngrid
+        # the fast angle closes after this many turns of theta_z at fixed psi
+        self.a = abs(n[0]) // numpy.gcd(n[0], n[1])
+        NF = NF * self.a
+        lo, hi = fam["box"][::2, 0] ** 2, fam["box"][::2, 1] ** 2
+        # the part of the line J_z = F + c J_R within the box
+        ends = numpy.sort((numpy.array([lo[1], hi[1]]) - F) / self.c)
+        pad = 1e-6 * (hi[0] - lo[0])
+        self.I = numpy.linspace(
+            max(lo[0], ends[0]) + pad, min(hi[0], ends[1]) - pad, NI
+        )
+        psi = 2.0 * numpy.pi * numpy.arange(NP) / NP
+        thf = 2.0 * numpy.pi * self.a * numpy.arange(NF) / NF
+        thr = (psi[:, None] - self.c * thf).ravel()
+        thz = numpy.tile(thf, NP)
+        tau = _anomaly(fam["e"], thr)
+        er = fam["weight"] * numpy.exp(1j * fam["n"] * tau[:, None])
+        ez = numpy.exp(1j * fam["m"] * (thz - _shear(fam["shear"], tau))[:, None])
+        dtau = 1.0 / (1.0 - fam["e"] * numpy.cos(tau))
+        dshear = _shear(fam["shear"], tau, deriv=True)
+        rates = numpy.empty((NI, 4, NP, NF))
+        Ws = aA._family_weights(
+            self.I, Lz + 0.0 * self.I, F + self.c * self.I, deriv=True
+        )
+        for ii in range(NI):
+            C, _, (dCr, dCz) = aA._family_tori(
+                Ws[0][ii : ii + 1], (Ws[1][ii : ii + 1], Ws[2][ii : ii + 1])
+            )
+            R, z, pR, pz, _ = _fourier_sum(C[0], er, ez).real
+            # derivatives with respect to (J_R, J_z, theta_R, theta_z)
+            dx = numpy.empty((5, 4, len(thr)))
+            dx[:, 0] = _fourier_sum(dCr[0], er, ez).real
+            dx[:, 1] = _fourier_sum(dCz[0], er, ez).real
+            dx[:, 3] = _fourier_sum(C[0], er, ez * 1j * fam["m"]).real
+            dx[:, 2] = (
+                _fourier_sum(C[0], er * 1j * fam["n"], ez).real - dshear * dx[:, 3]
+            ) * dtau
+            flow = numpy.array(
+                [
+                    pR,
+                    pz,
+                    evaluateRforces(aA._pot, R, z, use_physical=False) + Lz**2 / R**3,
+                    evaluatezforces(aA._pot, R, z, use_physical=False),
+                ]
+            )
+            r = numpy.linalg.solve(dx[:4].transpose((2, 0, 1)), flow.T[:, :, None])[
+                :, :, 0
+            ].T
+            # of I, psi, the fast angle, and theta_phi
+            rates[ii] = numpy.array(
+                [
+                    r[0],
+                    r[2] + self.c * r[3],
+                    r[3],
+                    Lz / R**2 - (dx[4] * r).sum(axis=0),
+                ]
+            ).reshape((4, NP, NF))
+        # splines on (I, psi), periodic in psi
+        wrap = numpy.arange(-8, NP + 9)
+        self._psi = 2.0 * numpy.pi * wrap / NP
+
+        def spline(q):
+            return interpolate.RectBivariateSpline(
+                self.I, self._psi, q[:, wrap % NP], kx=5, ky=5
+            )
+
+        avg = rates.mean(axis=3)
+        self._slow = [spline(avg[:, k]) for k in range(4)]
+        # the angles' shifts g: psidot dg/dpsi + fastdot dg/dfast = the
+        # rates' parts that vary with the fast angle, for each harmonic
+        # exp(i j fast)
+        self._j = numpy.arange(1, NF // 2)
+        cf = numpy.fft.rfft(rates[:, 1:], axis=3)[..., 1 : NF // 2] / NF
+        D = numpy.fft.ifft(
+            1j
+            * numpy.fft.fftfreq(NP, 1.0 / NP)[:, None]
+            * numpy.fft.fft(numpy.eye(NP), axis=0),
+            axis=0,
+        )
+        g = numpy.empty_like(cf)
+        for ii in range(NI):
+            for j in self._j:
+                A = avg[ii, 1][:, None] * D + numpy.diag(1j * j / self.a * avg[ii, 2])
+                g[ii, :, :, j - 1] = (
+                    2.0 * numpy.linalg.solve(A, cf[ii, :, :, j - 1].T).T
+                )
+        self._shift = [
+            [
+                (spline(g[:, k, :, j].real), spline(g[:, k, :, j].imag))
+                for j in range(len(self._j))
+            ]
+            for k in range(3)
+        ]
+
+    def rates(self, t, y):
+        psi = numpy.mod(y[1], 2.0 * numpy.pi)
+        return [float(s.ev(y[0], psi)) for s in self._slow]
+
+    def shifts(self, I, psi, fast):
+        """The shifts of (psi, the fast angle, theta_phi) at these points"""
+        psi = numpy.mod(psi, 2.0 * numpy.pi)
+        return [
+            sum(
+                (
+                    (re.ev(I, psi) + 1j * im.ev(I, psi))
+                    * numpy.exp(1j * j / self.a * fast)
+                ).real
+                for j, (re, im) in zip(self._j, shift)
+            )
+            for shift in self._shift
+        ]
+
+
+class _QuinticBasis:
+    """The basis of interpolate.RectBivariateSpline(kx=ky=5) along one axis
+    of n equispaced points: the matrix from the values at the points to the
+    coefficients, and the polynomials of the six splines on each interval
+    between knots, in units of the spacing"""
+
+    def __init__(self, n):
+        spl = interpolate.make_interp_spline(numpy.arange(n), numpy.eye(n), k=5)
+        basis = interpolate.BSpline(spl.t, numpy.eye(n), 5)
+        self.n, self.fit = n, spl.c
+        # (Taylor coefficients at the knots)
+        taylor = [basis(spl.t[5:n], nu=p) / math.factorial(p) for p in range(5, -1, -1)]
+        self.poly = numpy.array(
+            [[c[k, k : k + 6] for c in taylor] for k in range(n - 5)]
+        ).transpose((0, 2, 1))  # [interval, spline, power]
+
+    def __call__(self, xp, u, deriv=False):
+        """The first of the six splines that are not zero at u, their values
+        [N, 6], and with deriv their derivatives"""
+        # (the second to fourth points from either end are not knots)
+        k = xp.clip(xp.astype(stop_gradient(u), xp.int64) - 2, 0, self.n - 6)
+        poly = asarray_on_device(xp, self.poly, device_of(u))[k]
+        x = (u - xp.where(k > 0, k + 2, 0))[:, None]
+        w, dw = poly[..., 0], 0.0 * poly[..., 0]
+        for i in range(1, 6):
+            if deriv:
+                dw = dw * x + w
+            w = w * x + poly[..., i]
+        return (k, w, dw) if deriv else (k, w)
+
+
+class _BackendResonantChart:
+    """_ResonantChart in jax/torch, with the same grid and splines; from a
+    NumPy chart, its splines copied over"""
+
+    def __init__(self, xp, dev, aA, n, Lz, F, ngrid, numpy_chart=None):
+        NI, NP, NF = ngrid
+        self.xp, self.dev = xp, dev
+        self.aA, self.Lz, self.F, self.c = aA, Lz, F, n[1] / n[0]
+        self.a = abs(n[0]) // gcd(n[0], n[1])
+        self._NP = NP
+        self._basis = _QuinticBasis(NI), _QuinticBasis(NP + 17)
+        if numpy_chart is not None:
+            self._I0, self._I1 = numpy_chart.I[0], numpy_chart.I[-1]
+
+            def coeffs(spl):
+                return spl.get_coeffs().reshape((NI, NP + 17))
+
+            self._slow = numpy.array([coeffs(q) for q in numpy_chart._slow])
+            self._shift = numpy.array(
+                [
+                    [coeffs(re) + 1j * coeffs(im) for re, im in shift]
+                    for shift in numpy_chart._shift
+                ]
+            )
+            self._slow, self._shift = (
+                asarray_on_device(xp, t, dev) for t in (self._slow, self._shift)
+            )
+            return
+        box = aA._family["box"]
+        lo, hi = box[::2, 0] ** 2, box[::2, 1] ** 2
+        ends = (lo[1] - F) / self.c, (hi[1] - F) / self.c
+        ends = ends if self.c > 0.0 else ends[::-1]
+        pad = 1e-6 * (hi[0] - lo[0])
+        self._I0 = xp.where(ends[0] > lo[0], ends[0], lo[0]) + pad
+        self._I1 = xp.where(ends[1] < hi[0], ends[1], hi[0]) - pad
+        avg, g = self._rates(NI, NP, NF * self.a)
+        # (periodic in psi)
+        fit = numpy.zeros((NP + 17, NP))
+        numpy.add.at(fit.T, numpy.arange(-8, NP + 9) % NP, self._basis[1].fit.T)
+        fitI, fitP = (asarray_on_device(xp, t, dev) for t in (self._basis[0].fit, fit))
+        self._slow = xp.einsum("ai,ikp,bp->kab", fitI, avg, fitP)
+        self._shift = xp.einsum(
+            "ai,ikpj,bp->kjab",
+            *(xp.astype(t, xp.complex128) for t in (fitI, g, fitP)),
+        )
+
+    def _rates(self, NI, NP, NF):
+        """The averaged rates [NI, 4, NP] and the shifts [NI, 3, NP, j] on
+        the grid (see _ResonantChart)"""
+        xp, dev, aA, c, Lz = self.xp, self.dev, self.aA, self.c, self.Lz
+        fam, ftab = aA._family, aA._bk_tables(xp, dev, under_trace(self._I0, Lz))
+        ftab = ftab["family"]
+        thf = 2.0 * numpy.pi * self.a * numpy.arange(NF) / NF
+        psi = 2.0 * numpy.pi * numpy.arange(NP) / NP
+        with use("numpy", force=True):
+            tau = _anomaly(fam["e"], (psi[:, None] - c * thf).ravel())
+            er = fam["weight"] * numpy.exp(1j * fam["n"] * tau[:, None])
+            ez = numpy.tile(thf, NP) - _shear(fam["shear"], tau)
+            ez = numpy.exp(1j * fam["m"] * ez[:, None])
+            dshear = _shear(fam["shear"], tau, deriv=True)
+        j = numpy.arange(1, NF // 2)
+        D = numpy.fft.ifft(
+            1j
+            * numpy.fft.fftfreq(NP, 1.0 / NP)[:, None]
+            * numpy.fft.fft(numpy.eye(NP), axis=0),
+            axis=0,
+        )
+        n, m, er, ez, dtau, dshear, D, eye = (
+            asarray_on_device(xp, t, dev)
+            for t in (
+                1j * fam["n"],
+                1j * fam["m"],
+                er,
+                ez,
+                1.0 / (1.0 - fam["e"] * numpy.cos(tau)),
+                dshear,
+                D,
+                1j * j[:, None, None] / self.a * numpy.eye(NP),
+            )
+        )
+
+        def torus(C, er, ez):
+            part = xp.einsum("ti,cij->tcj", er, C)
+            return xp.real(xp.einsum("tcj,tj->ct", part, ez))
+
+        def row(I):
+            W = aA._family_weights(
+                I, xp.reshape(Lz, (1,)), self.F + c * I, xp, deriv=True
+            )
+            C, _, dC = aA._family_tori(W[0], W[1:], xp=xp, fam=ftab)
+            R, z, pR, pz, _ = torus(C[0], er, ez)
+            dz = torus(C[0], er, ez * m)
+            dr = (torus(C[0], er * n, ez) - dshear * dz) * dtau
+            dx = xp.stack([*(torus(t[0], er, ez) for t in dC), dr, dz], axis=1)
+            flow = xp.stack(
+                [
+                    pR,
+                    pz,
+                    evaluateRforces(aA._pot, R, z, use_physical=False) + Lz**2 / R**3,
+                    evaluatezforces(aA._pot, R, z, use_physical=False),
+                ],
+                axis=1,
+            )
+            r = xp.linalg.solve(xp.permute_dims(dx[:4], (2, 0, 1)), flow[:, :, None])
+            r = xp.permute_dims(r[:, :, 0], (1, 0))
+            rates = xp.stack(
+                [
+                    r[0],
+                    r[2] + c * r[3],
+                    r[3],
+                    Lz / R**2 - xp.sum(dx[4] * r, axis=0),
+                ]
+            )
+            rates = xp.reshape(rates, (4, NP, NF))
+            avg = xp.mean(rates, axis=2)
+            cf = xp.fft.fft(rates[1:], axis=2)[:, :, 1 : NF // 2] / NF
+            A = avg[1][:, None] * D + eye * avg[2][:, None]
+            g = 2.0 * xp.linalg.solve(A, xp.permute_dims(cf, (2, 1, 0)))
+            return avg[None], xp.permute_dims(g, (2, 1, 0))[None]
+
+        I = self._I0 + (self._I1 - self._I0) * asarray_on_device(
+            xp, numpy.arange(NI) / (NI - 1.0), dev
+        )
+        if under_jax_trace(I, *ftab.values()):
+            from ..backend._jax.cond import scan
+
+            out = scan(lambda _, I: (0, row(I[None])), 0, I)[1]
+            return tuple(t[:, 0] for t in out)
+        return map_row_chunks(xp, row, (I,), 1)
+
+    def _spline(self, table, I, psi, deriv=False):
+        """The splines with coefficients table [k, NI, NP + 17] at the points
+        [N] (I clipped to the grid), as [k, N], and with deriv their
+        derivatives with respect to I over its range and to psi"""
+        xp = self.xp
+        (NI, NP), scale = (b.n for b in self._basis), self._NP / (2.0 * numpy.pi)
+        u = xp.clip((I - self._I0) / (self._I1 - self._I0), 0.0, 1.0) * (NI - 1.0)
+        psi = psi - 2.0 * numpy.pi * xp.floor(stop_gradient(psi) / (2.0 * numpy.pi))
+        kI, wI, *dI = self._basis[0](xp, u, deriv)
+        kp, wp, *dp = self._basis[1](xp, psi * scale + 8.0, deriv)
+        six = asarray_on_device(xp, numpy.arange(6), self.dev)
+        taps = (kI[:, None, None] + six[:, None]) * NP + kp[:, None, None] + six
+        vals = xp.reshape(table, (table.shape[0], -1))[:, taps]
+
+        def total(a, b):
+            return xp.sum(vals * (a[:, :, None] * b[:, None, :]), axis=(2, 3))
+
+        if not deriv:
+            return total(wI, wp)
+        return total(wI, wp), (NI - 1.0) * total(dI[0], wp), scale * total(wI, dp[0])
+
+    def rates(self, y):
+        """The slow flow at the points y [N, 4]"""
+        return self.xp.permute_dims(self._spline(self._slow, y[:, 0], y[:, 1]), (1, 0))
+
+    def step(self, y, h):
+        """The points y [N, 4] of the slow flow moved over the times h [N], by
+        one step of the Runge-Kutta method of solve_ivp's DOP853"""
+        xp, ks = self.xp, []
+        h = h[:, None]
+        for i in range(len(integrate.DOP853.B)):
+            yi = y
+            for a, k in zip(integrate.DOP853.A[i], ks):
+                if a != 0.0:
+                    yi = yi + float(a) * h * k
+            ks.append(self.rates(yi))
+        for b, k in zip(integrate.DOP853.B, ks):
+            if b != 0.0:
+                y = y + float(b) * h * k
+        return y
+
+    def timescale(self, y):
+        """The time in which the slow flow at the point y [1, 4] turns or
+        moves by of order its grid"""
+        xp = self.xp
+        f, dI, dpsi = (
+            t[:2, 0] for t in self._spline(self._slow[:2], y[:, 0], y[:, 1], True)
+        )
+        speed = (f[0] / (self._I1 - self._I0)) ** 2 + f[1] ** 2
+        turn = dI[0] ** 2 + dpsi[1] ** 2 + xp.abs(dI[1] * dpsi[0])
+        return 1.0 / xp.sqrt(4.0 * speed + turn)
+
+    def shifts(self, I, psi, fast):
+        """The shifts of (psi, the fast angle, theta_phi) at these points"""
+        xp, nj = self.xp, self._shift.shape[1]
+        j = asarray_on_device(xp, numpy.arange(1, nj + 1) / self.a, self.dev)
+        table = xp.reshape(self._shift, (3 * nj, *self._shift.shape[2:]))
+
+        def shift(I, psi, fast):
+            g = xp.reshape(self._spline(table, I, psi), (3, nj, -1))
+            g = xp.sum(g * xp.exp(1j * j[:, None] * fast), axis=1)
+            return (xp.permute_dims(xp.real(g), (1, 0)),)
+
+        out = map_row_chunks(xp, shift, (I, psi, fast), 4096)[0]
+        return out[:, 0], out[:, 1], out[:, 2]
+
+
+@conversion.physical_conversion_actionAngleInverse("Freqs", pop=True)
+def _physical_freqs(aA, Om):
+    """Frequencies in the units of aA's outputs"""
+    return Om
+
+
+_NO_CLOSED_TORUS = (
+    "The torus leaves the box of the family of tori, or does not close (at the "
+    "edge of the resonance's island)"
+)
+
+
+class _ResonantTorus:
+    """A torus of the potential at a resonance of a family: the solution of
+    the slow flow of a _ResonantChart through (I0, psi0), on which psi
+    either circulates or librates (trapped)"""
+
+    def __init__(self, chart, I0, psi0):
+        self._chart = chart
+        start = [I0, psi0, 0.0, 0.0]
+        self._sgn = numpy.sign(chart.rates(0.0, start)[1])
+        period = 2.0 * numpy.pi / numpy.fabs(chart.rates(0.0, start)[2])
+
+        def circulated(t, y):
+            return y[1] - psi0 - self._sgn * 2.0 * numpy.pi
+
+        def returned(t, y):
+            return y[1] - psi0
+
+        circulated.terminal = True
+        returned.direction = self._sgn
+        self._sol = integrate.solve_ivp(
+            chart.rates,
+            (0.0, 2000.0 * period),
+            start,
+            events=(circulated, returned),
+            dense_output=True,
+            method="DOP853",
+            rtol=1e-12,
+            atol=1e-14,
+        )
+        ends = numpy.append(
+            self._sol.t_events[0],
+            self._sol.t_events[1][self._sol.t_events[1] > 1e-3 * period],
+        )
+        if (
+            len(ends) == 0
+            or self._sol.y[0].min() < chart.I[0]
+            or self._sol.y[0].max() > chart.I[-1]
+        ):
+            raise ValueError(_NO_CLOSED_TORUS)
+        self.trapped = len(self._sol.t_events[0]) == 0
+        self._T = ends.min()
+        end = self._sol.sol(self._T)
+        self._Os = 2.0 * numpy.pi * (1.0 if self.trapped else self._sgn) / self._T
+        self._Of, self._Op = end[2] / self._T, end[3] / self._T
+        self._on = {}
+
+    def _at(self, t):
+        """(I, psi, the fast angle, theta_phi) at the times t on the slow
+        solution, within its period"""
+        return self._sol.sol(t)
+
+    def _pick(self, trapped, circulating):
+        """The one of two values that applies to the torus"""
+        if under_trace(self.trapped):
+            return self._chart.xp.where(self.trapped, trapped, circulating)
+        return trapped if self.trapped else circulating
+
+    def Freqs(self, **kwargs):
+        """
+        Return the torus's frequencies.
+
+        Parameters
+        ----------
+        **kwargs : dict, optional
+            use_physical=, ro=, and vo= as for the instance that the torus is from.
+
+        Returns
+        -------
+        tuple
+            (Omega_R, Omega_phi, Omega_z) of a torus that is not trapped; for a trapped torus (Omega_l, Omega_phi, Omega_z): the frequency of the libration, and those of the azimuthal and vertical angles.
+
+        Notes
+        -----
+        - 2026-12-23 - Written - Bovy (UofT)
+        """
+        Or = self._pick(self._Os, self._Os - self._chart.c * self._Of)
+        return _physical_freqs(self._chart.aA, (Or, self._Op, self._Of), **kwargs)
+
+    def __call__(self, angle1, anglephi, anglez, **kwargs):
+        """
+        Evaluate the torus.
+
+        Parameters
+        ----------
+        angle1 : numpy.ndarray
+            Radial angle; for a trapped torus the angle of the libration.
+        anglephi : numpy.ndarray
+            Azimuthal angle.
+        anglez : numpy.ndarray
+            Vertical angle.
+
+        Returns
+        -------
+        tuple
+            (R, vR, vT, z, vz, phi)
+
+        Notes
+        -----
+        - 2026-12-23 - Written - Bovy (UofT)
+        """
+        chart, xp = self._chart, self._chart.xp
+        if xp is numpy:
+            xpa = get_namespace(angle1, anglephi, anglez)
+            if xpa is not numpy:
+                # the same torus there
+                dev = next(
+                    (
+                        device_of(a)
+                        for a in (angle1, anglephi, anglez)
+                        if is_backend_array(a)
+                    ),
+                    None,
+                )
+                torus = self._on.get((xpa, str(dev)))
+                if torus is None:
+                    torus = _BackendResonantTorus.copy_of(xpa, dev, self)
+                    if not under_trace(torus._tk):
+                        self._on[xpa, str(dev)] = torus
+                return torus(angle1, anglephi, anglez, **kwargs)
+            a1, ap, az = (
+                numpy.asarray(a, dtype="float")
+                for a in numpy.broadcast_arrays(angle1, anglephi, anglez)
+            )
+        else:
+            a1, ap, az = xp.broadcast_arrays(
+                *(_as64(xp, a, chart.dev) for a in (angle1, anglephi, anglez))
+            )
+        shape = a1.shape
+        a1, ap, az = (xp.reshape(a, (-1,)) for a in (a1, ap, az))
+        # the time along the slow solution, within its period
+        ts = self._pick(a1, a1 + chart.c * az) / self._Os
+        k = xp.floor(stop_gradient(ts / self._T))
+        t = ts - k * self._T
+        I, psi, fast, phi = self._at(t)
+        psi = self._pick(psi, psi + k * self._sgn * 2.0 * numpy.pi)
+        fast = az + fast - self._Of * t
+        dpsi, dfast, dphi = chart.shifts(I, psi, fast)
+        fast = fast + dfast
+        out = chart.aA(
+            I,
+            chart.Lz + 0.0 * I,
+            chart.F + chart.c * I,
+            psi + dpsi - chart.c * fast,
+            ap + phi - self._Op * t + dphi,
+            fast,
+            **kwargs,
+        )
+        return tuple(xp.reshape(o, shape) for o in out)
+
+
+class _BackendResonantTorus(_ResonantTorus):
+    """_ResonantTorus in jax/torch: the slow flow in steps of a fixed fraction
+    of its local timescale, from points on which it is evaluated by one step
+    of the same Runge-Kutta method (differentiable in all inputs)"""
+
+    # the steps in units of the timescale, and their largest number
+    _DS, _NMAX = 0.05, 800
+
+    def __init__(self, chart, I0, psi0):
+        xp, dev = chart.xp, chart.dev
+        self._chart = chart
+        y0 = xp.stack([I0, psi0, 0.0 * I0, 0.0 * I0])[None]
+        lo, hi, start = (stop_gradient(t) for t in (chart._I0, chart._I1, y0))
+        v0 = stop_gradient(chart.rates(y0))[0, :2]
+        v0 = xp.stack([v0[0] / (hi - lo) ** 2, v0[1]])
+        self._sgn = sgn = xp.sign(v0[1])
+        turn = 2.0 * numpy.pi
+
+        def ahead(y):
+            # the distance from the line through the start across the flow (a
+            # start where psi turns around comes back to it like any other)
+            return xp.sum(v0 * (y[0, :2] - start[0, :2]))
+
+        def advance(state):
+            # (y, t, the largest change of psi, whether the torus came back or
+            # went around); once either happened the state stays
+            y, t, far, back, around = state
+            h = self._DS * stop_gradient(chart.timescale(y))
+            y1 = chart.step(y, h[None])
+            now = sgn * (stop_gradient(y1)[0, 1] - start[0, 1])
+            far1 = xp.where(xp.abs(now) > far, xp.abs(now), far)
+            ended = back | around
+            back1 = (ahead(stop_gradient(y)) < 0.0) & (ahead(stop_gradient(y1)) >= 0.0)
+            return (
+                xp.where(ended, y, y1),
+                xp.where(ended, t, t + h),
+                far1,
+                back | (~ended & back1 & (xp.abs(now) < 0.5 * far1)),
+                around | (~ended & (now >= turn)),
+            )
+
+        none = asarray_on_device(xp, numpy.array(False), dev)
+        zero = stop_gradient(0.0 * I0)
+        state = (y0, zero, zero, none, none)
+        if name_of_namespace(xp) == "jax":
+            from ..backend._jax.cond import scan
+
+            state, (yk, tk, used) = scan(
+                lambda s, _: (advance(s), (s[0], s[1], ~(s[3] | s[4]))),
+                state,
+                xp.arange(self._NMAX),
+            )
+            yk = yk[:, 0]
+        else:
+            nodes = []
+            while len(nodes) < self._NMAX and not concretely_true(state[3] | state[4]):
+                nodes.append(state[:2])
+                state = advance(state)
+            yk = xp.stack([y[0] for y, _ in nodes])
+            tk = xp.stack([t for _, t in nodes])
+            used = xp.ones_like(tk) > 0.0
+        _, tend, _, back, around = state
+        trapped, closed = back, back | around
+        inside = xp.all((yk[:, 0] >= lo) & (yk[:, 0] <= hi) | ~used)
+        ok = closed & stop_gradient(inside)
+        if has_concrete_truth_value(ok):
+            if not concretely_true(ok):
+                raise ValueError(_NO_CLOSED_TORUS)
+            trapped = concretely_true(trapped)
+        self.trapped = trapped
+        # the end of the period, in the last step
+        last = xp.sum(xp.astype(used, xp.int64)) - 1
+        target = psi0 + self._pick(0.0 * sgn, turn * sgn)
+        y, t0 = yk[last][None], tk[last]
+
+        def newton(h, y, target):
+            y1 = chart.step(y, h[None])
+            return h - (y1[0, 1] - target) / stop_gradient(chart.rates(y1)[0, 1])
+
+        # (on the line across the flow, or at the turn; then exactly in psi)
+        ys, size = stop_gradient(y), tend - t0
+        a, b = 0.0 * size, size
+        for _ in range(12):
+            h = 0.5 * (a + b)
+            y1 = stop_gradient(chart.step(ys, h[None]))
+            early = self._pick(ahead(y1), sgn * (y1[0, 1] - start[0, 1]) - turn) < 0.0
+            a, b = xp.where(early, h, a), xp.where(early, b, h)
+        h = 0.5 * (a + b)
+        for _ in range(4):
+            h = stop_gradient(newton(h, ys, stop_gradient(target)))
+            h = xp.clip(h, 0.0 * size, 1.1 * size)
+        h = newton(h, y, target)
+        end = chart.step(y, h[None])[0]
+        nan = xp.where(ok, 0.0 * tend, math.nan)
+        self._T = t0 + h + nan
+        self._yk, self._tk = yk, xp.where(used, tk, 2.0 * tend + 1.0)
+        self._Os = turn * self._pick(xp.ones_like(sgn), sgn) / self._T
+        self._Of, self._Op = end[2] / self._T, end[3] / self._T
+
+    @classmethod
+    def copy_of(cls, xp, dev, torus):
+        """A NumPy torus in xp"""
+        self = cls.__new__(cls)
+        c = torus._chart
+        on = lambda a: _as64(xp, a, dev)  # noqa: E731
+        self._chart = _BackendResonantChart(
+            xp, dev, c.aA, c.n, on(c.Lz), on(c.F), c.ngrid, numpy_chart=c
+        )
+        self.trapped = torus.trapped
+        self._tk, self._yk = on(torus._sol.t[:-1]), on(torus._sol.y[:, :-1].T)
+        for k in ("_sgn", "_T", "_Os", "_Of", "_Op"):
+            setattr(self, k, on(getattr(torus, k)))
+        return self
+
+    def _at(self, t):
+        """See _ResonantTorus: a step from the last point before t"""
+        xp = self._chart.xp
+        k = xp.searchsorted(self._tk, stop_gradient(t), side="right") - 1
+        k = xp.clip(k, 0, self._tk.shape[0] - 1)
+        y = self._chart.step(self._yk[k], t - self._tk[k])
+        return y[:, 0], y[:, 1], y[:, 2], y[:, 3]
+
+
 class actionAngleLiftInverse(actionAngleInverse):
     """Inverse action-angle transformation for a general axisymmetric potential: the potential's own tori, from the tori of its Staeckel approximation by Newton's method on the invariance equation
 
@@ -1376,6 +2021,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._maxmodes, self._mode_tol = maxmodes, mode_tol
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
         self._band, self._pinned = resonance_band, ()
+        self._charts = {}
         if resonance_band is not None and (
             start != "staeckel" or (resonant_terms and not setup_interp)
         ):
@@ -2887,6 +3533,74 @@ class actionAngleLiftInverse(actionAngleInverse):
         if self._interp:
             return list(self._pinned or self._terms)
         return self._torus(jr, jphi, jz)["resonances"]
+
+    def resonant_torus(self, jr, jphi, jz, angle=0.0, term=None, ngrid=(49, 128, 16)):
+        """
+        Return the torus of the potential at a resonance of a family set up with resonant_terms=.
+
+        Parameters
+        ----------
+        jr : float or Quantity
+            Radial action of the family's torus through which the torus passes.
+        jphi : float or Quantity
+            Azimuthal action.
+        jz : float or Quantity
+            Vertical action of the family's torus through which the torus passes.
+        angle : float, optional
+            Resonant angle n_R theta_R + n_z theta_z at which the torus passes through this torus of the family.
+        term : tuple, optional
+            The resonance (n_R, n_z), one of resonant_terms=; by default the one that the family's torus is closest to.
+        ngrid : tuple, optional
+            Numbers of points of the grid on which the motion at the resonance is tabulated: in the radial action, in the resonant angle, and in the vertical angle per turn (at fixed resonant angle the tori close after ``|n_R| / gcd(n_R, n_z)`` turns of the vertical angle, and the grid covers them all).
+
+        Returns
+        -------
+        object
+            The torus: called with angles (angle1, anglephi, anglez) it returns (R, vR, vT, z, vz, phi), and its Freqs() returns the frequencies of these angles. Its attribute trapped tells whether the torus is trapped by the resonance. For a torus that is not trapped, the angles are (theta_R, theta_phi, theta_z) and the torus is that of the potential, also where the family's own torus is not because it leaves the resonance's terms out. For a trapped torus angle1 is the angle of the libration around the resonance and anglez runs along the resonant orbit.
+
+        Notes
+        -----
+        - On the family's tori, which leave the resonance's terms out, the potential moves an orbit slowly from torus to torus at a fixed value of J_z - (n_z / n_R) J_R. This slow motion is tabulated once for each L_z and each such value, from the flow of the potential at points of the family's tori averaged over the vertical angle at fixed resonant angle (over all of its turns until the torus closes), and the torus is its solution through the given point. The family's box must hold the whole torus. The torus is as accurate as the family's interpolation between its nodes.
+        - For jax/torch actions the torus is set up in jax/torch and is differentiable in the actions, the resonant angle, the potential's parameters, and the angles. Under ``jax.jit``, term= is needed for a family with several resonant_terms=, and a torus that leaves the family's box is nan instead of an error.
+        - 2026-12-23 - Written - Bovy (UofT)
+        """
+        if not (self._interp and self._terms):
+            raise ValueError("resonant_torus needs a family with resonant_terms=")
+        acts = [
+            conversion.parse_angmom(t, ro=self._ro, vo=self._vo) for t in (jr, jphi, jz)
+        ]
+        xp = self._namespace(get_namespace(*acts, angle))
+        if xp is numpy:
+            jr, Lz, jz = (float(t) for t in acts)
+        else:
+            (jr, Lz, jz, angle), _, tabs = self._bk_inputs(xp, *acts, angle)
+            jr, Lz, jz, angle = (t[0] for t in (jr, Lz, jz, angle))
+        if term is None and len(self._terms) == 1:
+            term = self._terms[0]
+        elif term is None:
+            Om = self._Freqs(jr, Lz, jz)
+            if under_trace(Om[0]):
+                raise ValueError(
+                    "resonant_torus needs term= under a jax or torch trace of a "
+                    "family with several resonant_terms="
+                )
+            term = min(self._terms, key=lambda n: abs(n[0] * Om[0] + n[1] * Om[2]))
+        term = tuple(term)
+        key = (term, Lz, jz - term[1] / term[0] * jr, tuple(ngrid))
+        if xp is numpy:
+            if key not in self._charts:
+                self._charts[key] = _ResonantChart(self, *key)
+            return _ResonantTorus(self._charts[key], jr, angle / term[0])
+        # (kept unless it belongs to a trace or carries derivatives)
+        dev, on = device_of(jr), None
+        if not (under_trace(jr, Lz, jz) or requires_backend_grad(jr, Lz, jz)):
+            on = (term, float(Lz), float(key[2]), key[3], xp.__name__, str(dev))
+        chart = self._charts.get(on)
+        if chart is None:
+            chart = _BackendResonantChart(xp, dev, self, *key)
+            if on is not None and not under_trace(chart._slow):
+                self._charts[on] = chart
+        return _BackendResonantTorus(chart, jr, angle / term[0])
 
     def resonance_distance(self, jr, jphi, jz):
         """
