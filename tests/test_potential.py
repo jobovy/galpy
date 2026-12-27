@@ -12058,7 +12058,11 @@ def test_scf_xiToR():
 def test_dehnenbar_incomplete_omegab_parameters():
     # omegab without rb/Af used to fail later with a cryptic TypeError
     # ('<=' not supported between float and NoneType) on evaluation
-    for kwargs in ({"omegab": 1.0}, {"omegab": 1.0, "rb": 0.5}, {"omegab": 1.0, "Af": 0.01}):
+    for kwargs in (
+        {"omegab": 1.0},
+        {"omegab": 1.0, "rb": 0.5},
+        {"omegab": 1.0, "Af": 0.01},
+    ):
         with pytest.raises(ValueError, match="must be provided together"):
             potential.DehnenBarPotential(**kwargs)
     # Complete omegab branch and default chi branch still work
