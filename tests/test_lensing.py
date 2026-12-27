@@ -4610,3 +4610,40 @@ def test_projected_shape_flat_inclined():
     P, detP, Pinv, prefac = ellipsoidal._projected_shape(pot)
     assert detP == 0.7**2.0 and prefac == numpy.sqrt(0.7**2.0 * 0.3**2.0 / 0.7**2.0)
     assert Pinv == (1.0, 0.0, 1.0 / 0.7**2.0) or Pinv == (1.0, -0.0, 1.0 / 0.7**2.0)
+
+
+def test_positions_not_modified_or_returned():
+    # The positions are used as given when none is at the center, also as the
+    # zero-stride views that broadcasting gives: the public functions do not
+    # write into them and no output shares memory with them
+    pots = [
+        potential.PowerSphericalPotential(amp=1.0, alpha=2.0),
+        potential.NFWPotential(amp=1.0, a=2.0),
+        potential.PowerTriaxialPotential(amp=1.0, alpha=2.0, b=0.7, c=0.7),
+        potential.TriaxialNFWPotential(amp=1.0, a=2.0, b=0.8, c=0.5, pa=0.3),
+        potential.TriaxialGaussianPotential(amp=1.0, sigma=1.5, b=0.8, c=0.5),
+        potential.MiyamotoNagaiPotential(amp=1.0, a=0.5, b=0.1),
+    ]
+    funcs = [
+        lensing.surface_density,
+        lensing.deflection,
+        lensing.hessian,
+        lambda *args: lensing.lensing_potential(*args, ref=(0.8, -0.5)),
+    ]
+    rng = numpy.random.default_rng(4)
+    a, b = rng.normal(size=4), rng.normal(size=3)
+    for xin, yin in (
+        (a, a[::-1].copy()),
+        (a[:, None], b[None, :]),
+        (numpy.array(0.37), b),
+        (a, numpy.array(-0.6)),
+    ):
+        for pot in pots:
+            for func in funcs:
+                x, y = xin.copy(), yin.copy()
+                out = func(pot, x, y)
+                assert numpy.array_equal(x, xin) and numpy.array_equal(y, yin)
+                for o in out if isinstance(out, tuple) else (out,):
+                    assert not numpy.shares_memory(o, x)
+                    assert not numpy.shares_memory(o, y)
+                    assert numpy.shape(o) == numpy.broadcast(x, y).shape
