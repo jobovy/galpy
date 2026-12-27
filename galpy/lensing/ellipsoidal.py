@@ -328,19 +328,31 @@ def _projected_shape(pot):
     Returns
     -------
     tuple
-        (P, prefactor): the 2x2 matrix P such that the surface density is a function of xi^2 = r^T P^-1 r and the factor sqrt(det C / det P).
+        (P, det P, P^-1, prefactor): the 2x2 matrix P such that the surface density is a function of xi^2 = r^T P^-1 r, its determinant, the 00, 01 and 11 components of its inverse, and the factor sqrt(det C / det P).
 
     Notes
     -----
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    C = numpy.diag([1.0, pot._b2, pot._c2])
-    if not pot._aligned:
+    b2, c2 = pot._b2, pot._c2
+    if pot._aligned:
+        P = numpy.diag([1.0, b2])
+        detP = b2
+    else:
         # x' = rot x, so A = rot^T diag(1,1/b^2,1/c^2) rot and C = A^-1
-        C = numpy.dot(pot._rot.T, numpy.dot(C, pot._rot))
-    P = C[:2, :2]
-    return P, numpy.sqrt(numpy.linalg.det(C) / numpy.linalg.det(P))
+        C = numpy.dot(pot._rot.T, numpy.dot(numpy.diag([1.0, b2, c2]), pot._rot))
+        P = C[:2, :2]
+        # det(P) as a sum of positive terms: the 2x2 minors of the first two
+        # columns of an orthogonal matrix are, up to a sign, the entries of
+        # its third column (Cauchy-Binet). P00 P11 - P01^2, like an LU
+        # decomposition, cancels for a flat, inclined shape
+        r0, r1, r2 = pot._rot[:, 2]
+        detP = b2 * (r2 * r2) + c2 * (r1 * r1) + b2 * c2 * (r0 * r0)
+    # det(C) = b^2 c^2 exactly
+    prefac = numpy.sqrt(b2 * c2 / detP)
+    Pinv = (P[1, 1] / detP, -P[0, 1] / detP, P[0, 0] / detP)
+    return P, detP, Pinv, prefac
 
 
 # Coefficients B_2k / (2k+1)!, k = 1, 2, ..., of the series of the dilogarithm
@@ -782,11 +794,8 @@ def _surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo
     x, y, rmin = _parse_lengths(pot, x, y, rmin, ro=ro, vo=vo)
     x, y, scalar = _parse_xy(x, y)
     x, y = _clamp(x, y, rmin)
-    P, prefac = _projected_shape(pot)
-    Pinv = numpy.linalg.inv(P)
-    xi = numpy.sqrt(
-        Pinv[0, 0] * x**2.0 + 2.0 * Pinv[0, 1] * x * y + Pinv[1, 1] * y**2.0
-    )
+    P, detP, Pinv, prefac = _projected_shape(pot)
+    xi = numpy.sqrt(Pinv[0] * x**2.0 + 2.0 * Pinv[1] * x * y + Pinv[2] * y**2.0)
     out = pot._amp * prefac * _abel(pot, xi, n)
     if _kind(pot) not in _CLOSED_FORM_PROFILES:
         half = pot._amp * prefac * _abel(pot, xi, n // 2)
@@ -794,12 +803,12 @@ def _surface_density(pot, x, y, n=_DEFAULT_NLOS, rmin=_DEFAULT_RMIN, ro=None, vo
     return out[()] if scalar else out
 
 
-def _u_integrand_geometry(P, x, y, nu):
+def _u_integrand_geometry(P, detP, x, y, nu):
     # Quantities along the u integral, with the u nodes on the last axis:
     # B^-1 r (two components), xi(u), and weights / sqrt(det B) including
     # the prefactor s sqrt(det P)
     us, ws = _u_rule(nu)
-    s = numpy.sqrt(numpy.linalg.det(P))
+    s = numpy.sqrt(detP)
     # B = u P + s (1-u) I, 2x2 and symmetric: explicit inverse
     B00 = us * P[0, 0] + s * (1.0 - us)
     B11 = us * P[1, 1] + s * (1.0 - us)
@@ -808,7 +817,7 @@ def _u_integrand_geometry(P, x, y, nu):
     Brx = (B11 * x[..., None] - B01 * y[..., None]) / detB
     Bry = (B00 * y[..., None] - B01 * x[..., None]) / detB
     xiu = numpy.sqrt(us * (x[..., None] * Brx + y[..., None] * Bry))
-    wu = ws * s * numpy.sqrt(numpy.linalg.det(P)) / numpy.sqrt(detB)
+    wu = ws * s * numpy.sqrt(detP) / numpy.sqrt(detB)
     Binv = (B11 / detB, -B01 / detB, B00 / detB)
     return us, wu, Brx, Bry, xiu, Binv
 
@@ -852,9 +861,9 @@ def _power_law(pot, x, y, hess):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
-    P, prefac = _projected_shape(pot)
+    P, detP, Pinv, prefac = _projected_shape(pot)
     t = pot.alpha - 1.0
-    Delta = numpy.sqrt(numpy.linalg.det(P))
+    Delta = numpy.sqrt(detP)
     trace = P[0, 0] + P[1, 1] + 2.0 * Delta
     eps = (P[0, 0] - P[1, 1] + 2.0j * P[0, 1]) / trace
     g = 2.0 * Delta / numpy.sqrt(trace)
@@ -902,8 +911,7 @@ def _power_law(pot, x, y, hess):
     )
     if not hess:
         return [alpha.real, alpha.imag]
-    Pinv = numpy.linalg.inv(P)
-    xi2 = Pinv[0, 0] * x**2.0 + 2.0 * Pinv[0, 1] * x * y + Pinv[1, 1] * y**2.0
+    xi2 = Pinv[0] * x**2.0 + 2.0 * Pinv[1] * x * y + Pinv[2] * y**2.0
     kappa = knorm * xi2 ** (-0.5 * t)
     r = numpy.absolute(z)
     eitheta = z / r
@@ -1005,7 +1013,7 @@ def _circular(pot, x, y, hess):
     kind = _kind(pot)
     if not issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
         return None
-    P, prefac = _projected_shape(pot)
+    P, detP, Pinv, prefac = _projected_shape(pot)
     if P[0, 1] != 0.0 or P[0, 0] != P[1, 1]:
         return None
     hernquist = issubclass(kind, TriaxialHernquistPotential)
@@ -1147,7 +1155,7 @@ def _elliptical_nfw_potential(pot, x, y):
 
     """
     P, mean, diff, q2 = _gaussian_shape(pot)
-    _, prefac = _projected_shape(pot)
+    _, _, _, prefac = _projected_shape(pot)
     kappas = 4.0 * numpy.pi * pot._amp * prefac * pot.a
     q = numpy.sqrt(q2)
     major = pot.a * numpy.sqrt(mean + diff)
@@ -1193,8 +1201,8 @@ def _potential_integral(pot, x, y, nu):
     # Lensing potential of a component with an NFW or Hernquist profile as
     # the integral over u of M(<xi[u]) / u (see _fast_potential), and the
     # integral of the absolute value of its integrand
-    P, prefac = _projected_shape(pot)
-    us, wu, _, _, xiu, _ = _u_integrand_geometry(P, x, y, nu)
+    P, detP, Pinv, prefac = _projected_shape(pot)
+    us, wu, _, _, xiu, _ = _u_integrand_geometry(P, detP, x, y, nu)
     integrand = (
         4.0
         * numpy.pi
@@ -1299,7 +1307,7 @@ def _circular_jaffe(pot, x, y, hess, potential=False):
     P, mean, diff, q2 = _gaussian_shape(pot)
     if diff != 0.0 and 1.0 - q2 >= _GAUSSIAN_ROUND:
         return None
-    _, prefac = _projected_shape(pot)
+    _, _, _, prefac = _projected_shape(pot)
     norm = 4.0 * numpy.pi * pot._amp * prefac
     R = numpy.sqrt(x**2.0 + y**2.0)
     xi = R / numpy.sqrt(mean)
@@ -1367,7 +1375,7 @@ def _fast_potential(pot, x, y, nu=None):
         return _nan_outside_range(numpy.where(center, 0.0, xs * ax + ys * ay)[()], bad)
     if not issubclass(kind, (TriaxialNFWPotential, TriaxialHernquistPotential)):
         return None
-    P, prefac = _projected_shape(pot)
+    P, detP, Pinv, prefac = _projected_shape(pot)
     hernquist = issubclass(kind, TriaxialHernquistPotential)
     if P[0, 1] != 0.0 or P[0, 0] != P[1, 1]:
         if hernquist:
@@ -1434,8 +1442,8 @@ def _warn_if_not_converged(full, norm, halves, fewer="halving the number of node
 def _deflection_and_hessian(pot, x, y, nu, n, hess):
     # The deflection, or the Hessian when hess is True, and the integrals of
     # the absolute value of the integrands over u
-    P, prefac = _projected_shape(pot)
-    us, wu, Brx, Bry, xiu, Binv = _u_integrand_geometry(P, x, y, nu)
+    P, detP, Pinv, prefac = _projected_shape(pot)
+    us, wu, Brx, Bry, xiu, Binv = _u_integrand_geometry(P, detP, x, y, nu)
     norm = 4.0 * numpy.pi * pot._amp * prefac
     kappa = norm * _abel(pot, xiu, n)
     if not hess:
@@ -1486,8 +1494,7 @@ def _gaussian_rows(pots, nu):
     us, ws = _u_rule(nu)
     rows = []
     for pot in pots:
-        P, prefac = _projected_shape(pot)
-        detP = numpy.linalg.det(P)
+        P, detP, Pinv, prefac = _projected_shape(pot)
         s = numpy.sqrt(detP)
         B00 = us * P[0, 0] + s * (1.0 - us)
         B11 = us * P[1, 1] + s * (1.0 - us)
@@ -1653,7 +1660,7 @@ def _gaussian_far_field(pots, x, y, hess):
     x, y = x.ravel(), y.ravel()
     mass, Dre, Dim, far2 = [], [], [], []
     for pot in pots:
-        P, _ = _projected_shape(pot)
+        P, _, _, _ = _projected_shape(pot)
         mass.append(
             pot._amp
             * (numpy.pi * pot._twosigma2) ** 1.5
@@ -1748,7 +1755,7 @@ def _gaussian_shape(pot):
     # Mean and half-difference of the eigenvalues of the projected shape
     # matrix (the squared major and minor widths are sigma^2 times their
     # sum and difference) and q^2, the square of the projected axis ratio
-    P, _ = _projected_shape(pot)
+    P, _, _, _ = _projected_shape(pot)
     mean = 0.5 * (P[0, 0] + P[1, 1])
     diff = numpy.sqrt(0.25 * (P[0, 0] - P[1, 1]) ** 2.0 + P[0, 1] ** 2.0)
     return P, mean, diff, (mean - diff) / (mean + diff)
@@ -1819,7 +1826,7 @@ def _gaussian_closed_form_near(pot, x, y, hess):
     # The closed form itself (see _gaussian_closed_form), without the far
     # field of the Hessian
     P, mean, diff, q2 = _gaussian_shape(pot)
-    _, prefac = _projected_shape(pot)
+    _, _, _, prefac = _projected_shape(pot)
     kappa0 = 4.0 * numpy.pi * pot._amp * prefac * numpy.sqrt(numpy.pi * pot._twosigma2)
     s2 = 0.5 * pot._twosigma2 * (mean - diff)
     if 1.0 - q2 < _GAUSSIAN_ROUND:
@@ -1967,7 +1974,7 @@ def _elliptical_nfw(pot, x, y, hess, any_profile=False):
     P, mean, diff, q2 = _gaussian_shape(pot)
     if diff == 0.0:
         return None
-    _, prefac = _projected_shape(pot)
+    _, _, _, prefac = _projected_shape(pot)
     kappas = 4.0 * numpy.pi * pot._amp * prefac * pot.a
     q, e2 = numpy.sqrt(q2), 1.0 - q2
     e = numpy.sqrt(e2)
@@ -2123,7 +2130,7 @@ def _elliptical_hernquist(pot, x, y, hess):
     P, mean, diff, q2 = _gaussian_shape(pot)
     if diff == 0.0:
         return None
-    _, prefac = _projected_shape(pot)
+    _, _, _, prefac = _projected_shape(pot)
     kappah = 4.0 * numpy.pi * pot._amp * prefac * pot.a
     q, e2 = numpy.sqrt(q2), 1.0 - q2
     major = pot.a * numpy.sqrt(mean + diff)
@@ -2671,7 +2678,7 @@ def _elliptical_jaffe(pot, x, y, hess, without_nfw=False):
         # Round, also when rounding in a rotation leaves a shape matrix that
         # is not exactly a multiple of the identity (then S = 0 below)
         return None
-    _, prefac = _projected_shape(pot)
+    _, _, _, prefac = _projected_shape(pot)
     # kappa_s for amplitude one
     scale = 4.0 * numpy.pi * prefac * pot.a
     major = pot.a * numpy.sqrt(mean + diff)
