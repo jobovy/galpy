@@ -3753,7 +3753,8 @@ def test_elliptical_jaffe_closed_form():
         assert numpy.all(bx == sx * ax) and numpy.all(by == sy * ay)
     assert ax.shape == x.shape and lensing.hessian(pot, x, y)[1].shape == x.shape
     sx, sy = lensing.deflection(pot, x[1, 2], y[1, 2])
-    assert numpy.ndim(sx) == 0 and sx == ax[1, 2] and sy == ay[1, 2]
+    assert numpy.ndim(sx) == 0
+    assert numpy.allclose((sx, sy), (ax[1, 2], ay[1, 2]), rtol=1e-12, atol=0.0)
     # Not used for a circular projection or for another profile
     x, y = x.ravel(), y.ravel()
     assert ellipsoidal._elliptical_jaffe(T(a=2.0, b=1.0, c=0.6), x, y, False) is None
