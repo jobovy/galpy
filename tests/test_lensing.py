@@ -2832,13 +2832,14 @@ def test_lensing_potential_elliptical_nfw_hernquist_integral():
             "Lensing potential from the one-dimensional integral does not agree with the path integral"
         )
         assert numpy.fabs(lensing.lensing_potential(pot, *ref, ref=ref)) < 1e-14
-    # nu is that of this integral, and too few nodes are flagged
+    # The potential of the elliptical NFW lens is a closed form: nu does not
+    # enter and nothing warns, however few nodes
     pot = potential.TriaxialNFWPotential(a=2.0, b=0.7, c=0.6, normalize=1.0)
     psi = lensing.lensing_potential(pot, x, y, ref=ref)
-    more = lensing.lensing_potential(pot, x, y, ref=ref, nu=128)
-    assert numpy.all(numpy.fabs(more - psi) < 1e-12 * numpy.amax(numpy.fabs(psi)))
-    with pytest.warns(galpyWarning, match="one-dimensional integral over the surface"):
-        lensing.lensing_potential(pot, x, y, ref=ref, nu=4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        few = lensing.lensing_potential(pot, x, y, ref=ref, nu=4)
+    assert numpy.all(few == psi)
     return None
 
 
@@ -3832,6 +3833,67 @@ _ISOTHERMAL_MINUS_POLE_REFERENCE = numpy.array(
 # fmt: on
 
 
+# As _ISOTHERMAL_MINUS_POLE_REFERENCE (mpmath, 60 and 100 digits), in the two
+# regions where the function needs care: close to the minor axis just outside
+# the scale ellipse for axis ratios of 0.25 to 0.35, where the argument of its
+# series is largest (1.92), and within 3e-9 and 3e-10 focal lengths of a focus
+# of nearly round lenses (1 - q = 1e-9, 1e-11, 1e-13), where a logarithm of a
+# small number is needed
+# fmt: off
+_ISOTHERMAL_MINUS_POLE_REGIONS_REFERENCE = numpy.array(
+    [
+        [0.25, 0.0707372016677029, 0.2493737466510136, 0.3105553930020426, -1.9892274241738028],
+        [0.25, 0.001496326236519009, 0.2499997201258176, 0.0067712850499746305, -2.0398460821044804],
+        [0.25, 0.07215194570105697, 0.2543612215840339, 0.3093330350927315, -1.9778662953840322],
+        [0.25, 0.0015262527612493893, 0.2549997145283339, 0.006745138169706274, -2.0283670967427407],
+        [0.25, 0.07448627335609116, 0.2625905552235173, 0.3073505564750943, -1.9595198351778624],
+        [0.25, 0.0015756315270545164, 0.2632497052924859, 0.006702726159563669, -2.0098282384571733],
+        [0.25, 0.0778109218344732, 0.274311121316115, 0.3045979345779494, -1.9342084225155052],
+        [0.25, 0.00164595886017091, 0.27499969213839937, 0.006643826279536728, -1.9842471136401978],
+        [0.3, 0.0707372016677029, 0.29924849598121633, 0.2490777999439867, -1.7877396559123968],
+        [0.3, 0.001496326236519009, 0.2999996641509811, 0.005380763742345503, -1.8218472193687352],
+        [0.3, 0.07215194570105697, 0.30523346590084066, 0.2480110741075686, -1.7772328326001974],
+        [0.3, 0.0015262527612493893, 0.3059996574340007, 0.005358013357779567, -1.8112495638870008],
+        [0.3, 0.07448627335609116, 0.31510866626822076, 0.24628247516153756, -1.7602710089230769],
+        [0.3, 0.0015756315270545164, 0.31589964635098305, 0.0053211433181775784, -1.7941396447737998],
+        [0.3, 0.0778109218344732, 0.329173345579338, 0.24388536884037537, -1.7368802451632632],
+        [0.3, 0.00164595886017091, 0.3299996305660792, 0.0052700067958916155, -1.7705416576797526],
+        [0.35, 0.0707372016677029, 0.34912324531141903, 0.20479183479089524, -1.616061068628036],
+        [0.35, 0.001496326236519009, 0.3499996081761446, 0.00439853929920181, -1.6401846995507467],
+        [0.35, 0.07215194570105697, 0.3561057102176474, 0.20385137137000897, -1.606332604204001],
+        [0.35, 0.0015262527612493893, 0.3569996003396675, 0.004378521165517728, -1.6303842528190833],
+        [0.35, 0.07448627335609116, 0.3676267773129242, 0.20232849891385057, -1.5906313998390609],
+        [0.35, 0.0015756315270545164, 0.36854958740948024, 0.004346103761554633, -1.6145658217655832],
+        [0.35, 0.0778109218344732, 0.384035569842561, 0.2002189774756656, -1.5689873655649884],
+        [0.35, 0.00164595886017091, 0.3849995689937591, 0.004301193283209323, -1.5927580358825986],
+        [0.999999999, 4.472135904057631e-05, 0.0, 7.023693811664274e-05, -6.9762328723535544e-105],
+        [0.999999999, 4.4721358942300966e-05, 1.2927489431176079e-13, 7.023693811666517e-05, -2.0303212989527282e-13],
+        [0.999999999, 4.472135877224816e-05, 1.6430360711477316e-29, 7.023693811670398e-05, -2.5804632528575384e-29],
+        [0.999999999, 4.472135891982864e-05, 0.0, 7.023693811667031e-05, 1.395252196250617e-104],
+        [0.999999999, 4.4721358910001106e-05, 1.2927489431176077e-14, 7.023693811667254e-05, -2.0303213004193343e-14],
+        [0.999999999, 4.472135889299583e-05, 1.6430360711477314e-30, 7.023693811667643e-05, -2.5804632458892748e-30],
+        [0.99999999999, 4.472136153417897e-06, 0.0, 7.024679913737304e-06, 8.720301797057853e-105],
+        [0.99999999999, 4.472136143590363e-06, 1.2927490151995454e-14, 7.0246799137375795e-06, -2.0306063476292584e-14],
+        [0.99999999999, 4.472136126585081e-06, 1.643036162761207e-30, 7.024679913738055e-06, -2.580825539177886e-30],
+        [0.99999999999, 4.47213614134313e-06, 0.0, 7.024679913737642e-06, 1.7440603951885e-105],
+        [0.99999999999, 4.472136140360376e-06, 1.2927490151995455e-15, 7.024679913737669e-06, -2.0306063490958837e-15],
+        [0.99999999999, 4.472136138659848e-06, 1.643036162761207e-31, 7.0246799137377176e-06, -2.580825532209533e-31],
+        [0.9999999999999, 4.472831208952741e-07, 0.0, 7.02589099418072e-07, 1.569654315447552e-104],
+        [0.9999999999999, 4.4728311991236783e-07, 1.292949933133918e-15, 7.025890994180752e-07, -2.0309564315578414e-15],
+        [0.9999999999999, 4.4728311821157533e-07, 1.6432915220212335e-31, 7.025890994180809e-07, -2.5812704828985067e-31],
+        [0.9999999999999, 4.4728311968760965e-07, 0.0, 7.02589099418076e-07, 3.488120701204151e-105],
+        [0.9999999999999, 4.47283119589319e-07, 1.2929499331339178e-16, 7.025890994180763e-07, -2.030956433024696e-16],
+        [0.9999999999999, 4.4728311941923976e-07, 1.6432915220212336e-32, 7.025890994180768e-07, -2.5812704759290615e-32],
+        # (four positions of the v2 tests, from its own reference)
+        [0.3, 0.00296744635101087, 0.3108031166323653, 0.010221679898703012, -1.8028472036385264],
+        [0.35, 0.005970183168169581, 0.3604939440848278, 0.016920997860177783, -1.6253917283871495],
+        [0.999999999, 4.472135967297954e-05, 0.0, 7.023693811649839e-05, 1.9897721489686052e-74],
+        [0.9999999999999, 4.472831208952741e-07, 1e-16, 7.02589099418072e-07, -1.5707927855892008e-16],
+    ]
+)
+# fmt: on
+
+
 def test_isothermal_minus_pole():
     # The building block of the elliptical Jaffe lens on its own, for axis
     # ratios from 0.01 to 1 - 1e-13, without the cancellation of its terms
@@ -3841,19 +3903,21 @@ def test_isothermal_minus_pole():
     xp = get_namespace(_ISOTHERMAL_MINUS_POLE_REFERENCE)
     # (log1p of XLA has errors up to 3e-14)
     tol = 3e-15 if xp is numpy else 1e-13
-    for q in numpy.unique(_ISOTHERMAL_MINUS_POLE_REFERENCE[:, 0]):
-        rows = _ISOTHERMAL_MINUS_POLE_REFERENCE[
-            _ISOTHERMAL_MINUS_POLE_REFERENCE[:, 0] == q
-        ]
-        out = as_numpy(
-            ellipsoidal._isothermal_minus_pole(
-                xp.asarray(rows[:, 1]), xp.asarray(rows[:, 2]), float(q)
+    for reference in (
+        _ISOTHERMAL_MINUS_POLE_REFERENCE,
+        _ISOTHERMAL_MINUS_POLE_REGIONS_REFERENCE,
+    ):
+        for q in numpy.unique(reference[:, 0]):
+            rows = reference[reference[:, 0] == q]
+            out = as_numpy(
+                ellipsoidal._isothermal_minus_pole(
+                    xp.asarray(rows[:, 1]), xp.asarray(rows[:, 2]), float(q)
+                )
             )
-        )
-        ref = rows[:, 3] + 1j * rows[:, 4]
-        assert numpy.all(numpy.abs(out - ref) < tol * numpy.abs(ref)), (
-            f"Deflection of the isothermal minus the 1 / [m (m+1)] lens does not agree with the reference at q = {q}"
-        )
+            ref = rows[:, 3] + 1j * rows[:, 4]
+            assert numpy.all(numpy.abs(out - ref) < tol * numpy.abs(ref)), (
+                f"Deflection of the isothermal minus the 1 / [m (m+1)] lens does not agree with the reference at q = {q}"
+            )
 
 
 def test_elliptical_closed_forms_nan_outside_range():
@@ -3875,13 +3939,11 @@ def test_elliptical_closed_forms_nan_outside_range():
         ep = ellipsoidal._as_ellipsoidal(pot)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            outs = list(lensing.deflection(pot, x, y)) + list(
-                lensing.hessian(pot, x, y)
+            outs = (
+                list(lensing.deflection(pot, x, y))
+                + list(lensing.hessian(pot, x, y))
+                + [_ellipsoidal_potential("_fast_potential", ep, x, y)]
             )
-            if T is not potential.TriaxialNFWPotential:
-                # (the potential of the NFW lens is an integral with its own
-                # convergence warning)
-                outs = outs + [_ellipsoidal_potential("_fast_potential", ep, x, y)]
         for out in outs:
             assert numpy.all(numpy.isfinite(out[inside])), (
                 f"Closed form of an elliptical {T.__name__} is not finite inside its range"
@@ -4028,3 +4090,282 @@ def test_lensing_potential_reference_at_center():
         assert numpy.all(numpy.fabs(psi - near) < 1e-13 * numpy.fabs(psi)), (
             "lensing_potential with the reference position at the center does not start its path at (rmin, 0)"
         )
+
+
+def test_isothermal_angular_function_forms():
+    # The angular function of the isothermal deflection,
+    # 2F1(1, 1/2; 3/2; -u) = arctan(sqrt[u]) / sqrt(u), is computed from its
+    # series for |u| < 0.01 and from the arctangent otherwise; for one lens
+    # all positions have the same |u|, so that only one of the two is
+    # evaluated. All three cases (series only, arctangent only, both) must
+    # give the general hypergeometric function
+    from scipy import special
+
+    from galpy.lensing import ellipsoidal
+
+    def _power_law_hyp2f1(u):
+        u = numpy.asarray(u)
+        return as_numpy(
+            ellipsoidal._isothermal_hyp2f1(get_namespace(u.real).asarray(u))
+        )
+
+    phase = numpy.exp(1j * numpy.linspace(-numpy.pi, numpy.pi, 41))
+    for mods in ([0.0, 1e-8, 0.003, 0.0099], [0.0101, 0.2, 0.7, 0.99], [1e-5, 0.9]):
+        u = numpy.concatenate([m * phase for m in mods])
+        ref = special.hyp2f1(1.0, 0.5, 1.5, -u)
+        assert numpy.all(numpy.absolute(_power_law_hyp2f1(u) / ref - 1.0) < 1e-13), (
+            "Isothermal angular function does not agree with the hypergeometric function"
+        )
+    # A scalar and the shape of the input
+    assert (
+        numpy.absolute(
+            _power_law_hyp2f1(0.5 + 0.0j)
+            - numpy.arctan(numpy.sqrt(0.5)) / numpy.sqrt(0.5)
+        )
+        < 1e-15
+    )
+    u = (0.3 * phase[:40]).reshape(5, 8)
+    assert _power_law_hyp2f1(u).shape == (5, 8)
+
+
+# Reference values of the lensing potential of the elliptical NFW lens,
+# psi / (kappa_s major^2) at (x, y) in units of the semi-major axis of the
+# projected scale ellipse, major axis along x, as (q, x, y, value); computed
+# once with mpmath from psi = 2 q Re{pi^2/6 + Li2[(zeta-z)/(zeta+z)]
+# - Li2[(zeta-wz)/(zeta+z)] - Li2[(zeta+wz)/(zeta+z)]}, z = x + i y,
+# zeta = q x + i y / q, w = sqrt(1 - x^2 - y^2 / q^2), at 60 digits plus 2.2
+# per decade of radius below one (the terms cancel towards the center)
+_ELLIPTICAL_NFW_POTENTIAL_REFERENCE = [
+    (0.05, 9.55336489125606e-151, 2.9552020666133954e-151, 8.735642182919379e-299),
+    (0.05, -4.161468365471424e-101, 9.092974268256817e-101, 3.6353509740253926e-198),
+    (0.05, 7.648421872844886e-31, -6.4421768723769105e-31, 5.725248052225834e-59),
+    (0.05, 3.6235775447667364e-09, 9.320390859672262e-09, 2.7629713675833536e-15),
+    (0.05, -0.0009364566872907963, -0.00035078322768961984, 1.981254504827332e-06),
+    (0.05, 0.09553364891256061, 0.029552020666133955, 0.004849922652662772),
+    (0.05, 0.11458758319703635, 0.29473663799579153, 0.05467173422297052),
+    (0.05, -0.4161468365471424, 0.9092974268256817, 0.16406990167835733),
+    (0.05, 1.5260607931871097, -1.285383273981773, 0.25563706049389046),
+    (0.05, 9.55336489125606, 2.9552020666133956, 0.7254861607739905),
+    (0.05, 362.3577544766736, 932.0390859672262, 5.069142148051274),
+    (0.05, -41614683.65471424, 90929742.68256818, 34.113104942464496),
+    (0.05, 7.648421872844885e29, -6.442176872376911e29, 476.8035127456165),
+    (0.05, 0.998749217771909, 0.0, 0.07917700580126019),
+    (0.05, -0.9987492187706583, 1e-10, 0.0791770058979252),
+    (0.05, 0.7648421872844885, 0.03221088436188455, 0.05752310657053583),
+    (0.05, 0.0, 1e-05, 1.8260159758752897e-09),
+    (0.05, 1e-05, 0.0, 1.1455049621462714e-10),
+    (0.3, 9.55336489125606e-151, 2.9552020666133954e-151, 1.921319269729343e-298),
+    (0.3, -4.161468365471424e-101, 9.092974268256817e-101, 3.1095967721039308e-198),
+    (0.3, 7.648421872844886e-31, -6.4421768723769105e-31, 6.279149597484915e-59),
+    (0.3, 3.6235775447667364e-09, 9.320390859672262e-09, 2.5350111914783935e-15),
+    (0.3, -0.0009364566872907963, -0.00035078322768961984, 4.326375196230051e-06),
+    (0.3, 0.09553364891256061, 0.029552020666133955, 0.015262519478287878),
+    (0.3, 0.11458758319703635, 0.29473663799579153, 0.1541669534498834),
+    (0.3, -0.4161468365471424, 0.9092974268256817, 0.6075096749763278),
+    (0.3, 1.5260607931871097, -1.285383273981773, 1.084722586791653),
+    (0.3, 9.55336489125606, 2.9552020666133956, 3.7098037431860247),
+    (0.3, 362.3577544766736, 932.0390859672262, 28.300094122923465),
+    (0.3, -41614683.65471424, 90929742.68256818, 199.6206109010051),
+    (0.3, 7.648421872844885e29, -6.442176872376911e29, 2842.881033800284),
+    (0.3, 0.9539392014169457, 0.0, 0.3814439627677151),
+    (0.3, -0.9539392023708849, 1e-10, 0.38144396324546737),
+    (0.3, 0.7648421872844885, 0.1932653061713073, 0.31778296422352886),
+    (0.3, 0.0, 1e-05, 1.718574269217492e-09),
+    (0.3, 1e-05, 0.0, 5.580308529325983e-10),
+    (0.7, 9.55336489125606e-151, 2.9552020666133954e-151, 2.956155017301539e-298),
+    (0.7, -4.161468365471424e-101, 9.092974268256817e-101, 2.572900910440765e-198),
+    (0.7, 7.648421872844886e-31, -6.4421768723769105e-31, 6.751689990070996e-59),
+    (0.7, 3.6235775447667364e-09, 9.320390859672262e-09, 2.128450557615776e-15),
+    (0.7, -0.0009364566872907963, -0.00035078322768961984, 6.51951102565196e-06),
+    (0.7, 0.09553364891256061, 0.029552020666133955, 0.025092940182309544),
+    (0.7, 0.11458758319703635, 0.29473663799579153, 0.18697036565226258),
+    (0.7, -0.4161468365471424, 0.9092974268256817, 0.8765432557945542),
+    (0.7, 1.5260607931871097, -1.285383273981773, 1.8238389834291642),
+    (0.7, 9.55336489125606, 2.9552020666133956, 7.338836423987499),
+    (0.7, 362.3577544766736, 932.0390859672262, 60.58771965709146),
+    (0.7, -41614683.65471424, 90929742.68256818, 451.71433231401835),
+    (0.7, 7.648421872844885e29, -6.442176872376911e29, 6581.598167000643),
+    (0.7, 0.714142842854285, 0.0, 0.4934679353591975),
+    (0.7, -0.7141428435684278, 1e-10, 0.4934679360229783),
+    (0.7, 0.7648421872844885, 0.4509523810663837, 0.691117101088464),
+    (0.7, 0.0, 1e-05, 1.3995725884776584e-09),
+    (0.7, 1e-05, 0.0, 1.0017694137300893e-09),
+    (0.95, 9.55336489125606e-151, 2.9552020666133954e-151, 3.387473936130188e-298),
+    (0.95, -4.161468365471424e-101, 9.092974268256817e-101, 2.3478346489010654e-198),
+    (0.95, 7.648421872844886e-31, -6.4421768723769105e-31, 6.9444139244550815e-59),
+    (0.95, 3.6235775447667364e-09, 9.320390859672262e-09, 1.943456905488095e-15),
+    (0.95, -0.0009364566872907963, -0.00035078322768961984, 7.442980442366656e-06),
+    (0.95, 0.09553364891256061, 0.029552020666133955, 0.029326982780254328),
+    (0.95, 0.11458758319703635, 0.29473663799579153, 0.1903278083540968),
+    (0.95, -0.4161468365471424, 0.9092974268256817, 0.950425360900566),
+    (0.95, 1.5260607931871097, -1.285383273981773, 2.13393569527249),
+    (0.95, 9.55336489125606, 2.9552020666133956, 9.170016447761778),
+    (0.95, 362.3577544766736, 932.0390859672262, 78.69833678595425),
+    (0.95, -41614683.65471424, 90929742.68256818, 603.5316638309478),
+    (0.95, 7.648421872844885e29, -6.442176872376911e29, 8896.472192532703),
+    (0.95, 0.31224989991992, 0.0, 0.18143400365750578),
+    (0.95, -0.31224990023217, 1e-10, 0.18143400393350295),
+    (0.95, 0.7648421872844885, 0.6120068028758064, 0.9161260517802683),
+    (0.95, 0.0, 1e-05, 1.2473071907659269e-09),
+    (0.95, 1e-05, 0.0, 1.1886903243055013e-09),
+    (0.999999, 9.55336489125606e-151, 2.9552020666133954e-151, 3.460807681226454e-298),
+    (
+        0.999999,
+        -4.161468365471424e-101,
+        9.092974268256817e-101,
+        2.3095173121492374e-198,
+    ),
+    (0.999999, 7.648421872844886e-31, -6.4421768723769105e-31, 6.977069360475252e-59),
+    (0.999999, 3.6235775447667364e-09, 9.320390859672262e-09, 1.9113834195200784e-15),
+    (0.999999, -0.0009364566872907963, -0.00035078322768961984, 7.600902102425031e-06),
+    (0.999999, 0.09553364891256061, 0.029552020666133955, 0.030057682197713324),
+    (0.999999, 0.11458758319703635, 0.29473663799579153, 0.19042076277240097),
+    (0.999999, -0.4161468365471424, 0.9092974268256817, 0.9609058292817323),
+    (0.999999, 1.5260607931871097, -1.285383273981773, 2.187514700007395),
+    (0.999999, 9.55336489125606, 2.9552020666133956, 9.506072913158363),
+    (0.999999, 362.3577544766736, 932.0390859672262, 82.17115964435547),
+    (0.999999, -41614683.65471424, 90929742.68256818, 633.4650972631123),
+    (0.999999, 7.648421872844885e29, -6.442176872376911e29, 9357.779442074594),
+    (0.999999, 0.0014142132088399936, 0.0, 1.4508653861745817e-05),
+    (0.999999, -0.001414213210254207, 1e-10, 1.4508653888763217e-05),
+    (0.999999, 0.7648421872844885, 0.6442170430200037, 0.9609051325877178),
+    (0.999999, 0.0, 1e-05, 1.2206077874013925e-09),
+    (0.999999, 1e-05, 0.0, 1.220606641793605e-09),
+    (
+        0.999999999999,
+        9.55336489125606e-151,
+        2.9552020666133954e-151,
+        3.4608091112952374e-298,
+    ),
+    (
+        0.999999999999,
+        -4.161468365471424e-101,
+        9.092974268256817e-101,
+        2.3095165648003924e-198,
+    ),
+    (
+        0.999999999999,
+        7.648421872844886e-31,
+        -6.4421768723769105e-31,
+        6.9770699970374964e-59,
+    ),
+    (
+        0.999999999999,
+        3.6235775447667364e-09,
+        9.320390859672262e-09,
+        1.911382792451858e-15,
+    ),
+    (
+        0.999999999999,
+        -0.0009364566872907963,
+        -0.00035078322768961984,
+        7.6009051848789116e-06,
+    ),
+    (0.999999999999, 0.09553364891256061, 0.029552020666133955, 0.030057696480089376),
+    (0.999999999999, 0.11458758319703635, 0.29473663799579153, 0.19042076330468405),
+    (0.999999999999, -0.4161468365471424, 0.9092974268256817, 0.9609060278362044),
+    (0.999999999999, 1.5260607931871097, -1.285383273981773, 2.187515747920884),
+    (0.999999999999, 9.55336489125606, 2.9552020666133956, 9.50607954412245),
+    (0.999999999999, 362.3577544766736, 932.0390859672262, 82.17122864807135),
+    (0.999999999999, -41614683.65471424, 90929742.68256818, 633.465694619525),
+    (0.999999999999, 7.648421872844885e29, -6.442176872376911e29, 9357.788663255295),
+    (0.999999999999, 1.4141979198679218e-06, 0.0, 2.8323563838632864e-11),
+    (0.999999999999, -1.4141979212821197e-06, 1e-10, 2.832356402990099e-11),
+    (0.999999999999, 0.7648421872844885, 0.6442176872370469, 0.9609060278355077),
+    (0.999999999999, 0.0, 1e-05, 1.2206072645980631e-09),
+    (0.999999999999, 1e-05, 0.0, 1.2206072645969175e-09),
+]
+
+
+def test_elliptical_nfw_potential_closed_form():
+    # The lensing potential of the elliptical NFW lens in closed form (three
+    # dilogarithms; a cancellation-free form near the center), against
+    # (a) the stored arbitrary-precision values of the formula, for axis
+    # ratios from 0.05 to 1 - 1e-12 and radii from 1e-150 to 1e30 scale
+    # radii, with the foci, the scale ellipse and the axes;
+    # (b) the one-dimensional integral over the projected mass, which does
+    # not use the formula, for rotated and inclined shapes;
+    # and its behavior at the center, for scalars, and outside the range
+    from galpy.lensing import ellipsoidal
+
+    T = potential.TriaxialNFWPotential
+    for q in sorted({row[0] for row in _ELLIPTICAL_NFW_POTENTIAL_REFERENCE}):
+        rows = numpy.array(
+            [row[1:] for row in _ELLIPTICAL_NFW_POTENTIAL_REFERENCE if row[0] == q]
+        )
+        pot = T(amp=1.3, a=2.0, b=q, c=q)
+        norm = (
+            4.0 * numpy.pi * pot._amp * ellipsoidal._projected_shape(pot)[3] * 2.0**3.0
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = _ellipsoidal_potential(
+                "_fast_potential", pot, 2.0 * rows[:, 0], 2.0 * rows[:, 1]
+            )
+        assert numpy.all(numpy.fabs(out / norm / rows[:, 2] - 1.0) < 5e-14), (
+            f"Closed-form lensing potential of the elliptical NFW lens does not agree with its arbitrary-precision values for q = {q}"
+        )
+    rng = numpy.random.default_rng(3)
+    r = 10.0 ** rng.uniform(-4.0, 3.0, 1500)
+    phi = rng.uniform(0.0, 2.0 * numpy.pi, 1500)
+    x, y = r * numpy.cos(phi), r * numpy.sin(phi)
+    for pot in (
+        T(amp=1.3, a=2.0, b=0.7, c=0.7),
+        T(amp=0.8, a=1.5, b=1.0, c=0.6, zvec=[0.3, -0.5, 0.81], pa=0.7),
+        T(amp=0.8, a=0.7, b=0.8, c=0.3, zvec=[-0.7, 0.1, 0.2], pa=-1.2),
+        T(amp=0.8, a=1.0, b=1.0, c=0.1, zvec=[1.0, 0.0, 0.05], pa=0.2),
+        T(amp=1.0, a=1.0, b=0.999, c=0.999),
+    ):
+        ref = _ellipsoidal_potential("_potential_integral", pot, x, y, 512)
+        out = _ellipsoidal_potential("_fast_potential", pot, x, y)
+        assert numpy.all(numpy.fabs(out / ref - 1.0) < 1e-12), (
+            "Closed-form lensing potential of an elliptical NFW component does not agree with the one-dimensional integral"
+        )
+    # Continuous with the circular form
+    out = _ellipsoidal_potential(
+        "_fast_potential", T(amp=1.0, a=1.0, b=1.0 - 1e-13, c=1.0 - 1e-13), x, y
+    )
+    ref = _ellipsoidal_potential(
+        "_fast_potential", T(amp=1.0, a=1.0, b=1.0, c=1.0), x, y
+    )
+    assert numpy.all(numpy.fabs(out / ref - 1.0) < 1e-11)
+    # Zero at the center, a scalar for scalars, the shape of the input, and
+    # nan outside the range of the closed forms
+    pot = T(amp=1.3, a=2.0, b=0.7, c=0.6, zvec=[0.3, -0.5, 0.81], pa=0.7)
+    assert numpy.all(
+        _ellipsoidal_potential("_fast_potential", pot, numpy.zeros(2), numpy.zeros(2))
+        == 0.0
+    )
+    assert numpy.ndim(_ellipsoidal_potential("_fast_potential", pot, 1.0, 0.5)) == 0
+    assert _ellipsoidal_potential(
+        "_fast_potential", pot, numpy.ones((3, 4)), numpy.ones((3, 4))
+    ).shape == (3, 4)
+    out = _ellipsoidal_potential(
+        "_fast_potential", pot, numpy.array([1e-160, 1.0, 1e40]), numpy.zeros(3)
+    )
+    assert numpy.all(numpy.isnan(out) == [True, False, True])
+
+
+def test_lensing_potential_zero_at_reference():
+    # The closed-form potentials are evaluated at the positions and at the
+    # reference point in one call, so that the potential at the reference
+    # point is zero exactly, also among other positions and for a scalar
+    ref = (0.8, -0.5)
+    for pot in (
+        potential.PowerTriaxialPotential(amp=1.0, alpha=2.0, b=0.7, c=0.7, pa=0.3),
+        potential.TriaxialNFWPotential(amp=1.3, a=2.0, b=0.7, c=0.6, pa=0.4),
+        potential.TriaxialHernquistPotential(amp=1.3, a=2.0, b=0.7, c=0.6),
+        potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.7, c=0.7),
+        potential.NFWPotential(amp=1.0, a=1.5)
+        + potential.TriaxialHernquistPotential(amp=1.3, a=2.0, b=0.7, c=0.6),
+    ):
+        x = numpy.array([[0.3, ref[0], -1.2], [2.0, 0.5, ref[0]]])
+        y = numpy.array([[0.4, ref[1], 0.7], [-0.1, 0.05, ref[1]]])
+        psi = lensing.lensing_potential(pot, x, y, ref=ref)
+        assert psi.shape == x.shape
+        assert psi[0, 1] == 0.0 and psi[1, 2] == 0.0
+        assert lensing.lensing_potential(pot, *ref, ref=ref) == 0.0
+        # and the same values as one position at a time
+        for i, j in ((0, 0), (0, 2), (1, 0), (1, 1)):
+            one = lensing.lensing_potential(pot, x[i, j], y[i, j], ref=ref)
+            assert numpy.fabs(one - psi[i, j]) <= 1e-14 * numpy.fabs(psi[i, j])
