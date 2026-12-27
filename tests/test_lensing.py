@@ -4647,3 +4647,130 @@ def test_positions_not_modified_or_returned():
                     assert not numpy.shares_memory(o, x)
                     assert not numpy.shares_memory(o, y)
                     assert numpy.shape(o) == numpy.broadcast(x, y).shape
+
+
+# Deflection of a flat isothermal ellipsoid, PowerTriaxialPotential(amp=1.3,
+# alpha=2, b=0.01, c=0.01): (x, y, alpha_x, alpha_y), computed once with
+# mpmath at 50 digits from the closed form of Tessore & Metcalf (2015) for the
+# shape as stored (b^2 and c^2 as floats). The first twelve positions are
+# within 0.3 rad of the minor axis, where the complex form used before was
+# off by 2e-15 to 4e-15
+_FLAT_ISOTHERMAL_REFERENCE = (
+    (
+        0.53356378903332,
+        3.493399628321505,
+        0.0015557062249580650338,
+        0.054268102744538899279,
+    ),
+    (
+        21.91075337745377,
+        -90.23608720845554,
+        0.0024450342894385704883,
+        -0.054092444143961084879,
+    ),
+    (
+        0.034756607776509726,
+        8.407135710704905,
+        0.000042434582662755505705,
+        0.054386363310580519171,
+    ),
+    (
+        0.8303960149282517,
+        2.4230272130709944,
+        0.0033889437916170984104,
+        0.053816524938427159384,
+    ),
+    (
+        -0.0016715070280914506,
+        0.8086102456941238,
+        -0.000021217852851079004744,
+        0.054386429096346763243,
+    ),
+    (
+        0.002077161587329387,
+        4.637285025231982,
+        4.5976885457424678371e-6,
+        0.054386449996708063382,
+    ),
+    (
+        -0.009244699241442604,
+        0.04592397040760902,
+        -0.0020390144590150611103,
+        0.054182580299085673815,
+    ),
+    (
+        0.001982932554157268,
+        -0.03523201191484551,
+        0.00057709275257183887195,
+        -0.054370219584375843128,
+    ),
+    (
+        0.01606724194932931,
+        -0.035712384974437836,
+        0.0043395268223008283212,
+        -0.053440423346214518437,
+    ),
+    (
+        0.004717021537023227,
+        0.6668201949556881,
+        0.00007260808045383901132,
+        0.054386194217294784205,
+    ),
+    (
+        4.808879883689814,
+        -10.984708568689095,
+        0.0042355356036528634358,
+        -0.053486578185242649701,
+    ),
+    (
+        0.6787479662010151,
+        2.7637188045353582,
+        0.0024719284316174203479,
+        0.054085876493083063179,
+    ),
+    (
+        -3.27237314792967,
+        5.576921520840643,
+        -0.0054466165227798432429,
+        0.052867984874401233747,
+    ),
+    (
+        0.02508905296016685,
+        -0.055367906837245594,
+        0.0043670385090070153764,
+        -0.053428001284440830328,
+    ),
+    (
+        0.10400845199345167,
+        0.15215363623741526,
+        0.0061546623147118365447,
+        0.052418753466065941922,
+    ),
+    (
+        0.0007755923456613954,
+        0.03958798182520706,
+        0.00020107018524781785411,
+        0.054384481507965827747,
+    ),
+)
+
+
+def test_isothermal_deflection_flat():
+    # The isothermal deflection in real arithmetic is accurate to rounding
+    # also for a very flat shape (measured: 5e-16 over 600 positions, where
+    # the complex form reached 4e-15), and its two components vanish on the
+    # axes they should
+    pot = potential.PowerTriaxialPotential(amp=1.3, alpha=2.0, b=0.01, c=0.01)
+    ref = numpy.array(_FLAT_ISOTHERMAL_REFERENCE)
+    ax, ay = lensing.deflection(pot, ref[:, 0], ref[:, 1])
+    err = numpy.hypot(ax - ref[:, 2], ay - ref[:, 3]) / numpy.hypot(
+        ref[:, 2], ref[:, 3]
+    )
+    assert numpy.all(err < 1.5e-15)
+    # Each position alone gives the same to rounding
+    for x, y, rx, ry in _FLAT_ISOTHERMAL_REFERENCE[::5]:
+        sx, sy = lensing.deflection(pot, x, y)
+        assert numpy.hypot(sx - rx, sy - ry) < 1.5e-15 * numpy.hypot(rx, ry)
+    # On the axes one component is exactly zero
+    assert lensing.deflection(pot, 1.3, 0.0)[1] == 0.0
+    assert lensing.deflection(pot, 0.0, -0.7)[0] == 0.0
