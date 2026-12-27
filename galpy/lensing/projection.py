@@ -1124,21 +1124,27 @@ def _lensing_potential(
         from . import ellipsoidal
 
         components, rest = list(flatten(Pot)), []
+        # The positions and the reference point in one evaluation (these
+        # potentials all vanish at the center, where their expressions are
+        # 0 x infinity, so that nothing is subtracted for a reference there)
+        if ref_at_center:
+            xall, yall = x, y
+        else:
+            xall = numpy.append(x.ravel(), ref[0])
+            yall = numpy.append(y.ravel(), ref[1])
         for component in components:
             form = ellipsoidal._as_ellipsoidal(component)
             value = (
-                None if form is None else ellipsoidal._fast_potential(form, x, y, nu)
+                None
+                if form is None
+                else ellipsoidal._fast_potential(form, xall, yall, nu)
             )
             if value is None:
                 rest.append(component)
-            else:
-                # These potentials all vanish at the center, where their
-                # expressions are 0 x infinity
+            elif ref_at_center:
                 closed = closed + value
-                if not ref_at_center:
-                    closed = closed - ellipsoidal._fast_potential(
-                        form, numpy.asarray(ref[0]), numpy.asarray(ref[1]), nu
-                    )
+            else:
+                closed = closed + (value[:-1] - value[-1]).reshape(x.shape)
         if len(rest) == 0:
             out = closed + numpy.zeros(x.shape)
             return out[()] if scalar else out
