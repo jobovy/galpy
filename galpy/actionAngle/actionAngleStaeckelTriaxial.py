@@ -250,7 +250,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         Notes
         -----
         - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point; one of the orbit class of the inverse is then preferred over one on the other side of the boundary between long-axis tubes and other orbits. For tori with given actions, there is a warning if the torus found is not of the orbit class of the inverse. Rarely, two tori of the orbit class of the inverse, each with its own Staeckel potential, pass through a point; there is no warning for this. The class of each point's torus is given by orbit_class, for example to leave out points of another class.
-        - For a family of tori (setup_interp=True), the actions, frequencies, and angles are those of the family: they are found by iteration, starting from those of the Staeckel potential of the torus through each point, until the family returns the point. Points that are of another orbit class or outside the range of the family are NaN, with a warning. EccZmaxRperiRap and orbit_class use the Staeckel potential of the torus.
+        - For a family of tori (setup_interp=True), the actions, frequencies, and angles are those of the family: they are found by iteration, starting from those of the Staeckel potential of the torus through each point, until the family returns the point. Points that are of another orbit class or outside the range of the family are NaN, with a warning. For the families of all orbit classes (without orbit_class for the inverse), that of the class of the point's orbit in the Staeckel approximation is tried first and then the others; less than about one in a hundred points, close to a boundary between classes, are on tori of two classes, of which one is given without a warning. This is much more common for fitted focal lengths, which therefore require orbit_class. EccZmaxRperiRap and orbit_class use the Staeckel potential of the torus.
         - 2026-12-22 - Written - Bovy (UofT)
         """
         for name in ("pot", "delta1", "delta2", "rotation"):
@@ -258,6 +258,13 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 raise TypeError(
                     f"{name}= cannot be given to from_inverse: the inverse supplies it"
                 )
+        if aAI._interp and aAI._class is None and aAI._fit:
+            raise ValueError(
+                "from_inverse requires that the inverse is set up with orbit_class= for "
+                "delta1='fit' and delta2='fit': the families of different classes "
+                "then have different focal lengths, and many points are on tori of two "
+                "classes"
+            )
         if aAI._roSet:
             kwargs.setdefault("ro", aAI._ro)
         if aAI._voSet:

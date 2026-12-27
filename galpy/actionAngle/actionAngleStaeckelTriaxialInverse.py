@@ -44,6 +44,7 @@ import warnings
 import numpy
 from numpy.polynomial import chebyshev
 from scipy.fft import dct
+from scipy.interpolate import CubicSpline
 from scipy.special import ellipkm1, elliprf
 
 from ..potential.Potential import (
@@ -93,12 +94,27 @@ _NFOCI, _NFIT, _FITPRIOR = 3, 2, 0.3
 # fractions of the dependence of the fit on the shapes that are tried if some tori do
 # not exist or cross
 _FITFRACTIONS = (0.8, 0.6, 0.4, 0.2, 0.0)
+# For families of all classes: the action that vanishes where each shape does, the
+# numbers of sizes and of tori between two corners for the outline of a class, that of
+# the interpolation of this in the size, and the distance to an outline (in the logarithm
+# of the ratios of the actions) within which its accuracy is not relied on
+_VANISH = {
+    "box": (1, 2),
+    "short-axis tube": (0, 2),
+    "inner long-axis tube": (1, None),
+    "outer long-axis tube": (0, 1),
+}
+_NOUTSIZE, _NOUTSHAPE, _NOUTLINE, _OUTTOL = 8, 20, 64, 0.01
 # largest fraction of points at which tori may cross
 _MAXCROSS = 1e-4
 # number of starting points tried in the search for a torus with given actions
 _NSTART = 4
 # number of iterations for each orbit class before trying the next one
 _NCLASS = 12
+_SIGNERROR = (
+    "The actions have to be positive, except for that of the rotation of a tube, which "
+    "has to be non-zero"
+)
 # changes of the starting phases when Newton's method fails from the angles
 _STARTS = [
     (0.5 * a, 0.5 * b, 0.5 * c) for a in (1, -1) for b in (1, -1) for c in (1, -1)
@@ -132,7 +148,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         rotation : numpy.ndarray or str, optional
             Directions of the axes of the potential, for one with axes that are not (x,y,z), as for actionAngleStaeckelTriaxial.
         orbit_class : str, optional
-            Class of the orbits: 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube' (see actionAngleStaeckelTriaxial.orbit_class). Required for setup_interp=True. For tori with given actions, the default is to find the class of each torus from its actions; the set-up is faster if it is given. Very close to the boundary between two classes, a torus of each can have the same actions: the default then gives one of them, so give the class there.
+            Class of the orbits: 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube' (see actionAngleStaeckelTriaxial.orbit_class). The default is to find the class of each torus from its actions; the set-up is faster if it is given. For setup_interp=True, the default is to set up the families of all four classes, without those that the potential does not have over the range of the family (with a warning). Very close to the boundary between two classes, a torus of each can have the same actions: the default then gives one of them, so give the class there.
         jrs : float, array-like, or Quantity
             Radial actions J_lambda of the tori to set up.
         jphis : float, array-like, or Quantity
@@ -164,6 +180,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         - The frequencies of tori with given actions are those of each torus's own fixed Staeckel potential, like those of actionAngleStaeckelTriaxial, so outside Staeckel potentials they have the error of this approximation: a few percent for the vertical frequency in a disk and a halo. Those of a family are much closer to the frequencies of orbits, so use a family to follow orbits with the angles.
         - Points for which the solution for the phases does not converge in maxiter iterations are NaN, with a warning.
         - Points on tori of a family that are very close to the boundary with another class can be on orbits of that class because of the error of the interpolation. In a test in a Staeckel potential with the default grid, this was so for 2% to 6% of the points for labels of the shape within 0.001 of a boundary and for none farther away, except for inner long-axis tubes: 14% within 0.001 and 6% between 0.001 and 0.01. This does not happen for tori with given actions, except for those that are so close to a boundary (typically within a relative distance of 1e-6 to 1e-7) that their Fourier series do not converge, for which there is a warning.
+        - For the families of all orbit classes (setup_interp=True without orbit_class), the class of each torus is found from the ranges of the actions of the families, which takes a fraction of a millisecond for most tori and a few milliseconds close to a boundary between classes. In potentials other than Staeckel potentials, the ranges of different classes overlap slightly or have small gaps between them: actions in a gap have no torus, for which there is an error, as for all actions outside the range of the families. With fitted focal lengths, which are different for each class, many points are on tori of two classes, so actionAngleStaeckelTriaxial.from_inverse requires orbit_class then.
         - All actions have to be non-zero.
         - Tori that are much smaller than the core of the potential are less accurate, because of the round-off in the potential: in a perfect ellipsoid, the errors of the frequencies are up to about 1e-5 for tori with a size of 0.003 times the scale length and 1e-3 for 1e-4 times, where some tori are not found.
         - delta1 has to suit the potential: if it is too large, orbits that start on a torus of boxes can be short-axis tubes (see actionAngleStaeckelTriaxial).
@@ -172,25 +189,21 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         """
         actionAngleInverse.__init__(self, *args, **kwargs)
         self._interp = kwargs.get("setup_interp", False)
-        for name in ("pot",) + (
-            ("orbit_class",) if self._interp else ("jrs", "jphis", "jzs")
-        ):
+        for name in ("pot",) + (() if self._interp else ("jrs", "jphis", "jzs")):
             if name not in kwargs:
                 raise OSError(
                     f"Must specify {name}= for actionAngleStaeckelTriaxialInverse"
                 )
         self._pot = _check_potential_list_and_deprecate(kwargs["pot"])
-        # (None if it is not given, until the tori are set up)
+        # (None if it is not given, until tori with given actions are set up)
         self._class = kwargs.get("orbit_class")
-        if self._class not in _MOTIONS and not (
-            self._class is None and not self._interp
-        ):
+        if self._class is not None and self._class not in _MOTIONS:
             raise ValueError(f"orbit_class has to be one of {', '.join(_MOTIONS)}")
         self._maxiter = kwargs.get("maxiter", 100)
         self._rotation = _parse_rotation(kwargs.get("rotation", None), self._pot)
         deltas = [kwargs.get(name) for name in ("delta1", "delta2")]
         fits = [isinstance(d, str) for d in deltas]
-        fit = any(fits)
+        fit = self._fit = any(fits)
         if fit and (deltas != ["fit", "fit"] or not self._interp):
             raise ValueError(
                 "delta1 and delta2 can only be strings if both are 'fit' and "
@@ -224,14 +237,17 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         )
         self._check_consistent_units()
         if self._interp:
-            self._family = _Family(
+            setup = lambda orbit_class: _Family(
                 self._aA,
-                self._class,
+                orbit_class,
                 *size,
                 kwargs.get("nR", 6),
                 kwargs.get("nshape", 9),
                 kwargs.get("shape_max", 1.0),
                 fit=fit,
+            )
+            self._family = (
+                _Families(setup) if self._class is None else setup(self._class)
             )
             return None
         self._js = numpy.array(
@@ -248,10 +264,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         if numpy.any(self._js == 0.0) or not all(
             map(self._possible_classes, self._js.T)
         ):
-            raise ValueError(
-                "The actions have to be positive, except for that of the rotation "
-                "of a tube, which has to be non-zero"
-            )
+            raise ValueError(_SIGNERROR)
         self._tori = [self._setup_torus(j) for j in self._js.T]
         if len({torus._class for torus in self._tori}) == 1:
             self._class = self._tori[0]._class
@@ -1461,13 +1474,14 @@ class _Family:
 
     # the tori with given actions
 
-    def _check_actions(self, js):
+    def allowed(self, js):
+        """Whether the actions js have the signs that those of this class can have"""
         sign = numpy.array([[m == "rotation"] for m in self._motions])
-        if numpy.any(js == 0.0) or numpy.any((js < 0.0) & ~sign):
-            raise ValueError(
-                "The actions have to be positive, except for that of the rotation "
-                "of a tube, which has to be non-zero"
-            )
+        return numpy.all((js > 0.0) | ((js < 0.0) & sign), axis=0)
+
+    def _check_actions(self, js):
+        if not numpy.all(self.allowed(js)):
+            raise ValueError(_SIGNERROR)
 
     def _labels(self, js):
         """The labels of the tori with (positive) actions js"""
@@ -1757,6 +1771,85 @@ class _Family:
             b = 0.5 - 0.5 * numpy.cos(p1 + p2) / numpy.cos(p2 - p1)
         return numpy.array([numpy.log(self.d1 * numpy.maximum(X, 1e-300)), a, b])
 
+    # the range of the actions
+
+    def set_outline(self):
+        """Set up the outline of the family in the logarithms of the ratios of the
+        actions, that of its tori at the edges of the range of the shapes, at values of
+        the logarithm of the sum of the actions"""
+        lo, hi = (edge[:, 0] for edge in self._edges())
+        vanish = _VANISH[self._torus._class]
+        # close together at the ends and in between
+        t = 1.0 / (1.0 + numpy.exp(-numpy.linspace(-9.0, 9.0, _NOUTSHAPE)))
+        t = numpy.sort(numpy.append(t, (numpy.arange(_NOUTSHAPE) + 0.5) / _NOUTSHAPE))
+        n = len(t)
+        # around the range, not quite from zero: a vanishing action is made very small
+        square = numpy.ones((2, 4, n))
+        square[0, 0], square[0, 2], square[0, 3] = t, t[::-1], 0.0
+        square[1, 0], square[1, 1], square[1, 3] = 0.0, t, t[::-1]
+        shapes = square.reshape((2, -1))
+        for shape, which in zip(shapes, vanish):
+            if which is not None:
+                numpy.maximum(shape, t[0], out=shape)
+        shapes = lo[1:, None] + (hi - lo)[1:, None] * shapes
+        x = numpy.array(
+            numpy.broadcast_arrays(
+                numpy.linspace(lo[0], hi[0], _NOUTSIZE)[:, None], *shapes[:, None]
+            )
+        )
+        J = self._tori(x.reshape((3, -1)))["J"].reshape(x.shape)
+        size, ratios = numpy.log(numpy.sum(J, axis=0)), numpy.log(J)
+        for side, which in ((3, vanish[0]), (0, vanish[1])):
+            if which is not None:
+                ratios[which, :, side * n : (side + 1) * n] -= 60.0
+        ratios = ratios[:2] - ratios[2]
+        # (for tori that are so inaccurate that their actions do not increase with their
+        # size, there is no outline, and the class is always that with the torus)
+        self._outline = None
+        if not numpy.all(numpy.diff(size, axis=0) > 0.0):
+            return None
+        self._outsize = numpy.linspace(numpy.min(size), numpy.max(size), _NOUTLINE)
+        self._outline = numpy.empty((_NOUTLINE, 4 * n, 2))
+        for k in range(4 * n):
+            curve = CubicSpline(size[:, k], ratios[:, :, k].T)
+            at = numpy.clip(self._outsize, size[0, k], size[-1, k])
+            self._outline[:, k] = (
+                curve(at) + curve(at, 1) * ((self._outsize - at)[:, None])
+            )
+        return None
+
+    def distance(self, js):
+        """The distance in the logarithms of the ratios of the actions to the outline of
+        the family, which is positive inside of it"""
+        out = numpy.zeros(js.shape[1])
+        if self._outline is None:
+            return out
+        point = numpy.log(js[:2] / js[2]).T
+        step = self._outsize[1] - self._outsize[0]
+        x = (numpy.log(numpy.sum(js, axis=0)) - self._outsize[0]) / step
+        # (at the end for larger or smaller tori, which are outside of the family)
+        x = numpy.clip(x, 0.0, len(self._outsize) - 1.0)
+        low = numpy.minimum(x.astype(int), len(self._outsize) - 2)
+        x -= low
+        # (a number of points at a time, to limit the memory)
+        for i in range(0, len(out), 1000):
+            some = slice(i, i + 1000)
+            frac = x[some, None, None]
+            start = (1.0 - frac) * self._outline[low[some]]
+            start += frac * self._outline[low[some] + 1] - point[some, None]
+            side = numpy.roll(start, -1, axis=1) - start
+            # the closest point of each side
+            length = numpy.maximum(numpy.sum(side**2.0, axis=2), 1e-300)
+            at = numpy.clip(-numpy.sum(start * side, axis=2) / length, 0.0, 1.0)
+            dist = numpy.sum((start + at[..., None] * side) ** 2.0, axis=2)
+            # inside if a line from the point crosses the outline an odd number of times
+            end = start[..., 1] + side[..., 1]
+            cross = (start[..., 1] > 0.0) != (end > 0.0)
+            right = start[..., 0] * side[..., 1] > start[..., 1] * side[..., 0]
+            odd = numpy.sum(cross & (right == (side[..., 1] > 0.0)), axis=1) % 2
+            out[some] = (2.0 * odd - 1.0) * numpy.sqrt(numpy.min(dist, axis=1))
+        return out
+
     # the energy
 
     def _energy_differences(self, pot, x):
@@ -1919,6 +2012,112 @@ class _Family:
             elif axis == 0:
                 errors[axis] *= _SIZE_RATIO
         return numpy.max(errors, axis=0)
+
+
+class _Families:
+    """The families of all orbit classes
+
+    The actions of different classes do not overlap in a Staeckel potential, so the class
+    of a torus follows from its actions. In other potentials, this is also the case except
+    very close to a boundary, because each torus has its own Staeckel model. Each family
+    has the outline of the range of its actions, which gives the class except close to it;
+    there, it is that of the family that has a torus with these actions."""
+
+    def __init__(self, setup):
+        self._families, missing = [], []
+        for orbit_class in _MOTIONS:
+            try:
+                family = setup(orbit_class)
+            except RuntimeError as err:
+                missing.append((orbit_class, err))
+            else:
+                family.set_outline()
+                self._families.append(family)
+        if len(self._families) == 0:
+            raise missing[0][1]
+        for orbit_class, err in missing:
+            warnings.warn(
+                f"The family of the {orbit_class} class could not be set up, so there "
+                f"are no tori of this class: {err}",
+                galpyWarning,
+            )
+
+    def _which(self, js):
+        """The index of the family that has the torus with each of the actions js"""
+        if numpy.any(js == 0.0) or numpy.any(numpy.sum(js < 0.0, axis=0) > 1):
+            raise ValueError(_SIGNERROR)
+        unique, back = numpy.unique(js, axis=1, return_inverse=True)
+        dist = numpy.full((len(self._families), unique.shape[1]), -numpy.inf)
+        size = numpy.fabs(unique)
+        for d, family in zip(dist, self._families):
+            ok = family.allowed(unique)
+            d[ok] = family.distance(size[:, ok])
+        if numpy.any(numpy.all(dist == -numpy.inf, axis=0)):
+            raise ValueError(_SIGNERROR)
+        order = numpy.argsort(-dist, axis=0)
+        sort = numpy.take_along_axis(dist, order, axis=0)
+        which = numpy.where(sort[0] > _OUTTOL, order[0], -1)
+        if len(self._families) > 1:
+            which[sort[1] > -_OUTTOL] = -1
+        # close to an outline: the first family that has the torus
+        for best in order:
+            for k, family in enumerate(self._families):
+                todo = numpy.flatnonzero(
+                    (which < 0) & (best == k) & (dist[k] > -_OUTTOL)
+                )
+                if len(todo) > 0:
+                    bad = family._find_labels(size[:, todo])[1]
+                    which[todo[~bad]] = k
+        if numpy.any(which < 0):
+            j = unique[:, numpy.argmax(which < 0)]
+            raise ValueError(
+                f"There is no torus with actions (jr,jphi,jz) = ({j[0]:g},{j[1]:g},"
+                f"{j[2]:g}) in the families of any of the orbit classes"
+            )
+        return which[back.ravel()]
+
+    def _combine(self, nout, which, evaluate):
+        """The output of evaluate(family,points) for the points of each family"""
+        out = numpy.empty((nout, len(which)))
+        for k, family in enumerate(self._families):
+            idx = numpy.flatnonzero(which == k)
+            if len(idx) > 0:
+                out[:, idx] = evaluate(family, idx)
+        return out
+
+    def __call__(self, js, theta, maxiter):
+        """(R,vR,vT,z,vz,phi,Omegar,Omegaphi,Omegaz)"""
+        return self._combine(
+            9, self._which(js), lambda f, idx: f(js[:, idx], theta[:, idx], maxiter)
+        )
+
+    def Freqs(self, js):
+        """The derivatives of the energy with respect to the actions"""
+        return self._combine(3, self._which(js), lambda f, idx: f.Freqs(js[:, idx]))
+
+    def invert(self, y, p, signs, limits, nout=9):
+        """_Family.invert, first for the family of the class with the limits, and then
+        for the others if this has no torus through a point"""
+        out = numpy.full((nout, len(y[0])), numpy.nan)
+        radial, around_x = limits[0][0] > 0.0, limits[2][1] >= _HALFPI
+        y, p = numpy.array(y), numpy.array(p)
+        likely = [
+            (radial == (f._motions[0] == "radial"))
+            & (around_x == (f._motions[2] == "rotation"))
+            for f in self._families
+        ]
+        for first in (True, False):
+            for family, this in zip(self._families, likely):
+                idx = numpy.flatnonzero(numpy.isnan(out[0]) & (this == first))
+                if len(idx) > 0:
+                    out[:, idx] = family.invert(
+                        y[:, idx],
+                        p[:, idx],
+                        signs[:, idx],
+                        [[lim[idx] for lim in lims] for lims in limits],
+                        nout,
+                    )
+        return out
 
 
 class _FociFit:
