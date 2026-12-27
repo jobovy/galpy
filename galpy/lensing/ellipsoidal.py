@@ -924,11 +924,18 @@ def _power_law_hyp2f1(t, u):
     if t != 1.0:
         return special.hyp2f1(1.0, 0.5 * t, 2.0 - 0.5 * t, -u)
     small = numpy.absolute(u) < 0.01
+    # |u| is the same at all positions of one lens (|eps|, up to rounding),
+    # so that nearly always only one of the two forms is needed
+    if not numpy.any(small):
+        root = numpy.sqrt(u)
+        return numpy.arctan(root) / root
     us = numpy.where(small, u, 0.0)
-    root = numpy.sqrt(numpy.where(small, 1.0, u))
     series = 1.0 / 15.0
     for k in range(6, -1, -1):
         series = 1.0 / (2.0 * k + 1.0) - us * series
+    if numpy.all(small):
+        return series
+    root = numpy.sqrt(numpy.where(small, 1.0, u))
     return numpy.where(small, series, numpy.arctan(root) / root)
 
 
