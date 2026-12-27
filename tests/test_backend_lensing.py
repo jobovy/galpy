@@ -1202,3 +1202,74 @@ def test_single_precision_closed_forms(name, func, default, request):
         assert all(o.dtype == f32 for o in out)
         scale = numpy.amax(numpy.fabs(ref), axis=0)
         assert numpy.all(numpy.fabs(_np(out) - ref) < 1e-4 * scale)
+
+
+@pytest.mark.parametrize("q", (0.6, 0.99, 0.999999))
+@pytest.mark.parametrize("name", BACKENDS)
+def test_elliptical_nfw_potential_parameters(name, q):
+    # The lensing potential for a shape given as arrays (from an integral for
+    # a nearly round lens): values, and derivatives with respect to a, b, c,
+    # x, and y
+    def psi(p):
+        pot = TriaxialNFWPotential(amp=1.3, a=p[0], b=p[1], c=p[2])
+        return lensing.lensing_potential(pot, p[3], p[4])
+
+    p0 = numpy.array([1.5, q, 0.7, 0.4, -0.7])
+    bp = _arr(name, p0)
+    numpy.testing.assert_allclose(as_numpy(psi(bp)), psi(p0), rtol=1e-11)
+    fd = [
+        (8.0 * (psi(p0 + d) - psi(p0 - d)) - psi(p0 + 2 * d) + psi(p0 - 2 * d)) / 12e-3
+        for d in 1e-3 * numpy.eye(5)
+    ]
+    for jac in _jacobians(name, psi, bp):
+        numpy.testing.assert_allclose(as_numpy(jac), fd, rtol=1e-7, atol=1e-7)
+
+
+# q, x, y, and the derivatives of ln(psi) with respect to x, y, and q for
+# TriaxialNFWPotential(a=1, b=q, c=q), from 50-digit arithmetic: near the
+# center, at and next to a focus, on the scale ellipse, and far out
+_NFW_POTENTIAL_DERIVATIVES = numpy.array(
+    [
+        (0.8, 1e-06, 2e-06, 322227.55959549604, 801958.5067282133, 0.9714911136919284),
+        (0.8, 0.05, 0.02, 28.772392810223256, 14.139984930730927, 1.8205923925000835),
+        (0.5, 0.3, 0.1, 4.145517744953253, 2.494122171805942, 3.2089426918356247),
+        (0.8, 0.6, 0.0, 2.314379779234718, 0.0, 2.0365658042267496),
+        (
+            0.8,
+            0.600000001,
+            1e-09,
+            2.314379774766179,
+            4.61458189362436e-09,
+            2.036565804289603,
+        ),
+        (0.8, 0.0, 0.8, 0.0, 1.6082991784098677, 1.4564468550925758),
+        (0.8, 1.0, 0.0, 1.2687429588413786, 0.0, 2.0579950131576146),
+        (0.95, 0.8, 0.57, 1.0449459986479996, 0.7733992899348711, 1.5208544567216427),
+        (
+            0.95,
+            3.0,
+            -20.0,
+            0.004452970547764995,
+            -0.030235296620701384,
+            1.730954623898036,
+        ),
+    ]
+)
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_elliptical_nfw_potential_derivatives(name):
+    # Also where the terms of the closed form cancel or its root is zero
+    from galpy.lensing import ellipsoidal
+
+    def psi(p):
+        pot = TriaxialNFWPotential(amp=1.0, a=1.0, b=p[2], c=p[2])
+        return ellipsoidal._fast_potential(pot, p[0], p[1])
+
+    for q, x, y, *want in _NFW_POTENTIAL_DERIVATIVES:
+        p = _arr(name, numpy.array([x, y, q]))
+        want = float(psi(p)) * numpy.array(want)
+        for jac in _jacobians(name, psi, p):
+            numpy.testing.assert_allclose(
+                as_numpy(jac), want, rtol=1e-11, atol=1e-13 * numpy.fabs(want).max()
+            )

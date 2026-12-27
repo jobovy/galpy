@@ -161,7 +161,12 @@ from ..backend import (
     is_backend_array,
 )
 from ..backend import special as _bspecial
-from ..backend._coerce import lazy_cond, map_bucketed_rows, under_jax_trace
+from ..backend._coerce import (
+    branch_where,
+    lazy_cond,
+    map_bucketed_rows,
+    under_jax_trace,
+)
 from ..backend._namespaces import concretely_true, stop_gradient
 from ..backend.autodiff import with_derivatives
 from ..backend.quadrature import gauss_legendre_01
@@ -917,13 +922,22 @@ def _isothermal_hyp2f1(u):
     # and so does not depend on the branch of the root; for |u| < 0.01 from
     # its series sum_k (-u)^k / (2k+1) to u^7 (next term < 1e-17)
     xp = get_namespace(u)
+    # (|u| is the same at all positions of one lens, up to rounding, so that
+    # nearly always only one of the two forms is needed)
     small = xp.abs(u) < 0.01
-    us = xp.where(small, u, 0.0 * u)
-    root = xp.sqrt(xp.where(small, 1.0 + 0.0 * u, u))
-    series = 1.0 / 15.0 + 0.0 * us
-    for k in range(6, -1, -1):
-        series = 1.0 / (2.0 * k + 1.0) - us * series
-    return xp.where(small, series, xp.arctan(root) / root)
+
+    def series():
+        us = xp.where(small, u, 0.0 * u)
+        out = 1.0 / 15.0 + 0.0 * us
+        for k in range(6, -1, -1):
+            out = 1.0 / (2.0 * k + 1.0) - us * out
+        return out
+
+    def closed():
+        root = xp.sqrt(xp.where(small, 1.0 + 0.0 * u, u))
+        return xp.arctan(root) / root
+
+    return branch_where(xp, small, series, closed)
 
 
 def _nfw_mass_inside(x, xp):
@@ -1696,7 +1710,269 @@ def _circular_potential(x, hernquist):
     )
 
 
+# Coefficients B_2k / (2k+1)!, k = 1, 2, ..., of the series of the dilogarithm
+# in u = -ln(1-z) (B_n: Bernoulli numbers; the first are 1/36, -1/3600,
+# 1/211680); with |u| < 1.27 where the series is used, the terms fall by a
+# factor of at least 24 each, so that 14 terms leave less than 1e-19
+_DILOG_COEFFS = numpy.array(
+    [
+        0.027777777777777776,
+        -0.0002777777777777778,
+        4.72411186696901e-06,
+        -9.185773074661964e-08,
+        1.8978869988971e-09,
+        -4.0647616451442256e-11,
+        8.921691020456452e-13,
+        -1.9939295860721074e-14,
+        4.518980029619918e-16,
+        -1.0356517612181247e-17,
+        2.395218621026187e-19,
+        -5.581785874325009e-21,
+        1.3091507554183213e-22,
+        -3.0874198024267403e-24,
+    ]
+)
+
+
+def _clog(z):
+    # ln(z) of a complex z, also where |z|^2 underflows
+    xp = get_namespace(z)
+    return xp.log(xp.abs(z)) + 1.0j * xp.arctan2(z.imag, z.real)
+
+
+def _clog1p(d):
+    # ln(1 + d) of a complex d, accurate for small |d|
+    xp = get_namespace(d)
+    return 0.5 * xp.log1p(
+        d.real * (2.0 + d.real) + d.imag * d.imag
+    ) + 1.0j * xp.arctan2(d.imag, 1.0 + d.real)
+
+
+def _dilog(z):
+    """
+    Dilogarithm Li2(z) = -int_0^z ln(1-t) dt / t of a complex argument.
+
+    Parameters
+    ----------
+    z : complex array
+        Argument.
+
+    Returns
+    -------
+    complex array
+        Li2(z), with a relative error of a few times 1e-16.
+
+    Notes
+    -----
+    The argument is brought into |z| <= 1, Re z <= 1/2 with the inversion and reflection formulae (Lewin 1981, Polylogarithms and Associated Functions, eqs. 1.7 and 1.11; Abramowitz & Stegun 1972, 27.7.3 and 27.7.4),
+
+    Li2(z) = -pi^2/6 - ln^2(-z)/2 - Li2(1/z) ,  Li2(z) = pi^2/6 - ln(z) ln(1-z) - Li2(1-z) ,
+
+    and there summed as the series in u = -ln(1-z) with Bernoulli-number coefficients, Li2(z) = sum_{n>=0} B_n u^(n+1) / (n+1)! ('t Hooft & Veltman 1979, Nucl. Phys. B 153, 365, appendix A), in which |u| < 1.27. On the branch cut from 1 to infinity the sign of the zero imaginary part decides the side.
+
+    - 2026-12-27 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(z)
+    one = 1.0 + 0.0 * z
+    big = xp.abs(z) > 1.0
+    zb = xp.where(big, z, one)
+    w = xp.where(big, 1.0 / zb, z)
+    refl = w.real > 0.5
+    v = xp.where(refl, 1.0 - w, w)
+    u = -_clog1p(-v)
+    u2 = u * u
+    tail = 0.0 * u
+    for c in _DILOG_COEFFS[::-1].tolist():
+        tail = (tail + c) * u2
+    out = u * (1.0 - 0.25 * u + tail)
+    # reflection: ln(w) = -u and ln(1-w) = ln(v); the product is 0 at w = 1
+    zero = v == 0.0
+    cross = xp.where(zero, 0.0 * u, u * _clog(xp.where(zero, one, v)))
+    out = xp.where(refl, math.pi**2.0 / 6.0 + cross - out, out)
+    logm = _clog(-zb)
+    return xp.where(big, -(math.pi**2.0) / 6.0 - 0.5 * logm * logm - out, out)
+
+
+# Number of nodes of the short step of _nfw_potential_bracket, the |Y| below
+# which it is used, and the coefficients of -d (ln[1-t] / t) / dt
+_NFW_POTENTIAL_NODES = 12
+_NFW_POTENTIAL_SMALL = 0.1
+_NFW_POTENTIAL_STEP_COEFFS = numpy.arange(1.0, 29.0) / numpy.arange(2.0, 30.0)
+
+
+def _nfw_potential_parts(x1, x2, q):
+    # m, z / m, u0, z / (zeta + z), and zeta / z of _elliptical_nfw_potential
+    # (the ratios from positions of order one)
+    xp = get_namespace(x1)
+    m = xp.hypot(x1, x2 / q)
+    z = x1 / m + 1.0j * (x2 / m)
+    d = (1.0 + q) * (z.real + 1.0j * z.imag / q)
+    u0 = -(1.0 - q) * (z.real - 1.0j * z.imag / q) / d
+    return m, z, u0, z / d, (q * z.real + 1.0j * z.imag / q) / z
+
+
+def _nfw_potential_bracket(x1, x2, q):
+    # Re{pi^2/6 + Li2(u0) - Li2(u0 + Y) - Li2(1 - Y)} of
+    # _elliptical_nfw_potential, for x1, x2 >= 0
+    xp = get_namespace(x1)
+    m, _, u0, zd, r = _nfw_potential_parts(x1, x2, q)
+    w = xp.sqrt((1.0 - m) * (1.0 + m) + 0.0j)
+    Y = m * (m / (1.0 + w)) * zd
+    small = xp.abs(Y) < _NFW_POTENTIAL_SMALL
+
+    def near(u0, Y):
+        nodes, weights = (
+            as_backend_constant(xp, v, x1)
+            for v in gauss_legendre_01(_NFW_POTENTIAL_NODES)
+        )
+        t = u0[..., None] + Y[..., None] * nodes
+        step = Y * xp.sum(weights * _clog1p(-t) / t, axis=-1)
+        return (step + _dilog(Y) + _clog(Y) * _clog1p(-Y)).real
+
+    def far(u0, Y, rest):
+        # (rest: 1 - Y without the cancellation)
+        return (math.pi**2.0 / 6.0 + _dilog(u0) - _dilog(u0 + Y) - _dilog(rest)).real
+
+    rest = (r + w) * zd
+    if xp is numpy:
+        out, small = numpy.empty(numpy.shape(Y)), numpy.asarray(small)
+        out[small] = near(u0[small], Y[small])
+        out[~small] = far(u0[~small], Y[~small], rest[~small])
+        return out
+    return branch_where(
+        xp,
+        small,
+        lambda: near(u0, xp.where(small, Y, 0.05 + 0.0 * Y)),
+        lambda: far(u0, Y, rest),
+    )
+
+
+def _nfw_potential_dq(x1, x2, q, n1, n2):
+    # Derivative of _nfw_potential_bracket with respect to q at fixed x1, x2,
+    # from the deflection (n1, n2) (see _elliptical_nfw_potential)
+    xp = get_namespace(x1)
+    m, z, u0, zd, r = _nfw_potential_parts(x1, x2, q)
+    w2 = (1.0 - m) * (1.0 + m)
+    ws = xp.sqrt(xp.where(m < 0.9, w2, 0.5))
+    Y = m * (m / (1.0 + ws)) * zd
+    small = (m < 0.9) & (xp.abs(Y) < _NFW_POTENTIAL_SMALL)
+
+    def near():
+        nodes, weights = (
+            as_backend_constant(xp, v, x1)
+            for v in gauss_legendre_01(_NFW_POTENTIAL_NODES)
+        )
+        Ys = xp.where(small, Y, 0.05 + 0.0 * Y)
+        t = u0[..., None] + Ys[..., None] * nodes
+        series = xp.abs(t) < 0.25
+        ts = xp.where(series, 0.5 + 0.0 * t, t)
+        slope = xp.where(
+            series,
+            _series(_NFW_POTENTIAL_STEP_COEFFS, xp.where(series, t, 0.0 * t), False),
+            (1.0 / (1.0 - ts) + _clog1p(-ts) / ts) / ts,
+        )
+        step = xp.sum(weights * slope, axis=-1) * 2.0 / (1.0 + r)
+        end = u0 + Ys
+        zero = end == 0.0
+        end = xp.where(zero, 1.0 + 0.0 * end, end)
+        end = xp.where(zero, -1.0 + 0.0 * end, _clog1p(-(u0 + Ys)) / end)
+        return -Ys / (1.0 + r) * (step + end - _clog(Ys) / (1.0 - Ys))
+
+    def far():
+        zn = m * z * (n1 - 1.0j * n2)
+        rho = 0.5 * (r - 1.0)
+        return (
+            0.5 * zn / q * ((r + w2) / m**2.0)
+            - 2.0 * _arcfunc_all(m)[0]
+            + _clog1p(rho) / rho
+        ) / (1.0 + r)
+
+    slope = xp.where(small, near(), far())
+    rq = (z.real - 1.0j * z.imag / q**2.0) / z
+    return (slope * rq).real - m * (z.real * n1 + z.imag * n2) * z.imag**2.0 / (
+        2.0 * q**4.0
+    )
+
+
+def _elliptical_nfw_potential(pot, x, y):
+    """
+    Lensing potential in closed form of a component with an NFW profile whose projection is not circular.
+
+    Parameters
+    ----------
+    pot : TriaxialNFWPotential
+        Component with an NFW profile and a projection that is not circular.
+    x, y : array
+        Lens-plane positions.
+
+    Returns
+    -------
+    array
+        Lensing potential, zero at the center.
+
+    Notes
+    -----
+    Not from a paper. In the frame of the major axis, with positions in units of the semi-major axis of the projected scale ellipse, folded to the first quadrant (the potential is even in both coordinates), and with z = x1 + i x2, zeta = q x1 + i x2 / q, m^2 = x1^2 + x2^2 / q^2 and w = sqrt(1 - m^2), the potential of the lens with convergence 2 kappa_s (1 - F[m]) / (m^2 - 1) is
+
+    psi = 2 q kappa_s Re{ pi^2/6 + Li2(u0) - Li2(u0 + Y) - Li2(1 - Y) } ,  u0 = (zeta - z) / (zeta + z) ,  Y = (1 - w) z / (zeta + z) ,
+
+    with the principal dilogarithm; it is even in w, so that the sign of the root outside m = 1 is immaterial, and regular at the foci (where u0 + Y = 0).
+
+    Derivation: the potential is the sum over homoeoids of semi-major axis t, each of which contributes Re ln([z + sqrt(z^2 - S^2 t^2)] / [t (1 + q)]) inside its ellipse and nothing outside (S^2 = 1 - q^2; Bourassa & Kantowski 1975, ApJ 195, 13, for the complex formulation), so that with the projected mass M(t) = 2 [ln(t/2) + F(t)] of the circular profile, after an integration by parts, psi = 4 q Re int_0^m [ln(t/2) + F(t)] z dt / (t sqrt[z^2 - S^2 t^2]). The variable (1 - sqrt[1 - t^2]) / (1 + sqrt[1 - S^2 t^2 / z^2]) makes both roots rational and turns every term into a logarithm times the differential of a logarithm, which integrates to dilogarithms; the five-term relation and the reflection formula reduce them to the three above. For q -> 1 this becomes 2 kappa_s ln([1-w]/2) ln([1+w]/2), the circular form (_circular_potential).
+
+    As written the terms cancel towards the center (Y -> 0). For |Y| < 0.1 the equivalent
+
+    pi^2/6 - Li2(1 - Y) = Li2(Y) + ln(Y) ln(1 - Y) ,  Li2(u0) - Li2(u0 + Y) = int_0^Y ln(1 - u0 - t) / (u0 + t) dt
+
+    is used, with the short integral from a 12-point Gauss-Legendre rule (its integrand is smooth: |u0| <= 1 and the logarithm is that of a number near one when the denominator is small).
+
+    Checks: the formula agrees with the one-dimensional integral over the projected mass (see _potential_integral) evaluated at 50 digits, to the precision of that reference, for axis ratios 0.3 to 0.95 and radii from 1e-3 to 1e3 scale radii, including the foci and the ellipse m = 1. This implementation agrees with the formula in arbitrary precision (raised towards the center) to 3e-15 for axis ratios from 0.3 to 1 - 1e-12 and to 1.2e-14 for an axis ratio of 0.05, at radii from 1e-150 to 1e30 scale radii, and with _potential_integral to its accuracy (1e-13) for rotated and inclined shapes (tests: test_elliptical_nfw_potential_closed_form).
+
+    The derivatives of the sum of dilogarithms G that JAX and PyTorch are given are the deflection alpha of _elliptical in x1 and x2 and, at fixed (x1, x2), with r = zeta / z and for the deflection in units of kappa_s,
+
+    dG/dq = Re{G_r dr/dq} - (x.alpha) x2^2 / (2 q^4 m^2) ,  G_r = {z (alpha_1 - i alpha_2) (r + w^2) / (2 q m^2) - 2 F(m) + 2 ln([1+r]/2) / (r-1)} / (1+r) ,
+
+    in which the root w only enters as w^2; for |Y| < 0.1, where the terms of G_r cancel, it is obtained from the short integral instead (both checked at 40 digits).
+
+    - 2026-12-27 - Written - Bovy (UofT)
+
+    """
+    xp = get_namespace(x)
+    z, q, scale, major, rot, _, nan = _principal_frame(pot, x, y)
+    center = (z.real == 0.0) & (z.imag == 0.0)
+    unused = center | nan
+    z = xp.where(unused, 1.0 + 0.0 * z, z)
+    sign1, sign2 = (xp.where(v < 0.0, -1.0, 1.0) for v in (z.real, z.imag))
+    x1, x2 = sign1 * z.real, sign2 * z.imag
+    psi = _nfw_potential_bracket(*(stop_gradient(v) for v in (x1, x2, q)))
+    if xp is not numpy:
+        unit = copy.copy(pot)
+        unit._amp = 1.0
+        nx, ny = (
+            v / (scale / pot._amp * major)
+            for v in _elliptical(
+                unit,
+                xp.where(unused, major * rot.real, x),
+                xp.where(unused, major * rot.imag, y),
+                False,
+                False,
+            )
+        )
+        n = (nx + 1.0j * ny) * xp.conj(rot)
+        n1, n2 = sign1 * n.real, sign2 * n.imag
+        psi = with_derivatives(
+            psi,
+            (x1, x2, q * xp.ones_like(x1)),
+            (0.5 * n1 / q, 0.5 * n2 / q, _nfw_potential_dq(x1, x2, q, n1, n2)),
+        )
+    psi = 2.0 * q * scale * major**2.0 * xp.where(center, 0.0, psi)
+    return xp.where(nan, math.nan, psi)
+
+
 def _potential_integral(pot, x, y, nu):
+    # (Used for a nearly round shape of backend arrays only, see
+    # _closed_or_integrated, and as a check in the tests)
     # Lensing potential of a component with an NFW or Hernquist profile as
     # the integral over u of M(<xi[u]) / u (see _fast_potential), and the
     # integral of the absolute value of its integrand
@@ -1720,7 +1996,7 @@ def _potential_integral(pot, x, y, nu):
 
 def _fast_potential(pot, x, y, nu=None):
     """
-    Lensing potential of a component that has it in closed form or as a one-dimensional integral, up to a constant.
+    Lensing potential of a component that has it in closed form, up to a constant.
 
     Parameters
     ----------
@@ -1734,11 +2010,11 @@ def _fast_potential(pot, x, y, nu=None):
     Returns
     -------
     array or None
-        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component has neither: a power-law, Hernquist, or Jaffe profile at any orientation and an NFW profile with a circular projection have a closed form, an NFW profile at any other orientation the integral.
+        Potential of which the deflection of this module is the gradient, with an arbitrary zero point (differences are what is defined); None if the component does not have it in closed form (power-law, NFW, Hernquist, and Jaffe profiles do, at any orientation).
 
     Notes
     -----
-    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. Hernquist otherwise: half of x.alpha of the NFW lens with the same scale and shape, of which the density is -1/2 times the derivative with respect to the scale (see _elliptical). Circular Jaffe: see _circular_jaffe_potential; otherwise x.alpha of the lens without its NFW part (see _elliptical_jaffe). NFW otherwise: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass). A ``galpyWarning`` is issued when halving the number of nodes changes it by more than 1e-6.
+    Power law (PowerTriaxialPotential and PowerSphericalPotential, 1 < alpha < 3): the deflection is homogeneous of degree 2 - alpha in the position, so the potential is (x alpha_x + y alpha_y) / (3 - alpha) (Euler's theorem; Tessore & Metcalf 2015, A&A 580, A79, eq. 15, for the elliptical power law). Circular NFW and Hernquist: the integral of the deflection 4 M(<R) / R over R, see _circular_potential. Hernquist otherwise: half of x.alpha of the NFW lens with the same scale and shape, of which the density is -1/2 times the derivative with respect to the scale (see _elliptical). Circular Jaffe: see _circular_jaffe_potential; otherwise x.alpha of the lens without its NFW part (see _elliptical_jaffe). NFW otherwise: see _elliptical_nfw_potential. ``nu`` is only used for a nearly round shape of backend arrays: in the integral over u for the deflection (see deflection), the position only enters through B^-1 r kappa(xi) with xi^2 = u r^T B^-1 r, which is the gradient of M(xi) / u with M(xi) the integral of kappa(xi') xi' dxi' from 0 to xi; the potential is therefore the same integral over u of M(xi) / u, zero at the center, with the projected mass M of the circular profile (see _circular_mass).
 
     - 2026-12-23 - Written - Bovy (UofT)
 
@@ -1781,12 +2057,13 @@ def _fast_potential(pot, x, y, nu=None):
             )
             psi = xs * ax + y * ay
             return xp.where(center, 0.0, psi if jaffe else 0.5 * psi)
-        out, norm = _potential_integral(pot, x, y, nu)
-        if _has_values(out):
-            _warn_if_not_converged(
-                [out], [norm], {"nu": [_potential_integral(pot, x, y, nu // 2)[0]]}
-            )
-        return out
+        return _closed_or_integrated(
+            pot,
+            x,
+            y,
+            lambda x, y: (_elliptical_nfw_potential(pot, x, y),),
+            lambda x, y: _potential_integral(pot, x, y, nu)[:1],
+        )[0]
     return (
         8.0
         * math.pi
@@ -2474,10 +2751,10 @@ _CLOSED_FORM_RMIN = 1e-150
 _CLOSED_FORM_RMAX = 1e30
 
 
-def _elliptical_or_integrated(pot, x, y, nu, n, hess, hernquist, without_nfw=False):
-    # The closed form, except for a nearly round shape of backend arrays;
-    # hernquist is None for a Jaffe profile (without_nfw: see
-    # _elliptical_jaffe)
+def _closed_or_integrated(pot, x, y, closed, integrated):
+    # closed(x, y), except for a nearly round shape of backend arrays, for
+    # which integrated(x, y) is used; nan outside the range of the closed
+    # forms, inside of which both functions are evaluated
     xp = get_namespace(x)
     r = xp.hypot(x, y) / pot.a
     # (the limits themselves are inside, also when r rounds to just beyond one)
@@ -2488,26 +2765,33 @@ def _elliptical_or_integrated(pot, x, y, nu, n, hess, hernquist, without_nfw=Fal
     replace = xp is not numpy or numpy.any(bad)
     if replace:
         x, y = xp.where(bad, pot.a, x), xp.where(bad, 0.0, y)
+    P = _projected_shape(pot)[0]
+    if any(map(is_backend_array, P)):
+        e2 = 1.0 - _gaussian_shape([stop_gradient(p) for p in P])[2]
+        out = lazy_cond(
+            xp, e2 >= _ELLIPTICAL_MIN, lambda: closed(x, y), lambda: integrated(x, y)
+        )
+    else:
+        out = closed(x, y)
+    return [xp.where(bad, math.nan, o) if replace else o for o in out]
 
-    def closed():
+
+def _elliptical_or_integrated(pot, x, y, nu, n, hess, hernquist, without_nfw=False):
+    # Deflection or Hessian, see _closed_or_integrated; hernquist is None for
+    # a Jaffe profile (without_nfw: see _elliptical_jaffe)
+    def closed(x, y):
         if hernquist is None:
             return tuple(_elliptical_jaffe(pot, x, y, hess, without_nfw))
         return tuple(_elliptical(pot, x, y, hess, hernquist))
 
-    def integrated():
+    def integrated(x, y):
         out = tuple(_integrated(pot, x, y, nu, n, hess, hernquist))
         if without_nfw:
             nfw = _integrated(pot, x, y, nu, n, hess, False)
             out = tuple(o + p for o, p in zip(out, nfw))
         return out
 
-    P = _projected_shape(pot)[0]
-    if any(map(is_backend_array, P)):
-        e2 = 1.0 - _gaussian_shape([stop_gradient(p) for p in P])[2]
-        out = lazy_cond(xp, e2 >= _ELLIPTICAL_MIN, closed, integrated)
-    else:
-        out = closed()
-    return [xp.where(bad, math.nan, o) if replace else o for o in out]
+    return _closed_or_integrated(pot, x, y, closed, integrated)
 
 
 def _integrated(pot, x, y, nu, n, hess, hernquist=None):
