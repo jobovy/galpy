@@ -40,9 +40,9 @@ differences of large terms, a quadrature with a fixed number of nodes
 is used instead. For ``TriaxialGaussianPotential``, deflection and
 Hessian are closed forms unless the projection is nearly, but not
 exactly, round. The lensing potential is a closed form for
-``PowerTriaxialPotential``, ``TriaxialHernquistPotential``, and
-``TriaxialJaffePotential``; for the others it is a one-dimensional
-integral. The closed forms of ``TriaxialNFWPotential``,
+``PowerTriaxialPotential``, ``TriaxialNFWPotential``,
+``TriaxialHernquistPotential``, and ``TriaxialJaffePotential``; for
+``TriaxialGaussianPotential`` it is a path integral of the deflection. The closed forms of ``TriaxialNFWPotential``,
 ``TriaxialHernquistPotential``, and ``TriaxialJaffePotential`` have been
 checked between 1e-150 and 1e30 scale radii from the center and return
 ``nan`` at positions outside this range (the center itself excepted).
