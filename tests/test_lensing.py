@@ -4387,3 +4387,28 @@ def test_elliptical_nfw_potential_closed_form():
         pot, numpy.array([1e-160, 1.0, 1e40]), numpy.zeros(3)
     )
     assert numpy.all(numpy.isnan(out) == [True, False, True])
+
+
+def test_lensing_potential_zero_at_reference():
+    # The closed-form potentials are evaluated at the positions and at the
+    # reference point in one call, so that the potential at the reference
+    # point is zero exactly, also among other positions and for a scalar
+    ref = (0.8, -0.5)
+    for pot in (
+        potential.PowerTriaxialPotential(amp=1.0, alpha=2.0, b=0.7, c=0.7, pa=0.3),
+        potential.TriaxialNFWPotential(amp=1.3, a=2.0, b=0.7, c=0.6, pa=0.4),
+        potential.TriaxialHernquistPotential(amp=1.3, a=2.0, b=0.7, c=0.6),
+        potential.TriaxialJaffePotential(amp=1.0, a=2.0, b=0.7, c=0.7),
+        potential.NFWPotential(amp=1.0, a=1.5)
+        + potential.TriaxialHernquistPotential(amp=1.3, a=2.0, b=0.7, c=0.6),
+    ):
+        x = numpy.array([[0.3, ref[0], -1.2], [2.0, 0.5, ref[0]]])
+        y = numpy.array([[0.4, ref[1], 0.7], [-0.1, 0.05, ref[1]]])
+        psi = lensing.lensing_potential(pot, x, y, ref=ref)
+        assert psi.shape == x.shape
+        assert psi[0, 1] == 0.0 and psi[1, 2] == 0.0
+        assert lensing.lensing_potential(pot, *ref, ref=ref) == 0.0
+        # and the same values as one position at a time
+        for i, j in ((0, 0), (0, 2), (1, 0), (1, 1)):
+            one = lensing.lensing_potential(pot, x[i, j], y[i, j], ref=ref)
+            assert numpy.fabs(one - psi[i, j]) <= 1e-14 * numpy.fabs(psi[i, j])
