@@ -1273,3 +1273,35 @@ def test_elliptical_nfw_potential_derivatives(name):
             numpy.testing.assert_allclose(
                 as_numpy(jac), want, rtol=1e-11, atol=1e-13 * numpy.fabs(want).max()
             )
+
+
+@pytest.mark.parametrize("name", BACKENDS)
+def test_projected_shape_flat_inclined(name):
+    # The determinant of the projected shape of a flat, inclined ellipsoid and
+    # sqrt(det C / det P) for axis ratios given as arrays: exact values (as in
+    # test_lensing.py) and derivatives with respect to b and c
+    from galpy.lensing.ellipsoidal import _projected_shape
+
+    def lens(p):
+        return TriaxialNFWPotential(
+            amp=1.0, a=2.0, b=p[0], c=p[1], zvec=[0.3, -0.5, 0.81], pa=0.7
+        )
+
+    def shape(p):
+        return _projected_shape(lens(p))
+
+    p0, detP0, prefac0 = (
+        numpy.array([0.6, 0.001]),
+        0.23712110682209800722,
+        0.001232157269514111526,
+    )
+    bp = _arr(name, p0)
+    _, detP, _, prefac = shape(bp)
+    numpy.testing.assert_allclose(as_numpy(detP), detP0, rtol=5e-15)
+    numpy.testing.assert_allclose(as_numpy(prefac), prefac0, rtol=5e-15)
+    # d ln(prefac) = (c^2 r1^2 db/b + b^2 r2^2 dc/c) / det P, r = rot[:, 2]
+    b, c = p0
+    _, r1, r2 = lens(p0)._rot[:, 2]
+    exact = prefac0 * numpy.array([c**2 * r1**2 / b, b**2 * r2**2 / c]) / detP0
+    for jac in _jacobians(name, lambda p: shape(p)[3], bp):
+        numpy.testing.assert_allclose(as_numpy(jac), exact, rtol=1e-8)

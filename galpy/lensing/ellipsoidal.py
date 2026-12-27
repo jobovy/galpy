@@ -363,30 +363,35 @@ def _projected_shape(pot):
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
+    b2, c2 = pot._b2, pot._c2
     rot = None if pot._aligned else pot._rot
-    params = (pot._b2, pot._c2) + (() if rot is None else (rot,))
-    if not any(map(is_backend_array, params)):
-        C = numpy.diag([1.0, pot._b2, pot._c2])
-        if rot is not None:
-            # x' = rot x, so A = rot^T diag(1,1/b^2,1/c^2) rot and C = A^-1
-            C = numpy.dot(rot.T, numpy.dot(C, rot))
-        P = C[:2, :2]
-        detP, Pinv = numpy.linalg.det(P), numpy.linalg.inv(P)
-        prefac = numpy.sqrt(numpy.linalg.det(C) / detP)
-        P, Pinv = ([float(M[ij]) for ij in ((0, 0), (0, 1), (1, 1))] for M in (P, Pinv))
-        return P, float(detP), Pinv, float(prefac)
-    # The same, written out; det C = b^2 c^2
+    backend = any(map(is_backend_array, (b2, c2) + (() if rot is None else (rot,))))
     if rot is None:
-        P = [1.0, 0.0, pot._b2]
+        P, detP = [1.0, 0.0, b2], b2
     else:
-        P = [
-            rot[0, i] * rot[0, j]
-            + pot._b2 * rot[1, i] * rot[1, j]
-            + pot._c2 * rot[2, i] * rot[2, j]
-            for i, j in ((0, 0), (0, 1), (1, 1))
-        ]
-    detP = P[0] * P[2] - P[1] ** 2.0
-    prefac = (pot._b2 * pot._c2 / detP) ** 0.5
+        # x' = rot x, so A = rot^T diag(1,1/b^2,1/c^2) rot and C = A^-1
+        if not backend:
+            C = numpy.dot(rot.T, numpy.dot(numpy.diag([1.0, b2, c2]), rot))
+            P = [float(C[ij]) for ij in ((0, 0), (0, 1), (1, 1))]
+        else:
+            P = [
+                rot[0, i] * rot[0, j]
+                + b2 * rot[1, i] * rot[1, j]
+                + c2 * rot[2, i] * rot[2, j]
+                for i, j in ((0, 0), (0, 1), (1, 1))
+            ]
+        # det(P) as a sum of positive terms: the 2x2 minors of the first two
+        # columns of an orthogonal matrix are, up to a sign, the entries of
+        # its third column (Cauchy-Binet). P00 P11 - P01^2 cancels for a flat,
+        # inclined shape
+        r0, r1, r2 = rot[0, 2], rot[1, 2], rot[2, 2]
+        detP = b2 * (r2 * r2) + c2 * (r1 * r1) + b2 * c2 * (r0 * r0)
+    # det(C) = b^2 c^2 exactly
+    prefac = b2 * c2 / detP
+    if backend:
+        prefac = prefac**0.5
+    else:
+        detP, prefac = float(detP), float(numpy.sqrt(prefac))
     return P, detP, [P[2] / detP, -P[1] / detP, P[0] / detP], prefac
 
 

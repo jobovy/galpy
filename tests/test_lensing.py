@@ -4369,3 +4369,32 @@ def test_lensing_potential_zero_at_reference():
         for i, j in ((0, 0), (0, 2), (1, 0), (1, 1)):
             one = lensing.lensing_potential(pot, x[i, j], y[i, j], ref=ref)
             assert numpy.fabs(one - psi[i, j]) <= 1e-14 * numpy.fabs(psi[i, j])
+
+
+def test_projected_shape_flat_inclined():
+    # The determinant of the projected shape matrix and the prefactor
+    # sqrt(det C / det P) of an ellipsoid seen at an angle, for very flat
+    # shapes, where an LU decomposition of C loses up to 1e-12; the reference
+    # values are the exact determinants of the same (rounded) rotation matrix,
+    # computed once with mpmath at 50 digits. The inverse of P is consistent
+    # with P, and an aligned shape is exact
+    from galpy.lensing import ellipsoidal
+
+    for b, c, detref, preref in (
+        (0.9, 0.01, 0.53355570412788655428, 0.012321189180966248307),
+        (0.6, 0.001, 0.23712110682209800722, 0.001232157269514111526),
+        (1.0, 0.01, 0.0025935162094763091016, 0.19636112728259713116),
+        (0.8, 0.5, 0.50610514484863578109, 0.56226314209368636319),
+    ):
+        zvec, pa = ([1.0, 0.0, 0.05], 0.2) if b == 1.0 else ([0.3, -0.5, 0.81], 0.7)
+        pot = potential.TriaxialNFWPotential(amp=1.0, a=2.0, b=b, c=c, zvec=zvec, pa=pa)
+        (P00, P01, P11), detP, Pinv, prefac = ellipsoidal._projected_shape(pot)
+        P = numpy.array([[P00, P01], [P01, P11]])
+        assert numpy.fabs(detP / detref - 1.0) < 5e-15
+        assert numpy.fabs(prefac / preref - 1.0) < 5e-15
+        inverse = numpy.array([[Pinv[0], Pinv[1]], [Pinv[1], Pinv[2]]])
+        assert numpy.all(numpy.fabs(numpy.dot(P, inverse) - numpy.eye(2)) < 1e-13)
+    pot = potential.TriaxialNFWPotential(amp=1.0, a=2.0, b=0.7, c=0.3)
+    _, detP, Pinv, prefac = ellipsoidal._projected_shape(pot)
+    assert detP == 0.7**2.0 and prefac == numpy.sqrt(0.7**2.0 * 0.3**2.0 / 0.7**2.0)
+    assert Pinv == [1.0, 0.0, 1.0 / 0.7**2.0]
