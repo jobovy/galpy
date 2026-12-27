@@ -446,7 +446,8 @@ def _abel_nfw_hernquist(pot, xi, deriv, hernquist):
     #   Hernquist, rho = 1 / (x [1+x]^3):  S = a ([3+e] F - 3) / e^2
     # (Bartelmann 1996, A&A 313, 697; Hernquist 1990, ApJ 356, 359, eq. 32).
     # Both are 0/0 at e = 0, where the series in e is used instead;
-    # dS/dxi = dS/de 2 xi / a^2 with dF/de = (1/x^2 - F) / (2e)
+    # dS/dxi = dS/de 2 x / a with dF/de = (1/x^2 - F) / (2e), whose product
+    # with x is formed without 1/x^2, which overflows at tiny x
     xp = get_namespace(xi)
     x = xi / pot.a
     e = (x - 1.0) * (x + 1.0)
@@ -461,16 +462,18 @@ def _abel_nfw_hernquist(pot, xi, deriv, hernquist):
         else:
             closed = 2.0 * (1.0 - F) / es
     else:
-        dF = (1.0 / xs**2.0 - F) / (2.0 * es)
+        xdF = (1.0 / xs - xs * F) / (2.0 * es)
         if hernquist:
-            closed = (F + (3.0 + es) * dF) / es**2.0 - 2.0 * (
+            closed = (xs * F + (3.0 + es) * xdF) / es**2.0 - 2.0 * xs * (
                 (3.0 + es) * F - 3.0
             ) / es**3.0
         else:
-            closed = 2.0 * (-dF / es - (1.0 - F) / es**2.0)
+            closed = -2.0 * (xdF / es + xs * (1.0 - F) / es**2.0)
     coeffs = _HERNQUIST_COEFFS if hernquist else 2.0 * _NFW_COEFFS
-    out = pot.a * xp.where(near, _series(coeffs, xp.where(near, e, 0.0), deriv), closed)
-    return out * 2.0 * xi / pot.a**2.0 if deriv else out
+    series = _series(coeffs, xp.where(near, e, 0.0), deriv)
+    if deriv:
+        return 2.0 * xp.where(near, x * series, closed)
+    return pot.a * xp.where(near, series, closed)
 
 
 # F = sum_k (-1)^k e^k / (2k+1)
@@ -1335,8 +1338,8 @@ def _elliptical_focus(z, q, hess, hernquist):
 # Coefficients of (1/2) int_0^X y / sinh(y) dy = X sum_k c_k X^(2k), from the
 # expansion of y / sinh(y) (Abramowitz & Stegun 1972, eqs. 4.5.65 and 23.2.16),
 # c_k = (-1)^k (1 - 2^[1-2k]) zeta(2k) / (pi^[2k] [2k+1]); _isothermal_minus_pole
-# has |X| < 1.8, where 28 terms leave 1e-16
-_KC = 2.0 * numpy.arange(1, 28)
+# has |X| < 1.92, where 34 terms leave 1e-16
+_KC = 2.0 * numpy.arange(1, 34)
 _CHI_COEFFS = [0.5] + (
     (-1.0) ** (_KC / 2.0)
     * (1.0 - 2.0 ** (1.0 - _KC))
@@ -1375,7 +1378,7 @@ def _isothermal_minus_pole(x1, x2, q):
 
     and chi(-u) = -chi(u), so that one series is enough when the smallest of these arguments is used. As a = b c, the terms are nearly equal in pairs where W is much smaller than they are (a and c for a nearly round lens, b and c, but for the reflection, at large radii); then ln(a) = ln(b) + ln(c), X_b - X_c = 2 artanh(w) and X_b + X_c = 2 artanh(zeta/z) give their difference without a cancellation, with which f(X+d) - f(X) is computed as d times a divided difference. (Derived for galpy.)
 
-    Measured against mpmath at 2782 positions for q = 0.01 to 1 - 1e-13, 1e-140 to 1e30 scale lengths and next to and on the axes, the foci, and the scale ellipse: 1.4e-15.
+    Measured against mpmath at 3000 positions for q = 0.01 to 1 - 1e-13, 1e-150 to 1e30 scale lengths and next to the axes, the foci, and the scale ellipse: 1.7e-15.
 
     - 2026-12-25 - Written - Bovy (UofT)
 
@@ -1386,11 +1389,16 @@ def _isothermal_minus_pole(x1, x2, q):
         return xp.log(xp.abs(u)) + 1.0j * xp.arctan2(u.imag, u.real)
 
     def ln1p(d):
-        # (not used where 1 + d vanishes)
+        # (t rounds to -1 next to a focus of a nearly round lens; not used where
+        # 1 + d vanishes)
         t = d.real * (2.0 + d.real) + d.imag**2.0
-        return 0.5 * xp.log1p(xp.where(t > -1.0, t, 0.0)) + 1.0j * xp.arctan2(
-            d.imag, 1.0 + d.real
+        small, size = t > -0.5, xp.hypot(1.0 + d.real, d.imag)
+        size = xp.where(
+            small,
+            0.5 * xp.log1p(xp.where(small, t, 0.0)),
+            xp.log(xp.where(size > 1e-300, size, 1e-300)),
         )
+        return size + 1.0j * xp.arctan2(d.imag, 1.0 + d.real)
 
     S = _sqrt((1.0 - q) * (1.0 + q))
     z, zeta = x1 + 1.0j * x2, q * x1 + 1.0j * x2 / q
