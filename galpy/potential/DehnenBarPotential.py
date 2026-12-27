@@ -136,6 +136,12 @@ class DehnenBarPotential(Potential):
             self._alpha = alpha
             self._af = self._alpha / 3.0 / self._rb**3.0
         else:
+            if rb is None or Af is None:
+                raise ValueError(
+                    "DehnenBarPotential: omegab, rb, and Af must be provided "
+                    "together; alternatively, leave omegab unset and specify "
+                    "the bar through chi, rolr, alpha, and beta"
+                )
             self._omegab = omegab
             self._rb = rb
             self._af = Af

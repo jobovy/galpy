@@ -1368,12 +1368,12 @@ def _xiToR(xi, a=1):
 
 
 def _RToxi(r, a=1):
-    out = numpy.divide((r / a - 1.0), (r / a + 1.0), where=True ^ numpy.isinf(r))
-    if numpy.any(numpy.isinf(r)):
-        if hasattr(r, "__len__"):
-            out[numpy.isinf(r)] = 1.0
-        else:
-            return 1.0
+    if numpy.ndim(r) == 0:
+        return 1.0 if numpy.isinf(r) else (r / a - 1.0) / (r / a + 1.0)
+    r = numpy.asarray(r, dtype=float)
+    out = numpy.ones_like(r)
+    finite = ~numpy.isinf(r)
+    out[finite] = (r[finite] / a - 1.0) / (r[finite] / a + 1.0)
     return out
 
 
