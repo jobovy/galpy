@@ -2470,9 +2470,9 @@ def _clog1p(d):
 # Coefficients of (1/2) int_0^X y / sinh(y) dy = X sum_k c_k X^(2k), from the
 # expansion of y / sinh(y) (Abramowitz & Stegun 1972, eqs. 4.5.65 and 23.2.16),
 # c_k = (-1)^k (1 - 2^[1-2k]) zeta(2k) / (pi^[2k] [2k+1]); _isothermal_minus_pole
-# has |X| < 1.92, where 28 terms leave 3e-14, and |X| < 1.8, where they leave
-# 1e-15, except for axis ratios of about 0.18 to 0.38
-_KC = 2.0 * numpy.arange(1, 28)
+# has |X| < 1.92 (the largest, 1.916, near the minor axis just outside the scale
+# ellipse for an axis ratio of 0.3), where 34 terms leave 1e-15
+_KC = 2.0 * numpy.arange(1, 34)
 _CHI_COEFFS = [0.5] + (
     (-1.0) ** (_KC / 2.0)
     * (1.0 - 2.0 ** (1.0 - _KC))
@@ -2511,10 +2511,7 @@ def _isothermal_minus_pole(x1, x2, q):
 
     and chi(-u) = -chi(u), so that one series is enough when the smallest of these arguments is used. As a = b c, the terms are nearly equal in pairs where W is much smaller than they are (a and c for a nearly round lens, b and c, but for the reflection, at large radii); then ln(a) = ln(b) + ln(c), X_b - X_c = 2 artanh(w) and X_b + X_c = 2 artanh(zeta/z) give their difference without a cancellation, with which f(X+d) - f(X) is computed as d times a divided difference. (Derived for galpy.)
 
-    Measured against mpmath at 2988 positions for q = 0.01 to 1 - 1e-13, 1e-150 to 1e30 scale lengths and next to and on the axes, the foci, and the scale ellipse: 1.5e-15, except
-
-    - close to the minor axis at m = 1 to 1.04 for q = 0.25 to 0.35, where the terms of the series that are left out are up to 2e-14;
-    - within about 1e-8 S of a focus for 1 - q < 1e-8 (but not at the focus itself), where ln1p below loses the logarithm of a small number: about 0.2 sqrt(1-q), 7e-6 for 1 - q = 1e-9 and 7e-8 for 1e-13.
+    Measured against mpmath (the definition above, at 50 digits and more, raised with the cancellation) at 2988 positions for q = 0.01 to 1 - 1e-13, 1e-150 to 1e30 scale lengths and next to and on the axes, the foci, and the scale ellipse: 1.5e-15; at 670 of them also against a direct quadrature of the deflection integral, with the same result where that quadrature converges. Two places need care and are tested on their own (tests: test_isothermal_minus_pole): close to the minor axis just outside the scale ellipse for q near 0.3, where the argument of the series is largest (1.92; 28 terms left 2e-14 there, the 34 used leave 1e-15), and next to a focus of a nearly round lens, where ln1p below needs the logarithm of a small number (with |1+d|^2 - 1 alone the error was 7e-6 for 1 - q = 1e-9).
 
     - 2026-12-25 - Written - Bovy (UofT)
 
@@ -2525,10 +2522,15 @@ def _isothermal_minus_pole(x1, x2, q):
 
     def ln1p(d):
         # (not used where 1 + d vanishes)
+        # (|1 + d|^2 - 1 loses |1 + d| when that is small: the modulus itself
+        # there, as next to a focus of a nearly round lens)
         t = d.real * (2.0 + d.real) + d.imag**2.0
-        return 0.5 * numpy.log1p(numpy.where(t > -1.0, t, 0.0)) + 1.0j * numpy.arctan2(
-            d.imag, 1.0 + d.real
-        )
+        small = t > -0.5
+        return numpy.where(
+            small,
+            0.5 * numpy.log1p(numpy.where(small, t, 0.0)),
+            numpy.log(numpy.maximum(numpy.hypot(1.0 + d.real, d.imag), 1e-300)),
+        ) + 1.0j * numpy.arctan2(d.imag, 1.0 + d.real)
 
     S = numpy.sqrt((1.0 - q) * (1.0 + q))
     z, zeta = x1 + 1.0j * x2, q * x1 + 1.0j * x2 / q
