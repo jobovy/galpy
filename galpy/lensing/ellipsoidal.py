@@ -143,7 +143,9 @@
 #   (2026-12-21), where they were derived from the references above; no
 #   code from another package is used.
 ###############################################################################
+import cmath
 import functools
+import math
 import warnings
 
 import numpy
@@ -869,6 +871,8 @@ def _power_law(pot, x, y, hess):
 
     This form needs no eigenvectors and is smooth through a round projection (eps = 0).
 
+    For the isothermal slope (t = 1) the hypergeometric function is arctan(sqrt[u]) / sqrt(u) and the deflection is evaluated in real arithmetic in the principal frame (see _isothermal_deflection), which is about twice as fast for many positions and accurate to rounding also for very flat shapes; the shear of the isothermal profile does not involve the deflection.
+
     - 2026-12-21 - Written - Bovy (UofT)
 
     """
@@ -908,20 +912,27 @@ def _power_law(pot, x, y, hess):
             2.0 * gamma * cx * cy,
             kappa - gamma * (cx - cy) * (cx + cy),
         ]
+    if t == 1.0 and not hess:
+        # Isothermal: in real arithmetic
+        return _isothermal_deflection(2.0 * knorm * g, eps, 4.0 * Delta / trace, x, y)
     z = x + 1j * y
-    w = z - eps * numpy.conj(z)
-    absw = numpy.absolute(w)
-    alpha = (
-        2.0
-        * knorm
-        / (2.0 - t)
-        * g**t
-        * (1.0 if t == 1.0 else absw ** (1.0 - t))
-        * (w / absw)
-        * _power_law_hyp2f1(t, numpy.conj(eps) * w / numpy.conj(w))
-    )
-    if not hess:
-        return [alpha.real, alpha.imag]
+    if t == 1.0:
+        # The shear of the isothermal profile does not involve the deflection
+        alpha = 0.0
+    else:
+        w = z - eps * numpy.conj(z)
+        absw = numpy.absolute(w)
+        alpha = (
+            2.0
+            * knorm
+            / (2.0 - t)
+            * g**t
+            * absw ** (1.0 - t)
+            * (w / absw)
+            * _power_law_hyp2f1(t, numpy.conj(eps) * w / numpy.conj(w))
+        )
+        if not hess:
+            return [alpha.real, alpha.imag]
     xi2 = Pinv[0] * x**2.0 + 2.0 * Pinv[1] * x * y + Pinv[2] * y**2.0
     kappa = knorm * xi2 ** (-0.5 * t)
     r = numpy.absolute(z)
@@ -956,6 +967,41 @@ def _power_law_hyp2f1(t, u):
         return series
     root = numpy.sqrt(numpy.where(small, 1.0, u))
     return numpy.where(small, series, numpy.arctan(root) / root)
+
+
+def _isothermal_deflection(norm, eps, omee2, x, y):
+    # The isothermal (t = 1) power-law deflection: norm times the angular
+    # function
+    #   (w/|w|) 2F1(1, 1/2; 3/2; -u) = (w/|w|) arctan(sqrt[u]) / sqrt(u) ,
+    # with w = z - eps conj(z) and u = conj(eps) w / conj(w) (see _power_law;
+    # Abramowitz & Stegun 1972, eq. 15.1.5), in real arithmetic; returns
+    # [alpha_x, alpha_y]. With eps = e exp(2 i phi0) and the position
+    # rotated to the principal frame, x' + i y' = exp(-i phi0) z,
+    #   w' = exp(-i phi0) w = (1-e) x' + i (1+e) y' ,  sqrt(u) = s c ,
+    # with s = sqrt(e) and c = w'/|w'| = cx + i cy on the unit circle, so that
+    # the function is exp(i phi0) arctan(s c) / s, and for |c| = 1
+    #   arctan(s c) = (arctan[2 s cx / (1-e)]
+    #                  + i arcsinh[2 s cy / sqrt([1-e]^2 + 4 e cx^2)]) / 2 .
+    # The imaginary part is arctanh(2 s cy / [1+e]) written without the
+    # cancellation in 1 - (2 s cy / [1+e])^2 = ([1-e]^2 + 4 e cx^2) / (1+e)^2,
+    # which costs 1/q^2 in accuracy for a flat shape. omee2 is 1 - e^2 =
+    # 4 Delta / trace (no cancellation for a flat shape either); the quotients
+    # by s are regular for a nearly round shape (e -> 0)
+    # (the shape enters through Python scalars: several times cheaper than
+    # NumPy scalars, which matters for few positions)
+    e = abs(complex(eps))
+    s2 = 2.0 * math.sqrt(e)
+    ome = float(omee2) / (1.0 + e)
+    phi0 = 0.5 * cmath.phase(complex(eps))
+    cr, sr = math.cos(phi0), math.sin(phi0)
+    wx = (ome * cr) * x + (ome * sr) * y
+    wy = ((1.0 + e) * cr) * y - ((1.0 + e) * sr) * x
+    inv = s2 / _radius(wx, wy)
+    tx = wx * inv
+    a = numpy.arctan(tx * (1.0 / ome))
+    b = numpy.arcsinh(wy * inv / numpy.sqrt(ome * ome + tx * tx))
+    cr, sr = norm * cr / s2, norm * sr / s2
+    return [cr * a - sr * b, sr * a + cr * b]
 
 
 def _circular_mass(x, hernquist):
