@@ -142,7 +142,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         pot : potential or a combined potential formed using addition (pot1+pot2+…) (3D)
             The potential; must be static and symmetric about the planes x=0, y=0, and z=0, or about those of the axes given by rotation.
         delta1 : float, Quantity, or 'fit'
-            Focal length of the ellipsoidal coordinate system in the (x,y) plane, as for actionAngleStaeckelTriaxial. If delta1 and delta2 are both 'fit', which requires setup_interp=True, the focal lengths are smooth functions of the torus that are fitted to minimize the variation of the Hamiltonian over each torus.
+            Focal length of the ellipsoidal coordinate system in the (x,y) plane, as for actionAngleStaeckelTriaxial. If delta1 and delta2 are both 'fit', which requires setup_interp=True and orbit_class, the focal lengths are smooth functions of the torus that are fitted to minimize the variation of the Hamiltonian over each torus.
         delta2 : float, Quantity, or 'fit'
             Focal length of the ellipsoidal coordinate system in the (y,z) plane, as for actionAngleStaeckelTriaxial, or 'fit' (see delta1).
         rotation : numpy.ndarray or str, optional
@@ -180,7 +180,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         - The frequencies of tori with given actions are those of each torus's own fixed Staeckel potential, like those of actionAngleStaeckelTriaxial, so outside Staeckel potentials they have the error of this approximation: a few percent for the vertical frequency in a disk and a halo. Those of a family are much closer to the frequencies of orbits, so use a family to follow orbits with the angles.
         - Points for which the solution for the phases does not converge in maxiter iterations are NaN, with a warning.
         - Points on tori of a family that are very close to the boundary with another class can be on orbits of that class because of the error of the interpolation. In a test in a Staeckel potential with the default grid, this was so for 2% to 6% of the points for labels of the shape within 0.001 of a boundary and for none farther away, except for inner long-axis tubes: 14% within 0.001 and 6% between 0.001 and 0.01. This does not happen for tori with given actions, except for those that are so close to a boundary (typically within a relative distance of 1e-6 to 1e-7) that their Fourier series do not converge, for which there is a warning.
-        - For the families of all orbit classes (setup_interp=True without orbit_class), the class of each torus is found from the ranges of the actions of the families, which takes a fraction of a millisecond for most tori and a few milliseconds close to a boundary between classes. In potentials other than Staeckel potentials, the ranges of different classes overlap slightly or have small gaps between them: actions in a gap have no torus, for which there is an error, as for all actions outside the range of the families. With fitted focal lengths, which are different for each class, many points are on tori of two classes, so actionAngleStaeckelTriaxial.from_inverse requires orbit_class then.
+        - For the families of all orbit classes (setup_interp=True without orbit_class), the class of each torus is found from the ranges of the actions of the families, which takes a fraction of a millisecond for most tori and a few milliseconds close to a boundary between classes. In potentials other than Staeckel potentials, the ranges of different classes overlap slightly or have small gaps between them: actions in a gap have no torus, for which there is an error, as for all actions outside the range of the families. The focal lengths have to be constant then: if they are fitted for each class, tori of different classes overlap.
         - All actions have to be non-zero.
         - Tori that are much smaller than the core of the potential are less accurate, because of the round-off in the potential: in a perfect ellipsoid, the errors of the frequencies are up to about 1e-5 for tori with a size of 0.003 times the scale length and 1e-3 for 1e-4 times, where some tori are not found.
         - delta1 has to suit the potential: if it is too large, orbits that start on a torus of boxes can be short-axis tubes (see actionAngleStaeckelTriaxial).
@@ -203,11 +203,17 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         self._rotation = _parse_rotation(kwargs.get("rotation", None), self._pot)
         deltas = [kwargs.get(name) for name in ("delta1", "delta2")]
         fits = [isinstance(d, str) for d in deltas]
-        fit = self._fit = any(fits)
+        fit = any(fits)
         if fit and (deltas != ["fit", "fit"] or not self._interp):
             raise ValueError(
                 "delta1 and delta2 can only be strings if both are 'fit' and "
                 "setup_interp=True"
+            )
+        if fit and self._class is None:
+            raise ValueError(
+                "delta1='fit' and delta2='fit' require orbit_class=, because the "
+                "focal lengths are fitted for each orbit class and tori of different "
+                "classes would then overlap"
             )
         size = [
             conversion.parse_length(kwargs.get(name, R), ro=self._ro)

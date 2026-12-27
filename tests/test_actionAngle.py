@@ -20514,13 +20514,10 @@ def test_actionAngleStaeckelTriaxialInverse_all_classes_missing():
 
 
 # Test that the class is also found for families that are so inaccurate that their
-# actions do not increase with the size of the torus, and that fitted focal lengths
-# cannot be used with from_inverse for the families of all classes
+# actions do not increase with the size of the torus, and that the focal lengths cannot
+# be fitted for the families of all classes
 def test_actionAngleStaeckelTriaxialInverse_all_classes_coarse():
-    from galpy.actionAngle import (
-        actionAngleStaeckelTriaxial,
-        actionAngleStaeckelTriaxialInverse,
-    )
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
     from galpy.potential import LogarithmicHaloPotential
 
     pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
@@ -20531,14 +20528,11 @@ def test_actionAngleStaeckelTriaxialInverse_all_classes_coarse():
         aAI = actionAngleStaeckelTriaxialInverse(**kw)
     with pytest.raises(ValueError, match="no torus with actions|outside the range"):
         aAI(5.0, 0.1, 0.1, 0.0, 0.0, 0.0)
-    kw = {"setup_interp": True, "delta1": "fit", "delta2": "fit", "nR": 2, "nshape": 2}
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", galpyWarning)
-        aAI = actionAngleStaeckelTriaxialInverse(
-            pot=_triaxial_inverse_setup()["pot"], Rmin=1.0, Rmax=1.2, **kw
+    # the focal lengths can only be fitted for one class
+    with pytest.raises(ValueError, match="require orbit_class="):
+        actionAngleStaeckelTriaxialInverse(
+            pot=pot, delta1="fit", delta2="fit", setup_interp=True
         )
-    with pytest.raises(ValueError, match="requires that the inverse is set up with"):
-        actionAngleStaeckelTriaxial.from_inverse(aAI)
     return None
 
 
