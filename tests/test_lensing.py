@@ -3897,13 +3897,11 @@ def test_elliptical_closed_forms_nan_outside_range():
         ep = ellipsoidal._as_ellipsoidal(pot)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            outs = list(lensing.deflection(pot, x, y)) + list(
-                lensing.hessian(pot, x, y)
+            outs = (
+                list(lensing.deflection(pot, x, y))
+                + list(lensing.hessian(pot, x, y))
+                + [ellipsoidal._fast_potential(ep, x, y)]
             )
-            if T is not potential.TriaxialNFWPotential:
-                # (the potential of the NFW lens is an integral with its own
-                # convergence warning)
-                outs = outs + [ellipsoidal._fast_potential(ep, x, y)]
         for out in outs:
             assert numpy.all(numpy.isfinite(out[inside])), (
                 f"Closed form of an elliptical {T.__name__} is not finite inside its range"
