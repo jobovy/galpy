@@ -313,7 +313,8 @@ def _replace_center(x, y, rmin):
             f"galpy.lensing: {numpy.sum(center)} position(s) exactly at the center evaluated at (x,y) = (rmin,0) with rmin = {rmin:g} instead; the result there is not defined for a singular model",
             galpyWarning,
         )
-    return numpy.where(center, rmin, x), y
+        return numpy.where(center, rmin, x), y
+    return x, y
 
 
 def _los_integrate(funcs, Pot, x, y, t, n, rmin):
@@ -580,6 +581,13 @@ def _physical_output(*quantities, name):
 
     """
 
+    # The conversions are built once, not at every call; each returns its
+    # second argument, converted
+    converters = tuple(
+        conversion.physical_conversion(quantity)(lambda obj, out, **kw: out)
+        for quantity in quantities
+    )
+
     def wrapper(func):
         @functools.wraps(func)
         def wrapped(Pot, *args, **kwargs):
@@ -597,11 +605,9 @@ def _physical_output(*quantities, name):
             )
             out = func(Pot, *args, **kwargs)
             converted = tuple(
-                conversion.physical_conversion(quantity)(lambda obj, o=o, **kw: o)(
-                    Pot, **phys
-                )
-                for quantity, o in zip(
-                    quantities, out if isinstance(out, tuple) else (out,)
+                convert(Pot, o, **phys)
+                for convert, o in zip(
+                    converters, out if isinstance(out, tuple) else (out,)
                 )
             )
             return converted if isinstance(out, tuple) else converted[0]
