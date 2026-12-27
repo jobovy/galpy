@@ -145,6 +145,7 @@
 #   (2026-12-21), where they were derived from the references above; no
 #   code from another package is used.
 ###############################################################################
+import cmath
 import copy
 import functools
 import math
@@ -874,20 +875,29 @@ def _power_law(pot, x, y, hess):
             2.0 * gamma * cx * cy,
             kappa - gamma * (cx - cy) * (cx + cy),
         ]
+    # (t as an array is for the derivative with respect to t)
+    isothermal = not is_backend_array(t) and t == 1.0
+    if isothermal and not hess and not is_backend_array(eps):
+        # In real arithmetic
+        return _isothermal_deflection(2.0 * knorm * g, eps, 4.0 * Delta / trace, x, y)
     z = x + 1j * y
-    w = z - eps * xp.conj(z)
-    absw = xp.abs(w)
-    alpha = (
-        2.0
-        * knorm
-        / (2.0 - t)
-        * g**t
-        * (1.0 if not is_backend_array(t) and t == 1.0 else absw ** (1.0 - t))
-        * (w / absw)
-        * _hyp2f1(t, eps, w)
-    )
-    if not hess:
-        return [alpha.real, alpha.imag]
+    if isothermal and hess:
+        # The shear of the isothermal profile does not involve the deflection
+        alpha = 0.0
+    else:
+        w = z - eps * xp.conj(z)
+        absw = xp.abs(w)
+        alpha = (
+            2.0
+            * knorm
+            / (2.0 - t)
+            * g**t
+            * (1.0 if isothermal else absw ** (1.0 - t))
+            * (w / absw)
+            * _hyp2f1(t, eps, w)
+        )
+        if not hess:
+            return [alpha.real, alpha.imag]
     xi2 = Pinv[0] * x**2.0 + 2.0 * Pinv[1] * x * y + Pinv[2] * y**2.0
     kappa = knorm * xi2 ** (-0.5 * t)
     r = xp.abs(z)
@@ -932,6 +942,43 @@ def _hyp2f1(t, eps, w):
     for _ in range(nlog2):
         powers = xp.concatenate((powers, powers * powers[..., -1:]), -1)
     return 1.0 + xp.sum(coeffs * powers, axis=-1)
+
+
+def _isothermal_deflection(norm, eps, omee2, x, y):
+    # The isothermal (t = 1) power-law deflection: norm times the angular
+    # function
+    #   (w/|w|) 2F1(1, 1/2; 3/2; -u) = (w/|w|) arctan(sqrt[u]) / sqrt(u) ,
+    # with w = z - eps conj(z) and u = conj(eps) w / conj(w) (see _power_law;
+    # Abramowitz & Stegun 1972, eq. 15.1.5), in real arithmetic; returns
+    # [alpha_x, alpha_y]. With eps = e exp(2 i phi0) and the position
+    # rotated to the principal frame, x' + i y' = exp(-i phi0) z,
+    #   w' = exp(-i phi0) w = (1-e) x' + i (1+e) y' ,  sqrt(u) = s c ,
+    # with s = sqrt(e) and c = w'/|w'| = cx + i cy on the unit circle, so that
+    # the function is exp(i phi0) arctan(s c) / s, and for |c| = 1
+    #   arctan(s c) = (arctan[2 s cx / (1-e)]
+    #                  + i arcsinh[2 s cy / sqrt([1-e]^2 + 4 e cx^2)]) / 2 .
+    # The imaginary part is arctanh(2 s cy / [1+e]) written without the
+    # cancellation in 1 - (2 s cy / [1+e])^2 = ([1-e]^2 + 4 e cx^2) / (1+e)^2,
+    # which costs 1/q^2 in accuracy for a flat shape. omee2 is 1 - e^2 =
+    # 4 Delta / trace (no cancellation for a flat shape either); the quotients
+    # by s are regular for a nearly round shape (e -> 0)
+    # (the shape enters through Python scalars: several times cheaper than
+    # NumPy scalars, which matters for few positions; a shape given as backend
+    # arrays takes the complex form instead, because s has no derivative at e = 0)
+    xp = get_namespace(x)
+    e = abs(complex(eps))
+    s2 = 2.0 * math.sqrt(e)
+    ome = float(omee2) / (1.0 + e)
+    phi0 = 0.5 * cmath.phase(complex(eps))
+    cr, sr = math.cos(phi0), math.sin(phi0)
+    wx = (ome * cr) * x + (ome * sr) * y
+    wy = ((1.0 + e) * cr) * y - ((1.0 + e) * sr) * x
+    inv = s2 / _radius(xp, wx, wy)
+    tx = wx * inv
+    a = xp.arctan(tx * (1.0 / ome))
+    b = xp.arcsinh(wy * inv / xp.sqrt(ome * ome + tx * tx))
+    cr, sr = norm * cr / s2, norm * sr / s2
+    return [cr * a - sr * b, sr * a + cr * b]
 
 
 def _isothermal_hyp2f1(u):
