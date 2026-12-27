@@ -3409,13 +3409,14 @@ def test_elliptical_closed_forms_nearly_round():
     # that is regular at the foci is then used down to the center: the
     # integral over u, because the one that is used for flatter lenses needs
     # more nodes than it has at small radii (wrong by 1e-10 at 1e-10 scale
-    # lengths). Against 90 digits, down to 1e-100 (the squares of the smaller
-    # radii in the table underflow)
+    # lengths). Against 90 digits, down to 1e-150, or 1e-100 for backends
+    # (XLA sets the subnormal squares of the smallest radii to zero)
+    rmin = 1e-151 if get_namespace(_ROUND_NFW_HERNQUIST_REFERENCE) is numpy else 1e-101
     for q in (0.985, 1.0 - 1e-6):
         ref = _ROUND_NFW_HERNQUIST_REFERENCE
         ref = ref[ref[:, 0] == q]
         assert len(ref) == 12
-        ref = ref[numpy.hypot(ref[:, 1], ref[:, 2]) > 1e-101]
+        ref = ref[numpy.hypot(ref[:, 1], ref[:, 2]) > rmin]
         x, y = ref[:, 1], ref[:, 2]
         for T, col in (
             (potential.TriaxialNFWPotential, 3),
@@ -3820,6 +3821,12 @@ _ISOTHERMAL_MINUS_POLE_REFERENCE = numpy.array(
         [0.9999999999999, 4.357800416433704, 3.311088426494483, 1.392635629276841e-07, -1.058134672031677e-07],
         [0.9999999999999, 1873.5534668231658, 0.0, 1.87236754941957e-09, -1.872367549419594e-58],
         [0.9999999999999, 0.0, 1.6074551064405731e-12, 7.025906812216906e-69, -7.025906812217375e-07],
+        # Where the series has its largest arguments (|X| = 1.9)
+        [0.3, 0.00296744635101087, 0.3108031166323653, 0.010221679898703012, -1.8028472036385264],
+        [0.35, 0.005970183168169581, 0.3604939440848278, 0.016920997860177783, -1.6253917283871495],
+        # Next to a focus of a nearly round lens
+        [0.999999999, 4.472135967297954e-05, 0.0, 7.023693811649839e-05, 1.9897721489686052e-74],
+        [0.9999999999999, 4.472831208952741e-07, 1e-16, 7.02589099418072e-07, -1.5707927855892008e-16],
     ]
 )
 # fmt: on
