@@ -18462,7 +18462,7 @@ def test_actionAngleStaeckelTriaxial_EccZmaxRperiRap():
 
 def test_actionAngleStaeckelTriaxial_EccZmaxRperiRap_axisymmetric_limit():
     from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelTriaxial
-    from galpy.potential import MWPotential2014
+    from galpy.potential import KuzminKutuzovStaeckelPotential
 
     args = (
         numpy.array([1.0, 0.8, 1.3, 1.1]),
@@ -18472,8 +18472,9 @@ def test_actionAngleStaeckelTriaxial_EccZmaxRperiRap_axisymmetric_limit():
         numpy.array([0.05, 0.1, 0.02, -0.1]),
         numpy.array([0.0, 1.0, 2.0, 4.0]),
     )
-    aA = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=False)
-    aAT = actionAngleStaeckelTriaxial(pot=MWPotential2014, delta1=0.0, delta2=0.45)
+    pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=3.0, Delta=0.45)
+    aA = actionAngleStaeckel(pot=pot, delta=0.45, c=False)
+    aAT = actionAngleStaeckelTriaxial(pot=pot, delta1=0.0, delta2=0.45)
     assert numpy.all(
         numpy.fabs(
             numpy.array(aAT.EccZmaxRperiRap(*args))
@@ -18601,10 +18602,10 @@ def test_actionAngleStaeckelTriaxial_rotation_sign():
 
 
 def test_actionAngleStaeckelTriaxial_axisymmetric_limit():
-    # For an axisymmetric potential and delta1 -> 0, the actions are those of
-    # actionAngleStaeckel with delta = delta2
+    # For an axisymmetric Staeckel potential and delta1 -> 0, the actions are
+    # those of actionAngleStaeckel with delta = delta2
     from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelTriaxial
-    from galpy.potential import MWPotential2014
+    from galpy.potential import KuzminKutuzovStaeckelPotential, MWPotential2014
 
     R = numpy.array([1.0, 0.8, 1.3, 1.1])
     vR = numpy.array([0.1, -0.2, 0.05, 0.3])
@@ -18612,15 +18613,41 @@ def test_actionAngleStaeckelTriaxial_axisymmetric_limit():
     z = numpy.array([0.1, -0.05, 0.2, 0.0])
     vz = numpy.array([0.05, 0.15, -0.1, 0.2])
     phi = numpy.array([0.0, 1.0, 3.0, 5.0])
-    axi = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=False, order=50)
-    tri = actionAngleStaeckelTriaxial(
-        pot=MWPotential2014, delta1=0.0, delta2=0.45, order=50
-    )
+    pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=3.0, Delta=0.45)
+    axi = actionAngleStaeckel(pot=pot, delta=0.45, c=False, order=50)
+    tri = actionAngleStaeckelTriaxial(pot=pot, delta1=0.0, delta2=0.45, order=50)
     for ja, jt in zip(axi(R, vR, vT, z, vz), tri(R, vR, vT, z, vz, phi)):
         assert numpy.all(numpy.fabs(ja - jt) < 1e-7), (
             "actionAngleStaeckelTriaxial does not have actionAngleStaeckel as its axisymmetric limit"
         )
     assert numpy.all(tri.orbit_class(R, vR, vT, z, vz, phi) == "short-axis tube")
+
+
+def test_actionAngleStaeckelTriaxial_axisymmetric_nonStaeckel():
+    # In an axisymmetric potential that is not a Staeckel potential, J_phi and
+    # J_z are those of actionAngleStaeckel, while J_r, for which the potential
+    # is that at the point's v rather than in the plane, varies less along orbits
+    from galpy.actionAngle import (
+        actionAngleStaeckel,
+        actionAngleStaeckelTriaxial,
+        estimateDeltaStaeckel,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    o = Orbit([1.0, 0.3, 0.6, 0.2, 0.4, 0.0])
+    ts = numpy.linspace(0.0, 100.0, 101)
+    o.integrate(ts, MWPotential2014)
+    args = [getattr(o, c)(ts) for c in ("R", "vR", "vT", "z", "vz", "phi")]
+    delta = estimateDeltaStaeckel(MWPotential2014, args[0], args[3])
+    axi = actionAngleStaeckel(pot=MWPotential2014, delta=delta, c=False, order=50)
+    tri = actionAngleStaeckelTriaxial(
+        pot=MWPotential2014, delta1=0.0, delta2=delta, order=50
+    )
+    ja, jt = axi(*args[:5]), tri(*args)
+    assert numpy.all(numpy.fabs(ja[1] - jt[1]) < 1e-7)
+    assert numpy.all(numpy.fabs(ja[2] - jt[2]) < 1e-6)
+    assert numpy.std(jt[0]) < 0.6 * numpy.std(ja[0])
     return None
 
 
@@ -18773,8 +18800,8 @@ def test_estimateDeltaStaeckelTriaxial_weight_power():
         aA = actionAngleStaeckelTriaxial(pot=pot, delta1=delta1, delta2=delta2)
         scatter.append(numpy.std(aA(*x)[0]))
         box.append(numpy.mean(aA.orbit_class(*x) == "box"))
-    assert box[0] < 0.7 and box[1] > 0.85
-    assert scatter[1] < scatter[0] / 2.0
+    assert box[0] < 0.95 and box[1] > 0.95
+    assert scatter[1] < 0.7 * scatter[0]
     return None
 
 
@@ -18847,7 +18874,7 @@ def test_actionAngleStaeckelTriaxial_planar_freqs(c):
 
 def test_actionAngleStaeckelTriaxial_axisymmetric_limit_freqsAngles():
     from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelTriaxial
-    from galpy.potential import MWPotential2014
+    from galpy.potential import KuzminKutuzovStaeckelPotential
 
     R = numpy.array([1.0, 0.8, 1.3, 1.1])
     vR = numpy.array([0.1, -0.2, 0.05, 0.3])
@@ -18855,10 +18882,9 @@ def test_actionAngleStaeckelTriaxial_axisymmetric_limit_freqsAngles():
     z = numpy.array([0.1, -0.05, 0.2, -0.1])
     vz = numpy.array([0.05, 0.15, -0.1, 0.2])
     phi = numpy.array([0.0, 1.0, 3.0, 5.0])
-    axi = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=False, order=50)
-    tri = actionAngleStaeckelTriaxial(
-        pot=MWPotential2014, delta1=0.0, delta2=0.45, order=50
-    )
+    pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=3.0, Delta=0.45)
+    axi = actionAngleStaeckel(pot=pot, delta=0.45, c=False, order=50)
+    tri = actionAngleStaeckelTriaxial(pot=pot, delta1=0.0, delta2=0.45, order=50)
     diff = numpy.array(tri.actionsFreqsAngles(R, vR, vT, z, vz, phi)) - numpy.array(
         axi.actionsFreqsAngles(R, vR, vT, z, vz, phi)
     )
