@@ -9050,9 +9050,104 @@ def test_DoubleExponentialDiskPotential_anyR_c():
     return None
 
 
+# As _DOUBLEEXP_REFERENCE, for (hr,hz) and (R,z) far above the disk, also for R on both
+# sides of a change in the number of panels of the integration, and for a thick disk
+_DOUBLEEXP_REFERENCE_FAR = {
+    (1.0, 1.0 / 9.0): {
+        (1.0, 60.0): (
+            -0.02324868743965212,
+            -6.429795279267962e-06,
+            -0.0003867356440445914,
+            6.42447763657899e-06,
+            -1.285427291584695e-05,
+            -3.203553531665569e-07,
+        ),
+        (1.0, 200.0): (
+            -0.006980710686995265,
+            -1.744485671016587e-07,
+            -3.489749257109119e-05,
+            1.744354925282174e-07,
+            -3.488840596298761e-07,
+            -2.615885727082056e-09,
+        ),
+        (4.443, 200.0): (
+            -0.00697907665594766,
+            -7.745309882890615e-07,
+            -3.487299573079639e-05,
+            1.740683347735182e-07,
+            -3.48394463130273e-07,
+            -1.160878997427652e-08,
+        ),
+        (4.445, 200.0): (
+            -0.006979075106537547,
+            -7.748791246107081e-07,
+            -3.487297250800367e-05,
+            1.740679868469948e-07,
+            -3.483939991328684e-07,
+            -1.161400274182152e-08,
+        ),
+        (1e-3, 1e4): (
+            -0.0001396263360052317,
+            -1.396263152336662e-15,
+            -1.396263276966037e-08,
+            1.39626315233662e-12,
+            -2.792526304673282e-12,
+            -4.188788958488943e-19,
+        ),
+    },
+    (0.1, 3.0): {
+        (0.2, 0.3): (
+            -0.3363051732579429,
+            -0.3306905998013343,
+            -0.03434623194663403,
+            -0.1813936918882528,
+            0.06677355441923592,
+            -0.08798209027517265,
+        ),
+        (1.0, 95.0): (
+            -0.003976104056792667,
+            -4.450484097261846e-07,
+            -4.201950524975601e-05,
+            4.448976515021377e-07,
+            -8.899460612182388e-07,
+            -1.417036510402734e-08,
+        ),
+    },
+}
+
+
+@pytest.mark.parametrize("hr,hz", list(_DOUBLEEXP_REFERENCE_FAR))
+def test_DoubleExponentialDiskPotential_far_and_thick(hr, hz):
+    from galpy.potential.interpRZPotential import eval_force_c, eval_potential_c
+
+    dp = potential.DoubleExponentialDiskPotential(hr=hr, hz=hz)
+    reference = _DOUBLEEXP_REFERENCE_FAR[hr, hz]
+    Rs, zs = numpy.array(list(reference)).T
+    refs = numpy.array(list(reference.values())).T
+    # Together with a point at R=0, which needs many more panels, and one by one
+    Rs0, zs0 = numpy.append(Rs, 0.0), numpy.append(zs, 0.1)
+    funcs = [dp, dp.Rforce, dp.zforce, dp.R2deriv, dp.z2deriv, dp.Rzderiv]
+    for func, ref in zip(funcs, refs):
+        numpy.testing.assert_allclose(func(Rs0, zs0)[:-1], ref, rtol=1e-12)
+        for R, z, val in zip(Rs, zs, ref):
+            numpy.testing.assert_allclose(func(R, z), val, rtol=1e-12)
+    for cval, ref in (
+        (eval_potential_c(dp, Rs, zs)[0], refs[0]),
+        (eval_force_c(dp, Rs, zs)[0], refs[1]),
+        (eval_force_c(dp, Rs, zs, zforce=True)[0], refs[2]),
+    ):
+        numpy.testing.assert_allclose(cval, ref, rtol=1e-12)
+    # The number of panels changes at arcsinh(10/R/kscale) = 1.5 n, kscale = 10/|z|
+    R, dR = 200.0 / numpy.sinh(4.5), 1e-8
+    for func in funcs:
+        lo, hi = func(R - dR, 200.0), func(R + dR, 200.0)
+        numpy.testing.assert_allclose(lo, hi, rtol=1e-7)
+    return None
+
+
 def test_DoubleExponentialDiskPotential_orbit_near_axis():
     # An orbit through the center region, where the potential used to be wrong,
-    # conserves energy, in C and in Python, and its phase-space volume in C
+    # conserves energy, in C and in Python
     from galpy.orbit import Orbit
 
     dp = potential.DoubleExponentialDiskPotential(normalize=1.0, hr=1.0 / 3.0, hz=0.04)

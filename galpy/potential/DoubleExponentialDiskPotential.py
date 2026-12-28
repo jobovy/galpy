@@ -13,12 +13,16 @@ from ..util import conversion
 from .Potential import Potential
 
 # Integrals of f(k) J_nu(kR) over 0 < k < inf: Gauss-Legendre panels in
-# arcsinh(k/alpha) up to kR = _KR_SPLIT; beyond, J_nu = Re H_nu and the path turns to
-# kR = _KR_SPLIT + iy, where H_nu decays as e^-y (Gauss-Laguerre in y).
+# arcsinh(k/kscale) up to kR = _KR_SPLIT; beyond, J_nu = Re H_nu and the path turns to
+# kR = _KR_SPLIT + iy, where H_nu decays as e^-y (Gauss-Laguerre in y). kscale is the
+# smallest scale of f: that of alpha, beta, and (far above the disk) 1/|z|.
+# Derivation: doc/source/notes/doubleexpdisk.rst.
 # DoubleExponentialDiskPotential.c uses the same rule, with the nodes from here.
 _KR_SPLIT = 10.0
 _PANEL_WIDTH = 1.5
 _MAX_KSCALE = 1e15  # largest k/alpha needed, for R -> 0
+_BETA_SCALE = 4.0  # kscale is at most this times beta
+_Z_SCALE = 10.0  # and at most this over |z|
 _N_NODES = 24
 _GL_X, _GL_W = numpy.polynomial.legendre.leggauss(_N_NODES)
 _TAIL_Y, _TAIL_W = special.roots_laguerre(_N_NODES)
@@ -84,7 +88,7 @@ class DoubleExponentialDiskPotential(Potential):
         - 2010-04-16 - Written - Bovy (NYU)
         - 2013-01-01 - Re-implemented using faster integration techniques - Bovy (IAS)
         - 2020-12-24 - Re-implemented again using more accurate integration techniques for Bessel integrals - Bovy (UofT)
-        - 2026-12-27 - Integrate along the real axis and a complex contour, accurate at any R - Bovy (UofT)
+        - 2026-12-27 - Integrate along the real axis and a complex contour, accurate at any (R,z) - Bovy (UofT)
         """
         Potential.__init__(self, amp=amp, ro=ro, vo=vo, amp_units="density")
         hr = conversion.parse_length(hr, ro=self._ro)
@@ -98,6 +102,7 @@ class DoubleExponentialDiskPotential(Potential):
         self._hz = hz
         self._alpha = 1.0 / self._hr
         self._beta = 1.0 / self._hz
+        self._kscale = min(self._alpha, _BETA_SCALE * self._beta)
         self._zforceNotSetUp = True  # We have not calculated a typical Kz yet
         if de_h is not None or de_n is not None:
             warnings.warn(
@@ -120,7 +125,7 @@ class DoubleExponentialDiskPotential(Potential):
         """
         alpha, beta = self._alpha, self._beta
         R, z = numpy.broadcast_arrays(
-            numpy.minimum(numpy.fabs(R), 1e300), numpy.minimum(numpy.fabs(z), 1e300)
+            numpy.minimum(numpy.fabs(R), 1e300), numpy.minimum(numpy.fabs(z), 1e250)
         )
         R, z = R[..., None], z[..., None]
         expbz = numpy.exp(-beta * z)
@@ -138,18 +143,19 @@ class DoubleExponentialDiskPotential(Potential):
 
         Rmin = _KR_SPLIT / _MAX_KSCALE / alpha
         ksplit = _KR_SPLIT / numpy.maximum(R, Rmin)
-        smax = numpy.arcsinh(ksplit / alpha)
+        kscale = self._kscale / numpy.maximum(1.0, self._kscale * z / _Z_SCALE)
+        smax = numpy.arcsinh(ksplit / kscale)
         npanels = max(1, int(numpy.ceil(numpy.amax(smax, initial=0.0) / _PANEL_WIDTH)))
         s = (
             smax
             * (numpy.arange(npanels)[:, None] + (1.0 + _GL_X) / 2.0).ravel()
             / npanels
         )
-        k = alpha * numpy.sinh(s)
+        k = kscale * numpy.sinh(s)
         out = numpy.sum(
             numpy.tile(_GL_W / 2.0 / npanels, npanels)
             * smax
-            * alpha
+            * kscale
             * numpy.cosh(s)
             * integrand(k)
             * _bessels(kind, k * R),
@@ -355,6 +361,8 @@ class DoubleExponentialDiskPotential(Potential):
                     _KR_SPLIT,
                     _PANEL_WIDTH,
                     _MAX_KSCALE,
+                    self._kscale,
+                    _Z_SCALE,
                 ],
                 (1.0 + _GL_X) / 2.0,
                 _GL_W / 2.0,

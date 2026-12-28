@@ -23,6 +23,20 @@ at release.]
   axis (1e-6 at ``R = 1e-4 a``), is finite at ``R = 0``, where it was nan, and
   accepts arrays of ``R``.
 
+- Fixed ``DoubleExponentialDiskPotential`` near R=0 (within about 0.1 scale
+  lengths), in Python and C: at 0.01 scale lengths the potential was wrong by
+  1-2 per cent, and it went to zero for R -> 0. The potential, forces, and
+  second derivatives now have relative errors below about 2e-12 compared to
+  high-precision integrals (checked from R=0 to 1000 scale lengths, up to
+  10,000 scale lengths above the disk, and for scale heights up to 10,000
+  scale lengths), orbit integration in C is more than ten times faster, and
+  arrays are accepted. The parameters ``de_h`` and ``de_n`` no longer do
+  anything; they are deprecated and will be removed in v1.14.
+
+- Fixed the velocity dispersion that ``ChandrasekharDynamicalFrictionForce``
+  computes by default when the density falls exponentially: it could be lost to
+  roundoff at large radii.
+
 - Potentials and forces no longer hold lambda functions or closures that
   galpy builds itself, so that they can be pickled (e.g., to send them to
   other processes with ``multiprocessing``) whenever the functions given to

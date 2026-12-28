@@ -6,8 +6,9 @@
 #endif
 //Double exponential disk potential
 //int_0^inf f(k) B(kR) dk with the rule described in DoubleExponentialDiskPotential.py,
-//which also provides the nodes and weights
+//which also provides the nodes and weights (derivation: doc/source/notes/doubleexpdisk.rst)
 //args: amp, -4 pi alpha amp, alpha, beta, n, kR_split, panel width, max k/alpha,
+//scale of k in the plane, scale of k|z| above it,
 //then arrays of size n: panel nodes and weights, tail nodes, and
 //Re, Im of the tail weights for J0(x), J1(x), and J0(x)-J1(x)/x
 enum dexpIntegrand { DEXP_POT, DEXP_RFORCE, DEXP_ZFORCE, DEXP_R2, DEXP_Z2, DEXP_RZ };
@@ -115,7 +116,7 @@ static double dexpIntegral(enum dexpIntegrand type,double R,double z,
   double beta= *(args+3);
   int n= (int) *(args+4);
   double kRsplit= *(args+5);
-  double * xs= args + 8;
+  double * xs= args + 10;
   double * ws= xs + n;
   double * ys= ws + n;
   double * hr= ys + n + 2 * n * dexpBessel[type];
@@ -124,14 +125,16 @@ static double dexpIntegral(enum dexpIntegrand type,double R,double z,
   double fz= fabs(z);
   double ebetafz= exp( - beta * fz );
   double Rmin= kRsplit / *(args+7) / alpha;
-  double smax= asinh( kRsplit / ( R > Rmin ? R : Rmin ) / alpha );
+  double kscale= *(args+8);
+  if ( kscale * fz > *(args+9) ) kscale= *(args+9) / fz;
+  double smax= asinh( kRsplit / ( R > Rmin ? R : Rmin ) / kscale );
   int npanels= (int) ceil( smax / *(args+6) );
   double ds= smax / npanels;
   for (ii=0; ii < npanels; ii++)
     for (jj=0; jj < n; jj++) {
       s= ds * ( ii + *(xs+jj) );
       es= exp(s);
-      k= 0.5 * alpha * ( es - 1. / es );
+      k= 0.5 * kscale * ( es - 1. / es );
       x= k * R;
       switch ( dexpBessel[type] ) {
       case 0: B= gsl_sf_bessel_J0(x); break;
@@ -140,7 +143,7 @@ static double dexpIntegral(enum dexpIntegrand type,double R,double z,
 	B= gsl_sf_bessel_J0(x) - ( x > 0. ? gsl_sf_bessel_J1(x) / x : 0.5 );
       }
       p= alpha2 + k * k;
-      out+= *(ws+jj) * 0.5 * alpha * ( es + 1. / es ) * B
+      out+= *(ws+jj) * 0.5 * kscale * ( es + 1. / es ) * B
 	* dexpReal(type,k,beta,fz,ebetafz) / ( p * sqrt(p) * ( beta + k ) );
     }
   out*= ds;

@@ -422,6 +422,8 @@ Library reference
 
    reference/util.rst
 
+   notes/index.rst
+
 
 Acknowledging galpy
 --------------------

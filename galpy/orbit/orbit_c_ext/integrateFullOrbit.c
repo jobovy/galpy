@@ -201,7 +201,7 @@ void parse_leapFuncArgs_Full(int npot,
       potentialArgs->z2deriv= &DoubleExponentialDiskPotentialz2deriv;
       potentialArgs->Rzderiv= &DoubleExponentialDiskPotentialRzderiv;
       //Look at pot_args to figure out the number of arguments
-      potentialArgs->nargs= (int) (8 + 9 * *(*pot_args+4) );
+      potentialArgs->nargs= (int) (10 + 9 * *(*pot_args+4) );
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;
