@@ -3820,8 +3820,17 @@ def test_actionAngleStaeckel_python_scalar_only_potential():
     # angles agree with C's
     from galpy.actionAngle import actionAngleStaeckel
     from galpy.potential import DoubleExponentialDiskPotential, HernquistPotential
+    from galpy.potential.Potential import check_potential_inputs_not_arrays
 
-    pot = DoubleExponentialDiskPotential(
+    class ScalarOnlyDisk(DoubleExponentialDiskPotential):
+        _Rforce = check_potential_inputs_not_arrays(
+            DoubleExponentialDiskPotential._Rforce
+        )
+        _zforce = check_potential_inputs_not_arrays(
+            DoubleExponentialDiskPotential._zforce
+        )
+
+    pot = ScalarOnlyDisk(
         normalize=0.6, hr=1.0 / 3.0, hz=1.0 / 27.0
     ) + HernquistPotential(normalize=0.4, a=2.0)
     xv = (

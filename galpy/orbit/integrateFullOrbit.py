@@ -133,19 +133,7 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
             pot_args.extend([p._amp, p.a])
         elif isinstance(p, potential.DoubleExponentialDiskPotential):
             pot_type.append(11)
-            pot_args.extend(
-                [
-                    p._amp,
-                    -4.0 * numpy.pi * p._alpha * p._amp,
-                    p._alpha,
-                    p._beta,
-                    len(p._de_j1_xs),
-                ]
-            )
-            pot_args.extend(p._de_j0_xs)
-            pot_args.extend(p._de_j1_xs)
-            pot_args.extend(p._de_j0_weights)
-            pot_args.extend(p._de_j1_weights)
+            pot_args.extend(p._c_args())
         elif isinstance(p, potential.FlattenedPowerPotential):
             pot_type.append(12)
             pot_args.extend([p._amp, p.alpha, p.q2, p.core2])

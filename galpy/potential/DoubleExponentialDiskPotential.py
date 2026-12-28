@@ -4,21 +4,39 @@
 #
 #                                      rho(R,z) = rho_0 e^-R/h_R e^-|z|/h_z
 ###############################################################################
+import warnings
+
 import numpy
 from scipy import special
 
-from ..util import conversion
-from .Potential import Potential, check_potential_inputs_not_arrays
+from ..util import conversion, galpyWarning
+from .Potential import Potential
+
+# Integrals of f(k) J_nu(kR) over 0 < k < inf: Gauss-Legendre panels in
+# arcsinh(k/alpha) up to kR = _KR_SPLIT; beyond, J_nu = Re H_nu and the path turns to
+# kR = _KR_SPLIT + iy, where H_nu decays as e^-y (Gauss-Laguerre in y).
+# DoubleExponentialDiskPotential.c uses the same rule, with the nodes from here.
+_KR_SPLIT = 10.0
+_PANEL_WIDTH = 1.5
+_MAX_KSCALE = 1e15  # largest k/alpha needed, for R -> 0
+_N_NODES = 24
+_GL_X, _GL_W = numpy.polynomial.legendre.leggauss(_N_NODES)
+_TAIL_Y, _TAIL_W = special.roots_laguerre(_N_NODES)
+_TAIL_KR = _KR_SPLIT + 1j * _TAIL_Y
+_TAIL_H = [
+    1j * _TAIL_W * numpy.exp(1j * _KR_SPLIT) * special.hankel1e(nu, _TAIL_KR)
+    for nu in range(2)
+]
+# In the order of _bessels: J0(x), J1(x), and -J0''(x) = J0(x) - J1(x)/x
+_TAIL_H.append(_TAIL_H[0] - _TAIL_H[1] / _TAIL_KR)
 
 
-def _de_psi(t):
-    return t * numpy.tanh(numpy.pi / 2.0 * numpy.sinh(t))
-
-
-def _de_psiprime(t):
-    return (numpy.sinh(numpy.pi * numpy.sinh(t)) + numpy.pi * t * numpy.cosh(t)) / (
-        numpy.cosh(numpy.pi * numpy.sinh(t)) + 1
-    )
+def _bessels(kind, x):
+    if kind == 0:
+        return special.j0(x)
+    elif kind == 1:
+        return special.j1(x)
+    return (special.j0(x) - special.jv(2, x)) / 2.0
 
 
 class DoubleExponentialDiskPotential(Potential):
@@ -38,8 +56,8 @@ class DoubleExponentialDiskPotential(Potential):
         normalize=False,
         ro=None,
         vo=None,
-        de_h=1e-3,
-        de_n=10000,
+        de_h=None,
+        de_n=None,
     ):
         """
         Initialize a double exponential disk potential
@@ -54,10 +72,8 @@ class DoubleExponentialDiskPotential(Potential):
             Scale-height.
         normalize : bool or float, optional
             If True, normalize such that vc(1.,0.)=1., or, if given as a number, such that the force is this fraction of the force necessary to make vc(1.,0.)=1.
-        de_h : float, optional
-            Step used in numerical integration.
-        de_n : int, optional
-            Number of points used in numerical integration (use 1000 for a lower accuracy version that is typically still high accuracy enough, but faster).
+        de_h, de_n : optional
+            No longer used (these set the step and number of points of a previous numerical integration).
         ro : float, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float, optional
@@ -68,6 +84,7 @@ class DoubleExponentialDiskPotential(Potential):
         - 2010-04-16 - Written - Bovy (NYU)
         - 2013-01-01 - Re-implemented using faster integration techniques - Bovy (IAS)
         - 2020-12-24 - Re-implemented again using more accurate integration techniques for Bessel integrals - Bovy (UofT)
+        - 2026-12-27 - Integrate along the real axis and a complex contour, accurate at any R - Bovy (UofT)
         """
         Potential.__init__(self, amp=amp, ro=ro, vo=vo, amp_units="density")
         hr = conversion.parse_length(hr, ro=self._ro)
@@ -82,50 +99,69 @@ class DoubleExponentialDiskPotential(Potential):
         self._alpha = 1.0 / self._hr
         self._beta = 1.0 / self._hz
         self._zforceNotSetUp = True  # We have not calculated a typical Kz yet
-        # For double-exponential formula
-        self._de_h = de_h
-        self._de_n = de_n
-        self._de_j0zeros = special.jn_zeros(0, self._de_n) / numpy.pi
-        self._de_j1zeros = special.jn_zeros(1, self._de_n) / numpy.pi
-        self._de_j0_xs = numpy.pi / self._de_h * _de_psi(self._de_h * self._de_j0zeros)
-        self._de_j0_weights = (
-            2.0
-            / (
-                numpy.pi
-                * self._de_j0zeros
-                * special.j1(numpy.pi * self._de_j0zeros) ** 2.0
+        if de_h is not None or de_n is not None:
+            warnings.warn(
+                "DoubleExponentialDiskPotential no longer uses de_h= and de_n=",
+                galpyWarning,
             )
-            * special.j0(self._de_j0_xs)
-            * _de_psiprime(self._de_h * self._de_j0zeros)
-        )
-        self._de_j1_xs = numpy.pi / self._de_h * _de_psi(self._de_h * self._de_j1zeros)
-        self._de_j1_weights = (
-            2.0
-            / (
-                numpy.pi
-                * self._de_j1zeros
-                * special.jv(2, numpy.pi * self._de_j1zeros) ** 2.0
-            )
-            * special.j1(self._de_j1_xs)
-            * _de_psiprime(self._de_h * self._de_j1zeros)
-        )
-        # Potential at zero in case we want that
-        _gamma = self._beta / self._alpha
-        _gamma2 = _gamma**2.0
-        self._pot_zero = (
-            2.0 * (_gamma - 1.0) * numpy.sqrt(1.0 + _gamma2)
-            + 2.0 * numpy.arctanh(1.0 / numpy.sqrt(1.0 + _gamma2))
-            - numpy.log(1.0 - _gamma / numpy.sqrt(1.0 + _gamma2))
-            + numpy.log(1.0 + _gamma / numpy.sqrt(1.0 + _gamma2))
-        ) / (2.0 * (1.0 + _gamma2) ** 1.5)
-        self._pot_zero *= -4.0 * numpy.pi / self._alpha**2.0
         # Normalize?
         if normalize or (
             isinstance(normalize, (int, float)) and not isinstance(normalize, bool)
         ):  # pragma: no cover
             self.normalize(normalize)
 
-    def _evaluate(self, R, z, phi=0.0, t=0.0, dR=0, dphi=0):
+    def _integral(self, R, z, func, kind):
+        """int_0^inf dk func(k,k_diff,e^-beta|z|) B(kR) / (alpha^2+k^2)^1.5 / (beta+k)
+
+        with k_diff = (e^-k|z|-e^-beta|z|)/(beta-k) and B given by kind (see _bessels).
+        """
+        alpha, beta = self._alpha, self._beta
+        R, z = numpy.broadcast_arrays(
+            numpy.minimum(numpy.fabs(R), 1e300), numpy.minimum(numpy.fabs(z), 1e300)
+        )
+        R, z = R[..., None], z[..., None]
+        expbz = numpy.exp(-beta * z)
+
+        def integrand(k):
+            q = beta - k
+            up = numpy.real(q) <= 0.0
+            # The larger exponential in front, so that nothing overflows
+            aq = numpy.where(up, -q, q)
+            aq0 = aq == 0.0
+            diff = numpy.where(up, expbz, numpy.exp(-k * z)) * numpy.where(
+                aq0, z, -numpy.expm1(-aq * z) / numpy.where(aq0, 1.0, aq)
+            )
+            return func(k, diff, expbz) / (alpha**2.0 + k**2.0) ** 1.5 / (beta + k)
+
+        Rmin = _KR_SPLIT / _MAX_KSCALE / alpha
+        ksplit = _KR_SPLIT / numpy.maximum(R, Rmin)
+        smax = numpy.arcsinh(ksplit / alpha)
+        npanels = max(1, int(numpy.ceil(numpy.amax(smax, initial=0.0) / _PANEL_WIDTH)))
+        s = (
+            smax
+            * (numpy.arange(npanels)[:, None] + (1.0 + _GL_X) / 2.0).ravel()
+            / npanels
+        )
+        k = alpha * numpy.sinh(s)
+        out = numpy.sum(
+            numpy.tile(_GL_W / 2.0 / npanels, npanels)
+            * smax
+            * alpha
+            * numpy.cosh(s)
+            * integrand(k)
+            * _bessels(kind, k * R),
+            axis=-1,
+        )
+        # The rest is negligible where ksplit has been limited
+        tail = R > Rmin
+        Rt = numpy.where(tail, R, 1.0)
+        return out + numpy.where(
+            tail[..., 0],
+            numpy.sum((_TAIL_H[kind] * integrand(_TAIL_KR / Rt)).real / Rt, axis=-1),
+            0.0,
+        )
+
+    def _evaluate(self, R, z, phi=0.0, t=0.0):
         """
         Evaluate the potential at (R,z)
 
@@ -144,52 +180,17 @@ class DoubleExponentialDiskPotential(Potential):
         -------
         float
             Potential at (R,z)
-
-        Notes
-        -----
-        - 2010-04-16 - Written - Bovy (NYU)
-        - 2012-12-26 - New method using Gaussian quadrature between zeros - Bovy (IAS)
-        - 2020-12-24 - New method using Ogata's Bessel integral formula - Bovy (UofT)
         """
-        if isinstance(R, (float, int)):
-            floatIn = True
-            R = numpy.atleast_1d(R)
-            z = numpy.atleast_1d(z)
-        else:
-            if isinstance(z, float):
-                z = z * numpy.ones_like(R)
-            floatIn = False
-            outShape = R.shape  # this code can't do arbitrary shapes
-            R = R.flatten()
-            z = z.flatten()
-        fun = lambda x: (
-            (self._alpha**2.0 + (x / R[:, numpy.newaxis]) ** 2.0) ** -1.5
-            * (
-                self._beta
-                * numpy.exp(-x / R[:, numpy.newaxis] * numpy.fabs(z[:, numpy.newaxis]))
-                - x
-                / R[:, numpy.newaxis]
-                * numpy.exp(-self._beta * numpy.fabs(z[:, numpy.newaxis]))
-            )
-            / (self._beta**2.0 - (x / R[:, numpy.newaxis]) ** 2.0)
-        )
-        out = (
+        return (
             -4.0
             * numpy.pi
             * self._alpha
-            / R
-            * numpy.nansum(fun(self._de_j0_xs) * self._de_j0_weights, axis=1)
+            * self._integral(R, z, lambda k, d, e: e + self._beta * d, 0)
         )
-        out[(R == 0) * (z == 0)] = self._pot_zero
-        if floatIn:
-            return out[0]
-        else:
-            return numpy.reshape(out, outShape)
 
-    @check_potential_inputs_not_arrays
     def _Rforce(self, R, z, phi=0.0, t=0.0):
         """
-        Evaluate radial force K_R  (R,z)
+        Evaluate radial force K_R (R,z)
 
         Parameters
         ----------
@@ -206,34 +207,17 @@ class DoubleExponentialDiskPotential(Potential):
         -------
         float
             Radial force (R,z)
-
-        Notes
-        -----
-        - 2010-04-16 - Written - Bovy (NYU)
-        - 2012-12-26 - New method using Gaussian quadrature between zeros - Bovy (IAS)
-        - 2020-12-24 - New method using Ogata's Bessel integral formula - Bovy (UofT)
         """
-        fun = lambda x: (
-            x
-            * (self._alpha**2.0 + (x / R) ** 2.0) ** -1.5
-            * (
-                self._beta * numpy.exp(-x / R * numpy.fabs(z))
-                - x / R * numpy.exp(-self._beta * numpy.fabs(z))
-            )
-            / (self._beta**2.0 - (x / R) ** 2.0)
-        )
         return (
             -4.0
             * numpy.pi
             * self._alpha
-            / R**2.0
-            * numpy.nansum(fun(self._de_j1_xs) * self._de_j1_weights)
+            * self._integral(R, z, lambda k, d, e: k * (e + self._beta * d), 1)
         )
 
-    @check_potential_inputs_not_arrays
     def _zforce(self, R, z, phi=0.0, t=0.0):
         """
-        Evaluate vertical force K_z  (R,z)
+        Evaluate vertical force K_z (R,z)
 
         Parameters
         ----------
@@ -250,40 +234,19 @@ class DoubleExponentialDiskPotential(Potential):
         -------
         float
             Vertical force (R,z)
-
-        Notes
-        -----
-        - 2010-04-16 - Written - Bovy (NYU)
-        - 2012-12-26 - New method using Gaussian quadrature between zeros - Bovy (IAS)
-        - 2020-12-24 - New method using Ogata's Bessel integral formula - Bovy (UofT)
         """
-        fun = lambda x: (
-            (self._alpha**2.0 + (x / R) ** 2.0) ** -1.5
-            * x
-            / R
-            * (
-                numpy.exp(-x / R * numpy.fabs(z))
-                - numpy.exp(-self._beta * numpy.fabs(z))
-            )
-            / (self._beta**2.0 - (x / R) ** 2.0)
-        )
-        out = (
+        return (
             -4.0
             * numpy.pi
             * self._alpha
             * self._beta
-            / R
-            * numpy.nansum(fun(self._de_j0_xs) * self._de_j0_weights)
+            * numpy.sign(z)
+            * self._integral(R, z, lambda k, d, e: k * d, 0)
         )
-        if z > 0.0:
-            return out
-        else:
-            return -out
 
-    @check_potential_inputs_not_arrays
     def _R2deriv(self, R, z, phi=0.0, t=0.0):
         """
-        Evaluate radial force K_R (R,z) R2 derivative
+        Evaluate the second radial derivative of the potential
 
         Parameters
         ----------
@@ -299,37 +262,18 @@ class DoubleExponentialDiskPotential(Potential):
         Returns
         -------
         float
-            -d K_R (R,z) d R
-
-        Notes
-        -----
-        - 2012-12-27 - Written - Bovy (IAS)
-        - 2020-12-24 - New method using Ogata's Bessel integral formula - Bovy (UofT)
+            d2Phi/dR2
         """
-        fun = lambda x: (
-            x**2
-            * (self._alpha**2.0 + (x / R) ** 2.0) ** -1.5
-            * (
-                self._beta * numpy.exp(-x / R * numpy.fabs(z))
-                - x / R * numpy.exp(-self._beta * numpy.fabs(z))
-            )
-            / (self._beta**2.0 - (x / R) ** 2.0)
-        )
         return (
             4.0
             * numpy.pi
             * self._alpha
-            / R**3.0
-            * numpy.nansum(
-                fun(self._de_j0_xs) * self._de_j0_weights
-                - fun(self._de_j1_xs) / self._de_j1_xs * self._de_j1_weights
-            )
+            * self._integral(R, z, lambda k, d, e: k**2.0 * (e + self._beta * d), 2)
         )
 
-    @check_potential_inputs_not_arrays
     def _z2deriv(self, R, z, phi=0.0, t=0.0):
         """
-        Evaluate vertical force K_Z (R,z) Z2 derivative
+        Evaluate the second vertical derivative of the potential
 
         Parameters
         ----------
@@ -345,79 +289,44 @@ class DoubleExponentialDiskPotential(Potential):
         Returns
         -------
         float
-            -d K_Z (R,z) d Z
-
-        Notes
-        -----
-        - 2012-12-26 - Written - Bovy (IAS)
-        - 2020-12-24 - New method using Ogata's Bessel integral formula - Bovy (UofT)
+            d2Phi/dz2
         """
-        fun = lambda x: (
-            (self._alpha**2.0 + (x / R) ** 2.0) ** -1.5
-            * x
-            / R
-            * (
-                x / R * numpy.exp(-x / R * numpy.fabs(z))
-                - self._beta * numpy.exp(-self._beta * numpy.fabs(z))
-            )
-            / (self._beta**2.0 - (x / R) ** 2.0)
+        return (
+            4.0
+            * numpy.pi
+            * self._alpha
+            * self._beta
+            * self._integral(R, z, lambda k, d, e: k * (e - k * d), 0)
         )
+
+    def _Rzderiv(self, R, z, phi=0.0, t=0.0):
+        """
+        Evaluate the mixed R,z derivative of the potential
+
+        Parameters
+        ----------
+        R : float
+            Cylindrical Galactocentric radius
+        z : float
+            Vertical height
+        phi : float, optional
+            Azimuth (default: 0.0)
+        t : float, optional
+            Time (default: 0.0)
+
+        Returns
+        -------
+        float
+            d2Phi/dRdz
+        """
         return (
             -4.0
             * numpy.pi
             * self._alpha
             * self._beta
-            / R
-            * numpy.nansum(fun(self._de_j0_xs) * self._de_j0_weights)
+            * numpy.sign(z)
+            * self._integral(R, z, lambda k, d, e: k**2.0 * d, 1)
         )
-
-    @check_potential_inputs_not_arrays
-    def _Rzderiv(self, R, z, phi=0.0, t=0.0):
-        """
-        Evaluate mixed R,z derivative d2phi/dR/dz.
-
-        Parameters
-        ----------
-        R : float
-            Cylindrical Galactocentric radius
-        z : float
-            Vertical height
-        phi : float, optional
-            Azimuth (default: 0.0)
-        t : float, optional
-            Time (default: 0.0)
-
-        Returns
-        -------
-        float
-            d2phi/dR/dz
-
-        Notes
-        -----
-        - 2013-08-28 - Written - Bovy (IAS)
-        - 2020-12-24 - New method using Ogata's Bessel integral formula - Bovy (UofT)
-        """
-        fun = lambda x: (
-            (self._alpha**2.0 + (x / R) ** 2.0) ** -1.5
-            * (x / R) ** 2.0
-            * (
-                numpy.exp(-x / R * numpy.fabs(z))
-                - numpy.exp(-self._beta * numpy.fabs(z))
-            )
-            / (self._beta**2.0 - (x / R) ** 2.0)
-        )
-        out = (
-            -4.0
-            * numpy.pi
-            * self._alpha
-            * self._beta
-            / R
-            * numpy.nansum(fun(self._de_j1_xs) * self._de_j1_weights)
-        )
-        if z > 0.0:
-            return out
-        else:
-            return -out
 
     def _dens(self, R, z, phi=0.0, t=0.0):
         return numpy.exp(-self._alpha * R - self._beta * numpy.fabs(z))
@@ -428,4 +337,25 @@ class DoubleExponentialDiskPotential(Potential):
             * numpy.exp(-self._alpha * R)
             / self._beta
             * (1.0 - numpy.exp(-self._beta * numpy.fabs(z)))
+        )
+
+    def _c_args(self):
+        """The arguments of the C implementation: parameters, then the nodes and weights"""
+        return numpy.concatenate(
+            (
+                [
+                    self._amp,
+                    -4.0 * numpy.pi * self._alpha * self._amp,
+                    self._alpha,
+                    self._beta,
+                    _N_NODES,
+                    _KR_SPLIT,
+                    _PANEL_WIDTH,
+                    _MAX_KSCALE,
+                ],
+                (1.0 + _GL_X) / 2.0,
+                _GL_W / 2.0,
+                _TAIL_Y,
+                *[part for h in _TAIL_H for part in (h.real, h.imag)],
+            )
         )

@@ -808,7 +808,6 @@ def _make_pots_potential_array_input():
         "KuijkenDubinskiDiskExpansionPotential",
     ]
     rmpots.append("FerrersPotential")
-    rmpots.append("DoubleExponentialDiskPotential")
     rmpots.append("RazorThinExponentialDiskPotential")
     rmpots.append("AnyAxisymmetricRazorThinDiskPotential")
     # These cannot be setup without arguments
@@ -856,7 +855,6 @@ def _make_pots_toVertical_array():
         "KuijkenDubinskiDiskExpansionPotential",
     ]
     rmpots.append("FerrersPotential")
-    rmpots.append("DoubleExponentialDiskPotential")
     rmpots.append("RazorThinExponentialDiskPotential")
     rmpots.append("AnyAxisymmetricRazorThinDiskPotential")
     rmpots.append("AnySphericalPotential")
@@ -8957,6 +8955,122 @@ def test_kuijkendubinski_t_forwarding():
         "Python and C orbit integration disagree for a time-dependent "
         "DiskMultipoleExpansionPotential (t not forwarded consistently)"
     )
+    return None
+
+
+# The DoubleExponentialDiskPotential at, near, and away from R=0: Phi, FR, Fz, and
+# d2Phi/dR2, d2Phi/dz2, d2Phi/dRdz for hr=1/3, hz=1/27 from integrating over k along
+# the real axis with mpmath (25 digits)
+_DOUBLEEXP_REFERENCE = {
+    (0.0, 0.1): (
+        -0.12305837423066215,
+        0.0,
+        -0.23049722795939891,
+        0.62924067566749213,
+        -0.41395197091925178,
+        0.0,
+    ),
+    (1e-4, 0.02): (
+        -0.14031917605123719,
+        -0.00012984338407572863,
+        -0.13872824760847953,
+        1.2977019307894224,
+        4.7246981630041196,
+        -0.0010153189087675624,
+    ),
+    (0.003, 0.02): (
+        -0.14031340179209014,
+        -0.0038321463781631887,
+        -0.13868425579457296,
+        1.2557918505400379,
+        4.7242449579653708,
+        -0.028797924181073154,
+    ),
+    (0.02, 0.1): (
+        -0.12293503483217913,
+        -0.01219691903743285,
+        -0.22947529487106214,
+        0.58825640667002543,
+        -0.4027545404962511,
+        -0.09897993477444036,
+    ),
+    (1.0, 0.1): (
+        -0.054956872097787647,
+        -0.048760486566430141,
+        -0.023376651281877136,
+        -0.061796324971311103,
+        0.055082480406308811,
+        -0.061475776423781879,
+    ),
+}
+
+
+def test_DoubleExponentialDiskPotential_anyR():
+    dp = potential.DoubleExponentialDiskPotential(hr=1.0 / 3.0, hz=1.0 / 27.0)
+    funcs = [dp, dp.Rforce, dp.zforce, dp.R2deriv, dp.z2deriv, dp.Rzderiv]
+    Rs, zs = numpy.array(list(_DOUBLEEXP_REFERENCE)).T
+    refs = numpy.array(list(_DOUBLEEXP_REFERENCE.values())).T
+    for ii, (func, ref) in enumerate(zip(funcs, refs)):
+        # zforce and Rzderiv are odd in z
+        for sign in (1.0, -1.0):
+            sref = ref * (sign if ii in (2, 5) else 1.0)
+            numpy.testing.assert_allclose(func(Rs, sign * zs), sref, rtol=1e-13)
+            for R, z, val in zip(Rs, zs, sref):
+                numpy.testing.assert_allclose(func(R, sign * z), val, rtol=1e-13)
+    # Zero in the plane by symmetry
+    assert dp.zforce(0.5, 0.0) == 0.0 and dp.Rzderiv(0.5, 0.0) == 0.0
+    # Center: closed form of the potential
+    g = 9.0
+    s = numpy.sqrt(1.0 + g**2.0)
+    pot0 = (
+        -4.0
+        * numpy.pi
+        / 9.0
+        * ((g - 1.0) * s + numpy.arctanh(1.0 / s) + numpy.arctanh(g / s))
+        / s**3.0
+    )
+    numpy.testing.assert_allclose(dp(0.0, 0.0), pot0, rtol=1e-13)
+    return None
+
+
+def test_DoubleExponentialDiskPotential_anyR_c():
+    # The C version agrees with Python, also near R=0 and for different shapes
+    from galpy.potential.interpRZPotential import eval_force_c, eval_potential_c
+
+    Rs = numpy.array([0.0, 1e-8, 1e-4, 0.003, 0.03, 0.3, 1.0, 1.0, 5.0, 50.0])
+    zs = numpy.array([0.1, 0.0, 0.02, -0.02, 0.5, 0.0, 0.1, 3.0, -0.3, 1.0])
+    for hr, hz in [(1.0 / 3.0, 1.0 / 27.0), (0.5, 0.5), (0.2, 1.0)]:
+        dp = potential.DoubleExponentialDiskPotential(hr=hr, hz=hz)
+        for cval, val in (
+            (eval_potential_c(dp, Rs, zs)[0], dp(Rs, zs)),
+            (eval_force_c(dp, Rs, zs)[0], dp.Rforce(Rs, zs)),
+            (eval_force_c(dp, Rs, zs, zforce=True)[0], dp.zforce(Rs, zs)),
+        ):
+            numpy.testing.assert_allclose(cval, val, rtol=1e-11, atol=1e-15)
+    return None
+
+
+def test_DoubleExponentialDiskPotential_orbit_near_axis():
+    # An orbit through the center region, where the potential used to be wrong,
+    # conserves energy, in C and in Python, and its phase-space volume in C
+    from galpy.orbit import Orbit
+
+    dp = potential.DoubleExponentialDiskPotential(normalize=1.0, hr=1.0 / 3.0, hz=0.04)
+    ts = numpy.linspace(0.0, 5.0, 101)
+    for method in ["dop853_c", "dop853"]:
+        o = Orbit([0.3, 0.1, 0.002, 0.05, 0.1, 0.0])
+        o.integrate(ts, dp, method=method)
+        assert numpy.amin(o.R(ts)) < 0.003, "Orbit does not come close to the axis"
+        assert numpy.ptp(o.E(ts)) < 1e-9, f"{method} orbit does not conserve energy"
+    return None
+
+
+def test_DoubleExponentialDiskPotential_unused_quadrature_parameters():
+    from galpy.util import galpyWarning
+
+    with pytest.warns(galpyWarning, match="no longer uses de_h= and de_n="):
+        dp = potential.DoubleExponentialDiskPotential(de_n=1000)
+    assert dp(1.0, 0.1) == potential.DoubleExponentialDiskPotential()(1.0, 0.1)
     return None
 
 
