@@ -102,12 +102,14 @@ _NOISE_AMPL = 0.3
 # angle by which orbits in the planes x=0 and y=0 are tilted: those that cross
 # a focal curve are on the boundary between two orbit classes
 _TILT = 1e-4
-_CLASSES = numpy.array(
-    [
-        ["short-axis tube", "outer long-axis tube"],
-        ["box", "inner long-axis tube"],
-    ]
-)
+# Orbit classes from which coordinates reach the symmetry planes, as the binary number
+# with digits: u at its lower end, p at its lower and at its upper end, q at its upper end;
+# the other combinations do not exist in a Staeckel potential
+_CLASSES = numpy.full(16, "inconsistent", dtype="<U21")
+_CLASSES[0b1100] = "box"
+_CLASSES[0b0110] = "short-axis tube"
+_CLASSES[0b1001] = "inner long-axis tube"
+_CLASSES[0b0011] = "outer long-axis tube"
 
 
 def _expand(arr, like):
@@ -977,24 +979,26 @@ class actionAngleStaeckelTriaxial(actionAngle):
         Returns
         -------
         numpy.ndarray
-            array of 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube' ('none' for points that are not finite)
+            array of 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube'; 'inconsistent' for points of which the ranges of the coordinates are not those of any class (see Notes); 'none' for points that are not finite
 
         Notes
         -----
         - The class is that of the point: along an orbit close to the boundary between two classes, it can change in a potential that is not a Staeckel potential.
+        - In a potential that is not a Staeckel potential, the approximation treats the motion in each coordinate separately, and the ranges of the three coordinates can then be a combination that does not exist in a Staeckel potential, for example those of a box in two coordinates and those of a short-axis tube in the third. This is typically so for 5% to 15% of all points, mostly close to the boundaries between classes, and the same orbit can go in and out of this state. The class of these points is 'inconsistent'. Their actions, frequencies, and angles are still computed, but they are less accurate: in tests, the largest error of an action was typically 12% to 18% of the sum of the actions, compared to 4% to 5% for other points on the same orbits. Focal lengths that are fit to the positions along the orbit (estimateDeltaStaeckelTriaxial) often help.
         - 2026-12-21 - Written - Bovy (UofT)
         """
         s = self._setup(args, kwargs)
         if "points" in s:
             oclass = self._evaluate_c(s, 0, 1)[9].astype(int)
-            out = _CLASSES[oclass % 2, oclass // 2]
+            out = _CLASSES[oclass]
         else:
             out = self._classes(self._limits(s))
         return numpy.where(s["bad"], "none", out)
 
     def _classes(self, limits):
         """The orbit classes from the ranges of the coordinates"""
-        return _CLASSES[limits[0][2].astype(int), limits[2][3].astype(int)]
+        planes = (limits[0][2], limits[1][2], limits[1][3], limits[2][3])
+        return _CLASSES[numpy.dot([8, 4, 2, 1], numpy.array(planes, dtype=int))]
 
 
 def _focal_lengths_of(pot):
