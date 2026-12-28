@@ -20,6 +20,7 @@ from galpy.actionAngle import (
     estimateDeltaStaeckelTriaxial,
     estimateRotationStaeckelTriaxial,
 )
+from galpy.actionAngle.actionAngleStaeckelTriaxial_c import potential_in_c
 from galpy.backend import as_numpy
 from galpy.orbit import Orbit
 from galpy.potential import (
@@ -521,3 +522,28 @@ def test_orbit_changed_arguments(backend):
         ({}, own),
     ):
         assert abs(jr(**kw) - expected) < 1e-10
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_c_for_backend_parameters(backend):
+    # C is used when parameters are jax/torch arrays that are not differentiated
+    param = _arr(backend, 0.8)
+    pot = PerfectEllipsoidPotential(a=1.0, b=param, c=0.6)
+    assert potential_in_c(pot)
+    ref = PerfectEllipsoidPotential(a=1.0, b=0.8, c=0.6)
+    out = [
+        numpy.array([as_numpy(j) for j in aA(*_ORBITS.T)])
+        for aA in (
+            actionAngleStaeckelTriaxial(pot=p, delta1=0.6, delta2=0.28**0.5, c=True)
+            for p in (pot, ref)
+        )
+    ]
+    assert numpy.all(numpy.fabs(out[0] - out[1]) < 1e-13)
+    ts = numpy.linspace(0.0, 1.0, 3)
+    for vxvv in (_ORBITS[1], _ORBITS[1][[0, 1, 2, 5]]):
+        out = []
+        for p in (pot, ref):
+            o = Orbit(vxvv)
+            o.integrate(ts, p, method="dop853_c")
+            out.append(as_numpy(o.x(ts)))
+        assert numpy.all(numpy.fabs(out[0] - out[1]) < 1e-13)

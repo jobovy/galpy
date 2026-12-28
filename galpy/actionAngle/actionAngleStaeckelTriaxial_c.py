@@ -83,8 +83,8 @@ def actionAngleStaeckelTriaxial_c(pot, points, mode, order):
 
 def potential_in_c(pot):
     """Whether the value of the potential, rather than just its forces, is implemented in
-    C; False for jax/torch parameters, whose derivatives C does not give"""
-    if param_grad_array(pot, any_backend=True) is not None:
+    C; False for a parameter that is traced or differentiated, which C cannot take"""
+    if param_grad_array(pot) is not None:
         return False
     point = numpy.ones((1, _NCOLIN))
     return actionAngleStaeckelTriaxial_c(pot, point, 0, 1)[1] >= 0

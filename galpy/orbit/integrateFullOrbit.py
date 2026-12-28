@@ -8,6 +8,7 @@ from numpy.ctypeslib import ndpointer
 from scipy import integrate
 
 from .. import potential
+from ..backend import to_host
 from ..potential.DissipativeForce import _isDissipative
 from ..potential.Potential import (
     _evaluatephitorques,
@@ -307,16 +308,19 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
             pot_args.append(p._glorder)
             pot_args.extend([p._glx[ii] for ii in range(p._glorder)])
             # this adds some common factors to the integration weights
+            b, c, b2, c2 = (
+                numpy.asarray(to_host(v))[()] for v in (p._b, p._c, p._b2, p._c2)
+            )
             pot_args.extend(
                 [
                     -4.0
                     * numpy.pi
                     * p._glw[ii]
-                    * p._b
-                    * p._c
+                    * b
+                    * c
                     / numpy.sqrt(
-                        (1.0 + (p._b2 - 1.0) * p._glx[ii] ** 2.0)
-                        * (1.0 + (p._c2 - 1.0) * p._glx[ii] ** 2.0)
+                        (1.0 + (b2 - 1.0) * p._glx[ii] ** 2.0)
+                        * (1.0 + (c2 - 1.0) * p._glx[ii] ** 2.0)
                     )
                     for ii in range(p._glorder)
                 ]

@@ -330,16 +330,20 @@ def _parse_pot(pot, t=None):
             pot_args.append(p._Pot._glorder)
             pot_args.extend([p._Pot._glx[ii] for ii in range(p._Pot._glorder)])
             # this adds some common factors to the integration weights
+            b, c, b2, c2 = (
+                numpy.asarray(to_host(v))[()]
+                for v in (p._Pot._b, p._Pot._c, p._Pot._b2, p._Pot._c2)
+            )
             pot_args.extend(
                 [
                     -4.0
                     * numpy.pi
                     * p._Pot._glw[ii]
-                    * p._Pot._b
-                    * p._Pot._c
+                    * b
+                    * c
                     / numpy.sqrt(
-                        (1.0 + (p._Pot._b2 - 1.0) * p._Pot._glx[ii] ** 2.0)
-                        * (1.0 + (p._Pot._c2 - 1.0) * p._Pot._glx[ii] ** 2.0)
+                        (1.0 + (b2 - 1.0) * p._Pot._glx[ii] ** 2.0)
+                        * (1.0 + (c2 - 1.0) * p._Pot._glx[ii] ** 2.0)
                     )
                     for ii in range(p._Pot._glorder)
                 ]
