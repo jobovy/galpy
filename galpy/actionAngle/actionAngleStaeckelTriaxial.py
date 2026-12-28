@@ -78,7 +78,7 @@ _NFAMILY = 40
 _NSCAN = 24
 _SCANSTEP = numpy.pi / 2.0 / _NSCAN
 _NUSTEP = 400
-_NBISECT = 52
+_NZERO = 100
 # amplitudes of (u,p,q) below which the frequency of an oscillation is that of a
 # harmonic oscillator, and steps in the second derivative that it follows from;
 # smaller for q, for which thin disks have structure on small scales
@@ -1122,22 +1122,55 @@ def _turning_point(func, x0, end):
     """The first zero of func (>= 0 at x0) between x0 and end: (zero, False),
     or (end, True) where there is none"""
     inside, outside = x0, end
+    finside = func(x0)
+    foutside = numpy.full(x0.shape, -1.0)
     found = numpy.zeros(x0.shape, dtype=bool)
     nscan = numpy.ceil(numpy.fabs(end - x0) / _SCANSTEP).clip(1, _NSCAN)
-    for ii in range(1, int(numpy.amax(nscan, initial=1)) + 1):
+    for ii in range(1, _NSCAN + 1):
         x = numpy.where(ii < nscan, x0 + (end - x0) * ii / nscan, end)
-        negative = (func(x) < 0.0) & ~found
-        outside = numpy.where(negative, x, outside)
-        found = found | negative
-        inside = numpy.where(found, inside, x)
-    for _ in range(_NBISECT):
-        mid = (inside + outside) / 2.0
-        negative = func(mid) < 0.0
-        inside, outside = (
-            numpy.where(negative, inside, mid),
-            numpy.where(negative, mid, outside),
-        )
+        fx = func(x)
+        new = (fx < 0.0) & ~found
+        outside, foutside = numpy.where(new, [x, fx], [outside, foutside])
+        found = found | new
+        inside, finside = numpy.where(found, [inside, finside], [x, fx])
+        if numpy.all(found | (ii >= nscan)):
+            break
+    # (rounding can put the point itself just outside of its range)
+    solve = found & (finside > 0.0)
+    if numpy.any(solve):
+        zero = _find_zero(func, inside, finside, outside, foutside, solve)
+        inside = numpy.where(solve, zero, inside)
     return numpy.where(found, inside, end), ~found
+
+
+def _find_zero(func, a, fa, b, fb, solve):
+    """The zeros of func between a and b, where it is fa and fb, for the elements
+    solve, with the method of Chandrupatla (1997)"""
+    todo, c, fc = solve, a, fa
+    t = numpy.full(a.shape, 0.5)
+    with numpy.errstate(divide="ignore", invalid="ignore"):
+        for _ in range(_NZERO):
+            x = numpy.where(todo, a + t * (b - a), a)
+            fx = numpy.where(todo, func(x), fa)
+            same = (fx > 0.0) == (fa > 0.0)
+            newb = numpy.where(same, [b, fb, a, fa], [a, fa, b, fb])
+            b, fb, c, fc = numpy.where(todo, newb, [b, fb, c, fc])
+            a, fa = x, fx
+            # half of the tolerance relative to the size of the interval
+            tol = (1e-15 + 4e-16 * numpy.fabs(a)) / numpy.fabs(b - a)
+            todo = todo & (fa != 0.0) & (tol <= 0.5)
+            if not numpy.any(todo):
+                break
+            # inverse quadratic interpolation where that is safe, otherwise bisection
+            xi, phi = (a - b) / (c - b), (fa - fb) / (fc - fb)
+            t = numpy.where(
+                (phi**2.0 < xi) & ((1.0 - phi) ** 2.0 < 1.0 - xi),
+                fa / (fb - fa) * fc / (fb - fc)
+                + (c - a) / (b - a) * fa / (fc - fa) * fb / (fc - fb),
+                0.5,
+            )
+            t = numpy.clip(t, tol, 1.0 - tol)
+    return numpy.where(numpy.fabs(fa) < numpy.fabs(fb), a, b)
 
 
 @potential_physical_input
