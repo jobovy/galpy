@@ -665,40 +665,71 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """The actions, frequencies, and angles of a family of tori of the inverse:
         w = (J,theta) is corrected by the difference between the transformations T
         in the Staeckel potentials of the tori through the point and through the
-        family's point at w, until these are the same point"""
+        family's point at w, until these are the same point. This difference is
+        close to the error in w; Broyden's method learns how it is not"""
         wrap = lambda angle: (angle + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
         transform = lambda s: numpy.array(self._integrate_setup(s, kwargs, True, True))[
             [0, 1, 2, 6, 7, 8]
         ]
         target = transform(s)
         same = self._classes(self._limits(s)) == self._class
+        # the best w so far, its difference, and the step from it
         w = numpy.where(same, target, numpy.nan)
-        change = numpy.full(w.shape[1], numpy.inf)
+        npt = w.shape[1]
+        scale = numpy.ones((6, npt))
+        scale[:3] = numpy.sum(numpy.fabs(target[:3]), axis=0)
+        diff, step = numpy.zeros((6, npt)), numpy.zeros((6, npt))
+        change = numpy.full(npt, numpy.inf)
+        inverse = numpy.tile(numpy.eye(6), (npt, 1, 1))
+        damp = numpy.ones(npt)
         todo = numpy.flatnonzero(numpy.all(numpy.isfinite(w), axis=0))
         with warnings.catch_warnings():
             # (there is a single warning for all of the points below)
             warnings.simplefilter("ignore", galpyWarning)
-            for _ in range(_NFAMILY):
+            for ii in range(_NFAMILY):
                 if len(todo) == 0:
                     break
-                xv = self._family.evaluate(w[:3, todo], w[3:, todo])
-                inside = numpy.all(numpy.isfinite(xv), axis=0)
-                todo, xv = todo[inside], xv[:, inside]
-                if len(todo) == 0:
-                    break
-                diff = target[:, todo] - transform(self._setup(tuple(xv), {}))
-                diff[3:] = wrap(diff[3:])
-                inside = numpy.all(numpy.isfinite(diff), axis=0)
-                todo, diff = todo[inside], diff[:, inside]
-                old = w[:, todo]
-                new = old + diff
+                trial = w[:, todo] + damp[todo] * step[:, todo] * scale[:, todo]
                 # actions do not change sign
-                new[:3] = numpy.where(new[:3] * old[:3] > 0.0, new[:3], old[:3] / 2.0)
-                w[:, todo] = new
-                diff[:3] /= numpy.sum(numpy.fabs(old[:3]), axis=0)
-                change[todo] = numpy.max(numpy.fabs(diff), axis=0)
-                todo = todo[change[todo] > 1e-11]
-        # points that left the range of the family still have a large change
+                flip = trial[:3] * w[:3, todo] <= 0.0
+                trial[:3] = numpy.where(flip, w[:3, todo] / 2.0, trial[:3])
+                new = numpy.full((6, len(todo)), numpy.nan)
+                xv = self._family.evaluate(trial[:3], trial[3:])
+                inside = numpy.all(numpy.isfinite(xv), axis=0)
+                if numpy.any(inside):
+                    new[:, inside] = target[:, todo[inside]] - transform(
+                        self._setup(tuple(xv[:, inside]), {})
+                    )
+                new[3:] = wrap(new[3:])
+                new /= scale[:, todo]
+                size = numpy.max(numpy.fabs(new), axis=0)
+                # try half of a step that leaves the family or is much worse
+                good = size < 2.0 * change[todo]
+                damp[todo[~good]] /= 2.0
+                idx, new = todo[good], new[:, good]
+                if ii > 0:
+                    dw = (trial[:, good] - w[:, idx]) / scale[:, idx]
+                    dd = diff[:, idx] - new
+                    dd[3:] = wrap(dd[3:])
+                    dd = numpy.einsum("nij,jn->in", inverse[idx], dd)
+                    denom = numpy.sum(dw * dd, axis=0)
+                    # (no update where this is close to singular)
+                    regular = numpy.fabs(denom) > 0.1 * numpy.sum(dw**2.0, axis=0)
+                    update = numpy.where(
+                        regular, (dw - dd) / numpy.where(regular, denom, 1.0), 0.0
+                    )
+                    inverse[idx] += numpy.einsum(
+                        "in,jn,njk->nik", update, dw, inverse[idx]
+                    )
+                w[:, idx], diff[:, idx], change[idx] = trial[:, good], new, size[good]
+                step[:, idx] = numpy.einsum("nij,jn->in", inverse[idx], new)
+                damp[idx] = 1.0
+                todo = todo[
+                    (change[todo] > 1e-11)
+                    & (change[todo] < numpy.inf)
+                    & (damp[todo] > 1e-3)
+                ]
+        # points that are not on a torus of the family still have a large change
         bad = ~(change < 1e-7)
         if numpy.any(bad):
             warnings.warn(
