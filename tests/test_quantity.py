@@ -13487,6 +13487,23 @@ def test_actionAngleStaeckel_setup_delta_units():
     return None
 
 
+def test_actionAngleStaeckelTriaxial_units():
+    from galpy.actionAngle import actionAngleStaeckelTriaxial as aAST
+    from galpy.potential import PerfectEllipsoidPotential
+
+    ro, vo = 9.0, 230.0
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    kpc, kms = ro * units.kpc, vo * units.km / units.s
+    aA = aAST(pot=pot, delta1=0.6, delta2=0.5)
+    aAu = aAST(pot=pot, delta1=0.6 * kpc, delta2=0.5 * kpc, ro=ro, vo=vo)
+    x = (1.2, 0.05, 0.62, 0.1, 0.15, 0.3)
+    xu = [c * u for c, u in zip(x, (kpc, kms, kms, kpc, kms, units.rad))]
+    for d in ({}, {"delta1": 0.5, "delta2": 0.4}):
+        js, ju = aA(*x, **d), aAu(*xu, **{k: v * kpc for k, v in d.items()})
+        for j, q in zip(js, ju):
+            assert numpy.all(numpy.fabs((q / kpc / kms).to_value("") - j) < 1e-10)
+
+
 def test_actionAngleStaeckelGrid_setup_delta_units():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.potential import MWPotential

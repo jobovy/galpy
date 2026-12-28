@@ -896,7 +896,9 @@ at release.]
   and of its inverse, which was half a turn off close to the pericenter of
   eccentric orbits.
 
-- [slot 68]
+- Added ``actionAngleStaeckelTriaxial``, the Staeckel approximation for static
+  triaxial potentials of Sanders & Binney (2015), with focal lengths
+  ``delta1`` and ``delta2``.
 
 - Fixed the caches of the forces and second derivatives of the ellipsoidal
   potentials (e.g., ``TriaxialNFWPotential``), ``SoftenedNeedleBarPotential``,
