@@ -459,5 +459,6 @@ Specific wrappers
    potentialgaussampwrapper.rst
    potentialkuzminlikewrapper.rst
    potentialoblatestaeckelwrapper.rst
+   potentialtriaxialstaeckelwrapper.rst
    potentialsolidbodyrotationwrapper.rst
    potentialrotateandtiltwrapper.rst
