@@ -67,7 +67,9 @@ def _fit_orbit(orbit, e, shear, maxmodes, tol=1e-6):
     frequencies (Omega_R, Omega_z), the coefficients [4, radial modes,
     vertical modes] of (R, z, p_R, p_z), the mode numbers of both, and the
     rms residual of the fit; None when the orbit has no such series (the
-    residual stays large: a chaotic or a trapped orbit). The frequencies
+    residual stays large: a chaotic or a trapped orbit) and False when its
+    frequencies are too close to commensurate, at a high order, for the
+    fit. The frequencies
     are those of the largest lines of r(t) and z(t), which are located next
     to the mean rates of the apocenters and of the upward crossings of the
     plane; the series is a least-squares fit in tau on each of a set of
@@ -100,6 +102,14 @@ def _fit_orbit(orbit, e, shear, maxmodes, tol=1e-6):
         # the times at which the orbit is on the lines zeta = 2 pi j / Np,
         # over enough vertical periods to cover the radial anomaly
         nl = int(4 * (2 * Mr + 1) / max(1.0 - e, 0.25))
+        thr = numpy.sort(numpy.mod(numpy.arange(nl) * Or / Oz, 1.0))
+        gap = numpy.diff(thr, append=thr[0] + 1.0).max()
+        if gap > 0.25 / Mr:
+            # the orbit returns to a line at radial angles that do not
+            # cover the circle (its frequencies are close to commensurate):
+            # no fit of these modes in tau on the lines; at a low order
+            # the orbit is trapped by the resonance and has no such series
+            return None if gap > 0.1 else False
         target = (
             2.0 * numpy.pi * numpy.add.outer(numpy.arange(nl), numpy.arange(Np) / Np)
         )
@@ -1715,8 +1725,8 @@ class actionAngleLiftInverse(actionAngleInverse):
                 *e,
                 self._maxmodes,
             )
-            if fit is None:
-                return None
+            if not fit:
+                return fit
             Om, c, k, m, _ = fit
             # the fitted series on the grid, with modes that hold it: those whose
             # outer quarter is below a hundred times the tolerance of the modes
@@ -1774,13 +1784,13 @@ class actionAngleLiftInverse(actionAngleInverse):
             return (torus, K, Om, errs), f >= 1.0
 
         x0 = self._staeckel_torus(jr, Lz, jz, delta, _TorusGrid((8, 4), (4, 4), *e))
-        x0, stall, step = x0[::3, 0, 0], None, 1.0
+        x0, stall, step, moved = x0[::3, 0, 0], None, 1.0, False
         for _ in range(4):
             found = seed(x0)
             # (a new orbit counts when its torus is good and nearer to the
             # actions asked for than the torus that it was seeded from)
             if (
-                found is not None
+                found
                 and found[3][-1] < 5e-6
                 and (
                     stall is None
@@ -1802,6 +1812,11 @@ class actionAngleLiftInverse(actionAngleInverse):
                     torus.actions(K),
                 )
                 step = 1.0
+            elif stall is None and found is False and not moved:
+                # the orbit's frequencies are commensurate (it may be
+                # trapped by a narrow resonance of high order): its neighbor
+                x0, moved = x0 * numpy.array([1.0, 1.02]), True
+                continue
             elif stall is None:
                 return None
             else:
