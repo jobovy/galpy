@@ -977,6 +977,49 @@ at release.]
 
 - [slot 78]
 
+- Fixed the ``Orbit`` action-angle methods with ``type='staeckel'`` for a
+  ``delta`` array that was changed in place between calls (the result was that
+  for the old values), and no longer change the input array (values below 1e-6
+  were set to 1e-6).
+
+- [slot 80]
+
+- [slot 81]
+
+- [slot 82]
+
+- [slot 83]
+
+- [slot 84]
+
+- [slot 85]
+
+- [slot 86]
+
+- [slot 87]
+
+- [slot 88]
+
+- [slot 89]
+
+- [slot 90]
+
+- [slot 91]
+
+- [slot 92]
+
+- [slot 93]
+
+- [slot 94]
+
+- [slot 95]
+
+- [slot 96]
+
+- [slot 97]
+
+- [slot 98]
+
 - Fixed actionAngleAdiabaticApproxInverse.from_forward and
   actionAngleAdiabaticApprox.from_inverse using uncalibrated angles for an
   instance that was set up with calibrate_angles=True: the class methods now
