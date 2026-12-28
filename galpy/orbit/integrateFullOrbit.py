@@ -649,6 +649,22 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
             pot_args.extend(wrap_pot_args)
             pot_tfuncs.extend(wrap_pot_tfuncs)
             pot_args.extend([p._amp, p._Rp, p._refpot])
+        elif isinstance(p, potential.TriaxialStaeckelWrapperPotential):
+            pot_type.append(-13)
+            # Not sure how to easily avoid this duplication
+            wrap_npot, wrap_pot_type, wrap_pot_args, wrap_pot_tfuncs = _parse_pot(
+                p._pot, potforactions=potforactions, potfortorus=potfortorus, t=t
+            )
+            pot_args.append(wrap_npot)
+            pot_type.extend(wrap_pot_type)
+            pot_args.extend(wrap_pot_args)
+            pot_tfuncs.extend(wrap_pot_tfuncs)
+            pot_args.extend([p._amp, *p._foci[:2], *p._ref, p._F0])
+            for corr in p._corr:
+                pot_args.extend(corr[2:])
+            pot_args.extend([p._corr_mu, *p._curv_mu, *p._line_mu])
+            # the last derivatives (see TriaxialStaeckelWrapperPotential.c)
+            pot_args.extend([float("nan")] * 15)
         else:
             # Should never get here: a potential that gets to this point
             # claims to have a C implementation (hasC=True), but has no

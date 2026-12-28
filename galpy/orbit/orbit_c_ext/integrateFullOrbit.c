@@ -1062,6 +1062,23 @@ void parse_leapFuncArgs_Full(int npot,
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;
+    case -13: //TriaxialStaeckelWrapperPotential
+      potentialArgs->potentialEval= &TriaxialStaeckelWrapperPotentialEval;
+      potentialArgs->Rforce= &TriaxialStaeckelWrapperPotentialRforce;
+      potentialArgs->zforce= &TriaxialStaeckelWrapperPotentialzforce;
+      potentialArgs->phitorque= &TriaxialStaeckelWrapperPotentialphitorque;
+      potentialArgs->R2deriv= &TriaxialStaeckelWrapperPotentialR2deriv;
+      potentialArgs->z2deriv= &TriaxialStaeckelWrapperPotentialz2deriv;
+      potentialArgs->Rzderiv= &TriaxialStaeckelWrapperPotentialRzderiv;
+      potentialArgs->phi2deriv= &TriaxialStaeckelWrapperPotentialphi2deriv;
+      potentialArgs->Rphideriv= &TriaxialStaeckelWrapperPotentialRphideriv;
+      potentialArgs->zphideriv= &TriaxialStaeckelWrapperPotentialzphideriv;
+      // 18 params + 6 slots for the last gradient and 9 for the last second
+      // derivatives (see the .c file)
+      potentialArgs->nargs= (int) 33;
+      potentialArgs->ntfuncs= 0;
+      potentialArgs->requiresVelocity= false;
+      break;
     }
     int setupMovingObjectSplines = *(*pot_type-1) == -6 ? 1 : 0;
     int setupRotateAndTiltWrapperPotentialSplines = *(*pot_type-1) == -8 ? 1 : 0;

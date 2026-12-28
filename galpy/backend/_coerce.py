@@ -397,6 +397,14 @@ def where(xp, cond, a, b):
     return xp.where(cond, a, b)
 
 
+def positive_sqrt(xp, a):
+    """sqrt(max(a,0)), on jax/torch with derivative zero where a <= 0"""
+    if xp is numpy:
+        return numpy.sqrt(numpy.maximum(a, 0.0))
+    positive = a > 0.0
+    return xp.where(positive, xp.sqrt(xp.where(positive, a, 1.0)), 0.0)
+
+
 def fill_where(xp, cond, x, fill):
     """``x`` with ``fill`` where ``cond``, ``xp.where(cond, fill * xp.ones_like(x *
     1.0), x)``: e.g. a stand-in of 1 that keeps a dead branch finite. Without the

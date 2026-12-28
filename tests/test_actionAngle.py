@@ -19840,12 +19840,18 @@ def test_actionAngleStaeckelTriaxial_own_focal_lengths():
         KuzminKutuzovStaeckelPotential,
         LogarithmicHaloPotential,
         PerfectEllipsoidPotential,
+        TriaxialStaeckelWrapperPotential,
     )
 
     halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
     ellipsoid = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
     vxvv = [1.0, 0.2, 0.9, 0.1, 0.2, 0.3]
     for pot, delta1, delta2 in (
+        (
+            TriaxialStaeckelWrapperPotential(pot=halo, delta1=0.33, delta2=0.46),
+            0.33,
+            0.46,
+        ),
         (ellipsoid, 0.6, numpy.sqrt(0.28)),
         (ellipsoid + 0.5 * ellipsoid, 0.6, numpy.sqrt(0.28)),
     ):

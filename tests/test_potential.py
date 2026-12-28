@@ -18180,6 +18180,396 @@ class mockTimeDependentTruncatedHernquistPotential(
         )
 
 
+# Tests of TriaxialStaeckelWrapperPotential
+def _triaxial_staeckel_points(n):
+    rng = numpy.random.RandomState(1)
+    x = rng.normal(size=(3, n))
+    x *= rng.uniform(0.05, 2.5, n) / numpy.sqrt(numpy.sum(x**2.0, axis=0))
+    return numpy.hypot(x[0], x[1]), x[2], numpy.arctan2(x[1], x[0])
+
+
+_SECOND_DERIVS = (
+    "R2deriv",
+    "z2deriv",
+    "Rzderiv",
+    "phi2deriv",
+    "Rphideriv",
+    "phizderiv",
+)
+
+
+# Test that a potential that is already of Staeckel form is not changed
+def test_TriaxialStaeckelWrapperPotential_exact():
+    from galpy.potential import (
+        PerfectEllipsoidPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    R, z, phi = _triaxial_staeckel_points(200)
+    # also in the symmetry planes
+    z[:20], phi[20:40], phi[40:60] = 0.0, 0.0, numpy.pi / 2.0
+    for kw in ({}, {"u0": 0.7, "p0": 1.0, "q0": 0.4}):
+        wrap = TriaxialStaeckelWrapperPotential(
+            pot=pot, delta1=0.6, delta2=numpy.sqrt(0.28), **kw
+        )
+        for func, tol in (
+            *((f, 1e-9) for f in ("__call__", "Rforce", "zforce", "phitorque")),
+            *((f, 1e-6) for f in ("dens", *_SECOND_DERIVS)),
+        ):
+            assert numpy.all(
+                numpy.fabs(
+                    as_numpy(
+                        getattr(wrap, func)(R, z, phi=phi)
+                        - getattr(pot, func)(R, z, phi=phi)
+                    )
+                )
+                < tol
+            ), (
+                f"TriaxialStaeckelWrapperPotential changes {func} of a Staeckel potential"
+            )
+    return None
+
+
+# Test the second derivatives for potentials that are not of Staeckel form
+def test_TriaxialStaeckelWrapperPotential_2ndderivs():
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    delta1, delta2 = 0.33, 0.46
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    wrap = TriaxialStaeckelWrapperPotential(pot=pot, delta1=delta1, delta2=delta2)
+    R, z, phi = _triaxial_staeckel_points(100)
+    dx = 1e-5
+    for func, force, d in zip(
+        _SECOND_DERIVS,
+        ("Rforce", "zforce", "Rforce", "phitorque", "Rforce", "zforce"),
+        ((1, 0, 0), (0, 1, 0), (0, 1, 0), (0, 0, 1), (0, 0, 1), (0, 0, 1)),
+    ):
+        plus, minus = (
+            as_numpy(
+                getattr(wrap, force)(
+                    R + s * dx * d[0], z + s * dx * d[1], phi=phi + s * dx * d[2]
+                )
+            )
+            for s in (1.0, -1.0)
+        )
+        second = as_numpy(getattr(wrap, func)(R, z, phi=phi))
+        diff = numpy.fabs(second + (plus - minus) / 2.0 / dx)
+        assert numpy.all(diff < 1e-3) and numpy.median(diff) < 1e-7, (
+            f"{func} of TriaxialStaeckelWrapperPotential is not a derivative"
+        )
+        assert numpy.ndim(as_numpy(getattr(wrap, func)(R[0], z[0], phi=phi[0]))) == 0
+    # Through points on the focal curves: the change of the force along a line is the
+    # integral of the second derivatives; where lambda = mu (x=0) and mu = nu (y=0)
+    Dx, Dy = delta1**2.0 + delta2**2.0, delta2**2.0
+    t = numpy.concatenate(([0.0], numpy.geomspace(1e-7, 0.05, 60)))
+    t = numpy.concatenate((-t[::-1], t[1:]))
+    node, weight = numpy.polynomial.legendre.leggauss(8)
+    width = 0.5 * numpy.diff(t)[:, None]
+    s = (0.5 * (t[1:] + t[:-1])[:, None] + width * node).ravel()
+    for point in (
+        (0.0, delta1 * 0.8, numpy.sqrt(Dx) * 0.6),
+        (numpy.sqrt(0.7 / Dx) * delta1, 0.0, numpy.sqrt((Dx + 0.7) / Dx) * delta2),
+    ):
+        # a direction in which all of (R,z,phi) change
+        direc = numpy.array([0.48, 0.64, 0.6])
+        x, y, zs = (p + n * s for p, n in zip(point, direc))
+        Rs, phis = numpy.hypot(x, y), numpy.arctan2(y, x)
+        dR = (x * direc[0] + y * direc[1]) / Rs
+        dphi = (x * direc[1] - y * direc[0]) / Rs**2.0
+        change = numpy.sum(
+            (width * weight).ravel()
+            * (
+                as_numpy(wrap.Rzderiv(Rs, zs, phi=phis)) * dR
+                + as_numpy(wrap.z2deriv(Rs, zs, phi=phis)) * direc[2]
+                + as_numpy(wrap.phizderiv(Rs, zs, phi=phis)) * dphi
+            )
+        )
+        x, y, zs = (p + n * numpy.array([-0.05, 0.05]) for p, n in zip(point, direc))
+        force = as_numpy(wrap.zforce(numpy.hypot(x, y), zs, phi=numpy.arctan2(y, x)))
+        assert numpy.fabs(change + force[1] - force[0]) < 1e-5, (
+            "The second derivatives of TriaxialStaeckelWrapperPotential are wrong "
+            "close to a focal curve"
+        )
+    return None
+
+
+# Test the potential and the forces for potentials that are not of Staeckel form
+def test_TriaxialStaeckelWrapperPotential_general():
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        MiyamotoNagaiPotential,
+        TriaxialNFWPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    delta1, delta2, u0, p0 = 0.33, 0.46, 1.6, 0.5
+    R, z, phi = _triaxial_staeckel_points(100)
+    dx = 1e-5
+    for pot in (
+        LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        MiyamotoNagaiPotential(a=0.4, b=0.1, normalize=0.6)
+        + TriaxialNFWPotential(normalize=0.4, a=2.0, b=0.9, c=0.75),
+    ):
+        wrap = TriaxialStaeckelWrapperPotential(
+            pot=pot, delta1=delta1, delta2=delta2, u0=u0, p0=p0
+        )
+        for func, d in (
+            ("Rforce", (dx, 0.0, 0.0)),
+            ("zforce", (0.0, dx, 0.0)),
+            ("phitorque", (0.0, 0.0, dx)),
+        ):
+            deriv = as_numpy(
+                wrap(R + d[0], z + d[1], phi=phi + d[2])
+                - wrap(R - d[0], z - d[1], phi=phi - d[2])
+            ) / (2.0 * dx)
+            force = as_numpy(getattr(wrap, func)(R, z, phi=phi))
+            assert numpy.all(numpy.fabs(force + deriv) < 1e-3), (
+                f"{func} of TriaxialStaeckelWrapperPotential is not a derivative"
+            )
+            assert numpy.median(numpy.fabs(force + deriv)) < 1e-8, (
+                f"{func} of TriaxialStaeckelWrapperPotential is not a derivative"
+            )
+            # scalar input gives scalar output
+            assert (
+                numpy.ndim(as_numpy(getattr(wrap, func)(R[0], z[0], phi=phi[0]))) == 0
+            )
+            assert numpy.isclose(
+                as_numpy(getattr(wrap, func)(R[0], z[0], phi=phi[0])),
+                force[0],
+                rtol=1e-12,
+            )
+        # close to the wrapped potential on the reference ellipsoid at z=0 for
+        # mu > delta2^2 and outside it on the line with mu = mu0, up to the corrections
+        u = numpy.array([u0, u0, u0, 1.8, 2.5])
+        p = numpy.array([0.2, 0.7, 1.4, p0, p0])
+        x = delta1 * numpy.sinh(u) * numpy.cos(p)
+        y = delta1 * numpy.cosh(u) * numpy.sin(p)
+        args = (numpy.hypot(x, y), numpy.zeros(5))
+        phis = numpy.arctan2(y, x)
+        assert numpy.allclose(
+            as_numpy(wrap(*args, phi=phis)),
+            as_numpy(evaluatePotentials(pot, *args, phi=phis)),
+            atol=1e-2,
+        ), "TriaxialStaeckelWrapperPotential is not close on its reference lines"
+        # does not diverge where two coordinates meet at a focus
+        # (x = 0, on y^2/delta1^2 + z^2/(delta1^2 + delta2^2) = 1)
+        t = numpy.linspace(0.1, 1.4, 8)
+        y0 = delta1 * numpy.cos(t)
+        z0 = numpy.sqrt(delta1**2.0 + delta2**2.0) * numpy.sin(t)
+        for x0 in (0.0, 1e-4):
+            for func, evaluate in (
+                ("__call__", evaluatePotentials),
+                ("Rforce", evaluateRforces),
+                ("zforce", evaluatezforces),
+            ):
+                args = (numpy.hypot(x0, y0), z0)
+                phis = numpy.arctan2(y0, x0)
+                assert numpy.all(
+                    numpy.fabs(
+                        as_numpy(
+                            getattr(wrap, func)(*args, phi=phis)
+                            - evaluate(pot, *args, phi=phis)
+                        )
+                    )
+                    < 20.0
+                ), "TriaxialStaeckelWrapperPotential diverges at a focal curve"
+    return None
+
+
+# Test that the potential and the force are continuous at the curves where two of the
+# ellipsoidal coordinates meet
+def test_TriaxialStaeckelWrapperPotential_continuous():
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    delta1, delta2 = 0.33, 0.46
+    wrap = TriaxialStaeckelWrapperPotential(
+        pot=halo, delta1=delta1, delta2=delta2, u0=1.4
+    )
+    # points on the y axis (z axis) are on these curves at delta1 (the other two)
+    for axis, focus in (
+        ("y", delta1),
+        ("z", delta2),
+        ("z", numpy.sqrt(delta1**2.0 + delta2**2.0)),
+    ):
+        diffs = []
+        for eps in (1e-3, 1e-4, 1e-6, 1e-8):
+            x = focus + eps * numpy.array([-1.0, 1.0])
+            tiny = numpy.full(2, 1e-8)
+            R, z = (x, tiny) if axis == "y" else (tiny, x)
+            phi = numpy.pi / 2.0
+            force = as_numpy(
+                wrap.Rforce(R, z, phi=phi)
+                if axis == "y"
+                else wrap.zforce(R, z, phi=phi)
+            )
+            diffs.append(numpy.fabs((force[1] - force[0]) / force[0]))
+            assert (
+                numpy.fabs(numpy.diff(as_numpy(wrap(R, z, phi=phi)))[0]) < 50.0 * eps
+            ), "TriaxialStaeckelWrapperPotential is not continuous at a focal curve"
+        assert diffs[1] < 0.2 * diffs[0] and numpy.all(numpy.array(diffs[1:]) < 0.02), (
+            "The force of TriaxialStaeckelWrapperPotential is not continuous at a "
+            "focal curve"
+        )
+    return None
+
+
+# Test the axisymmetric limit: OblateStaeckelWrapperPotential, except for the
+# correction at the focus, which is only zero for a potential of Staeckel form
+def test_TriaxialStaeckelWrapperPotential_oblate():
+    from galpy.potential import (
+        KuzminKutuzovStaeckelPotential,
+        LogarithmicHaloPotential,
+        OblateStaeckelWrapperPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    R, z, phi = _triaxial_staeckel_points(100)
+    for pot, delta1, tol in (
+        # (the difference decreases as delta1^2)
+        (KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.5), 1e-2, 1e-4),
+        (KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.5), 1e-3, 1e-6),
+        (KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.5), 1e-4, 1e-8),
+        (LogarithmicHaloPotential(normalize=1.0, q=0.75, core=0.2), 1e-3, 1e-3),
+    ):
+        oblate = OblateStaeckelWrapperPotential(pot=pot, delta=0.5)
+        wrap = TriaxialStaeckelWrapperPotential(pot=pot, delta1=delta1, delta2=0.5)
+        diff = as_numpy(wrap(R, z, phi=phi) - oblate(R, z))
+        assert numpy.median(numpy.fabs(diff)) < tol, (
+            "TriaxialStaeckelWrapperPotential does not go to OblateStaeckelWrapperPotential"
+        )
+    return None
+
+
+# Test the potential and the forces close to the z axis for small delta1, where the
+# range of mu is very small
+def test_TriaxialStaeckelWrapperPotential_smalldelta1():
+    from galpy.potential import (
+        KuzminKutuzovStaeckelPotential,
+        LogarithmicHaloPotential,
+        PerfectEllipsoidPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    R, z = numpy.meshgrid(
+        [1e-7, 1e-5, 1e-4, 1e-3, 0.01, 0.1, 1.0], [0.1, 0.4, 1.3, 2.0]
+    )
+    R, z = R.ravel(), z.ravel()
+    phi = numpy.linspace(0.1, 6.0, len(R))
+    for delta1, tol in ((1e-2, 1e-6), (1e-3, 1e-3)):
+        pot = PerfectEllipsoidPotential(
+            amp=1.0, a=1.0, b=numpy.sqrt(1.0 - delta1**2.0), c=0.6
+        )
+        wrap = TriaxialStaeckelWrapperPotential(
+            pot=pot, delta1=delta1, delta2=numpy.sqrt(0.64 - delta1**2.0)
+        )
+        assert numpy.all(
+            numpy.fabs(as_numpy(wrap(R, z, phi=phi) - pot(R, z, phi=phi))) < 1e-6
+        ), (
+            "TriaxialStaeckelWrapperPotential with a small delta1 changes a Staeckel potential"
+        )
+        for func in ("Rforce", "zforce", "phitorque"):
+            diff = as_numpy(
+                getattr(wrap, func)(R, z, phi=phi) - getattr(pot, func)(R, z, phi=phi)
+            )
+            assert numpy.all(numpy.fabs(diff) < tol), (
+                f"TriaxialStaeckelWrapperPotential with a small delta1 changes {func} of a Staeckel potential"
+            )
+    # an axisymmetric potential with the smallest delta1 of actionAngleStaeckelTriaxial
+    pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.8)
+    wrap = TriaxialStaeckelWrapperPotential(pot=pot, delta1=1e-4, delta2=0.8)
+    assert numpy.all(numpy.fabs(as_numpy(wrap(R, z, phi=phi) - pot(R, z))) < 1e-5), (
+        "TriaxialStaeckelWrapperPotential with a small delta1 changes an axisymmetric Staeckel potential"
+    )
+    far = R > 5e-4
+    for func in ("Rforce", "zforce"):
+        diff = as_numpy(getattr(wrap, func)(R, z, phi=phi) - getattr(pot, func)(R, z))
+        assert numpy.all(numpy.fabs(diff[far]) < 1e-3), (
+            f"TriaxialStaeckelWrapperPotential with a small delta1 changes {func} of an axisymmetric Staeckel potential"
+        )
+    # not axisymmetric for a delta1 that is not small
+    halo = LogarithmicHaloPotential(normalize=1.0, q=0.75, core=0.2)
+    wrap = TriaxialStaeckelWrapperPotential(pot=halo, delta1=0.33, delta2=0.46)
+    assert wrap.isNonAxi and abs(float(wrap.phitorque(0.5, 0.2, phi=0.4))) > 0.05
+    return None
+
+
+# Test that the actions in the Staeckel approximation are exactly conserved
+def test_TriaxialStaeckelWrapperPotential_actions():
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    setup = {"delta1": 0.33, "delta2": 0.46}
+    wrap = TriaxialStaeckelWrapperPotential(
+        pot=LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2), **setup
+    )
+    aA = actionAngleStaeckelTriaxial(pot=wrap, **setup)
+    ts = numpy.linspace(0.0, 3.0, 11)
+    # a short-axis tube and a box
+    for vxvv in ([1.0, 0.2, 0.9, 0.1, 0.2, 0.3], [0.8, 0.05, 0.05, 0.3, 0.6, 1.4]):
+        o = Orbit(vxvv)
+        o.integrate(ts, wrap, method="dop853")
+        js = aA(o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts), o.phi(ts))
+        js = numpy.array([as_numpy(j) for j in js])
+        assert numpy.all(numpy.std(js, axis=1) < 1e-8), (
+            "Actions are not conserved in a TriaxialStaeckelWrapperPotential"
+        )
+    return None
+
+
+# Test that potentials that do not accept arrays can be wrapped
+def test_TriaxialStaeckelWrapperPotential_scalar_potential():
+    from galpy.potential import (
+        DoubleExponentialDiskPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    wrap = TriaxialStaeckelWrapperPotential(
+        pot=DoubleExponentialDiskPotential(normalize=1.0, hr=0.4, hz=0.1)
+    )
+    R, z, phi = _triaxial_staeckel_points(3)
+    for func in ("__call__", "Rforce"):
+        out = as_numpy(getattr(wrap, func)(R, z, phi=phi))
+        for o, *x in zip(out, R, z, phi):
+            assert numpy.fabs(o - float(getattr(wrap, func)(*x[:2], phi=x[2]))) < 1e-10
+    return None
+
+
+# Test the errors
+def test_TriaxialStaeckelWrapperPotential_errors():
+    from galpy.potential import (
+        DehnenSmoothWrapperPotential,
+        LogarithmicHaloPotential,
+        RotateAndTiltWrapperPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    for bad in (
+        RotateAndTiltWrapperPotential(pot=pot, galaxy_pa=0.3),
+        DehnenSmoothWrapperPotential(pot=pot, tform=-1.0, tsteady=3.0),
+    ):
+        with pytest.raises(ValueError, match="requires a static potential"):
+            TriaxialStaeckelWrapperPotential(pot=bad)
+    for kw in ({"delta1": 0.0}, {"delta2": -0.1}):
+        with pytest.raises(ValueError, match="delta1 and delta2 have to be positive"):
+            TriaxialStaeckelWrapperPotential(pot=pot, **kw)
+    with pytest.raises(ValueError, match="p0 has to be between 0 and pi/2"):
+        TriaxialStaeckelWrapperPotential(pot=pot, p0=0.0)
+    return None
+
+
 def test_RotateAndTiltWrapperPotential_evaluate_arrays():
     # The potential, unlike the forces, takes arrays of positions, but not of times
     from galpy.backend import use

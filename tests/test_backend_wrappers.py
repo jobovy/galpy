@@ -52,6 +52,7 @@ from galpy.potential import (
     SolidBodyRotationWrapperPotential,
     SpiralArmsPotential,
     TimeDependentAmplitudeWrapperPotential,
+    TriaxialStaeckelWrapperPotential,
 )
 
 # This module manages backends explicitly (parametrizes over them), so it is
@@ -164,6 +165,11 @@ _WRAPPERS = [
         "OblateStaeckel",
         OblateStaeckelWrapperPotential(pot=_MN, delta=0.5, u0=1.2),
         _AXI_METHODS,
+    ),
+    (
+        "TriaxialStaeckel",
+        TriaxialStaeckelWrapperPotential(pot=_MN, delta1=0.33, delta2=0.46, q0=0.2),
+        _NONAXI_METHODS + ["_phizderiv"],
     ),
     (
         "CylindricallySeparable",
@@ -1203,3 +1209,50 @@ def test_rotateandtilt_surfdens_inclination_gradient(backend_name, mode):
         [0.9, 0.3, 0.4],
         rtol=1e-8,
     )
+
+
+# TriaxialStaeckelWrapperPotential: all quantities from one evaluation, the type of the
+# output, and the reverse and forward derivatives close to and on the focal curves
+@pytest.mark.parametrize("backend_name", BACKENDS)
+def test_triaxialstaeckel_shared_evaluation(backend_name):
+    from galpy.backend import as_numpy, get_namespace
+    from galpy.potential.Potential import _evaluate_cyl_forces, _evaluate_quantities
+
+    wrap = TriaxialStaeckelWrapperPotential(pot=_MN, delta1=0.33, delta2=0.46)
+    # the last two are close to and on the focal curve at x=0
+    R = numpy.array([0.6, 1.1, 0.03, 0.264, 0.264])
+    z = numpy.array([0.2, 0.0, 0.4, 0.34, 0.6 * numpy.hypot(0.33, 0.46)])
+    phi = numpy.array([0.4, 2.0, 1.0, 1.57, numpy.pi / 2.0])
+    which = ("Phi", "Rforce", "phitorque", "zforce", "R2deriv", "Rzderiv")
+    which += ("z2deriv", "phi2deriv", "Rphideriv", "phizderiv")
+    methods = ("__call__", *which[1:])
+    ref = [getattr(wrap, m)(R, z, phi=phi) for m in methods]
+    x = [_toscalar(backend_name, v) for v in (R, z, phi)]
+    for names in (which, which[:4], which[:1]):
+        out = _evaluate_quantities(wrap, *x[:2], phi=x[2], which=names)
+        for name, o, r in zip(names, out, ref):
+            assert numpy.all(
+                numpy.fabs(as_numpy(o) - r) < 1e-5 * numpy.amax(numpy.fabs(ref[4]))
+            ), name
+    for o, r in zip(_evaluate_cyl_forces(wrap, *x[:2], phi=x[2]), ref[1:4]):
+        assert numpy.all(numpy.fabs(as_numpy(o) - r) < 1e-8 * numpy.amax(abs(r)))
+    if backend_name == "numpy":
+        return None
+    # 32-bit input gives 32-bit output
+    xp = get_namespace(x[0])
+    single = [xp.asarray(v, dtype=xp.float32) for v in x]
+    for m in ("__call__", "Rforce", "R2deriv"):
+        assert getattr(wrap, m)(*single[:2], phi=single[2]).dtype == xp.float32
+    # a traced parameter, also one of the wrapped potential (away from the focal curve,
+    # which moves with delta1)
+    if backend_name == "jax":
+
+        def force(p):
+            pot = MiyamotoNagaiPotential(amp=1.0, a=p[0], b=0.1)
+            w = TriaxialStaeckelWrapperPotential(pot=pot, delta1=p[1], delta2=0.46)
+            return xp.sum(w.Rforce(x[0][:3], x[1][:3], phi=x[2][:3]))
+
+        p, h = jnp.asarray([0.5, 0.33]), 1e-5
+        grad = jax.jit(jax.grad(force))(p)
+        for i, step in enumerate(h * numpy.eye(2)):
+            assert abs(grad[i] - (force(p + step) - force(p - step)) / 2 / h) < 1e-6

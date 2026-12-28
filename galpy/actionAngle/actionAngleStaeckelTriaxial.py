@@ -42,7 +42,7 @@ from ..backend import (
     get_namespace,
     use,
 )
-from ..backend._coerce import map_row_chunks
+from ..backend._coerce import map_row_chunks, positive_sqrt
 from ..backend._input import _lift_param
 from ..backend._namespaces import (
     as_numpy,
@@ -428,7 +428,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             out = xp.stack([w0, w1, w[2]])
             # (a rotation: the size does not change, which can unbind an orbit)
             old, new = (xp.sum(a**2.0, axis=0) for a in (w, out))
-            ratio = _bk.root(xp, old) / xp.sqrt(xp.where(new > 0.0, new, 1.0))
+            ratio = positive_sqrt(xp, old) / xp.sqrt(xp.where(new > 0.0, new, 1.0))
             return out * xp.where(new > 0.0, ratio, 1.0)
 
         x, v = tilt(x), tilt(v)
@@ -1035,7 +1035,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             s["d1"] * (xp.sinh(u) ** 2.0 + xp.sin(p) ** 2.0)
             + s["Dy"] * xp.sin(q) ** 2.0
         )
-        root = xp.sqrt if xp is numpy else functools.partial(_bk.root, xp)
+        root = xp.sqrt if xp is numpy else functools.partial(positive_sqrt, xp)
         rperi, rap = root(r2[0]), root(r2[1])
         lam, mu = (_tau(k, limits[1, k], s) for k in range(2))
         zmax = xp.sqrt(lam * mu / s["Dx"]) * xp.sin(q[1])
