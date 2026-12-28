@@ -8341,6 +8341,16 @@ def test_actionsFreqsAngles_staeckeldelta():
     assert numpy.all(numpy.fabs(jr - jrn) > 1e-4), (
         "Action calculation in Orbits using Staeckel approximation not updated when going from specifying delta to not specifying it"
     )
+    # An array that is changed in place; the array itself should not be changed
+    delta = numpy.array([0.4, 0.4])
+    os.jr(delta=delta, pot=MWPotential2014)
+    delta[:] = [0.6, 0.0]
+    jr = os.jr(delta=delta, pot=MWPotential2014)
+    assert numpy.all(delta == [0.6, 0.0]), "Orbit methods change the input delta"
+    expected = Orbit([None, None]).jr(delta=delta, pot=MWPotential2014)
+    assert numpy.all(numpy.fabs(jr / expected - 1.0) < 1e-10), (
+        "Action calculation in Orbits using Staeckel approximation not updated when delta is changed in place"
+    )
     return None
 
 

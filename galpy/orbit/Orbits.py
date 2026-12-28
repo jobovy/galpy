@@ -3463,6 +3463,9 @@ class Orbit:
         delta = kwargs.pop("delta", None)
         if not delta is None:
             delta = conversion.parse_length(delta, ro=self._ro)
+            if numpy.ndim(delta) > 0:
+                # a copy, because it is compared with that of the next call
+                delta = numpy.array(delta)
         b = kwargs.pop("b", None)
         if not b is None:
             b = conversion.parse_length(b, ro=self._ro)
