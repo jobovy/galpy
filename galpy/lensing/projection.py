@@ -344,7 +344,9 @@ def _replace_center(xp, x, y, rmin):
     # constant shift, so that derivatives there are those at (rmin, 0)
     center = (stop_gradient(x) == 0.0) & (stop_gradient(y) == 0.0)
     ncenter = xp.sum(center)
-    if has_concrete_truth_value(ncenter > 0) and ncenter > 0:
+    if has_concrete_truth_value(ncenter > 0):
+        if not ncenter > 0:
+            return x, y
         warnings.warn(
             f"galpy.lensing: {int(ncenter)} position(s) exactly at the center evaluated at (x,y) = (rmin,0) with rmin = {float(as_numpy_constant(rmin)):g} instead; the result there is not defined for a singular model",
             galpyWarning,
@@ -649,6 +651,13 @@ def _physical_output(*quantities, name):
 
     """
 
+    # The conversions are built once, not at every call; each returns its
+    # second argument, converted
+    converters = tuple(
+        conversion.physical_conversion(quantity)(lambda obj, out, **kw: out)
+        for quantity in quantities
+    )
+
     def wrapper(func):
         @functools.wraps(func)
         def wrapped(Pot, *args, **kwargs):
@@ -666,11 +675,9 @@ def _physical_output(*quantities, name):
             )
             out = func(Pot, *args, **kwargs)
             converted = tuple(
-                conversion.physical_conversion(quantity)(lambda obj, o=o, **kw: o)(
-                    Pot, **phys
-                )
-                for quantity, o in zip(
-                    quantities, out if isinstance(out, tuple) else (out,)
+                convert(Pot, o, **phys)
+                for convert, o in zip(
+                    converters, out if isinstance(out, tuple) else (out,)
                 )
             )
             return converted if isinstance(out, tuple) else converted[0]

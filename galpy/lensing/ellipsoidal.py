@@ -722,6 +722,19 @@ def _u_rule(nu):
     return vs**8.0, 8.0 * vs**7.0 * ws
 
 
+def _radius(xp, x, y):
+    # |x + i y|, the radius of a circular lens. With NumPy as the absolute
+    # value of a complex array: as safe as numpy.hypot at very small and large
+    # radii, but several times faster for many positions; its error is up to
+    # 2.5e-16 rather than 1.1e-16, so it is not used for the elliptical radius
+    # of the closed forms that need 1 - m^2 near the scale ellipse
+    if xp is not numpy:
+        return xp.hypot(x, y)
+    z = numpy.empty(numpy.shape(x), dtype=complex)
+    z.real, z.imag = x, y
+    return numpy.absolute(z)
+
+
 def _clamp(xp, x, y, rmin):
     # Only the position exactly at the center is moved, to (rmin, 0)
     return _replace_center(xp, x, y, rmin)
@@ -849,7 +862,7 @@ def _power_law(pot, x, y, hess):
         # (x, y) / r, without squares of the coordinates or kappa / r^2, so
         # that nothing overflows or underflows at very small or large r
         # that does not do so in the result
-        r = xp.hypot(x, y)
+        r = _radius(xp, x, y)
         cx, cy = x / r, y / r
         if not hess:
             alpha = 2.0 * knorm / (2.0 - t) * P[0] ** (0.5 * t) * r ** (1.0 - t)
