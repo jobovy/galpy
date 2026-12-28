@@ -1773,6 +1773,23 @@ add_aa(
     diff_coords=["jr", "ar"],
 )
 add_aa(
+    "actionAngleStaeckelTriaxialInverse",
+    lambda P: aa.actionAngleStaeckelTriaxialInverse(
+        pot=gp.PerfectEllipsoidPotential(amp=1.0, a=1.0, b=P["b"], c=P["c"]),
+        delta1=P["delta1"],
+        delta2=P["delta2"],
+        orbit_class="short-axis tube",
+        jrs=0.1,
+        jphis=-0.37,
+        jzs=0.067,
+    ),
+    {"b": 0.8, "c": 0.6, "delta1": 0.6, "delta2": 0.53},
+    iinv,
+    coords={"jr": 0.1, "lz": -0.37, "jz": 0.067, "ar": 0.4, "ap": 0.5, "az": 0.6},
+    # (the actions are those of the tori that are set up)
+    diff_coords=["ar", "az"],
+)
+add_aa(
     "actionAngleStaeckelInverse[wrapped]",
     # a general potential with delta=, which the class wraps in an
     # OblateStaeckelWrapperPotential: its parameters and delta

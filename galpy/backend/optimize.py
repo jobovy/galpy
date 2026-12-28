@@ -424,18 +424,25 @@ def iterate_to_fixed_point(step, x0, n, done=None, done_first=False):
     (stop_gradient its outputs): a ``while_loop`` is not reverse-
     differentiable, and the caller's final implicit-function step supplies the
     derivative. Eager, and under ``torch.compile`` (whose dynamo reads the
-    convergence test off the example values), a Python loop that stops there.
+    convergence test off the example values), a Python loop that stops there;
+    under ``torch.func.vmap``, when the test holds for the whole batch.
     """
     if under_jax_trace(x0):
         from ._jax.optimize import iterate_to_fixed_point as _bk
 
         return _bk(step, x0, n, done, done_first)
     xp = namespace_from_arrays((x0,)) or numpy
-    if done_first and concretely_true(done(x0)):
+    is_true = concretely_true
+    if name_of_namespace(xp) == "torch":
+        from ._torch.optimize import _in_functorch, all_done
+
+        if _in_functorch():
+            is_true = all_done
+    if done_first and is_true(done(x0)):
         return x0
     for _ in range(n):
         x1 = step(x0)
-        if concretely_true(xp.all(x1 == x0) if done is None else done(x1)):
+        if is_true(xp.all(x1 == x0) if done is None else done(x1)):
             return x1
         x0 = x1
     return x0

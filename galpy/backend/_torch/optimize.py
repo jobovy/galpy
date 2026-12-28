@@ -115,6 +115,17 @@ def brentq_backend(
     return newton_polish(x0, fxr, dfdx, xp)
 
 
+def all_done(done):
+    """Whether the test done of a loop holds for all elements of a batch of
+    torch.func.vmap, which has no truth value itself"""
+    import torch
+
+    F = torch._C._functorch
+    while F.is_functorch_wrapped_tensor(done):
+        done = F.get_unwrapped(done)
+    return bool(torch.all(done))
+
+
 def _in_functorch():
     """True inside a torch.func transform (vmap, grad, jvp, ...), not while
     torch.compile traces (which takes the autograd path)"""

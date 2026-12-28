@@ -14,7 +14,7 @@
 #   diverge there: corrections remove the jumps in the value and the first two
 #   derivatives, such that the force is continuous.
 ###############################################################################
-import math
+import copy
 from functools import partial, wraps
 
 import numpy
@@ -213,16 +213,15 @@ def _cut_params(method):
 
     @wraps(method)
     def wrapped(self, *args, **kwargs):
-        if not under_trace(self._foci[0]):
+        if not under_trace(self._foci[0], self._ref[0]):
             return method(self, *args, **kwargs)
-        xp = get_namespace(self._foci[0])
+        xp = get_namespace(self._foci[0], self._ref[0])
         cut = lambda v: (
             type(v)(cut(x) for x in v)
             if isinstance(v, (tuple, list))
             else cotangent_cut(xp, v)
         )
-        new = object.__new__(type(self))
-        new.__dict__.update(self.__dict__)
+        new = copy.copy(self)
         for name in _SETUP:
             if name in self.__dict__:
                 new.__dict__[name] = cut(self.__dict__[name])
@@ -344,10 +343,15 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         )
 
     def _set_reference(self, u0, p0, q0):
-        """Set up the functions F for the reference point (u0,p0,q0)"""
+        """Set up the functions F for the reference point (u0,p0,q0); arrays of
+        shape (n,1) give each row of the coordinates in _potential_tau its own"""
         xp = get_namespace(u0, p0, q0)
         self._u0, self._p0, self._q0 = u0, p0, q0
-        first = lambda a: xp.reshape(a, (-1,))[0]
+        first = (
+            (lambda a: xp.reshape(a, (-1,))[0])
+            if numpy.ndim(u0) == 0
+            else (lambda a: a)
+        )
         d1, Dy = self._delta1**2.0, self._delta2**2.0
         self._foci = (d1 + Dy, Dy, 0.0)
         self._ref = (
@@ -355,15 +359,21 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             Dy + d1 * xp.sin(self._p0) ** 2.0,
             Dy * xp.sin(self._q0) ** 2.0,
         )
-        if (
-            concretely_true(self._foci[0] <= self._ref[1])
-            or concretely_true(self._ref[1] <= Dy)
-            or concretely_true(Dy <= self._ref[2])
+        if any(
+            concretely_true(xp.any(xp.asarray(high <= low)))
+            for high, low in (
+                (self._foci[0], self._ref[1]),
+                (self._ref[1], Dy),
+                (Dy, self._ref[2]),
+            )
         ):
             raise ValueError("p0 has to be between 0 and pi/2 and q0 less than pi/2")
         # F(lambda0) without the terms of the gauge F(mu0) = F(nu0) = 0
         self._F0 = 0.0
-        self._F0 = first(self._line(0, xp.reshape(xp.asarray(self._ref[0]), (1,)))[0])
+        lam0 = xp.asarray(self._ref[0])
+        self._F0 = first(
+            self._line(0, lam0 if lam0.ndim else xp.reshape(lam0, (1,)))[0]
+        )
         # Corrections that remove the jumps in F and dF/dtau at the foci, from
         # F(lambda) and F(nu) by (a+b*x)*(1-x/L)^4 at distances x < L from the focus.
         # For small delta1, the slope of F(mu) is not well determined: the jumps in F
@@ -417,11 +427,14 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             for k in ks
         ]
         node, value, deriv = _endpoint_weights(_NNODES)
-        xp = get_namespace(*widths)
+        # (the reference points can be on a backend when the focal lengths are not)
+        ref = self._ref[0]
+        xp = get_namespace(ref)
         if xp is not numpy:
-            node, value, deriv = like(widths[0], node, value, deriv)
+            node, value, deriv = _constants(xp, ref, node, value, deriv)
         # (the potential along the line as one row)
-        row = xp.ones((1, 1)) if xp is numpy else like(widths[0], numpy.ones((1, 1)))
+        rows = numpy.ones((self._u0.shape[0] if numpy.ndim(self._u0) else 1, 1))
+        row = rows if xp is numpy else _constants(xp, ref, rows)[0]
         at = self._each(
             self._line, ks, [focus * row for _, focus, _ in points], deriv=False
         )
@@ -438,6 +451,23 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             for (F, _), (_, dF), (_, _, side), width in zip(at, near, points, widths)
         ]
         return list(zip(out[::2], out[1::2]))
+
+    def __copy__(self):
+        """A shallow copy; without this, wrappers are copied by setting them up again,
+        which takes much longer"""
+        out = object.__new__(type(self))
+        out.__dict__.update(self.__dict__)
+        return out
+
+    def _select(self, indx):
+        """The potential with the rows indx of its arrays of reference points"""
+        rows = lambda a: a[indx] if numpy.ndim(a) > 0 else a
+        out = copy.copy(self)
+        for name in ("_ref", "_line_mu", "_curv_mu"):
+            setattr(out, name, tuple(map(rows, getattr(self, name))))
+        out._F0, out._corr_mu = rows(self._F0), rows(self._corr_mu)
+        out._corr = [tuple(map(rows, c)) for c in self._corr]
+        return out
 
     def _check_symmetry(self, xp):
         """Check that the wrapped potential is static and has the symmetry"""
@@ -467,17 +497,12 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         xp = get_namespace(*taus)
         if xp is numpy:
             return [method(k, tau, **kwargs) for k, tau in zip(ks, taus)]
-        shapes = [tuple(tau.shape) for tau in taus]
-        sizes = [math.prod(shape) for shape in shapes]
-        out = method(
-            numpy.repeat(ks, sizes),
-            xp.concat([xp.reshape(tau, (-1,)) for tau in taus]),
-            **kwargs,
-        )
-        ends = numpy.cumsum(sizes)
+        sizes = [tau.shape[-1] for tau in taus]
+        out = method(numpy.repeat(ks, sizes), xp.concat(taus, axis=-1), **kwargs)
+        ends = numpy.cumsum(sizes).tolist()
         split = lambda a: [
-            None if a is None else xp.reshape(a[end - size : end], shape)
-            for end, size, shape in zip(ends, sizes, shapes)
+            None if a is None else a[..., end - size : end]
+            for end, size in zip(ends, sizes)
         ]
         return list(zip(*map(split, out))) if isinstance(out, tuple) else split(out)
 
@@ -493,8 +518,12 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             if namespace_from_arrays(self._ref) is None:
                 others = _constants(xp, tau, *numpy.array(self._ref)[index.T])
             else:
-                ref = xp.stack(self._ref)
-                others = [xp.take(ref, like(ref, i), axis=0) for i in index.T]
+                ref = (
+                    xp.concat(self._ref, axis=-1)
+                    if numpy.ndim(self._ref[0])
+                    else xp.stack(self._ref)
+                )
+                others = [xp.take(ref, like(ref, i), axis=-1) for i in index.T]
         slopes = []
         for i, e in enumerate(self._foci):
             e1, e2 = (self._foci[j] for j in range(3) if j != i)
@@ -792,10 +821,14 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             values = func([i for i in index for _ in range(n)], sum(at, []))
             values = [values[n * j : n * (j + 1)] for j in range(len(at))]
         else:
-            split = lambda v: xp.reshape(v, (n, -1))
+            shape = tuple(tau[0].shape)
+            split = lambda v: xp.unstack(xp.reshape(v, (*shape, n)), axis=-1)
             values = [
                 list(zip(*map(split, v))) if isinstance(v, tuple) else split(v)
-                for v in func(index, [xp.concat(a) for a in at])
+                for v in func(
+                    index,
+                    [xp.reshape(xp.stack(a, axis=-1), (*shape[:-1], -1)) for a in at],
+                )
             ]
         nodes = [
             (a, w * xp.abs(tau[i] - f), v)
