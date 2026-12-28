@@ -3814,12 +3814,9 @@ def test_actionAngleStaeckel_angles_order_c():
     return None
 
 
-def test_actionAngleStaeckel_python_scalar_only_potential():
-    # A potential whose forces take scalar coordinates only is evaluated point
-    # by point on the vectorized pure-Python path: its actions, frequencies, and
-    # angles agree with C's
-    from galpy.actionAngle import actionAngleStaeckel
-    from galpy.potential import DoubleExponentialDiskPotential, HernquistPotential
+def _scalar_only_disk(**kwargs):
+    # A double-exponential disk whose forces take scalar coordinates only
+    from galpy.potential import DoubleExponentialDiskPotential
     from galpy.potential.Potential import check_potential_inputs_not_arrays
 
     class ScalarOnlyDisk(DoubleExponentialDiskPotential):
@@ -3830,7 +3827,17 @@ def test_actionAngleStaeckel_python_scalar_only_potential():
             DoubleExponentialDiskPotential._zforce
         )
 
-    pot = ScalarOnlyDisk(
+    return ScalarOnlyDisk(**kwargs)
+
+
+def test_actionAngleStaeckel_python_scalar_only_potential():
+    # A potential whose forces take scalar coordinates only is evaluated point
+    # by point on the vectorized pure-Python path: its actions, frequencies, and
+    # angles agree with C's
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import DoubleExponentialDiskPotential, HernquistPotential
+
+    pot = _scalar_only_disk(
         normalize=0.6, hr=1.0 / 3.0, hz=1.0 / 27.0
     ) + HernquistPotential(normalize=0.4, a=2.0)
     xv = (
