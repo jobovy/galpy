@@ -1961,7 +1961,10 @@ class Orbit:
         # negative N is okay to integrate backwards
         n_points = 101 * abs(N_tdyn) + 1
 
-        return numpy.linspace(0, N_tdyn * to_host(tdyn_val), n_points)
+        # (numpy >= 2.6 does not take a torch tensor)
+        return numpy.linspace(
+            0, N_tdyn * numpy.asarray(to_host(tdyn_val))[()], n_points
+        )
 
     @float64_default_if_torch_args
     def _integrate_impl(
