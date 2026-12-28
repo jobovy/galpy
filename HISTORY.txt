@@ -571,7 +571,11 @@ at release.]
   larger for very flattened Gaussians: 10 per cent at 300 sigma for an axis
   ratio of 0.1).
 
-- [slot 73]
+- The surface density ``surfdens(R, z)`` of ``BurkertPotential`` no longer
+  loses digits next to ``R = a`` (relative errors up to 5e-9) and next to the
+  axis (1e-6 at ``R = 1e-4 a``), is finite at ``R = 0``, where it was nan, and
+  has the correct derivatives with respect to ``R`` and ``a`` at ``R = a``
+  with jax and torch.
 
 - [slot 74]
 

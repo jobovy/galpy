@@ -2414,6 +2414,35 @@ def test_surfdens_hernquist_jaffe_nfw_no_cancellation():
 # Test that the explicit surface density of the isochrone potential is
 # accurate at R << b, where the closed form used before (with a factor R^-3)
 # canceled, and everywhere else
+def test_surfdens_burkert_no_cancellation():
+    # Next to and at R = a, next to and on the axis, and at infinite heights
+    # the surface density of the Burkert profile is the integral of the
+    # density (here with 40 digits), one position at a time and as arrays
+    pot = potential.BurkertPotential(amp=1.0, a=1.3)
+    table = [
+        (0.0, 0.7, 1.036653944402736),
+        (0.0, numpy.inf, 2.0420352248333657),
+        (1e-07, 3.0, 1.866603905432381),
+        (0.001, 50.0, 2.0411653890325836),
+        (0.4, -2.0, -1.4610204109210094),
+        (1.3, 0.7, 0.32722435305728079),
+        (1.3000000013000002, 0.7, 0.32722435259013711),
+        (1.2999987, 5.0, 0.88446108712230266),
+        (1.3, numpy.inf, 0.95412976708376873),
+        (1.3000001300000001, -numpy.inf, -0.95412967604395185),
+        (1.3, 0.001, 0.00049999992603552048),
+        (8.0, 0.3, 0.0021563208902754708),
+    ]
+    R, z, ref = numpy.array(table).T
+    out = as_numpy(pot.surfdens(R, z, use_physical=False))
+    assert numpy.all(numpy.fabs(out / ref - 1.0) < 1e-13)
+    for Ri, zi, ri in table:
+        out = as_numpy(pot.surfdens(Ri, zi, use_physical=False))
+        assert numpy.fabs(out / ri - 1.0) < 1e-13
+    assert as_numpy(pot.surfdens(1.3, 0.0, use_physical=False)) == 0.0
+    return None
+
+
 def test_surfdens_isochrone_no_cancellation():
     b = 1.3
     p = potential.IsochronePotential(amp=2.0, b=b)
