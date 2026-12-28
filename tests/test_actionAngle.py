@@ -18317,7 +18317,8 @@ def test_actionAngleLiftInverse_refit_delta():
     from galpy.orbit import Orbit
     from galpy.potential import MWPotential2014
 
-    jr, lz, jz = 0.3243, 0.1524, 0.3324
+    # (whether the first start converges is sensitive to the actions)
+    jr, lz, jz = 0.3243240074211364, 0.1523556301191823, 0.3323965596097079
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         aAL = actionAngleLiftInverse(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz)
