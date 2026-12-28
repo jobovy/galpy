@@ -95,9 +95,21 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         if not (self._delta1 > 0.0 and self._delta2 > 0.0):
             raise ValueError("delta1 and delta2 have to be positive")
         self._check_symmetry()
-        self._u0 = numpy.arcsinh(1.0 / self._delta1) if u0 is None else u0
-        self._p0 = numpy.arcsin(numpy.sqrt(0.3)) if p0 is None else p0
-        self._q0 = q0
+        self._set_reference(
+            numpy.arcsinh(1.0 / self._delta1) if u0 is None else u0,
+            numpy.arcsin(numpy.sqrt(0.3)) if p0 is None else p0,
+            q0,
+        )
+        self.hasC = True
+        # (planar orbits use the 3D implementation at z = 0)
+        self.hasC_planar = False
+        self.hasC_dxdv = False
+        self.hasC_dxdv3d = False
+        return None
+
+    def _set_reference(self, u0, p0, q0):
+        """Set up the functions F for the reference point (u0,p0,q0)"""
+        self._u0, self._p0, self._q0 = u0, p0, q0
         d1, Dy = self._delta1**2.0, self._delta2**2.0
         self._foci = (d1 + Dy, Dy, 0.0)
         self._ref = (
@@ -133,11 +145,6 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         ):
             slope = sign * (slope + self._corr_mu)
             self._corr.append((focus, sign, L, jump, slope + 4.0 / L * jump))
-        self.hasC = True
-        # (planar orbits use the 3D implementation at z = 0)
-        self.hasC_planar = False
-        self.hasC_dxdv = False
-        self.hasC_dxdv3d = False
         return None
 
     def _check_symmetry(self):
@@ -160,19 +167,28 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
                 )
         return None
 
-    def _line(self, k, tau):
+    def _line(self, k, tau, deriv=True):
         """F and dF/dtau from the wrapped potential on the line on which
-        coordinate k varies, without the corrections"""
+        coordinate k varies, without the corrections; dF/dtau is None for
+        deriv=False"""
         # the squares of (x,y,z) are linear in tau
         others = [self._ref[i] for i in range(3) if i != k]
         x, slope = [], []
         for i, e in enumerate(self._foci):
             e1, e2 = (self._foci[j] for j in range(3) if j != i)
             slope.append((others[0] - e) * (others[1] - e) / (e1 - e) / (e2 - e))
-            # (not exactly zero, because of the division by x below)
-            x.append(numpy.maximum(numpy.sqrt(numpy.fabs(slope[i] * (tau - e))), 1e-6))
+            x.append(numpy.sqrt(numpy.maximum(slope[i] * (tau - e), 0.0)))
+            if deriv:
+                # (not exactly zero, because of the division by x below)
+                x[i] = numpy.maximum(x[i], 1e-6)
         R, phi = numpy.hypot(x[0], x[1]), numpy.arctan2(x[1], x[0])
         Phi = _call(_evaluatePotentials, self._pot, R, x[2], phi)
+        a, b = tau - others[0], tau - others[1]
+        # (for k > 0, others[0] is lambda0)
+        fac = self._F0 / (others[0] - others[1]) if k > 0 else 0.0
+        F = a * b * Phi + b * fac
+        if not deriv:
+            return F, None
         FR = _call(_evaluateRforces, self._pot, R, x[2], phi)
         Fphi = _call(_evaluatephitorques, self._pot, R, x[2], phi) / R
         Fz = _call(_evaluatezforces, self._pot, R, x[2], phi)
@@ -182,28 +198,24 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             + slope[1] * (s * FR + c * Fphi) / x[1]
             + slope[2] * Fz / x[2]
         )
-        a, b = tau - others[0], tau - others[1]
-        F, dF = a * b * Phi, (a + b) * Phi + a * b * dPhi
-        if k > 0:
-            # others[0] is lambda0
-            fac = self._F0 / (others[0] - others[1])
-            F, dF = F + b * fac, dF + fac
-        return F, dF
+        return F, (a + b) * Phi + a * b * dPhi + fac
 
-    def _F(self, k, tau):
-        """F_k and its derivative"""
-        F, dF = self._line(k, tau)
+    def _F(self, k, tau, deriv=True):
+        """F_k and its derivative, which is None for deriv=False"""
+        F, dF = self._line(k, tau, deriv=deriv)
         if k == 1:
             d1 = self._foci[0] - self._foci[1]
             x = (tau - self._foci[1]) / d1
             F = F + self._corr_mu * d1 * x * (1.0 - x) * (1.0 - 2.0 * x)
-            dF = dF + self._corr_mu * (1.0 - 6.0 * x * (1.0 - x))
+            if deriv:
+                dF = dF + self._corr_mu * (1.0 - 6.0 * x * (1.0 - x))
         else:
             focus, sign, L, a, b = self._corr[k // 2]
             x = sign * (tau - focus)
             y = numpy.maximum(1.0 - x / L, 0.0)
             F = F + (a + b * x) * y**4.0
-            dF = dF + sign * (b * y - 4.0 / L * (a + b * x)) * y**3.0
+            if deriv:
+                dF = dF + sign * (b * y - 4.0 / L * (a + b * x)) * y**3.0
         return F, dF
 
     def _coords(self, R, z, phi):
