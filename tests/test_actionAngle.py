@@ -20511,9 +20511,125 @@ def test_actionAngleStaeckelTriaxialInverse_find_class():
     for js in ((-0.1, 0.8, 0.1), (0.1, -0.8, -0.1)):
         with pytest.raises(ValueError, match="actions have to be positive"):
             actionAngleStaeckelTriaxialInverse(jrs=js[0], jphis=js[1], jzs=js[2], **kw)
-    # a family is always that of one class
-    with pytest.raises(OSError, match="Must specify orbit_class="):
-        actionAngleStaeckelTriaxialInverse(setup_interp=True, **kw)
+    return None
+
+
+# Test the families of all orbit classes together: the class of each torus follows from
+# its actions, also close to the boundaries between the classes, and the transformation
+# is that of the family of the class
+def test_actionAngleStaeckelTriaxialInverse_all_classes():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+
+    setup = _triaxial_inverse_setup()
+    kw = {"setup_interp": True, "Rmin": 0.8, "Rmax": 2.0, "nR": 4, "nshape": 5, **setup}
+    aAI = actionAngleStaeckelTriaxialInverse(**kw)
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    exact = actionAngleStaeckelTriaxial(order=100, **setup)
+    # bound points in all classes
+    rng = numpy.random.RandomState(2)
+    R, phi = rng.uniform(0.6, 1.1, size=200), rng.uniform(0.0, 2.0 * numpy.pi, size=200)
+    vR, vT, vz = rng.normal(scale=0.35, size=(3, 200))
+    points = numpy.array([R, vR, vT, rng.uniform(-0.5, 0.5, size=200), vz, phi])
+    energy = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0 + numpy.array(
+        [setup["pot"](r, z, phi=p) for r, z, p in points[[0, 3, 5]].T]
+    )
+    points = points[:, energy < 0.0]
+    classes = exact.orbit_class(*points)
+    js = numpy.array(exact(*points))
+    # (of which the range of sizes of the families includes most)
+    with pytest.warns(galpyWarning, match="not on a torus"):
+        inside = numpy.isfinite(aA(*points)[0])
+    assert numpy.sum(inside) > 100, "Too few points on the tori of the families"
+    js, classes = js[:, inside], classes[inside]
+    angles = rng.uniform(0.0, 2.0 * numpy.pi, size=js.shape)
+    out = numpy.array(aAI.xvFreqs(*js, *angles))
+    assert numpy.all(exact.orbit_class(*out[:6]) == classes), (
+        "Wrong orbit class for the actions"
+    )
+    assert len(set(classes)) == 4
+    jfa = numpy.array(aA.actionsFreqsAngles(*out[:6]))
+    assert numpy.all(numpy.fabs(jfa[:3] - js) < 1e-8), "Actions not recovered"
+    assert numpy.all(numpy.fabs(jfa[3:6] - out[6:]) < 1e-7), "Freqs not recovered"
+    dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(dangle) < 1e-6), "Angles not recovered"
+    assert numpy.all(numpy.array(aAI.Freqs(*js)) == out[6:])
+    # the same as with the class given
+    boxes = classes == "box"
+    box = actionAngleStaeckelTriaxialInverse(orbit_class="box", **kw)
+    assert numpy.all(
+        numpy.fabs(numpy.array(box(*js[:, boxes], *angles[:, boxes])) - out[:6, boxes])
+        < 1e-10
+    ), "The families of all classes do not agree with that of one class"
+    # actions that no class has: between those of the boxes and those of the tubes
+    j = js[:, boxes][:, numpy.argmin(js[0, boxes])]
+    for bad, match in (
+        ((0.5 * j[0], *j[1:]), "no torus with actions|outside the range"),
+        ((5.0, 0.1, 0.1), "no torus with actions|outside the range"),
+        ((0.1, 0.0, 0.1), "actions have to be positive"),
+        ((-0.1, 0.3, 0.1), "actions have to be positive"),
+        ((0.1, -0.3, -0.1), "actions have to be positive"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            aAI(*bad, 0.1, 0.2, 0.3)
+    return None
+
+
+# Test that classes of which a potential does not have all tori of the family are left
+# out if the families of all classes are set up
+def test_actionAngleStaeckelTriaxialInverse_all_classes_missing():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "setup_interp": True,
+        "nR": 3,
+        "nshape": 3,
+    }
+    # there are no boxes and short-axis tubes for focal lengths that are too large
+    with pytest.warns(galpyWarning) as record:
+        aAI = actionAngleStaeckelTriaxialInverse(
+            delta1=1.5, delta2=1.5, Rmin=1.0, Rmax=1.5, **kw
+        )
+    for orbit_class in ("box", "short-axis tube"):
+        assert any(
+            f"The family of the {orbit_class} class could not be set up"
+            in str(r.message)
+            for r in record
+        ), f"No warning that there is no family of the {orbit_class} class"
+    with pytest.raises(ValueError, match="actions have to be positive"):
+        aAI(0.1, -0.5, 0.1, 0.0, 0.0, 0.0)
+    # or all classes
+    with pytest.raises(RuntimeError, match="There is no box"):
+        actionAngleStaeckelTriaxialInverse(
+            delta1=3.0, delta2=0.1, Rmin=0.1, Rmax=0.3, **kw
+        )
+    return None
+
+
+# Test that the class is also found for families that are so inaccurate that their
+# actions do not increase with the size of the torus, and that the focal lengths cannot
+# be fitted for the families of all classes
+def test_actionAngleStaeckelTriaxialInverse_all_classes_coarse():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    kw = {"setup_interp": True, "delta1": 20.0, "delta2": 20.0, "pot": pot}
+    kw.update({"Rmin": 0.1, "Rmax": 0.3, "nR": 3, "nshape": 3})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", galpyWarning)
+        aAI = actionAngleStaeckelTriaxialInverse(**kw)
+    with pytest.raises(ValueError, match="no torus with actions|outside the range"):
+        aAI(5.0, 0.1, 0.1, 0.0, 0.0, 0.0)
+    # the focal lengths can only be fitted for one class
+    with pytest.raises(ValueError, match="require orbit_class="):
+        actionAngleStaeckelTriaxialInverse(
+            pot=pot, delta1="fit", delta2="fit", setup_interp=True
+        )
     return None
 
 
