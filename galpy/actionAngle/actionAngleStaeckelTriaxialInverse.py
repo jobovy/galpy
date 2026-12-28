@@ -113,7 +113,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         nshape : int, optional
             Number of values of each of the two labels of the shape of the tori of a family; 1.5 times as many are used for the second label of inner long-axis tubes, which is between two boundaries. Default is 9.
         shape_max : float, optional
-            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes, where the interpolation is singular. Default is 0.9. With the default grid, the frequencies are then typically accurate to 0.1% to 0.3% in Staeckel potentials and to about 2% at worst, close to the largest shape; the actions are accurate to 1e-4. Values closer to 1 need more shapes and harmonics, for example nshape=9 and mm_npt=64: the largest errors of the frequencies are then about 1% for short-axis tubes at 0.99, but 10% to 30% for boxes and outer long-axis tubes at 0.97 to 0.99, and those of inner long-axis tubes are not reliable close to the largest shape above 0.9. There is a warning if the frequencies are estimated to have errors of more than 10% for 1% of the tori.
+            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes, where the interpolation is singular. Default is 0.9. With the default grid, the frequencies are then typically accurate to about 0.1% in Staeckel potentials and to 1% to 3% at worst, close to the largest shape; the largest errors of the actions are 1e-4 to 2e-4 of their sum. Values closer to 1 need more shapes and harmonics, for example nshape=13 and mm_npt=64: the largest errors of the frequencies are then about 1% for short-axis tubes at 0.99, but 10% to more than 50% for boxes and outer long-axis tubes at 0.97 to 0.99, for a small fraction of the tori very close to the largest shape, for which the angles can also have large errors or be NaN; those of inner long-axis tubes are not reliable close to the largest shape above 0.9. There is a warning if the frequencies are estimated to have errors of more than 10% for 1% of the tori or of more than 30% for any. This estimate is rough: with few sizes (nR=4) over a large range, the errors at the smallest sizes can be two to three times larger than estimated.
         mm_npt : int, optional
             Highest harmonic of the anomaly maps of the tori of a family. Default is 32.
         maxiter : int, optional
@@ -805,16 +805,20 @@ class _Family:
             )
             return None
         # (a grid with fewer than 3 tori in one direction is always too coarse)
-        error = 1.0
+        error, largest = 1.0, 1.0
         if min(self._n) > 2:
-            error = min(numpy.percentile(self._frequency_error(x), 99), 1.0)
-        if error > _MAXERROR:
+            error, largest = numpy.minimum(
+                numpy.percentile(self._frequency_error(x), [99, 100]), 1.0
+            )
+        # (large errors can be limited to fewer tori, at the largest shapes)
+        if error > _MAXERROR or largest > 3.0 * _MAXERROR:
             warnings.warn(
                 "The frequencies of the family are estimated to have errors of "
-                f"{100 * error:.0f}% or more for 1% of its tori, from the "
+                f"{100 * error:.0f}% or more for 1% of its tori and of up to "
+                f"{100 * largest:.0f}%{' or more' if largest == 1.0 else ''}, from the "
                 "interpolation between the tori that were set up, typically close to "
-                "the largest shapes; "
-                "increase nshape and nR or decrease shape_max",
+                "the largest shapes or the smallest and largest sizes; increase nshape "
+                "and nR, or decrease shape_max or the range of sizes",
                 galpyWarning,
             )
         return None
@@ -844,14 +848,15 @@ class _Family:
             errors.append(change(lower, full))
             # the next order is smaller by about the ratio of the last two (if there are
             # enough to determine it)
-            if axis == 0:
-                errors[axis] *= _SIZE_RATIO
-            elif self._n[axis] > 3:
+            if self._n[axis] > 3:
                 lowest = change(frequencies(axis, 2), lower)
                 ratio = numpy.percentile(errors[axis], 95) / numpy.percentile(
                     lowest, 95
                 )
-                errors[axis] *= min(1.0, ratio)
+                # (for the sizes, which can have a large range, this is less regular)
+                errors[axis] *= min(1.0, ratio if axis > 0 else max(ratio, 0.5))
+            elif axis == 0:
+                errors[axis] *= _SIZE_RATIO
         return numpy.max(errors, axis=0)
 
     def _mean_energy(self, pot, grid):
