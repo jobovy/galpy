@@ -19378,6 +19378,307 @@ def test_actionAngleLiftInverse_resonance():
     return None
 
 
+def _lift_np(out):
+    # the outputs of a lifted torus as one numpy array
+    return numpy.array([as_numpy(x) for x in out])
+
+
+def test_actionAngleLiftInverse_resonance_band():
+    # With resonance_band= the modes with a small divisor are tied to those
+    # of the Staeckel approximation instead of left out: away from
+    # resonances the torus is that of the potential
+    import warnings
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    jr, lz, jz = 0.038, 0.8, 0.02
+    kw = dict(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz)
+    aAL = actionAngleLiftInverse(nmodes=(32, 32), **kw)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAB = actionAngleLiftInverse(nmodes=(32, 32), resonance_band=0.02, **kw)
+    assert (
+        as_numpy(aAB.invariance_error(jr, lz, jz))[-1]
+        < 2.0 * as_numpy(aAL.invariance_error(jr, lz, jz))[-1]
+    )
+    assert aAB.resonances(jr, lz, jz) == []
+    th = numpy.random.default_rng(1).uniform(0.0, 2.0 * numpy.pi, (3, 20))
+    xv, xvB = _lift_np(aAL(jr, lz, jz, *th)), _lift_np(aAB(jr, lz, jz, *th))
+    assert numpy.fabs(xvB - xv).max() < 1e-9
+    Om, OmB = (_lift_np(a.Freqs(jr, lz, jz)) for a in (aAL, aAB))
+    assert numpy.fabs(OmB / Om - 1.0).max() < 1e-10
+    hess, hessB = (as_numpy(a.hessianFreqs(jr, lz, jz)[0]) for a in (aAL, aAB))
+    assert numpy.fabs(hessB - hess).max() < 1e-6 * numpy.fabs(hess).max()
+    # also when the number of modes is found along the way
+    aAL = actionAngleLiftInverse(mode_tol=1e-9, **kw)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAB = actionAngleLiftInverse(mode_tol=1e-9, resonance_band=0.02, **kw)
+    xv, xvB = _lift_np(aAL(jr, lz, jz, *th)), _lift_np(aAB(jr, lz, jz, *th))
+    assert numpy.fabs(xvB - xv).max() < 1e-9
+    assert len(aAB.invariance_error(jr, lz, jz)) > 6
+    # too few steps
+    with pytest.warns(galpyWarning, match="did not converge: its last step"):
+        actionAngleLiftInverse(nmodes=(32, 32), resonance_band=0.02, maxiter=1, **kw)
+    # only for tori from the Staeckel approximation, with all terms
+    # (with terms left out for a family alone)
+    for extra in (dict(start="previous"), dict(resonant_terms=[(2, -2)])):
+        with pytest.raises(ValueError, match="resonance_band= is for tori"):
+            actionAngleLiftInverse(**{**kw, **extra}, resonance_band=0.02)
+    return None
+
+
+def test_actionAngleLiftInverse_resonance_band_resonance():
+    # Inside the island of the 1:1 resonance, where the iteration with all
+    # terms has no torus to converge to, resonance_band= gives a torus with
+    # these actions without a warning: its resonant modes are those of the
+    # Staeckel approximation, and the trapped orbit librates around it
+    import warnings
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    jr, lz, jz = 0.097, 0.983, 0.0475
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014,
+            jrs=jr,
+            Lzs=lz,
+            jzs=jz,
+            delta=0.45,
+            nmodes=(32, 32),
+            resonance_band=0.02,
+        )
+    errs = as_numpy(aAL.invariance_error(jr, lz, jz))
+    assert len(errs) < 20
+    assert 1e-6 < errs[-1] < 0.05 * errs[0]
+    Or, _, Oz = _lift_np(aAL.Freqs(jr, lz, jz))
+    assert numpy.fabs(Or / Oz - 1.0) < 0.01
+    ts = numpy.linspace(0.0, 40.0 * numpy.pi / Or, 2001)
+    o = Orbit(list(_lift_np(aAL(jr, lz, jz, 0.3, 0.0, 1.0))))
+    o.integrate(ts, MWPotential2014, method="dop853_c")
+    R, vR, _, z, vz, _ = _lift_np(aAL(jr, lz, jz, 0.3 + Or * ts, 0.0, 1.0 + Oz * ts))
+    dev = numpy.sqrt((as_numpy(o.R(ts)) - R) ** 2 + (as_numpy(o.z(ts)) - z) ** 2)
+    assert dev.max() > 1e-3
+    assert numpy.fabs(as_numpy(o.R(ts)).max() / R.max() - 1.0) < 0.02
+    assert (
+        numpy.fabs(numpy.fabs(as_numpy(o.z(ts))).max() / numpy.fabs(z).max() - 1.0)
+        < 0.02
+    )
+    return None
+
+
+def test_actionAngleLiftInverse_resonance_band_family():
+    # A family with resonance_band= on a box that the 1:1 resonance of the
+    # radial and vertical frequencies and weaker resonances cross: their
+    # modes are tied at all nodes, all nodes converge, and the tied modes
+    # are restored where the family is evaluated, so that away from the
+    # resonances the family's tori are those of the potential; at the 1:1
+    # the family holds a torus around which the trapped orbit librates
+    import warnings
+
+    from galpy.actionAngle import actionAngleLift, actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014,
+            jrs=[0.03, 0.046],
+            Lzs=[0.799, 0.801],
+            jzs=[0.036, 0.07],
+            setup_interp=True,
+            nnodes=(3, 2, 4),
+            nmodes=(16, 32),
+            resonance_band=0.02,
+        )
+    # the 1:1 with its harmonics and weaker resonances, whatever the nodes
+    tied = aAL.resonances(0.04, 0.8, 0.0575)
+    assert all((k, -k) in tied for k in range(2, 17, 2))
+    assert (11, -10) in tied
+    ratio = [
+        aAL.Freqs(0.04, 0.8, jz)[0] / aAL.Freqs(0.04, 0.8, jz)[2]
+        for jz in (0.037, 0.0575, 0.069)
+    ]
+    assert ratio[0] < 0.95 and numpy.fabs(ratio[1] - 1.0) < 0.01 and ratio[2] > 1.02
+    # away from the 1:1: the torus of the potential, also through the
+    # forward transformation
+    th = numpy.random.default_rng(1).uniform(0.0, 2.0 * numpy.pi, (3, 20))
+    aAF = actionAngleLift(aAL)
+    for jr, lz, jz in ((0.038, 0.8, 0.04), (0.036, 0.8, 0.068)):
+        one = actionAngleLiftInverse(
+            pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, nmodes=(16, 32)
+        )
+        xv = _lift_np(aAL(jr, lz, jz, *th))
+        assert numpy.fabs(xv - _lift_np(one(jr, lz, jz, *th))).max() < 2e-4
+        Om, Om1 = _lift_np(aAL.Freqs(jr, lz, jz)), _lift_np(one.Freqs(jr, lz, jz))
+        assert numpy.fabs(Om / Om1 - 1.0).max() < 1e-4
+        back = _lift_np(aAF.actionsFreqsAngles(*xv))
+        assert numpy.fabs(back[:3] - numpy.array([[jr], [lz], [jz]])).max() < 1e-10
+        dth = (back[6:] - th + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.fabs(dth).max() < 1e-9
+    jr, lz, jz = 0.04, 0.8, 0.0575
+    Or, _, Oz = _lift_np(aAL.Freqs(jr, lz, jz))
+    ts = numpy.linspace(0.0, 40.0 * numpy.pi / Or, 2001)
+    o = Orbit(list(_lift_np(aAL(jr, lz, jz, 0.3, 0.0, 1.0))))
+    o.integrate(ts, MWPotential2014, method="dop853_c")
+    R, vR, _, z, vz, _ = _lift_np(aAL(jr, lz, jz, 0.3 + Or * ts, 0.0, 1.0 + Oz * ts))
+    dev = numpy.sqrt((as_numpy(o.R(ts)) - R) ** 2 + (as_numpy(o.z(ts)) - z) ** 2)
+    assert dev.max() > 1e-3
+    assert numpy.fabs(as_numpy(o.R(ts)).max() / R.max() - 1.0) < 0.02
+    assert (
+        numpy.fabs(numpy.fabs(as_numpy(o.z(ts))).max() / numpy.fabs(z).max() - 1.0)
+        < 0.02
+    )
+    return None
+
+
+def test_actionAngleLiftInverse_resonance_band_diverges():
+    # Deep inside a strong resonance at small L_z (here the 6:5 of the
+    # radial and vertical frequencies) the iteration with tied modes
+    # diverges: it stops at its best iterate with a warning, and a family
+    # none of whose tori converge says so
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    jr, lz, jz = 0.12, 0.054, 0.08
+    with pytest.warns(galpyWarning, match="did not converge: its last step"):
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014,
+            jrs=jr,
+            Lzs=lz,
+            jzs=jz,
+            nmodes=(8, 12),
+            resonance_band=0.03,
+        )
+    errs = as_numpy(aAL.invariance_error(jr, lz, jz))
+    assert numpy.all(numpy.isfinite(errs)) and errs[-1] < 0.1
+    assert numpy.all(numpy.isfinite(_lift_np(aAL(jr, lz, jz, 0.3, 0.0, 1.0))))
+    with pytest.warns(galpyWarning, match="did not converge: its last step"):
+        with pytest.raises(RuntimeError, match="Only 0 of the 8 tori"):
+            actionAngleLiftInverse(
+                pot=MWPotential2014,
+                jrs=[0.03, 0.046],
+                Lzs=[0.799, 0.801],
+                jzs=[0.036, 0.07],
+                setup_interp=True,
+                nnodes=(2, 2, 2),
+                nmodes=(8, 12),
+                resonance_band=0.02,
+                maxiter=1,
+            )
+    return None
+
+
+def test_actionAngleLiftInverse_resonance_band_resonant_terms():
+    # A family with resonance_band= and resonant_terms= on a box that the
+    # 1:1 resonance of the radial and vertical frequencies crosses: on its
+    # nodes' tori the Hamiltonian is a function of the resonant angle alone,
+    # unlike on those of the family with resonance_band= only, whose tied
+    # modes are those of the Staeckel approximation
+    import warnings
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014, evaluatePotentials
+    from galpy.util import galpyWarning
+
+    kw = dict(
+        pot=MWPotential2014,
+        jrs=[0.03, 0.046],
+        Lzs=[0.78, 0.82],
+        jzs=[0.045, 0.07],
+        setup_interp=True,
+        nnodes=(2, 2, 2),
+        nmodes=(16, 64),
+        resonance_band=0.02,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(resonant_terms=[(2, -2)], **kw)
+        aAT = actionAngleLiftInverse(**kw)
+    # the tied resonances, with that of resonant_terms=
+    assert (2, -2) in aAL.resonances(0.04, 0.8, 0.0575)
+    assert aAL.resonances(0.04, 0.8, 0.0575) == aAT.resonances(0.04, 0.8, 0.0575)
+    n = 64
+    th = 2.0 * numpy.pi * numpy.arange(n) / n
+    tr, tz = (a.ravel() for a in numpy.meshgrid(th, th, indexing="ij"))
+    k = numpy.fft.fftfreq(n, 1.0 / n)
+    resonant = k[:, None] == -k[None, :]
+
+    def harmonics(aA, J):
+        # rms of the resonant and of the other harmonics of the Hamiltonian
+        R, vR, vT, z, vz, _ = _lift_np(aA(*J, tr, 0.0, tz))
+        H = 0.5 * (vR**2 + vT**2 + vz**2) + as_numpy(
+            evaluatePotentials(MWPotential2014, R, z, use_physical=False)
+        )
+        c = numpy.abs(numpy.fft.fft2(H.reshape((n, n)))) / n**2
+        c[0, 0] = 0.0
+        return [numpy.sqrt((c[m] ** 2).sum()) for m in (resonant, ~resonant)]
+
+    # the nodes are the corners of the box, on both sides of the resonance
+    for J in ((0.03, 0.78, 0.045), (0.046, 0.82, 0.07)):
+        res, other = harmonics(aAL, J)
+        assert res > 3e-6 and other < 0.05 * res
+        res, other = harmonics(aAT, J)
+        assert other > res
+        errs = as_numpy(aAL.invariance_error(*J))
+        assert errs[-1] < 1e-5 * errs[0]
+        assert errs[-1] < 1e-3 * as_numpy(aAT.invariance_error(*J))[-1]
+    Or, _, Oz = _lift_np(aAL.Freqs(0.03, 0.78, 0.045))
+    assert Or / Oz < 0.97
+    Or, _, Oz = _lift_np(aAL.Freqs(0.046, 0.82, 0.07))
+    assert Or / Oz > 1.03
+    return None
+
+
+def test_actionAngleLiftInverse_resonant_terms_node_at_resonance():
+    # A family with resonance_band= and resonant_terms= that has nodes right
+    # next to the 1:1 resonance of the radial and vertical frequencies: these
+    # converge like the nodes far from it
+    import warnings
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014,
+            jrs=[0.03, 0.046],
+            Lzs=[0.799, 0.801],
+            jzs=[0.05591, 0.07],
+            setup_interp=True,
+            nnodes=(2, 2, 2),
+            nmodes=(24, 96),
+            resonance_band=0.02,
+            resonant_terms=[(2, -2)],
+        )
+    # two nodes are within 3e-4 of the resonance, two are 4% from it
+    near = [(0.03, 0.799, 0.05591), (0.03, 0.801, 0.05591)]
+    far = [(0.03, 0.799, 0.07), (0.046, 0.801, 0.07)]
+    for J in near:
+        Or, _, Oz = _lift_np(aAL.Freqs(*J))
+        assert numpy.fabs(Or / Oz - 1.0) < 3e-4
+    for J in far:
+        Or, _, Oz = _lift_np(aAL.Freqs(*J))
+        assert numpy.fabs(Or / Oz - 1.0) > 0.03
+    errs_far = max(as_numpy(aAL.invariance_error(*J))[-1] for J in far)
+    for J in near:
+        errs = as_numpy(aAL.invariance_error(*J))
+        assert errs[-1] < 1e-6 * errs[0]
+        assert errs[-1] < 3.0 * errs_far
+    return None
+
+
 def test_actionAngleLiftInverse_hessian():
     # The Hessian dOmega/dJ from the torus itself is symmetric and agrees
     # with differences of the frequencies of neighboring tori
