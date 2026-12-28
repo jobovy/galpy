@@ -47,6 +47,13 @@ from .WrapperPotential import WrapperPotential
 
 
 # Only implement 3D wrapper
+def _rotate(rot, xyz):
+    """rot @ xyz for xyz of shape (3,...)"""
+    if xyz.ndim <= 2:
+        return rot @ xyz
+    return (rot @ xyz.reshape((3, -1))).reshape(xyz.shape)
+
+
 class RotateAndTiltWrapperPotential(WrapperPotential):
     """Potential wrapper that allows a potential to be rotated in 3D
     according to three orientation angles. These angles can either be
@@ -690,9 +697,9 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
         rot = None
         if self._orientation:
             rot = self._rot_at(xp, t, xyzp)
-            xyzp = rot @ xyzp
+            xyzp = _rotate(rot, xyzp)
         elif not self._norot:
-            xyzp = as_backend_constant(xp, self._rot, xyzp) @ xyzp
+            xyzp = _rotate(as_backend_constant(xp, self._rot, xyzp), xyzp)
         if self._offset is not None:
             # Offset is (3,); give it a trailing singleton per node axis so it
             # broadcasts down the (3, N) stack. No-op when xyzp is (3,).
@@ -704,12 +711,22 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
             xyzp = where(xp, Rinf & xp.isnan(xyzp), 0.0, xyzp)
         return (xyzp, rot) if return_rot else xyzp
 
-    @check_potential_inputs_not_arrays
     def _evaluate(self, R, z, phi=0.0, t=0.0):
+        # (takes arrays of positions, but, on numpy, at one time)
+        if not is_backend_array(t) and numpy.size(t) > 1:
+            raise TypeError(
+                "RotateAndTiltWrapperPotential does not accept arrays of times. "
+                "Please input scalars"
+            )
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
+        R, z, phi = coerce_coords(xp, R, z, phi)
+        shape = numpy.broadcast(R, z, phi).shape if xp is numpy else ()
+        if len(shape) > 1:
+            R, z, phi = (a.ravel() for a in numpy.broadcast_arrays(R, z, phi))
         xyzp = self._rect_transformed(xp, R, z, phi, t=t, guard_inf=True)
         Rp, phip, zp = coords.rect_to_cyl(xyzp[0], xyzp[1], xyzp[2])
-        return _evaluatePotentials(self._pot, Rp, zp, phi=phip, t=t)
+        out = _evaluatePotentials(self._pot, Rp, zp, phi=phip, t=t)
+        return out if len(shape) < 2 else numpy.reshape(out, shape)
 
     @check_potential_inputs_not_arrays
     def _Rforce(self, R, z, phi=0.0, t=0.0):
@@ -778,8 +795,8 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
             F = xp.reshape(Fxyzp, (3, -1))
             return xp.reshape((rot.mT @ F.T[..., None])[..., 0].T, shape)
         if rot is not None:
-            return rot.T @ Fxyzp
-        return as_backend_constant(xp, self._inv_rot, Fxyzp) @ Fxyzp
+            return _rotate(rot.T, Fxyzp)
+        return _rotate(as_backend_constant(xp, self._inv_rot, Fxyzp), Fxyzp)
 
     @check_potential_inputs_not_arrays
     def _R2deriv(self, R, z, phi=0.0, t=0.0):

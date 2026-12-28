@@ -70,7 +70,6 @@ from ..potential.Potential import (
     _isNonAxi,
     _pot_data_namespace,
 )
-from ..potential.WrapperPotential import WrapperPotential
 from ..util import (  # for prolate confocal transforms
     conversion,
     coords,
@@ -362,20 +361,10 @@ class _PointwisePotential(Potential):
         return self._pointwise(_evaluatezforces, R, z)
 
 
-def _takes_arrays(pot):
-    """Whether the potential and forces of all components of pot, also of
-    those inside wrappers, take arrays"""
-    if isinstance(pot, CompositePotential):
-        return all(_takes_arrays(p) for p in pot)
-    return _accepts_node_array(pot, "_evaluate", "_Rforce", "_zforce") and (
-        not isinstance(pot, WrapperPotential) or _takes_arrays(pot._pot)
-    )
-
-
 def _staeckel_pot(xp, pot):
-    """pot, or, on numpy, its point-by-point evaluation if a component's
+    """pot, or its point-by-point evaluation on the numpy path if a component's
     potential or forces take scalar coordinates only"""
-    if xp is not numpy or _takes_arrays(pot):
+    if xp is not numpy or _accepts_node_array(pot, "_evaluate", "_Rforce", "_zforce"):
         return pot
     return _PointwisePotential(pot)
 

@@ -528,8 +528,9 @@ at release.]
   eccentricity, zmax, rperi, and rap, and, with ``orbit_class``, the orbit
   class (box, short-axis tube, or inner or outer long-axis tube).
   ``estimateDeltaStaeckelTriaxial`` estimates the focal lengths, optionally
-  weighting the positions by a power of radius. Implemented in Python, in C,
-  and on jax and torch, with derivatives with respect to the phase-space
+  weighting the positions by a power of radius. A potential with axes other than
+  (x,y,z) is used with ``rotation``, and ``estimateRotationStaeckelTriaxial``
+  finds its axes. Implemented in Python, in C, and on jax and torch, with derivatives with respect to the phase-space
   point, the focal lengths, and the parameters of the potential, and
   available in ``Orbit`` methods with ``type='staeckelTriaxial'``.
 
@@ -547,7 +548,10 @@ at release.]
 
 - [slot 73]
 
-- [slot 74]
+- Fixed the ``Orbit`` action-angle methods with ``type='staeckel'`` for a
+  ``delta`` array that was changed in place between calls (the result was that
+  for the old values), and no longer change the input array (values below 1e-6
+  were set to 1e-6).
 
 - [slot 75]
 

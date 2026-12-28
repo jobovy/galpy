@@ -32,7 +32,11 @@ from ..backend.optimize import newton_polish
 from ..backend.quadrature import fixed_quad_semiinfinite
 from ..backend.special import gamma
 from ..util import conversion, coords
-from .Potential import Potential, _normalize_requested
+from .Potential import (
+    Potential,
+    _normalize_requested,
+    check_potential_inputs_not_arrays,
+)
 
 # Gauss-Legendre order for the backend (jax/torch) branch of the ellipsoidal
 # integrals; the 'recip' semi-infinite substitution makes the Ferrers integrand
@@ -62,6 +66,9 @@ class FerrersPotential(Potential):
 
     Note that this potential has not yet been optimized for speed and has no C implementation, so orbit integration is currently slow.
     """
+
+    # (the scalars-only contract is that of the numpy quadrature)
+    _backend_accepts_arrays = True
 
     def __init__(
         self,
@@ -140,6 +147,7 @@ class FerrersPotential(Potential):
             self.isNonAxi = True
         return None
 
+    @check_potential_inputs_not_arrays
     def _evaluate(self, R, z, phi=0.0, t=0.0):
         xp = get_namespace(R, z)
         R, z, phi = coerce_coords(xp, R, z, phi)

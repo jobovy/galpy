@@ -438,6 +438,15 @@ def _maybe_differs(a, b):
     return not has_concrete_truth_value(d) or bool(d)
 
 
+def _args_differ(a, b):
+    """Whether two optional arguments (numbers, arrays, strings, or None) differ"""
+    if is_backend_array(a) or is_backend_array(b):
+        if a is None or b is None or numpy.shape(a) != numpy.shape(b):
+            return True
+        return a is not b and _maybe_differs(a, b)
+    return not numpy.array_equal(a, b)
+
+
 def _flip_velocity_columns(a, phasedim):
     """Negate the velocity columns of a phase-space block (vR, vT and vz).
 
@@ -4345,7 +4354,7 @@ class Orbit:
                 2) 'staeckel'
                 3) 'isochroneApprox'
                 4) 'spherical'
-                5) 'staeckelTriaxial', which requires delta1= and delta2= (see actionAngleStaeckelTriaxial)
+                5) 'staeckelTriaxial', which requires delta1= and delta2=, unless the potential supplies them, and takes rotation= for a potential with other axes (see actionAngleStaeckelTriaxial)
 
         Returns
         -------
@@ -4377,9 +4386,16 @@ class Orbit:
         for name in ("delta1", "delta2"):
             if name in kwargs:
                 kwargs[name] = conversion.parse_length(kwargs[name], ro=self._ro)
+        # copies, because these are compared with those of the next call
+        for name in ("delta1", "delta2", "rotation"):
+            if name in kwargs and not is_backend_array(kwargs[name]):
+                kwargs[name] = copy.deepcopy(kwargs[name])
         delta = kwargs.pop("delta", None)
         if not delta is None:
             delta = conversion.parse_length(delta, ro=self._ro)
+            if numpy.ndim(delta) > 0 and not is_backend_array(delta):
+                # a copy, because it is compared with that of the next call
+                delta = numpy.array(delta)
         b = kwargs.pop("b", None)
         if not b is None:
             b = conversion.parse_length(b, ro=self._ro)
@@ -4412,10 +4428,9 @@ class Orbit:
                     and _maybe_differs(b, self._aA._aAI.b)
                 )
                 or any(
-                    name in kwargs
-                    and hasattr(self._aA, f"_{name}")
-                    and numpy.any(kwargs[name] != getattr(self._aA, f"_{name}"))
-                    for name in ("delta1", "delta2")
+                    # (also when these were given before and are not now)
+                    _args_differ(kwargs.get(name), value)
+                    for name, value in self._aA_triaxial_args.items()
                 )
                 or (
                     "ip" in kwargs
@@ -4434,6 +4449,9 @@ class Orbit:
         _check_consistent_units(self, pot)
         self._aAPot = pot
         self._aAType = type
+        self._aA_triaxial_args = {
+            name: kwargs.get(name) for name in ("delta1", "delta2", "rotation")
+        }
         # Setup
         if self._aAType.lower() == "adiabatic":
             self._aA = actionAngle.actionAngleAdiabatic(pot=self._aAPot, **kwargs)
@@ -5205,7 +5223,7 @@ class Orbit:
         Returns
         -------
         float, numpy.ndarray or Quantity [\*input_shape]
-            Azimuthal action.
+            Azimuthal action; for type='staeckelTriaxial', the second action, whose meaning depends on the orbit class (see actionAngleStaeckelTriaxial).
 
         Notes
         -----

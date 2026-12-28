@@ -3,12 +3,13 @@ import ctypes
 import numpy
 from numpy.ctypeslib import ndpointer
 
+from ..backend._namespaces import param_grad_array
 from ..util import _load_extension_libs
 
 _lib, _ext_loaded = _load_extension_libs.load_libgalpy()
 
 # columns of the input and output arrays of the C code
-_NCOLIN, _NCOLOUT = 13, 16
+_NCOLIN, _NCOLOUT = 14, 16
 
 
 def actionAngleStaeckelTriaxial_c(pot, points, mode, order):
@@ -20,7 +21,7 @@ def actionAngleStaeckelTriaxial_c(pot, points, mode, order):
     pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential
     points : numpy.ndarray
-        Array of shape [N,13] with the coordinates (u,p,q), their momenta, the signs of (x,y,z), delta1^2, delta2^2, v^2, and v^T L v
+        Array of shape [N,14] with the coordinates (u,p,q), their momenta, the signs of (x,y,z), delta1^2, delta2^2, v^2 / 2, and v^T (L-n) v / 2 for n = nu and mu
     mode : int
         0: only the class and the limits, 1: also the actions, 2: also the frequencies, 3: also the angles
     order : int
@@ -30,7 +31,7 @@ def actionAngleStaeckelTriaxial_c(pot, points, mode, order):
     -------
     tuple
         (out,err) where:
-           * out: array of shape [N,16] with the actions, frequencies, angles, the class (1 if u reaches 0, plus 2 if q reaches pi/2), and the smallest and largest (u,p,q)
+           * out: array of shape [N,16] with the actions, frequencies, angles, the class (the sum of 8 if u reaches 0, 4 if p reaches 0, 2 if p reaches pi/2, and 1 if q reaches pi/2; sums that are not those of one of the four orbit classes are inconsistent), and the smallest and largest (u,p,q)
            * err: number of unbound orbits, or -1 if the potential cannot be evaluated in C
 
     Notes
@@ -81,6 +82,9 @@ def actionAngleStaeckelTriaxial_c(pot, points, mode, order):
 
 
 def potential_in_c(pot):
-    """Whether the value of the potential, rather than just its forces, is implemented in C"""
+    """Whether the value of the potential, rather than just its forces, is implemented in
+    C; False for jax/torch parameters, whose derivatives C does not give"""
+    if param_grad_array(pot, any_backend=True) is not None:
+        return False
     point = numpy.ones((1, _NCOLIN))
     return actionAngleStaeckelTriaxial_c(pot, point, 0, 1)[1] >= 0

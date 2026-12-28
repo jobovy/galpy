@@ -491,7 +491,22 @@ def eager_memo_applies(owner, *args):
         or under_trace(*args)
         or requires_backend_grad(*args)
         or param_grad_array(owner) is not None
+        or _in_torch_transform()
     )
+
+
+def _in_torch_transform():
+    """Whether inside a torch.func transform or forward-mode differentiation, where
+    a tensor can hold a tangent or a batch without showing it"""
+    import sys
+
+    if "torch" not in sys.modules:
+        return False
+    from torch.autograd import forward_ad
+
+    from ._torch.optimize import _in_functorch
+
+    return _in_functorch() or forward_ad._current_level >= 0
 
 
 def eager_value_memo(owner, slot, args, compute):

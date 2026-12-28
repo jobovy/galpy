@@ -243,9 +243,7 @@ def _accepts_node_array_on_backend(pot, *methods):
     Asking `_accepts_node_array` alone would wrongly exclude exactly those
     potentials -- which is what `Potential.mass` did until it used this.
     """
-    return getattr(pot, "_backend_accepts_arrays", False) or _accepts_node_array(
-        pot, *methods
-    )
+    return _accepts_node_array(pot, *methods, on_backend=True)
 
 
 def _force_accepts_arrays(pot):
@@ -270,13 +268,27 @@ def _force_accepts_arrays(pot):
     return _accepts_node_array(pot, "_Rforce", "_zforce", "_rforce")
 
 
-def _accepts_node_array(pot, *methods):
-    """Whether ``pot``'s ``methods`` broadcast over an array of positions.
+def _accepts_node_array(pot, *methods, on_backend=False):
+    """Whether ``pot``'s ``methods`` broadcast over an array of positions, for a
+    combined potential or a wrapper also whether those of all of its components
+    or of the wrapped potential do.
 
     The marker scan behind `_force_accepts_arrays`, taking the method names as
     an argument so a quadrature over the DENSITY can ask about ``_dens`` rather
-    than about the force methods it never calls.
+    than about the force methods it never calls. For on_backend, see
+    `_accepts_node_array_on_backend`.
     """
+    from .CompositePotential import CompositePotential
+    from .WrapperPotential import WrapperPotential
+
+    if isinstance(pot, CompositePotential):
+        return all(_accepts_node_array(p, *methods, on_backend=on_backend) for p in pot)
+    if isinstance(pot, WrapperPotential) and not _accepts_node_array(
+        pot._pot, *methods, on_backend=on_backend
+    ):
+        return False
+    if on_backend and getattr(pot, "_backend_accepts_arrays", False):
+        return True
     if not getattr(pot, "_force_accepts_arrays", True):
         return False
     for name in methods:

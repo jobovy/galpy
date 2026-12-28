@@ -137,7 +137,8 @@ def backend_point_1d(*coords):
         return coords
     xp = namespace_from_arrays(coords[:1])
     out = coerce_coords(xp, *coords, device=device_of(coords[0]))
-    return tuple(c if c is None else xp.reshape(c, (1,)) for c in out)
+    # (numpy broadcasts a scalar against the arrays of the other coordinates)
+    return tuple(c if c is None or c.ndim > 0 else xp.reshape(c, (1,)) for c in out)
 
 
 def promote_scalars(xp, *vals):
