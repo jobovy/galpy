@@ -63,12 +63,12 @@ from .actionAngleStaeckelTriaxial_c import actionAngleStaeckelTriaxial_c, potent
 # smallest focal length used: the axisymmetric limit delta1 -> 0 is approached
 # as delta1^2, while the ellipsoidal coordinates degenerate at delta1 = 0
 _MIN_DELTA = 1e-4
-# reference values of lambda and mu for the Staeckel potential of a torus of
+# reference values of lambda, mu, and nu for the Staeckel potential of a torus of
 # actionAngleStaeckelTriaxialInverse, as fractions of the torus's extent in each
-# from its lower end (for wide ranges, see _reference); that of nu is zero (in the plane z = 0), or for long-axis
-# tubes, which rotate in q, that at the z axis; and the largest number of
-# iterations to find the one of the torus through a point
-_FLAMBDA, _FMU = 0.05, 0.3
+# from its lower end (for wide ranges, see _reference); for long-axis tubes, which
+# rotate in q, that of nu is at the z axis; and the largest number of iterations to
+# find the one of the torus through a point
+_FLAMBDA, _FMU, _FNU = 0.05, 0.3, 0.5
 _NMODEL = 40
 # and to find the torus of a family through a point
 _NFAMILY = 40
@@ -421,7 +421,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         that is not a long-axis tube or not, as long_axis if that is given"""
         n = len(s["v2"])
         ref, change = numpy.empty((3, n)), numpy.full(n, numpy.inf)
-        last, step = numpy.zeros((2, n)), numpy.ones(n)
+        last, step = numpy.zeros((3, n)), numpy.ones(n)
         todo = numpy.arange(n)
         for ii in range(_NMODEL):
             sub = _take(s, todo)
@@ -431,15 +431,15 @@ class actionAngleStaeckelTriaxial(actionAngle):
             limits = self._limits(sub)
             is_long = limits[2][3] if long_axis is None else long_axis
             new = numpy.empty((3, len(todo)))
-            new[0], new[1], new[2] = _reference(limits[0][:2], limits[1][:2], is_long)
+            new[0], new[1], new[2] = _reference(*(lim[:2] for lim in limits), is_long)
             if ii > 0:
                 diff = new - ref[:, todo]
                 change[todo] = numpy.max(numpy.fabs(diff), axis=0)
                 # The step follows from how much the last one changed the
-                # difference (secant method; q0 only has two values); without it
-                # some points jump back and forth around their solution
+                # difference (secant method); without it some points jump back and
+                # forth around their solution
                 if ii > 3:
-                    dd = last[:, todo] - diff[:2]
+                    dd = last[:, todo] - diff
                     with numpy.errstate(divide="ignore", invalid="ignore"):
                         step[todo] *= numpy.sum(last[:, todo] * dd, axis=0) / numpy.sum(
                             dd**2.0, axis=0
@@ -447,13 +447,18 @@ class actionAngleStaeckelTriaxial(actionAngle):
                     # (if it goes the wrong way or is very large, smaller steps)
                     good = (step[todo] > 0.02) & (step[todo] < 5.0)
                     step[todo] = numpy.where(good, step[todo], 0.3)
-                last[:, todo] = diff[:2]
-                new[:2] = ref[:2, todo] + step[todo] * diff[:2]
-                # (inside the ranges of u and p, for a step larger than one)
+                last[:, todo] = diff
+                # (q0 is larger than pi/4 for long-axis tubes, for which it is fixed)
+                fixed = numpy.maximum(new[2], ref[2, todo]) > 1.0
+                q0 = new[2]
+                new = ref[:, todo] + step[todo] * diff
+                # (inside the ranges of u, p, and q, for a step larger than one)
                 new[0] = numpy.maximum(new[0], ref[0, todo] / 2.0)
                 new[1] = numpy.clip(
                     new[1], ref[1, todo] / 2.0, (ref[1, todo] + numpy.pi / 2.0) / 2.0
                 )
+                new[2] = numpy.clip(new[2], ref[2, todo] / 2.0, numpy.pi / 4.0)
+                new[2] = numpy.where(fixed, q0, new[2])
             ref[:, todo] = new
             done = change[todo] <= 1e-10
             if long_axis is not None:
@@ -1022,10 +1027,10 @@ def _focal_lengths_of(pot):
     return (0.0, pot._delta) if hasattr(pot, "_delta") else (None, None)
 
 
-def _reference(u, p, long_axis):
+def _reference(u, p, q, long_axis):
     """The reference point (u0,p0,q0) of the Staeckel potential of a torus of
-    actionAngleStaeckelTriaxialInverse, from its ranges in u and p and whether it is
-    a long-axis tube"""
+    actionAngleStaeckelTriaxialInverse, from its ranges in u, p, and q and whether
+    it is a long-axis tube"""
 
     def between(s2, frac):
         # The middle for a narrow range: its width goes as the square root of the action,
@@ -1039,7 +1044,11 @@ def _reference(u, p, long_axis):
         numpy.arcsinh(between(numpy.sinh(u) ** 2.0, _FLAMBDA)),
         numpy.arcsin(between(numpy.sin(p) ** 2.0, _FMU)),
         # (not exactly at the z axis, where the line of varying mu is a point)
-        numpy.where(long_axis, numpy.pi / 2.0 - 3e-5, 0.0)[()],
+        numpy.where(
+            long_axis,
+            numpy.pi / 2.0 - 3e-5,
+            numpy.arcsin(numpy.sqrt(_FNU) * numpy.sin(q[1])),
+        )[()],
     )
 
 
