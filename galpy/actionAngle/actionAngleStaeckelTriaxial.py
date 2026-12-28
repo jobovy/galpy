@@ -42,12 +42,14 @@ from ..backend import (
     get_namespace,
     use,
 )
+from ..backend._coerce import map_row_chunks
 from ..backend._input import _lift_param
 from ..backend._namespaces import (
     as_numpy,
     as_numpy_constant,
     eager_memo_applies,
     like,
+    name_of_namespace,
     namespace_from_arrays,
     param_grad_array,
     requires_backend_grad,
@@ -134,6 +136,8 @@ _CLASSES[0b1100] = "box"
 _CLASSES[0b0110] = "short-axis tube"
 _CLASSES[0b1001] = "inner long-axis tube"
 _CLASSES[0b0011] = "outer long-axis tube"
+# largest number of jax/torch points that are evaluated at once
+_CHUNK = {"torch": 2**15, "jax": 2**18}
 # point used instead of those that are not finite: R,vR,vT,z,vz,phi,delta1,delta2
 _REGULAR = (1.0, 0.0, 0.0, 0.5, 0.0, 0.5, numpy.sqrt(0.1), numpy.sqrt(0.1))
 
@@ -354,6 +358,25 @@ class actionAngleStaeckelTriaxial(actionAngle):
         with use("numpy", force=True):
             out = method(tuple(as_numpy(p) for p in points[:6]), {**kwargs, **kw})
         return tuple(xp.astype(like(ref, o), ref.dtype) for o in out)
+
+    def _in_chunks(self, method, args, kwargs):
+        """method, for chunks of a large number of jax/torch points (for the memory, and
+        because torch's eigvalsh fails for more than 65535 matrices on a GPU)"""
+        points = self._parse(args, kwargs)
+        xp = get_namespace(*points)
+        if xp is numpy:
+            return method(args, kwargs)
+        points = xp.broadcast_arrays(
+            *(xp.reshape(a, (-1,)) for a in coerce_coords(xp, *points))
+        )
+        step = _CHUNK[name_of_namespace(xp)]
+        return map_row_chunks(
+            xp,
+            lambda *a: method(a[:6], {**kwargs, "delta1": a[6], "delta2": a[7]}),
+            points,
+            step,
+            recompute=len(points[0]) > step,
+        )
 
     def _setup(self, args, kwargs):
         """The ellipsoidal coordinates, their momenta, and the functions
@@ -703,7 +726,12 @@ class actionAngleStaeckelTriaxial(actionAngle):
         )
         if out is not None:
             return out
-        return self._integrate_setup(self._setup(args, kwargs), kwargs, freqs, angles)
+
+        def integrate(args, kwargs):
+            s = self._setup(args, kwargs)
+            return self._integrate_setup(s, kwargs, freqs, angles)
+
+        return self._in_chunks(integrate, args, kwargs)
 
     def _integrate_setup(self, s, kwargs, freqs, angles):
         """_integrate for points that are set up"""
@@ -955,6 +983,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
         out = self._using_c(lambda a, kw: self._EccZmaxRperiRap(*a, **kw), args, kwargs)
         if out is not None:
             return out
+        return self._in_chunks(self._ranges, args, kwargs)
+
+    def _ranges(self, args, kwargs):
+        """(e,zmax,rperi,rap)"""
         s = self._setup(args, kwargs)
         xp = get_namespace(s["Dx"])
         if xp is not numpy:
@@ -1085,19 +1117,23 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _orbit_class(self, args, kwargs):
         """The classes of points whose values are known"""
+
+        def planes(args, kwargs):
+            s = self._setup(args, kwargs)
+            xp = get_namespace(s["Dx"])
+            reached = (xp.reshape(a, (3, -1)) for a in self._bk_limits(xp, s)[2:])
+            return (*(at[k] for at in reached for k in range(3)), s["bad"])
+
+        if get_namespace(*self._parse(args, kwargs)) is not numpy:
+            *out, bad = map(as_numpy_constant, self._in_chunks(planes, args, kwargs))
+            out = self._classes([(0, 0, *at) for at in zip(out[:3], out[3:])])
+            return numpy.where(bad, "none", out)
         s = self._setup(args, kwargs)
-        xp = get_namespace(s["Dx"])
-        if xp is not numpy:
-            at_min, at_max = (
-                numpy.reshape(as_numpy_constant(plane), (3, -1))
-                for plane in self._bk_limits(xp, s)[2:]
-            )
-            out = self._classes([(0, 0, *at) for at in zip(at_min, at_max)])
-        elif "points" in s:
+        if "points" in s:
             out = _CLASSES[self._evaluate_c(s, 0, 1)[9].astype(int)]
         else:
             out = self._classes(self._limits(s))
-        return numpy.where(as_numpy_constant(s["bad"]), "none", out)
+        return numpy.where(s["bad"], "none", out)
 
     def _classes(self, limits):
         """The orbit classes from the ranges of the coordinates"""

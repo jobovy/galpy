@@ -9,6 +9,7 @@
 # with small amplitudes, and potentials with other axes or their own focal lengths
 ###############################################################################
 import functools
+import sys
 import warnings
 
 import numpy
@@ -547,3 +548,39 @@ def test_c_for_backend_parameters(backend):
             o.integrate(ts, p, method="dop853_c")
             out.append(as_numpy(o.x(ts)))
         assert numpy.all(numpy.fabs(out[0] - out[1]) < 1e-13)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_chunks(backend, monkeypatch):
+    # large numbers of points are evaluated in chunks
+    module = sys.modules["galpy.actionAngle.actionAngleStaeckelTriaxial"]
+    points = _arr(backend, numpy.tile(_ORBITS, (2, 1)).T)
+    aA = _aA()
+
+    def run():
+        if backend == "jax":
+            out = jax.jit(lambda x: jnp.stack(aA(*x)))(points)
+            grad = jax.jit(jax.grad(lambda x: jnp.stack(aA(*x)).sum()))(points)
+            return [numpy.array(out), numpy.array(grad)]
+        x = points.clone().requires_grad_()
+        out = torch.stack(aA(*x))
+        (grad,) = torch.autograd.grad(out.sum(), x)
+        ranges = torch.stack(aA.EccZmaxRperiRap(*x))
+        assert list(aA.orbit_class(*x)) == list(aA.orbit_class(*as_numpy(points)))
+        return [as_numpy(out), as_numpy(grad), as_numpy(ranges)]
+
+    ref = run()
+    monkeypatch.setitem(module._CHUNK, backend, 3)
+    for out, expected in zip(run(), ref):
+        assert numpy.all(numpy.fabs(out - expected) < 1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_numpy_after_backend(backend):
+    # an instance that was first evaluated on a backend gives numpy for numpy points
+    aA = _aA()
+    aA(*_arr(backend, _ORBITS.T))
+    if backend == "torch":
+        aA(*_arr(backend, _ORBITS.T, requires_grad=True))
+    for method in (aA, aA.actionsFreqsAngles, aA.EccZmaxRperiRap):
+        assert all(isinstance(o, numpy.ndarray) for o in method(*_ORBITS.T))

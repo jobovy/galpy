@@ -428,7 +428,8 @@ def param_grad_array(obj, any_backend=False, _depth=0, _seen=None):
         vals = [
             v
             for k, v in getattr(obj, "__dict__", {}).items()
-            if not (any_backend and "cache" in k)
+            # (_eval_R, ...: the points an actionAngle instance last evaluated)
+            if not (any_backend and "cache" in k) and not k.startswith("_eval_")
         ]
     for v in vals:
         tv = type(v)
