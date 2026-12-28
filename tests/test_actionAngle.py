@@ -18420,6 +18420,61 @@ def test_actionAngleStaeckelTriaxial_closed_orbits():
     return None
 
 
+def test_actionAngleStaeckelTriaxial_EccZmaxRperiRap():
+    # In a Staeckel potential, these agree with long orbit integrations for
+    # each orbit class, and they do not depend on the position along the orbit
+    from galpy.orbit import Orbit
+
+    pot, aA = _setup_actionAngleStaeckelTriaxial()
+    ts = numpy.linspace(0.0, 2000.0, 50001)
+    for name, vxvv in _TRIAXIAL_ORBITS.items():
+        o = Orbit(vxvv)
+        o.integrate(ts, pot, method="dop853_c")
+        args = tuple(
+            getattr(o, c)(ts[:2000:20]) for c in ("R", "vR", "vT", "z", "vz", "phi")
+        )
+        eccs = numpy.array(aA.EccZmaxRperiRap(*args))
+        assert numpy.all(numpy.ptp(eccs, axis=1) < 1e-8)
+        assert numpy.all(
+            numpy.fabs(eccs - numpy.array(aA.EccZmaxRperiRap(*args, c=False))) < 1e-10
+        )
+        e, zmax, rperi, rap = eccs[:, 0]
+        # Reached from the inside
+        assert -1e-6 < zmax - o.zmax() < 5e-3, f"zmax of a {name} is wrong"
+        assert -1e-6 < rap - o.rap() < 5e-3, f"rap of a {name} is wrong"
+        if name == "box":
+            # goes arbitrarily close to the center
+            assert rperi == 0.0 and e == 1.0 and o.rperi() < 0.05
+        else:
+            assert -1e-6 < o.rperi() - rperi < 5e-3, f"rperi of a {name} is wrong"
+            assert numpy.fabs(e - o.e()) < 5e-3, f"e of a {name} is wrong"
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_EccZmaxRperiRap_axisymmetric_limit():
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelTriaxial
+    from galpy.potential import MWPotential2014
+
+    args = (
+        numpy.array([1.0, 0.8, 1.3, 1.1]),
+        numpy.array([0.1, -0.2, 0.05, 0.3]),
+        numpy.array([1.1, 0.9, -0.8, 0.5]),
+        numpy.array([0.1, 0.05, -0.2, 0.3]),
+        numpy.array([0.05, 0.1, 0.02, -0.1]),
+        numpy.array([0.0, 1.0, 2.0, 4.0]),
+    )
+    aA = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=False)
+    aAT = actionAngleStaeckelTriaxial(pot=MWPotential2014, delta1=0.0, delta2=0.45)
+    assert numpy.all(
+        numpy.fabs(
+            numpy.array(aAT.EccZmaxRperiRap(*args))
+            - numpy.array(aA.EccZmaxRperiRap(*args))
+        )
+        < 1e-6
+    )
+    return None
+
+
 def test_actionAngleStaeckelTriaxial_rotation_sign():
     # Reversing the velocity changes the sign of the action of the rotation of
     # tubes and nothing else

@@ -31,9 +31,9 @@
 #define MAXITER 100
 //Columns of the input: coordinates (u,p,q), their momenta, signs of (x,y,z),
 //delta1^2, delta2^2, v^2, v^T L v; and of the output: actions, frequencies,
-//angles, class
+//angles, class, smallest and largest (u,p,q)
 #define NCOLIN 13
-#define NCOLOUT 10
+#define NCOLOUT 16
 //Macros to export functions in DLL on different OS
 #if defined(_WIN32)
 #define EXPORT __declspec(dllexport)
@@ -190,7 +190,7 @@ static void derivIntegrals(double psi1,double psi2,struct motion * o,
     *(out+2)+= dt;
   }
 }
-//Everything for a single point; mode: 0 = class, 1 = actions, 2 = also
+//Everything for a single point; mode: 0 = class and limits, 1 = actions, 2 = also
 //frequencies, 3 = also angles. Returns 1 for an unbound orbit
 static int evalPoint(double * in,double * out,int npot,
 		     struct potentialArg * pots,int mode,int order,
@@ -240,6 +240,10 @@ static int evalPoint(double * in,double * out,int npot,
     if ( k == 0 ) at_max[0]= false;
   }
   *(out+9)= at_min[0] + 2 * at_max[2];
+  for (k=0; k < 3; k++) {
+    *(out+10+k)= qmin[k];
+    *(out+13+k)= qmax[k];
+  }
   if ( mode == 0 ) return 0;
   for (k=0; k < 3; k++) {
     struct triaxialArg * p= par+k;
@@ -322,7 +326,7 @@ INPUT:
    ndata - number of phase-space points
    in - [ndata,NCOLIN] array, see above
    npot, pot_type, pot_args, pot_tfuncs - the potential
-   mode - 0 = class, 1 = actions, 2 = also frequencies, 3 = also angles
+   mode - 0 = class and limits, 1 = actions, 2 = also frequencies, 3 = also angles
    order - order of the Gauss-Legendre integration
 OUTPUT:
    out - [ndata,NCOLOUT] array, see above

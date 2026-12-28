@@ -10,6 +10,7 @@
 #             __call__: returns (jr,lz,jz) = (J_lambda,J_mu,J_nu)
 #             actionsFreqs: returns (jr,lz,jz,Or,Op,Oz)
 #             actionsFreqsAngles: returns (jr,lz,jz,Or,Op,Oz,ar,ap,az)
+#             EccZmaxRperiRap: returns (e,zmax,rperi,rap)
 #             orbit_class: returns the orbit class
 #
 #      function: estimateDeltaStaeckelTriaxial: estimates delta1 and delta2
@@ -539,6 +540,47 @@ class actionAngleStaeckelTriaxial(actionAngle):
         if angles:
             out += tuple(numpy.einsum("ni,nij->jn", W, dIdJ) % (2.0 * numpy.pi))
         return out
+
+    def _EccZmaxRperiRap(self, *args, **kwargs):
+        """
+        Evaluate the eccentricity, maximum height above the plane, peri- and apocenter in the Staeckel approximation.
+
+        Parameters
+        ----------
+        *args : tuple
+            Either:
+            a) R,vR,vT,z,vz,phi:
+                1) floats: phase-space value for single object (each can be a Quantity)
+                2) numpy.ndarray: [N] phase-space values for N objects (each can be a Quantity)
+            b) Orbit instance: initial condition used if that's it, orbit(t) if there is a time given as well as the second argument
+        delta1, delta2, c: optional
+            override the object-wide values, as for __call__
+
+        Returns
+        -------
+        tuple
+            (e,zmax,rperi,rap)
+
+        Notes
+        -----
+        - rperi and rap are the smallest and largest distance from the center that a non-resonant orbit reaches after a long time; for a box orbit rperi=0 and e=1.
+        - 2026-12-22 - Written - Bovy (UofT)
+        """
+        s = self._setup(args, kwargs)
+        if "points" in s:
+            limits = self._evaluate_c(s, 0, 1)[10:].reshape((2, 3, -1))
+        else:
+            limits = numpy.array([lim[:2] for lim in self._limits(s)]).swapaxes(0, 1)
+        # r^2 = lambda+mu+nu-Dx-Dy and z^2 = lambda mu nu/(Dx Dy) increase with
+        # each coordinate, and orbits fill the range of all three
+        u, p, q = limits.swapaxes(0, 1)
+        rperi, rap = numpy.sqrt(
+            s["d1"] * (numpy.sinh(u) ** 2.0 + numpy.sin(p) ** 2.0)
+            + s["Dy"] * numpy.sin(q) ** 2.0
+        )
+        lam, mu = (_tau(k, limits[1, k], s) for k in range(2))
+        zmax = numpy.sqrt(lam * mu / s["Dx"]) * numpy.sin(q[1])
+        return ((rap - rperi) / (rap + rperi), zmax, rperi, rap)
 
     @actionAngle_physical_input
     def orbit_class(self, *args, **kwargs):
