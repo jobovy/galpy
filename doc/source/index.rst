@@ -261,6 +261,14 @@ Action-Angle Coordinates
       axisymmetric potentials, with grid-based interpolation for speed.
       Includes a Gaia example showing Lindblad resonances.
 
+   .. grid-item-card:: Staeckel Approximation (triaxial)
+      :img-top: images/tutorials/action_angle_staeckel_triaxial.png
+      :link: tutorials/action_angle/staeckel_triaxial
+      :link-type: doc
+
+      Actions, frequencies, angles, and orbit classes (boxes and tubes)
+      in static triaxial potentials.
+
    .. grid-item-card:: Adiabatic Approximation
       :img-top: images/tutorials/action_angle_adiabatic.png
       :link: tutorials/action_angle/adiabatic
