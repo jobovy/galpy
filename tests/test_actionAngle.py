@@ -20403,6 +20403,118 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family(orbit_class):
     return None
 
 
+# Test families of tori with focal lengths that are fitted for each torus: the Hamiltonian
+# varies less over the tori than for constant focal lengths, the transformation is
+# canonical, and from_inverse is its inverse
+@pytest.mark.parametrize(
+    "orbit_class", ["box", "short-axis tube", "inner long-axis tube"]
+)
+def test_actionAngleStaeckelTriaxialInverse_interp_fit(orbit_class):
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        evaluatePotentials,
+    )
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    kw = {
+        "pot": pot,
+        "orbit_class": orbit_class,
+        "setup_interp": True,
+        "Rmin": 0.8,
+        "Rmax": 1.2,
+        "nR": 3,
+        "nshape": 3,
+    }
+    j = {
+        "box": (0.4, 0.15, 0.2),
+        "short-axis tube": (0.1, 0.65, 0.2),
+        "inner long-axis tube": (0.2336, 0.029, 0.6057),
+    }[orbit_class]
+    with warnings.catch_warnings():
+        # (this grid is too coarse for accurate frequencies)
+        warnings.filterwarnings("ignore", message="The frequencies of the family")
+        aAI = actionAngleStaeckelTriaxialInverse(delta1="fit", delta2="fit", **kw)
+    angles = numpy.random.RandomState(8).uniform(0.0, 2.0 * numpy.pi, size=(3, 100))
+
+    def spread(aAI):
+        R, vR, vT, z, vz, phi = aAI(*j, *angles)
+        return numpy.std(
+            evaluatePotentials(pot, R, z, phi=phi) + (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
+        )
+
+    # (a family with constant focal lengths has no inner tube with these actions)
+    if orbit_class != "inner long-axis tube":
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="The frequencies of the family")
+            fixed = actionAngleStaeckelTriaxialInverse(delta1=0.33, delta2=0.46, **kw)
+        assert spread(aAI) < spread(fixed), (
+            "Fitted focal lengths do not give a smaller variation of the Hamiltonian"
+        )
+
+    # canonical: the matrix of derivatives of (x,v) is symplectic
+    def xv(w):
+        R, vR, vT, z, vz, phi = aAI(*w)
+        c, s = numpy.cos(phi), numpy.sin(phi)
+        return numpy.array(
+            [R * c, R * s, z, vR * c - vT * s, vR * s + vT * c, vz]
+        ).ravel()
+
+    w0, eps = numpy.array([*j, *angles[:, 0]]), 1e-4
+    M = numpy.array(
+        [
+            (8.0 * (xv(w0 + e) - xv(w0 - e)) - xv(w0 + 2.0 * e) + xv(w0 - 2.0 * e))
+            / (12.0 * eps)
+            for e in eps * numpy.eye(6)
+        ]
+    ).T
+    # (d(x,v)/d(J,angle), for which dx.dv = dangle.dJ)
+    unit = numpy.kron([[0.0, 1.0], [-1.0, 0.0]], numpy.eye(3))
+    assert numpy.all(numpy.fabs(M.T @ unit @ M + unit) < 1e-6), (
+        f"A family of {orbit_class} with fitted focal lengths is not canonical"
+    )
+    # from_inverse
+    jfa = numpy.array(
+        actionAngleStaeckelTriaxial.from_inverse(aAI).actionsFreqsAngles(
+            *aAI(*j, *angles[:, :10])
+        )
+    )
+    assert numpy.all(numpy.fabs(jfa[:3].T - j) < 1e-8), (
+        "from_inverse does not give the actions for fitted focal lengths"
+    )
+    assert numpy.all(numpy.fabs(jfa[3:6].T - numpy.ravel(aAI.Freqs(*j))) < 1e-7), (
+        "from_inverse does not give the frequencies for fitted focal lengths"
+    )
+    dangle = (jfa[6:] - angles[:, :10] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(dangle) < 1e-6), (
+        "from_inverse does not give the angles for fitted focal lengths"
+    )
+    return None
+
+
+# Test that focal lengths can only be fitted both and for a family
+def test_actionAngleStaeckelTriaxialInverse_interp_fit_errors():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    for kw in (
+        {"delta1": "fit", "delta2": "fit", "jrs": 0.1, "jphis": 0.6, "jzs": 0.1},
+        {"delta1": "fit", "delta2": 0.5, "setup_interp": True},
+        {"delta1": 0.5, "delta2": "fit", "setup_interp": True},
+        {"delta1": "fit", "setup_interp": True},
+        {"delta1": "other", "delta2": "other", "setup_interp": True},
+    ):
+        with pytest.raises(ValueError, match="if both are 'fit'"):
+            actionAngleStaeckelTriaxialInverse(
+                pot=pot, orbit_class="short-axis tube", **kw
+            )
+    return None
+
+
 # Test that there is a warning for families with a grid that is too coarse for accurate
 # frequencies, but not for one that is not
 def test_actionAngleStaeckelTriaxialInverse_interp_accuracy():
