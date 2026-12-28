@@ -483,8 +483,11 @@ class actionAngleStaeckelTriaxial(actionAngle):
         )
         s["momenta"] = (pu, pp, pq)
         v2 = xp.sum(v**2.0, axis=0)
-        # v^T (L-n) v / 2 for n = nu and mu
+        # v^T (L-nu) v / 2 and the kinetic part of G(tau) at tau = Dx, Dy, and 0
         xv2 = xp.sum(x * v, axis=0) ** 2.0
+        Lx2, Ly2, Lz2 = (
+            (x[i] * v[j] - x[j] * v[i]) ** 2.0 for i, j in ((1, 2), (2, 0), (0, 1))
+        )
         s["kinetic"] = (
             xp.stack(
                 [
@@ -493,14 +496,18 @@ class actionAngleStaeckelTriaxial(actionAngle):
                     + (Dx - nu) * v[0] ** 2.0
                     + nuy * v[1] ** 2.0
                     - nu * v[2] ** 2.0,
-                    xv2 + mux * v[0] ** 2.0 - muy * v[1] ** 2.0 - mu * v[2] ** 2.0,
+                    d1 * Dx * v[0] ** 2.0 - Dx * Lz2 - d1 * Ly2,
+                    d1 * Lx2 - Dy * Lz2 - d1 * Dy * v[1] ** 2.0,
+                    Dx * Dy * v[2] ** 2.0 + Dx * Lx2 + Dy * Ly2,
                 ]
             )
             / 2.0
         )
         if xp is not numpy:
             Phi0 = self._potential_ellipsoidal(*s["coords"], s)
-            s["rows"] = _bk.make_rows(xp, s, Phi0)
+            # v^T (L-mu) v / 2
+            Kmu = xv2 + mux * v[0] ** 2.0 - muy * v[1] ** 2.0 - mu * v[2] ** 2.0
+            s["rows"] = _bk.make_rows(xp, s, Phi0, Kmu / 2.0)
         elif not self._c or not kwargs.get("c", True):
             self._separate(s)
         else:
@@ -530,12 +537,24 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """The parameters of the three functions G(tau) of the approximation, which
         follow from the phase-space point and the potential along each coordinate at the
         point's values of the other two"""
-        T, Knu, Kmu = s["kinetic"]
+        T, Knu, Gx, Gy, Gz = s["kinetic"]
         Phi0 = self._potential_ellipsoidal(*s["coords"], s)
-        s["G"] = [
-            (T, K, G0, Phi0, *s["coords"])
-            for K, G0 in zip((Knu, Knu, Kmu), self._G0(s))
-        ]
+        # The kinetic part of G is quadratic in tau. Between the point and a symmetry
+        # plane, it is interpolated between its values there: the value at the plane
+        # can be much smaller than the change from the point when a focal length is
+        # small, so computing it from that change would lose it to rounding. low and
+        # high are the squares that are zero at the lower and upper planes, at the
+        # point; u has no upper plane and uses the slope from the point above it
+        s["G"] = []
+        for k, G0 in enumerate(self._G0(s)):
+            size, x0 = s["Dy"] if k == 2 else s["d1"], s["coords"][k]
+            low = numpy.sinh(x0) ** 2.0 if k == 0 else numpy.sin(x0) ** 2.0
+            # (nothing is below a point in the lower plane)
+            low = numpy.where(low > 0.0, low, 1.0)
+            high = 1.0 if k == 0 else numpy.cos(x0) ** 2.0
+            below = -(Gx, Gy, Gz)[k] / size / low
+            above = Knu if k == 0 else (Gx, Gy)[k - 1] / size / high
+            s["G"].append((T, below, above, G0 / low, G0 / high, Phi0, *s["coords"]))
         return None
 
     def _momentum2(self, k, x, s, rounding=False):
@@ -550,7 +569,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             return weight * G
         return weight * G, _ROUND * numpy.fabs(weight) * sum(map(numpy.fabs, terms))
 
-    def _G(self, k, x, t, s, rounding, T, K, G0, Phi0, *coords):
+    def _G(self, k, x, t, s, rounding, T, below, above, Glow, Ghigh, Phi0, *coords):
         """G(tau) and, for rounding, the terms that it is the sum of. With the energy and the
         potential relative to the potential at the point and with the differences
         between coordinates from those in (u,p,q), these are not larger than G close
@@ -573,10 +592,24 @@ class actionAngleStaeckelTriaxial(actionAngle):
         dm, dn = ((lm, ln), (-lm, mn), (-ln, -mn))[k]
         lam, mu, nu = Dx + d1 * su**2.0, Dy + d1 * sp**2.0, Dy * sq**2.0
         Phi = self._potential(*_position(Dx, d1, lam, mu, nu, su, cu, sp, cp, sq, cq))
-        out = diff * (T * dm + K) + G0 - dm * dn * (Phi - Phi0)
+        # the kinetic part, see _separate
+        up = diff >= 0.0
+        if k == 0:
+            low = su**2.0
+            high, dt = 1.0, numpy.where(up, dm, d1 * low)
+        else:
+            low, high = ((sp, cp), (sq, cq))[k - 1]
+            low, high = low**2.0, high**2.0
+            dt = (d1, Dy)[k - 1] * numpy.where(up, -high, low)
+        terms = (
+            diff * T * dt,
+            diff * numpy.where(up, above, below),
+            numpy.where(up, high * Ghigh, low * Glow),
+        )
+        out = sum(terms) - dm * dn * (Phi - Phi0)
         if not rounding:
             return out, None
-        return out, (diff * T * dm, diff * K, G0, dm * dn * Phi, dm * dn * Phi0)
+        return out, (*terms, dm * dn * Phi, dm * dn * Phi0)
 
     def _subset(self, k, s, indx):
         """What _momentum2 along coordinate k uses, for the points indx"""

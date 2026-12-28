@@ -25,6 +25,8 @@ _NBISECT = 52
 _BLOCK = 25
 _MAXNODES = 2**20
 _NPARTS = 16
+# sin^2 or cos^2 of a coordinate below which a point is next to a symmetry plane
+_NEXT = 1e-6
 
 
 def _held(rows):
@@ -62,18 +64,28 @@ def by_coordinate(ref, values):
     return like(ref, numpy.repeat(numpy.asarray(values), len(ref) // 3))
 
 
-def make_rows(xp, s, Phi0):
-    """The rows for all coordinates of the points s, where the potential is Phi0"""
+def make_rows(xp, s, Phi0, Kmu):
+    """The rows for all coordinates of the points s, where the potential is Phi0 and
+    v^T (L-mu) v / 2 is Kmu"""
     Dx, Dy, d1 = (s[key] for key in ("Dx", "Dy", "d1"))
     (u, p, q), (pu, pp, pq) = s["coords"], s["momenta"]
-    T, Knu, Kmu = (s["kinetic"][ii] for ii in range(3))
+    T, Knu, Gx, Gy, Gz = (s["kinetic"][ii] for ii in range(5))
     lam, mu = Dx + d1 * xp.sinh(u) ** 2.0, Dy + d1 * xp.sin(p) ** 2.0
     nu = Dy * xp.sin(q) ** 2.0
     tile = lambda a: xp.concat([a, a, a])
+    # The kinetic part of G(tau) is interpolated between the point and a symmetry plane,
+    # as in actionAngleStaeckelTriaxial._separate, except from points next to that plane:
+    # there, the change from the point is as accurate, and does not divide by the square
+    # that is zero in the plane
+    low = xp.concat([xp.sinh(u), xp.sin(p), xp.sin(q)]) ** 2.0
+    high = xp.concat([0.0 * u, xp.cos(p), xp.cos(q)]) ** 2.0
+    at_low, at_high = (stop_gradient(a) < _NEXT for a in (low, high))
+    low, high = xp.where(at_low, 1.0, low), xp.where(at_high, 1.0, high)
+    scale = xp.concat([d1, d1, Dy])
     rows = {
         # tau = base + scale (sinh^2 or sin^2)
         "base": xp.concat([Dx, Dy, 0.0 * Dx]),
-        "scale": xp.concat([d1, d1, Dy]),
+        "scale": scale,
         "Dx": tile(Dx),
         "Dy": tile(Dy),
         "d1": tile(d1),
@@ -85,11 +97,16 @@ def make_rows(xp, s, Phi0):
         # the constants of G(tau)
         "T": tile(T),
         "K": xp.concat([Knu, Knu, Kmu]),
+        "below": -xp.concat([Gx, Gy, Gz]) / scale / low,
+        "above": xp.concat([Knu, Gx, Gy]) / scale / high,
+        "low": low,
+        "high": high,
         "G0": xp.concat([pu**2.0 * lam, -(pp**2.0) * mu, pq**2.0 * (Dx - nu)]) / 2.0,
         "Phi0": tile(Phi0),
     }
     # (used by every integral: see cotangent_cut)
     rows = {key: cotangent_cut(xp, val) for key, val in rows.items()}
+    rows["at_low"], rows["at_high"] = at_low, at_high
     rows["is_u"] = by_coordinate(rows["x0"], [True, False, False])
     rows["is_p"] = by_coordinate(rows["x0"], [False, True, False])
     return rows
@@ -127,17 +144,21 @@ def momentum2(potential, position, x, rows, round_error=None):
     lam, mu = Dx + d1 * su**2.0, r["Dy"] + d1 * sp**2.0
     nu = r["Dy"] * sq**2.0
     Phi = potential(*position(Dx, d1, lam, mu, nu, su, cu, sp, cp, sq, cq))
-    G = diff * (r["T"] * dm + r["K"]) + r["G0"] - dm * dn * (Phi - r["Phi0"])
+    # the kinetic part, see make_rows
+    up = diff >= 0.0
+    low = xp.where(is_u, su, xp.where(is_p, sp, sq)) ** 2.0
+    high = xp.where(is_p, cp, cq) ** 2.0
+    near = xp.where(up, r["at_high"], r["at_low"])
+    dt = xp.where(near, dm, r["scale"] * xp.where(up, -high, low))
+    K = xp.where(near, r["K"], xp.where(up, r["above"], r["below"]))
+    G0 = xp.where(up, high / r["high"], low / r["low"])
+    G0 = r["G0"] * xp.where(near, 1.0, G0)
+    kinetic = (diff * r["T"] * dt, diff * K, G0)
+    G = sum(kinetic) - dm * dn * (Phi - r["Phi0"])
     weight = 2.0 / xp.where(is_u, lam, xp.where(is_p, -mu, Dx - nu))
     if round_error is None:
         return weight * G
-    terms = (
-        diff * r["T"] * dm,
-        diff * r["K"],
-        r["G0"],
-        dm * dn * Phi,
-        dm * dn * r["Phi0"],
-    )
+    terms = (*kinetic, dm * dn * Phi, dm * dn * r["Phi0"])
     return weight * G, round_error * xp.abs(weight) * sum(map(xp.abs, terms))
 
 
