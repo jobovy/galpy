@@ -108,9 +108,9 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         nR : int, optional
             Number of sizes of the tori of a family. Default is 6.
         nshape : int, optional
-            Number of values of each of the two labels of the shape of the tori of a family. Default is 9.
+            Number of values of each of the two labels of the shape of the tori of a family; 1.5 times as many are used for the second label of inner long-axis tubes, which is between two boundaries. Default is 9.
         shape_max : float, optional
-            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes, where the interpolation is singular. Default is 0.9; with the default grid, the frequencies are then accurate to about 0.1% in Staeckel potentials and to 1% to 10% at worst, close to the largest shape.
+            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes, where the interpolation is singular. Default is 0.9. Values close to 1 need more harmonics and more shapes, for example mm_npt=96 for 0.997 for short-axis tubes; there is a warning if these are clearly not sufficient. With the default grid, the frequencies are then accurate to about 0.1% in Staeckel potentials and to 1% to 10% at worst, close to the largest shape.
         mm_npt : int, optional
             Highest harmonic of the anomaly maps of the tori of a family. Default is 32.
         maxiter : int, optional
@@ -714,12 +714,14 @@ class _Family:
         }[orbit_class]
         d1 = _foci(aA)[2]
         t = 1.0 - (1.0 - shape_max) ** (1.0 / 3.0)
+        self._n = (nR, nshape, nshape)
         self._lo = numpy.array([numpy.log(Rmin**2.0 / d1), 0.0, 0.0])
         self._hi = numpy.array([numpy.log(Rmax**2.0 / d1), t, t])
         if self._inner:
             self._hi[2] = numpy.log(shape_max / (1.0 - shape_max))
             self._lo[2] = -self._hi[2]
-        self._n = (nR, nshape, nshape)
+            # (this label is between two boundaries)
+            self._n = (nR, nshape, (3 * nshape + 1) // 2)
         nodes = [numpy.cos(numpy.pi * (numpy.arange(n) + 0.5) / n) for n in self._n]
         grid = numpy.array(numpy.meshgrid(*nodes, indexing="ij")).reshape((3, -1))
         x = 0.5 * (self._lo + self._hi + (self._hi - self._lo) * grid.T).T
@@ -755,6 +757,9 @@ class _Family:
         )
         # for its coordinates
         self._torus = torus
+        out, deriv = self._interpolate(x)
+        inverse = numpy.linalg.inv(deriv[:, :, :3].transpose((1, 2, 0)))
+        self._nodes = (x, out[:, :3].T, inverse.transpose((0, 2, 1)))
         # The frequencies are the derivatives of the energy, so it has to be accurate
         # between tori: replace that of the Staeckel model of each torus, of which the
         # error varies from torus to torus, by the mean of the Hamiltonian over the torus
@@ -765,16 +770,17 @@ class _Family:
         self._check_folds()
 
     def _check_folds(self):
-        """Warn if an anomaly map folds or a rotation reverses at or between the
-        tori of the grid"""
+        """Warn if, at or between the tori of the grid, an anomaly map folds, a
+        rotation reverses, or two tori have the same actions"""
         z = [
             numpy.cos(numpy.pi * (numpy.arange(2 * n) + 0.5) / (2 * n)) for n in self._n
         ]
         z = numpy.array(numpy.meshgrid(*z, indexing="ij")).reshape((3, -1))
         x = 0.5 * (self._lo + self._hi + (self._hi - self._lo) * z.T).T
-        out = self._interpolate(x)[0]
+        out, deriv = self._interpolate(x)
         phase = numpy.pi * numpy.linspace(0.0, 1.0, 4 * self._nmax + 1)
-        folds = numpy.zeros(len(out), dtype=bool)
+        det = numpy.linalg.det(deriv[:, :, :3].transpose((1, 0, 2)))
+        folds = det * numpy.median(det) <= 0.0
         tables = numpy.split(out, self._split, axis=1)[1:]
         for k, (motion, t) in enumerate(zip(self._motions, tables)):
             if motion == "rotation":
@@ -787,7 +793,8 @@ class _Family:
             folds |= numpy.min(slope, axis=1) <= 0.0
         if numpy.any(folds):
             warnings.warn(
-                f"The map to the auxiliary torus folds for {numpy.sum(folds)} of the "
+                "The map to the auxiliary torus folds, or the actions are not unique, "
+                f"for {numpy.sum(folds)} of the "
                 f"{len(folds)} tori at which the family was checked, so points on such "
                 "tori are wrong; increase mm_npt, nR, and nshape or decrease shape_max",
                 galpyWarning,
@@ -797,7 +804,7 @@ class _Family:
     def _mean_energy(self, pot, grid):
         """The mean of the Hamiltonian over the angles of the tori of the grid"""
         x = 0.5 * (self._lo + self._hi + (self._hi - self._lo) * grid.T).T
-        js, out, deriv = self._tables(numpy.exp(self._interpolate(x)[0][:, :3].T))
+        js, out, deriv = self._tables_at(x)
         energy = numpy.empty(js.shape[1])
         for i in range(len(energy)):
             torus = (js[:, i : i + 1], out[i : i + 1], deriv[:, i : i + 1])
@@ -911,12 +918,36 @@ class _Family:
             )
         return x
 
-    def _find_labels(self, js, maxiter=100):
-        """The labels of the tori with (positive) actions js, with Newton's method,
-        and whether these are outside of the range of the family"""
+    def _find_labels(self, js):
+        """The labels of the tori with (positive) actions js and whether these are
+        outside of the range of the family"""
+        # start from the tori of the grid from which the first step is smallest
+        nodes, logj, inverse = self._nodes
+        starts = []
+        # (in blocks to limit the memory)
+        for block in numpy.array_split(numpy.log(js), js.shape[1] // 1000 + 1, axis=1):
+            step = numpy.einsum(
+                "nij,ipn->jpn", inverse, block[:, :, None] - logj[:, None]
+            )
+            step /= (self._hi - self._lo)[:, None, None]
+            dist = numpy.sum(step**2.0, axis=0)
+            starts.append(numpy.argsort(dist, axis=1)[:, : 2 * _NSTART])
+        starts = numpy.concatenate(starts)
+        x, bad = nodes[:, starts[:, 0]], numpy.ones(js.shape[1], dtype=bool)
+        for start in starts.T:
+            todo = numpy.flatnonzero(bad)
+            if len(todo) == 0:
+                break
+            x[:, todo], bad[todo] = self._newton_labels(
+                js[:, todo], nodes[:, start[todo]]
+            )
+        return x, bad
+
+    def _newton_labels(self, js, x, maxiter=30):
+        """Newton's method for the labels of the tori with actions js from x, and
+        whether it did not converge"""
         lo, hi = self._lo[:, None], self._hi[:, None]
         vanish = [v is not None for v in self._vanish]
-        x = numpy.repeat(0.5 * (lo + hi), js.shape[1], axis=1)
         for _ in range(maxiter):
             out, deriv = self._interpolate(x)
             diff = numpy.log(js) - out[:, :3].T
@@ -934,10 +965,8 @@ class _Family:
             change, x = numpy.max(numpy.fabs(new - x) / (hi - lo)), new
             if change < 1e-13:
                 break
-        bad = numpy.any(
-            numpy.fabs(self._interpolate(x)[0][:, :3].T - numpy.log(js)) > 1e-9, axis=0
-        )
-        return x, bad
+        out = self._interpolate(x)[0][:, :3].T
+        return x, numpy.any(numpy.fabs(out - numpy.log(js)) > 1e-9, axis=0)
 
     def _tables(self, js):
         """The energy and the tables of the tori with actions js, and their
@@ -948,8 +977,12 @@ class _Family:
                 "The actions have to be positive, except for that of the rotation "
                 "of a tube, which has to be non-zero"
             )
-        js = numpy.fabs(js)
-        out, deriv = self._interpolate(self._labels(js))
+        return self._tables_at(self._labels(numpy.fabs(js)))
+
+    def _tables_at(self, x):
+        """The actions and the output of _tables of the tori with labels x"""
+        out, deriv = self._interpolate(x)
+        js = numpy.exp(out[:, :3].T)
         dJdx = (js.T * deriv[:, :, :3]).transpose((1, 2, 0))
         deriv = numpy.einsum("pij,ipt->jpt", numpy.linalg.inv(dJdx), deriv)
         return js, out, deriv
