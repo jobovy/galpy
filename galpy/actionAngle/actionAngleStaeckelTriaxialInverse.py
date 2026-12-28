@@ -703,7 +703,9 @@ class _Family:
     shapes are sin^2 of the amplitude of another libration. For the libration in p of
     the inner long-axis tubes, tan^2(p) = m' (1+-sqrt(a)) and the other shape is
     m'/(1+m'). The tables are analytic in these where an action vanishes, J_k ~ a,
-    and are interpolated with Chebyshev polynomials in t(a)."""
+    and are interpolated with Chebyshev polynomials in t(a). For librations about
+    the plane z = 0, t is close to logarithmic for a above that of the height over
+    which the potential changes, which can be small for disks."""
 
     def __init__(self, aA, orbit_class, Rmin, Rmax, nR, nshape, shape_max, nmax):
         self._class, self._motions = orbit_class, _MOTIONS[orbit_class]
@@ -720,6 +722,10 @@ class _Family:
         self._n = (nR, nshape, nshape)
         self._lo = numpy.array([numpy.log(Rmin**2.0 / d1), 0.0, 0.0])
         self._hi = numpy.array([numpy.log(Rmax**2.0 / d1), t, t])
+        self._height = None
+        if self._motions[2] == "plane":
+            self._height = self._height_scale(aA, Rmin * Rmax)
+            self._hi[2] = numpy.log1p(t / self._height)
         if self._inner:
             self._hi[2] = numpy.log(shape_max / (1.0 - shape_max))
             self._lo[2] = -self._hi[2]
@@ -907,10 +913,35 @@ class _Family:
         H = K + _evaluatePotentials(pot, R, z, phi=phi)
         return numpy.sum(weight * H), numpy.sum(weight * K)
 
+    @staticmethod
+    def _height_scale(aA, r2):
+        """The scale in the shape a = nu/Dy of the variation of the potential with
+        height at a distance squared r2, from where its difference with that in the
+        plane divided by a is half of that close to the plane"""
+        Dx, Dy, d1 = _foci(aA)
+        a = numpy.append(0.0, numpy.geomspace(1e-5, 1.0 - 1e-5, 200))
+        one = numpy.ones_like(a)
+        pot = aA._potential_ellipsoidal(
+            (Dx + r2) * one,
+            (Dy + d1 / 2.0) * one,
+            Dy * a,
+            {"Dx": Dx * one, "Dy": Dy * one, "d1": d1 * one},
+        )
+        slope = (pot[1:] - pot[0]) / a[1:]
+        below = slope < slope[0] / 2.0
+        if not numpy.any(below):
+            return 1.0
+        return max(a[1:][numpy.argmax(below)] / 4.0, 1e-3)
+
     def _shapes(self, x):
         """The two shapes and their derivatives with respect to their labels"""
-        s = 1.0 - x[1:]
-        a, da = 1.0 - s**3.0, 3.0 * s**2.0
+        t, dt = x[1:].copy(), numpy.ones_like(x[1:])
+        if self._height is not None:
+            t[1], dt[1] = (
+                self._height * numpy.expm1(t[1]),
+                self._height * numpy.exp(t[1]),
+            )
+        a, da = 1.0 - (1.0 - t) ** 3.0, 3.0 * (1.0 - t) ** 2.0 * dt
         if self._inner:
             a[1] = 1.0 / (1.0 + numpy.exp(-x[2]))
             da[1] = a[1] * (1.0 - a[1])
