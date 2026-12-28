@@ -1,1 +1,305 @@
-# Tests of the cylindrical-spline potential
+# Tests of CylSplinePotential
+import numpy
+import pytest
+
+from galpy import potential
+from galpy.potential import CylSplinePotential
+
+_DERIVS = [
+    "__call__",
+    "Rforce",
+    "zforce",
+    "phitorque",
+    "R2deriv",
+    "z2deriv",
+    "phi2deriv",
+    "Rzderiv",
+    "Rphideriv",
+    "phizderiv",
+    "dens",
+]
+
+
+def _points(n=40, seed=1):
+    rng = numpy.random.default_rng(seed)
+    R = 10.0 ** rng.uniform(-1.5, 1.5, n)
+    z = 10.0 ** rng.uniform(-2.0, 1.5, n) * rng.choice([-1.0, 1.0], n)
+    return R, z, rng.uniform(0.0, 2.0 * numpy.pi, n)
+
+
+def _compare(cs, pot, points, tols):
+    # Compare to the original potential, relative to a typical size of each
+    # quantity: the potential, the total force, and the force divided by r
+    points = [numpy.atleast_1d(x) for x in points]
+    get = lambda p, name: numpy.array(
+        [getattr(p, name)(R, z, phi=phi) for R, z, phi in zip(*points)]
+    )
+    R, z, phi = points
+    r = numpy.hypot(R, z)
+    force = numpy.hypot(get(pot, "Rforce"), get(pot, "zforce"))
+    scales = {
+        "__call__": numpy.fabs(get(pot, "__call__")),
+        "Rforce": force,
+        "zforce": force,
+        "phitorque": force * R,
+        "R2deriv": force / r,
+        "z2deriv": force / r,
+        "Rzderiv": force / r,
+        "phi2deriv": force * r,
+        "Rphideriv": force,
+        "phizderiv": force,
+        "dens": force / r / 4.0 / numpy.pi,
+    }
+    for name in _DERIVS:
+        err = numpy.fabs(get(cs, name) - get(pot, name)) / scales[name]
+        tol = tols[
+            0
+            if name == "__call__"
+            else 1
+            if name in ("Rforce", "zforce", "phitorque")
+            else 2
+        ]
+        assert numpy.amax(err) < tol, (
+            f"{name} of CylSplinePotential differs from that of the original potential by {numpy.amax(err):g}"
+        )
+    return None
+
+
+def test_axisymmetric():
+    mn = potential.MiyamotoNagaiPotential(a=1.0 / 3.0, b=0.05)
+    cs = CylSplinePotential.from_potential(mn)
+    assert not cs.isNonAxi
+    _compare(cs, mn, _points(), (1e-7, 1e-5, 1e-3))
+    return None
+
+
+def test_combined_potential():
+    pot = potential.MiyamotoNagaiPotential(
+        normalize=0.6, a=0.4, b=0.1
+    ) + potential.LogarithmicHaloPotential(normalize=0.4, q=0.8, core=0.3)
+    cs = CylSplinePotential.from_potential(pot)
+    assert numpy.fabs(cs.vcirc(1.0) - 1.0) < 1e-7
+    _compare(cs, pot, _points(), (1e-7, 1e-5, 1e-3))
+    return None
+
+
+def test_nonaxisymmetric():
+    # Does not accept arrays with a scalar time, so also tests that case
+    bar = potential.SoftenedNeedleBarPotential(a=0.5, b=0.4, c=0.3, pa=0.4)
+    cs = CylSplinePotential.from_potential(bar, M=17)
+    assert cs.isNonAxi
+    # only even harmonics
+    assert cs._M == 17
+    _compare(cs, bar, _points(), (3e-6, 2e-5, 2e-3))
+    return None
+
+
+def test_many_harmonics():
+    # Roundoff near R=0 is not amplified for large m
+    bar = potential.SoftenedNeedleBarPotential(a=0.5, b=0.4, c=0.3, pa=0.4)
+    cs = CylSplinePotential.from_potential(bar, M=41)
+    _compare(cs, bar, _points(), (1e-7, 1e-5, 1e-3))
+    return None
+
+
+def test_not_symmetric_in_z():
+    # Tilted and offset, such that there are odd m and odd functions of z
+    pot = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(a=0.5, b=0.4),
+        inclination=0.3,
+        galaxy_pa=0.5,
+        offset=[0.05, 0.02, 0.1],
+    )
+    cs = CylSplinePotential.from_potential(pot, M=9, nR=50, nz=50, zsym=False)
+    _compare(cs, pot, _points(10), (2e-4, 1e-2, 1e-1))
+    # zsym=True only uses z >= 0
+    cs = CylSplinePotential.from_potential(pot, M=9, nR=30, nz=30)
+    assert numpy.fabs(cs(1.0, 0.5, phi=1.0) - pot(1.0, 0.5, phi=1.0)) < 1e-4
+    assert cs(1.0, -0.5, phi=1.0) == cs(1.0, 0.5, phi=1.0)
+    return None
+
+
+@pytest.mark.parametrize("zsym", [True, False])
+def test_derivatives_are_consistent(zsym):
+    # Forces and second derivatives are exact derivatives of the spline, also
+    # when it does not resolve the potential, inside and outside of the grid
+    pot = potential.SoftenedNeedleBarPotential(a=0.5, b=0.2, c=0.1)
+    cs = CylSplinePotential.from_potential(
+        pot, M=5, nR=12, nz=12, Rmax=5.0, zmax=4.0, zsym=zsym
+    )
+    dx = 1e-5
+
+    def deriv(func, x, i):
+        up, down = list(x), list(x)
+        up[i] += dx
+        down[i] -= dx
+        return (func(*up) - func(*down)) / 2.0 / dx
+
+    for x in (
+        (0.3, 0.2, 0.4),
+        (1.3, -0.7, 2.0),
+        (0.05, 0.01, 1.0),
+        (7.0, 0.3, 0.5),
+        (0.4, -6.0, 3.0),
+        (8.0, 9.0, 4.0),
+    ):
+        for func, i, expected in (
+            (cs, 0, -cs.Rforce(*x)),
+            (cs, 1, -cs.zforce(*x)),
+            (cs, 2, -cs.phitorque(*x)),
+            (cs.Rforce, 0, -cs.R2deriv(*x)),
+            (cs.zforce, 1, -cs.z2deriv(*x)),
+            (cs.phitorque, 2, -cs.phi2deriv(*x)),
+            (cs.Rforce, 1, -cs.Rzderiv(*x)),
+            (cs.zforce, 0, -cs.Rzderiv(*x)),
+            (cs.phitorque, 0, -cs.Rphideriv(*x)),
+            (cs.phitorque, 1, -cs.phizderiv(*x)),
+        ):
+            assert numpy.fabs(deriv(func, x, i) - expected) < 1e-6, (
+                f"Derivative {i} at {x} is not consistent"
+            )
+    return None
+
+
+def test_on_the_axis():
+    mn = potential.MiyamotoNagaiPotential(a=1.0 / 3.0, b=0.05)
+    cs = CylSplinePotential.from_potential(mn)
+    for z in (0.0, 0.1, -2.0):
+        assert numpy.fabs(cs(0.0, z) / mn(0.0, z) - 1.0) < 1e-7
+        assert numpy.fabs(cs.Rforce(0.0, z)) < 1e-12
+        assert numpy.fabs(cs.zforce(0.0, z) - mn.zforce(0.0, z)) < 1e-5
+        # limit of the density, which is itself computed from Poisson's equation
+        assert numpy.fabs(cs.dens(0.0, z) - cs.dens(1e-4, z)) < 1e-5 * cs.R2deriv(
+            0.0, z
+        )
+    # array with points on and off the axis
+    R = numpy.array([0.0, 0.5])
+    dens = cs.dens(R, 0.1)
+    assert dens[0] == cs.dens(0.0, 0.1) and dens[1] == cs.dens(0.5, 0.1)
+    return None
+
+
+def test_undefined_on_the_axis():
+    # The grid includes R=0 and z=0, where some potentials are 0/0
+    class NanOnAxis(potential.MiyamotoNagaiPotential):
+        def _evaluate(self, R, z, phi=0.0, t=0.0):
+            return super()._evaluate(R, z) * R / R
+
+    mn = potential.MiyamotoNagaiPotential(a=1.0 / 3.0, b=0.05)
+    cs = CylSplinePotential.from_potential(NanOnAxis(a=1.0 / 3.0, b=0.05))
+    _compare(cs, mn, _points(), (1e-7, 1e-5, 1e-3))
+    return None
+
+
+@pytest.mark.parametrize(
+    "pot,tol",
+    [
+        (potential.MiyamotoNagaiPotential(a=1.0 / 3.0, b=0.05), 5e-3),
+        (potential.NFWPotential(a=2.0), 5e-3),
+        (potential.LogarithmicHaloPotential(q=0.8, core=0.1), 1e-3),
+        (potential.SoftenedNeedleBarPotential(a=0.5, b=0.4, c=0.3), 5e-3),
+    ],
+)
+def test_outside_of_the_grid(pot, tol):
+    cs = CylSplinePotential.from_potential(pot, M=5 if pot.isNonAxi else None)
+    _compare(
+        cs,
+        pot,
+        (
+            numpy.array([110.0, 50.0, 1.0, 200.0, 0.01]),
+            numpy.array([1.0, 150.0, -120.0, 200.0, 200.0]),
+            numpy.array([1.0, 2.0, 3.0, 4.0, 5.0]),
+        ),
+        (tol, tol, 10.0 * tol),
+    )
+    # small jumps at the edge
+    for x in ((100.0, 30.0, 1.0), (30.0, 100.0, 1.0)):
+        lo, hi = ([y * f if y > 1.0 else y for y in x] for f in (1 - 1e-9, 1 + 1e-9))
+        assert numpy.fabs(cs(*hi) / cs(*lo) - 1.0) < 1e-4
+        assert numpy.fabs(cs.Rforce(*hi) / cs.Rforce(*lo) - 1.0) < 5e-3
+        assert numpy.fabs(cs.zforce(*hi) / cs.zforce(*lo) - 1.0) < 5e-3
+    return None
+
+
+def test_from_arrays():
+    mn = potential.MiyamotoNagaiPotential(a=0.5, b=0.1)
+    kwargs = {"Rmax": 20.0, "zmax": 10.0, "Rscale": 0.2, "zscale": 0.1}
+    R, z = CylSplinePotential.grid(60, 50, **kwargs)
+    assert len(R) == 60 and len(z) == 50
+    assert R[0] == 0.0 and z[0] == 0.0
+    assert numpy.fabs(R[-1] - 20.0) < 1e-10 and numpy.fabs(z[-1] - 10.0) < 1e-10
+    m0 = mn(R[:, None], z)
+    m1 = 0.1 * m0 * (R / numpy.hypot(R, 1.0))[:, None]
+    cs = CylSplinePotential(
+        Phi_cos=[m0, m1], Phi_sin=[numpy.zeros_like(m0), 2.0 * m1], **kwargs
+    )
+    fac = lambda R, phi: (
+        1.0 + 0.1 * R / numpy.hypot(R, 1.0) * (numpy.cos(phi) + 2.0 * numpy.sin(phi))
+    )
+    for R, z, phi in ((1.0, 0.1, 0.4), (0.2, -0.3, 3.0), (5.0, 2.0, 5.0)):
+        assert numpy.fabs(cs(R, z, phi) / mn(R, z) / fac(R, phi) - 1.0) < 1e-6
+    # Harmonics that are zero are dropped
+    cs = CylSplinePotential(Phi_cos=[m0, 0.0 * m0], **kwargs)
+    assert not cs.isNonAxi and cs._M == 1
+    # The full grid in z
+    _, z = CylSplinePotential.grid(60, 50, zsym=False, **kwargs)
+    assert len(z) == 99 and numpy.all(z == -z[::-1])
+    return None
+
+
+def test_errors():
+    with pytest.raises(ValueError, match="shape"):
+        CylSplinePotential(Phi_cos=numpy.ones((20, 20)))
+    with pytest.raises(ValueError, match="shape"):
+        CylSplinePotential(Phi_cos=numpy.ones((1, 20, 4)))
+    with pytest.raises(ValueError, match="shape"):
+        CylSplinePotential(Phi_cos=numpy.ones((1, 20, 20)), zsym=False)
+    with pytest.raises(ValueError, match="finite"):
+        CylSplinePotential(Phi_cos=numpy.full((1, 20, 20), numpy.nan))
+    return None
+
+
+def test_normalize_and_units():
+    mn = potential.MiyamotoNagaiPotential(normalize=1.0, a=0.5, b=0.1, ro=7.0, vo=210.0)
+    cs = CylSplinePotential.from_potential(mn, normalize=0.5)
+    assert numpy.fabs(cs.Rforce(1.0, 0.0, use_physical=False) + 0.5) < 1e-10
+    # Units are those of the original potential, unless given
+    assert cs._ro == 7.0 and cs._vo == 210.0
+    cs = CylSplinePotential.from_potential(mn, ro=8.0, vo=220.0)
+    assert cs._ro == 8.0 and cs._vo == 220.0
+    cs = CylSplinePotential.from_potential(potential.MiyamotoNagaiPotential())
+    assert not cs._roSet and not cs._voSet
+    return None
+
+
+def test_time():
+    # A time-dependent potential is represented at one time
+    pot = potential.DehnenSmoothWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(a=0.5, b=0.1), tform=0.0, tsteady=2.0
+    )
+    cs = CylSplinePotential.from_potential(pot, t=1.0)
+    assert numpy.fabs(cs(1.0, 0.1) / pot(1.0, 0.1, t=1.0) - 1.0) < 1e-7
+    return None
+
+
+def test_orbit():
+    from galpy.orbit import Orbit
+
+    pot = potential.MiyamotoNagaiPotential(normalize=1.0, a=0.5, b=0.1)
+    cs = CylSplinePotential.from_potential(pot, nR=60, nz=60)
+    ts = numpy.linspace(0.0, 10.0, 101)
+    o, oc = Orbit([1.0, 0.1, 1.1, 0.1, 0.1, 0.0]), Orbit([1.0, 0.1, 1.1, 0.1, 0.1, 0.0])
+    o.integrate(ts, pot, method="dop853")
+    oc.integrate(ts, cs, method="dop853")
+    assert numpy.amax(numpy.fabs(o.R(ts) - oc.R(ts))) < 1e-5
+    assert numpy.amax(numpy.fabs(o.z(ts) - oc.z(ts))) < 1e-5
+    assert numpy.amax(numpy.fabs(oc.E(ts) / oc.E(0.0) - 1.0)) < 1e-9
+    return None
+
+
+def test_default():
+    cs = CylSplinePotential()
+    mn = potential.MiyamotoNagaiPotential(a=0.5, b=0.1)
+    _compare(cs, mn, _points(), (1e-6, 1e-4, 1e-2))
+    assert cs.OmegaP() == 0
+    return None

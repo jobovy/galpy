@@ -272,6 +272,7 @@ General Poisson solvers for disks and halos
    :maxdepth: 1
 
    potentialdiskmultipole.rst
+   potentialcylspline.rst
    potentialmultipole.rst
    potentialdiskscf.rst
    potentialscf.rst
