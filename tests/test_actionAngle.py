@@ -18383,6 +18383,14 @@ def test_actionAngleLiftInverse_orbit_start_resonance():
     with pytest.warns(galpyWarning, match="lies within the resonance"):
         aAL = actionAngleLiftInverse(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz)
     assert (2, -2) in aAL.resonances(jr, lz, jz)
+    # and an orbit close to the plane that passes close to the center of
+    # an oblate Hernquist potential does not cross the lines of constant
+    # vertical angle of the fit one after the other: no torus from it either
+    from galpy.potential import TriaxialHernquistPotential
+
+    pot = TriaxialHernquistPotential(a=1.0, b=1.0, c=0.6, normalize=1.0)
+    with pytest.warns(galpyWarning, match="did not converge"):
+        actionAngleLiftInverse(pot=pot, jrs=0.3898, Lzs=0.074, jzs=0.0013)
     return None
 
 

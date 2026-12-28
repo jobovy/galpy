@@ -94,6 +94,7 @@ def _fit_orbit(orbit, e, shear, maxmodes, tol=1e-6):
 
     Oz = line(X[1], numpy.polyfit(numpy.arange(len(tc)), tc, 1)[0])
     Or = line(r, numpy.polyfit(numpy.arange(len(ka)), ts[ka], 1)[0])
+    bound = numpy.fabs(_shear(shear, numpy.linspace(0.0, 2.0 * numpy.pi, 257))).max()
     Mr, Np = 32, 64
     while True:
         # the times at which the orbit is on the lines zeta = 2 pi j / Np,
@@ -108,6 +109,10 @@ def _fit_orbit(orbit, e, shear, maxmodes, tol=1e-6):
             t = t - (Oz * t - _shear(shear, tau) - target) / (
                 Oz - _shear(shear, tau, deriv=True) * Or / (1.0 - e * numpy.cos(tau))
             )
+        if not numpy.fabs(Oz * t - target).max() < 2.0 * bound + 1e-8:
+            # the orbit does not cross the lines one after the other (the
+            # iteration for the times then runs away)
+            return None
         X = orbit._xv(t.ravel()).reshape((4,) + t.shape)
         k = numpy.arange(-Mr, Mr + 1)
         C = numpy.empty((4, 2 * Mr + 1, Np), dtype="complex")
@@ -1845,6 +1850,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         of a family)"""
         fixed = nmodes or self._nmodes
         auto, modes = fixed is None, fixed or (32, 32)
+        free = auto and tuple(self._maxmodes) != modes
 
         def more(tails, tol):
             # the modes after doubling those of an angle whose tail is above tol
@@ -1941,8 +1947,14 @@ class actionAngleLiftInverse(actionAngleInverse):
                 G = _TorusGrid(modes, self._oversample, *e)
                 K = coarse.resample(K, G)
 
-        def failed(errs):
+        def stalled(errs):
             return errs[-1] > 1e3 * self._tol and errs[-1] > 0.03 * errs[0]
+
+        def failed(errs):
+            # (with the modes set by hand, or no more of them allowed than
+            # the torus starts with, a torus that ends at the level of its
+            # truncation is not one that failed)
+            return errs[-1] > 1e3 * self._tol and (free or stalled(errs))
 
         torus, K, Om, errs, resonances = lift(False)
         if prev is not None and not errs[-1] < max(self._tol, 10.0 * prev["floor"]):
@@ -1984,7 +1996,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             # near a resonance there may be no torus to converge to: again
             # without the terms of the resonances that are active
             again = lift(True)
-            if set(again[4]) - set(self._terms) and not failed(again[3]):
+            if set(again[4]) - set(self._terms) and not stalled(again[3]):
                 torus, K, Om, errs, resonances = again
                 warnings.warn(
                     f"The torus (J_R, L_z, J_z) = ({jr}, {Lz}, {jz}) lies within the "
