@@ -72,11 +72,12 @@ _FLAMBDA, _FMU = 0.05, 0.3
 _NMODEL = 40
 # and to find the torus of a family through a point
 _NFAMILY = 40
-# scan for turning points: steps between a point and the symmetry plane, and
-# size and number of the outward steps in u (~ln r) before an orbit is unbound
+# scan for turning points: largest number of steps between a point and the
+# symmetry plane, size of these, and the number of steps outward in u (~ln r)
+# before an orbit is unbound
 _NSCAN = 24
-_USTEP = 0.1
-_NUSTEP = 250
+_SCANSTEP = numpy.pi / 2.0 / _NSCAN
+_NUSTEP = 400
 _NBISECT = 52
 # amplitudes of (u,p,q) below which the frequency of an oscillation is that of a
 # harmonic oscillator, and steps in the second derivative that it follows from;
@@ -566,17 +567,18 @@ class actionAngleStaeckelTriaxial(actionAngle):
             x0 = s["coords"][k]
             qmin, at_min = _turning_point(func, x0, numpy.zeros_like(x0))
             if k == 0:
-                far = x0 + _USTEP
+                far = x0 + _SCANSTEP
                 for _ in range(_NUSTEP):
                     inside = func(far) >= 0.0
                     if not numpy.any(inside):
                         break
-                    far = numpy.where(inside, far + _USTEP, far)
+                    far = numpy.where(inside, far + _SCANSTEP, far)
                 else:
                     raise UnboundError("Orbit seems to be unbound")
             else:
                 far = numpy.full_like(x0, numpy.pi / 2.0)
-            qmax, at_max = _turning_point(func, x0, far)
+            near = numpy.maximum(x0, far - _SCANSTEP) if k == 0 else x0
+            qmax, at_max = _turning_point(func, near, far)
             out.append((qmin, qmax, at_min, at_max & (k > 0)))
         return out
 
@@ -1107,8 +1109,9 @@ def _turning_point(func, x0, end):
     or (end, True) where there is none"""
     inside, outside = x0, end
     found = numpy.zeros(x0.shape, dtype=bool)
-    for ii in range(1, _NSCAN + 1):
-        x = end if ii == _NSCAN else x0 + (end - x0) * ii / _NSCAN
+    nscan = numpy.ceil(numpy.fabs(end - x0) / _SCANSTEP).clip(1, _NSCAN)
+    for ii in range(1, int(numpy.amax(nscan, initial=1)) + 1):
+        x = numpy.where(ii < nscan, x0 + (end - x0) * ii / nscan, end)
         negative = (func(x) < 0.0) & ~found
         outside = numpy.where(negative, x, outside)
         found = found | negative

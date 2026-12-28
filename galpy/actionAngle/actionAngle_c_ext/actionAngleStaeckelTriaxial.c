@@ -10,7 +10,6 @@
 #include <math.h>
 #include <float.h>
 #include <gsl/gsl_errno.h>
-#include <gsl/gsl_roots.h>
 #include <gsl/gsl_integration.h>
 #ifdef _OPENMP
 #include <omp.h>
@@ -24,8 +23,8 @@
 #endif
 //Constants with the same values as in actionAngleStaeckelTriaxial.py
 #define NSCAN 24
-#define USTEP 0.1
-#define NUSTEP 250
+#define SCANSTEP (0.5 * M_PI / NSCAN)
+#define NUSTEP 400
 static const double SMALL_AMPL[3]= {1.e-3,1.e-3,1.e-4};
 static const double HCURV[3]= {1.e-2,1.e-2,3.e-3};
 #define MINCOS 1.e-3
@@ -140,42 +139,69 @@ static double momentum2Error(double y,struct triaxialArg * p){
     + fabs(p->F0) + fabs(p->G0);
   return 2. * ROUNDING * terms * fabs(weight(t,p));
 }
+//The zero of the squared momentum between a and b, where it is fa and fb, with
+//the method of Chandrupatla (1997)
+static double findZero(double a,double fa,double b,double fb,
+		       struct triaxialArg * p){
+  int ii;
+  double c= a, fc= fa, x, fx, t= 0.5;
+  for (ii=0; ii < MAXITER; ii++) {
+    x= a + t * (b - a);
+    fx= momentum2(x,p);
+    if ( (fx > 0.) == (fa > 0.) ) {
+      c= a;
+      fc= fa;
+    }
+    else {
+      c= b;
+      fc= fb;
+      b= a;
+      fb= fa;
+    }
+    a= x;
+    fa= fx;
+    // half of the tolerance relative to the size of the interval
+    double tol= (1.e-15 + 4.e-16 * fabs(a)) / fabs(b - a);
+    if ( fa == 0. || tol > 0.5 ) break;
+    // inverse quadratic interpolation where that is safe, otherwise bisection
+    double xi= (a - b) / (c - b), phi= (fa - fb) / (fc - fb);
+    if ( phi * phi < xi && (1. - phi) * (1. - phi) < 1. - xi )
+      t= fa / (fb - fa) * fc / (fb - fc)
+	+ (c - a) / (b - a) * fa / (fc - fa) * fb / (fc - fb);
+    else
+      t= 0.5;
+    t= fmin(1. - tol,fmax(tol,t));
+  }
+  return fabs(fa) < fabs(fb) ? a : b;
+}
 //The first zero of the squared momentum between x0 and end, or end
 static double turningPoint(double x0,double end,struct triaxialArg * p,
-			   gsl_root_fsolver * s,bool * reached){
+			   bool * reached){
   int ii;
-  double x, inside= x0;
-  gsl_function F;
-  F.function= &momentum2;
-  F.params= p;
+  double x, f, inside= x0, finside= momentum2(x0,p);
+  int nscan= (int) fmin(NSCAN,ceil(fabs(end - x0) / SCANSTEP));
   *reached= false;
-  for (ii=1; ii <= NSCAN; ii++) {
-    x= ii == NSCAN ? end : x0 + (end - x0) * ii / NSCAN;
-    if ( momentum2(x,p) < 0. ) break;
+  for (ii=1; ii <= nscan; ii++) {
+    x= ii == nscan ? end : x0 + (end - x0) * ii / nscan;
+    f= momentum2(x,p);
+    if ( f < 0. )
+      // rounding can put the point itself just outside of its range
+      return finside <= 0. ? inside : findZero(inside,finside,x,f,p);
     inside= x;
+    finside= f;
   }
-  if ( ii > NSCAN ) {
-    *reached= true;
-    return end;
-  }
-  // rounding can put the point itself just outside of its range
-  if ( momentum2(inside,p) <= 0. ) return inside;
-  gsl_root_fsolver_set(s,&F,inside < x ? inside : x,inside < x ? x : inside);
-  for (ii=0; ii < MAXITER; ii++) {
-    if ( gsl_root_fsolver_iterate(s) != GSL_SUCCESS ) break;
-    if ( gsl_root_test_interval(gsl_root_fsolver_x_lower(s),
-				gsl_root_fsolver_x_upper(s),
-				1.e-15,4.e-16) != GSL_CONTINUE ) break;
-  }
-  return gsl_root_fsolver_root(s);
+  *reached= true;
+  return end;
 }
 //y = center + ampl sin(psi), or psi for a rotation
 struct motion{
   double center, ampl, omega;
   bool rot, tiny;
 };
+//saved: the squared momentum at the nodes of the last order, *nsaved of them
 static double actionIntegral(double psi1,double psi2,struct motion * o,
-			     struct triaxialArg * p,struct glRule * rules){
+			     struct triaxialArg * p,struct glRule * rules,
+			     double * saved,int * nsaved){
   int ii, jj;
   double psi, y, f, tail1, tail2, out= 0.;
   double half= 0.5 * (psi2 - psi1);
@@ -187,19 +213,22 @@ static double actionIntegral(double psi1,double psi2,struct motion * o,
     for (ii=0; ii < gl->order; ii++) {
       psi= psi1 + half * (1. + *(gl->x+ii));
       y= o->rot ? psi : o->center + o->ampl * sin(psi);
-      f= root0(momentum2(y,p)) * (o->rot ? 1. : o->ampl * fabs(cos(psi)));
+      *(saved+ii)= momentum2(y,p);
+      f= root0(*(saved+ii)) * (o->rot ? 1. : o->ampl * fabs(cos(psi)));
       out+= *(gl->w+ii) * f;
       tail1+= *(gl->tail1+ii) * f;
       tail2+= *(gl->tail2+ii) * f;
     }
+    *nsaved= gl->order;
     if ( fabs(tail1) + fabs(tail2) <= TAIL * fabs(out) ) break;
   }
   return half * out;
 }
-//Derivatives with respect to E and the two other integrals
+//Derivatives with respect to E and the two other integrals; saved as in
+//actionIntegral, for the same phases
 static void derivIntegrals(double psi1,double psi2,struct motion * o,
 			   struct triaxialArg * p,struct glRule * rules,
-			   double * out){
+			   double * saved,int nsaved,double * out){
   int ii, jj, kk;
   double psi, y, sn, cs, dt, largest;
   double half= 0.5 * (psi2 - psi1);
@@ -213,7 +242,9 @@ static void derivIntegrals(double psi1,double psi2,struct motion * o,
       // smooth, but 0/0 at the turning points: evaluate slightly away from them
       cs= fabs(cos(psi));
       sn= sin(psi);
+      bool known= gl->order == nsaved;
       if ( cs < MINCOS ) {
+	known= known && o->rot;
 	cs= MINCOS;
 	sn= copysign(sqrt(1. - cs * cs),sn);
       }
@@ -221,7 +252,8 @@ static void derivIntegrals(double psi1,double psi2,struct motion * o,
       if ( o->rot ) cs= 1.;
       *(tau+ii)= tauOf(p->mirror ? 0.5 * M_PI - y : y,p);
       // (p/cos(psi))^2
-      *(mom2+ii)= o->tiny ? 1. : momentum2(y,p) / cs / cs;
+      *(mom2+ii)= o->tiny ? 1.
+	: (known ? *(saved+ii) : momentum2(y,p)) / cs / cs;
       if ( *(mom2+ii) > largest ) largest= *(mom2+ii);
     }
     double tail1[3]= {0.,0.,0.}, tail2[3]= {0.,0.,0.};
@@ -281,7 +313,7 @@ static double * setupRules(struct glRule * rules,int order){
 //frequencies, 3 = also angles. Returns 1 for an unbound orbit
 static int evalPoint(double * in,double * out,int npot,
 		     struct potentialArg * pots,int mode,
-		     struct glRule * rules,gsl_root_fsolver * s){
+		     struct glRule * rules){
   int ii, jj, k;
   double coords[3], qmin[3], qmax[3], M[3][3], W[3]= {0.,0.,0.};
   bool at_min[3], at_max[3];
@@ -317,13 +349,17 @@ static int evalPoint(double * in,double * out,int npot,
       - 0.5 * (vLv - ns[k] * v2);
     p->F0= (p->tau0 - p->m) * (p->tau0 - p->ref) * Phi0;
     double qend= 0.5 * M_PI;
-    qmin[k]= turningPoint(coords[k],0.,p,s,at_min+k);
+    double qstart= coords[k];
+    qmin[k]= turningPoint(coords[k],0.,p,at_min+k);
     if ( k == 0 ) {
-      qend= coords[0] + USTEP;
-      for (ii=0; ii < NUSTEP && momentum2(qend,p) >= 0.; ii++) qend+= USTEP;
+      for (ii=0; ii < NUSTEP; ii++) {
+	qend= qstart + SCANSTEP;
+	if ( momentum2(qend,p) < 0. ) break;
+	qstart= qend;
+      }
       if ( ii == NUSTEP ) return 1;
     }
-    qmax[k]= turningPoint(coords[k],qend,p,s,at_max+k);
+    qmax[k]= turningPoint(qstart,qend,p,at_max+k);
     if ( k == 0 ) at_max[0]= false;
   }
   // which coordinates reach the symmetry planes
@@ -337,6 +373,8 @@ static int evalPoint(double * in,double * out,int npot,
     struct triaxialArg * p= par+k;
     struct motion o;
     bool plane= at_min[k] || at_max[k];
+    double saved[MAXORDER];
+    int nsaved;
     o.rot= at_min[k] && at_max[k];
     p->mirror= at_max[k] && !at_min[k];
     o.center= plane ? 0. : 0.5 * (qmin[k] + qmax[k]);
@@ -346,23 +384,27 @@ static int evalPoint(double * in,double * out,int npot,
     // sign of the rotation of tubes
     double sense= k == 0 ? 1. : signs[k-1] * signs[k] * mom[k];
     double sign= o.rot && sense < 0. ? -1. : 1.;
-    *(out+k)= sign / period * actionIntegral(start,start+period,&o,p,rules);
+    *(out+k)= sign / period
+      * actionIntegral(start,start+period,&o,p,rules,saved,&nsaved);
     if ( mode == 1 ) continue;
     // Small oscillations are harmonic
-    double h= fmax(HCURV[k],0.5 * o.ampl), pc= momentum2(o.center,p);
-    double curv= (16. * (momentum2(o.center+h,p) + momentum2(o.center-h,p))
-		  - momentum2(o.center+2.*h,p) - momentum2(o.center-2.*h,p)
-		  - 30. * pc) / (12. * h * h);
-    double ratio= -0.5 * curv * o.ampl * o.ampl / pc;
-    // also when p^2 is close to its rounding error
-    o.tiny= o.ampl < SMALL_AMPL[k]
-      || ( o.ampl < NOISE_AMPL && fabs(ratio - 1.) < 0.5
-	   && momentum2Error(o.center,p) > NOISE * pc );
-    // without a valid curvature (rounding), from p^2 at the center
-    double omega2= curv < 0. ? -0.5 * curv : pc / o.ampl / o.ampl;
-    o.omega= o.tiny && omega2 > 0. ? sqrt(omega2) : 1.;
+    o.tiny= false;
+    if ( o.ampl < NOISE_AMPL ) {
+      double h= fmax(HCURV[k],0.5 * o.ampl), pc= momentum2(o.center,p);
+      double curv= (16. * (momentum2(o.center+h,p) + momentum2(o.center-h,p))
+		    - momentum2(o.center+2.*h,p) - momentum2(o.center-2.*h,p)
+		    - 30. * pc) / (12. * h * h);
+      double ratio= -0.5 * curv * o.ampl * o.ampl / pc;
+      // also when p^2 is close to its rounding error
+      o.tiny= o.ampl < SMALL_AMPL[k]
+	|| ( fabs(ratio - 1.) < 0.5
+	     && momentum2Error(o.center,p) > NOISE * pc );
+      // without a valid curvature (rounding), from p^2 at the center
+      double omega2= curv < 0. ? -0.5 * curv : pc / o.ampl / o.ampl;
+      o.omega= o.tiny && omega2 > 0. ? sqrt(omega2) : 1.;
+    }
     double full[3], part[3];
-    derivIntegrals(start,start+period,&o,p,rules,full);
+    derivIntegrals(start,start+period,&o,p,rules,saved,nsaved,full);
     for (jj=0; jj < 3; jj++) M[k][jj]= sign / period * full[jj];
     if ( mode == 2 ) continue;
     // y, its momentum, and the phase at the point, not just in the octant
@@ -385,7 +427,7 @@ static int evalPoint(double * in,double * out,int npot,
       }
     }
     double nper= floor((psi - start) / period);
-    derivIntegrals(start+nper*period,psi,&o,p,rules,part);
+    derivIntegrals(start+nper*period,psi,&o,p,rules,saved,0,part);
     for (jj=0; jj < 3; jj++) W[jj]+= nper * full[jj] + part[jj];
   }
   if ( mode == 1 ) return 0;
@@ -443,14 +485,11 @@ void actionAngleStaeckelTriaxial_eval(int ndata,
   // one copy of the potentials for each thread, because they can have caches
   struct potentialArg * pots= (struct potentialArg *)			\
     calloc ( nthreads * npot , sizeof (struct potentialArg) );
-  gsl_root_fsolver ** solvers= (gsl_root_fsolver **)	\
-    malloc ( nthreads * sizeof (gsl_root_fsolver *) );
   for (tid=0; tid < nthreads; tid++) {
     int * t_type= pot_type;
     double * t_args= pot_args;
     tfuncs_type_arr t_tfuncs= pot_tfuncs;
     parse_leapFuncArgs_Full(npot,pots+tid*npot,&t_type,&t_args,&t_tfuncs);
-    *(solvers+tid)= gsl_root_fsolver_alloc(gsl_root_fsolver_brent);
   }
   struct glRule rules[NORDERS];
   double * nodes= setupRules(rules,order);
@@ -465,15 +504,11 @@ void actionAngleStaeckelTriaxial_eval(int ndata,
 #else
       int t= 0;
 #endif
-      nunbound+= evalPoint(in+ii*NCOLIN,out+ii*NCOLOUT,npot,pots+t*npot,mode,rules,
-			   *(solvers+t));
+      nunbound+= evalPoint(in+ii*NCOLIN,out+ii*NCOLOUT,npot,pots+t*npot,mode,rules);
     }
     *err= nunbound;
   }
   gsl_set_error_handler(old);
-  for (tid=0; tid < nthreads; tid++)
-    gsl_root_fsolver_free(*(solvers+tid));
-  free(solvers);
   free_potentialArgs(nthreads*npot,pots);
   free(pots);
   free(nodes);
