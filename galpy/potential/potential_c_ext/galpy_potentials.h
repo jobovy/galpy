@@ -1057,6 +1057,15 @@ double OblateStaeckelWrapperPotentialRzderiv(double,double,double,double,
 					     struct potentialArg *);
 double OblateStaeckelWrapperPotentialPlanarR2deriv(double,double,double,
 						   struct potentialArg *);
+//TriaxialStaeckelWrapperPotential
+double TriaxialStaeckelWrapperPotentialEval(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialRforce(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialzforce(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialphitorque(double,double,double,double,
+					      struct potentialArg *);
 //CorotatingRotationWrapperPotential
 double CorotatingRotationWrapperPotentialRforce(double,double,double,double,
 					struct potentialArg *);
