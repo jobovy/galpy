@@ -24,8 +24,8 @@ def compute_legendre(costheta, L, M, deriv=False):
 
     Parameters
     ----------
-    costheta : float
-        Cosine of the polar angle.
+    costheta : float or numpy.ndarray
+        Cosine of the polar angle; for a 1D array, the results have an extra first axis.
     L : int
         Maximum degree + 1 (compute for 0 <= l < L).
     M : int
@@ -49,6 +49,9 @@ def compute_legendre(costheta, L, M, deriv=False):
     - 2026-02-18 - Added deriv=2 support - Bovy (UofT)
     """
     if _SCIPY_VERSION < parse_version("1.15"):  # pragma: no cover
+        if numpy.ndim(costheta) > 0:
+            out = [compute_legendre(x, L, M, deriv=deriv) for x in costheta]
+            return tuple(map(numpy.array, zip(*out))) if deriv else numpy.array(out)
         if deriv:
             PP, dPP = lpmn(M - 1, L - 1, costheta)
             PP = PP.T

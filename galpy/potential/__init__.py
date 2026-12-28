@@ -8,6 +8,7 @@ from . import (
     CorotatingRotationWrapperPotential,
     CosmphiDiskPotential,
     CylindricallySeparablePotentialWrapper,
+    CylSplinePotential,
     DehnenBarPotential,
     DehnenSmoothWrapperPotential,
     DiskMultipoleExpansionPotential,
@@ -184,6 +185,7 @@ TruncatedTwoPowerSphericalPotential = (
 TwoPowerSphericalPotential = TwoPowerSphericalPotential.TwoPowerSphericalPotential
 KGPotential = KGPotential.KGPotential
 interpRZPotential = interpRZPotential.interpRZPotential
+CylSplinePotential = CylSplinePotential.CylSplinePotential
 DehnenBarPotential = DehnenBarPotential.DehnenBarPotential
 SteadyLogSpiralPotential = SteadyLogSpiralPotential.SteadyLogSpiralPotential
 TransientLogSpiralPotential = TransientLogSpiralPotential.TransientLogSpiralPotential

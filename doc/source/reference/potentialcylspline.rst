@@ -1,0 +1,40 @@
+.. _cylspline_potential:
+
+Cylindrical-spline potential
+============================
+
+``CylSplinePotential`` represents any potential by quintic splines in :math:`(R,z)`,
+one for each azimuthal harmonic. Its forces, second derivatives, and density are the
+exact derivatives of the splined potential. This makes it a good choice for potentials
+that are slow to evaluate, especially those of thin disks, which a multipole expansion
+does not represent well.
+
+To represent an existing potential, do
+
+>>> from galpy import potential
+>>> dp= potential.DoubleExponentialDiskPotential(hr=1./3.,hz=1./27.)
+>>> cp= potential.CylSplinePotential.from_potential(dp)
+
+The grid is linear in ``R`` and ``z`` below ``Rscale`` and ``zscale`` and logarithmic
+above them. About a third of the smallest scale length and the smallest scale height
+work well.
+
+For a non-axisymmetric potential, ``M`` sets the number of azimuthal harmonics, and a
+potential that is not symmetric around the plane needs ``zsym=False``:
+
+>>> bp= potential.SoftenedNeedleBarPotential(a=0.5,b=0.4,c=0.3)
+>>> cbp= potential.CylSplinePotential.from_potential(bp,M=17)
+
+A potential that is only known on a grid can be given as the values of its harmonics at
+the points returned by ``CylSplinePotential.grid``:
+
+>>> R,z= potential.CylSplinePotential.grid(nR=60,nz=60,Rmax=20.,zmax=20.)
+>>> Phi= potential.MiyamotoNagaiPotential(a=0.5,b=0.1)(R[:,None],z)
+>>> cp= potential.CylSplinePotential(Phi_cos=[Phi],Rmax=20.,zmax=20.)
+
+Outside of the grid, the potential is extrapolated with multipoles that are fit to the
+potential and forces at the edge. This is approximate, so choose ``Rmax`` and ``zmax``
+such that the grid covers the region of interest.
+
+.. autoclass:: galpy.potential.CylSplinePotential
+   :members: __init__, from_potential, grid

@@ -1,0 +1,563 @@
+###############################################################################
+#   CylSplinePotential.py: potential represented by quintic splines in (R,z)
+#                          for each azimuthal harmonic
+###############################################################################
+import numpy
+from scipy import optimize
+from scipy.interpolate import BSpline, NdBSpline
+
+from ..util import conversion
+from ..util.special import compute_legendre, sph_harm_normalization
+from .Potential import Potential, _isNonAxi, evaluatePotentials
+from .SphericalHarmonicPotentialMixin import SphericalHarmonicPotentialMixin
+
+_K = 5  # spline degree
+_N_OUTSIDE = 5  # multipoles in the fit outside of the grid, per harmonic
+
+
+def _spline_matrix(n, h, left, skip_first=False):
+    """
+    Matrix that gives the coefficients of a quintic spline from its values.
+
+    Parameters
+    ----------
+    n : int
+        Number of nodes, at 0, h, 2h, ....
+    h : float
+        Distance between the nodes.
+    left : tuple of int
+        Orders of the derivatives that are zero at 0.
+    skip_first : bool, optional
+        If True, the value at 0 is not used.
+
+    Returns
+    -------
+    tuple
+        Knots (uniform, also beyond the ends) and the matrix, shape (n+4, n).
+
+    Notes
+    -----
+    - The remaining conditions are that the fifth derivative is continuous at the last two and at the first interior nodes ("not a knot").
+    - 2026-12-27 - Written - Bovy (UofT)
+    """
+    nc = n + _K - 1
+    t = h * numpy.arange(-_K, n + _K, dtype=float)
+    basis = BSpline(t, numpy.eye(nc), _K)
+    values = basis(h * numpy.arange(n))
+    zeros = [basis(0.0, nu=nu) for nu in left]
+    jump = lambda i: (basis(h * (i + 0.5), nu=_K) - basis(h * (i - 0.5), nu=_K)) * h**_K
+    nleft = nc - (n - skip_first) - len(left) - 2
+    notaknot = [jump(i) for i in (*range(1, nleft + 1), n - 3, n - 2)]
+    M = numpy.vstack([values[int(skip_first) :], *zeros, *notaknot])
+    out = numpy.zeros((nc, n))
+    out[:, int(skip_first) :] = numpy.linalg.inv(M)[:, : n - skip_first]
+    return t, out
+
+
+class CylSplinePotential(Potential):
+    r"""Class that represents any potential by splines in cylindrical coordinates.
+
+    The potential is expanded in azimuthal harmonics
+
+    .. math::
+
+        \Phi(R,z,\phi) = \sum_{m=0}^{M-1} \left[\Phi^{\cos}_m(R,z)\,\cos(m\phi)+\Phi^{\sin}_m(R,z)\,\sin(m\phi)\right]\,,
+
+    with :math:`\Phi_m(R,z) = \left(R/\sqrt{R^2+R_s^2}\right)^{p_m}\,g_m(u,v)`, where :math:`g_m` is a quintic tensor-product spline in :math:`u = \mathrm{arcsinh}(R/R_s)` and :math:`v = \mathrm{arcsinh}(|z|/z_s)`. The power :math:`p_m` is 0 for m=0, 1 for odd m, and 2 for even m, such that the potential is regular at R=0. The forces, second derivatives, and density are the exact derivatives of the potential, so they are all consistent with each other. The splines start at z=0, such that the kink that a thin disk has in the vertical derivatives of its density is represented exactly.
+
+    Outside of the grid, each harmonic is a sum of multipoles that decline like those of the potential of a density that is zero there or that falls as a power law, fit to the potential and the forces at the edge of the grid. The potential and forces are therefore only approximately continuous at the edge, and the grid should cover the region of interest.
+    """
+
+    def __init__(
+        self,
+        amp=1.0,
+        Phi_cos=None,
+        Phi_sin=None,
+        Rmax=100.0,
+        zmax=100.0,
+        Rscale=0.1,
+        zscale=0.05,
+        zsym=True,
+        normalize=False,
+        ro=None,
+        vo=None,
+    ):
+        r"""
+        Initialize a CylSplinePotential from the values of its harmonics on a grid (use ``CylSplinePotential.from_potential`` to initialize from a potential).
+
+        Parameters
+        ----------
+        amp : float, optional
+            Amplitude to be applied to the potential (default: 1).
+        Phi_cos : numpy.ndarray, optional
+            Values of :math:`\Phi^{\cos}_m(R,z)` on the grid given by ``CylSplinePotential.grid``, shape (M,nR,nz). Default: an axisymmetric Miyamoto-Nagai disk.
+        Phi_sin : numpy.ndarray, optional
+            Values of :math:`\Phi^{\sin}_m(R,z)`, same shape as ``Phi_cos``. Default: zero.
+        Rmax : float or Quantity, optional
+            Largest R of the grid.
+        zmax : float or Quantity, optional
+            Largest \|z\| of the grid.
+        Rscale : float or Quantity, optional
+            Scale :math:`R_s`: the grid is linear in R below it and logarithmic above it.
+        zscale : float or Quantity, optional
+            Scale :math:`z_s`: the grid is linear in z below it and logarithmic above it.
+        zsym : bool, optional
+            If True, the potential is symmetric around z=0 and the grid only has z >= 0. If False, the grid is symmetric around z=0 and nz is odd.
+        normalize : bool or float, optional
+            If True, normalize such that vc(1.,0.)=1., or, if given as a number, such that the force is this fraction of the force necessary to make vc(1.,0.)=1.
+        ro : float or Quantity, optional
+            Distance scale for translation into internal units (default from configuration file).
+        vo : float or Quantity, optional
+            Velocity scale for translation into internal units (default from configuration file).
+
+        Notes
+        -----
+        - 2026-12-27 - Written - Bovy (UofT)
+        """
+        Potential.__init__(self, amp=amp, ro=ro, vo=vo)
+        self._Rmax, self._zmax, self._Rscale, self._zscale = (
+            conversion.parse_length(x, ro=self._ro)
+            for x in (Rmax, zmax, Rscale, zscale)
+        )
+        self._zsym = zsym
+        if Phi_cos is None:
+            R, z = self.grid(
+                50, 50, self._Rmax, self._zmax, self._Rscale, self._zscale, zsym=zsym
+            )
+            Phi_cos = -1.0 / numpy.sqrt(
+                R[:, None] ** 2 + (0.5 + numpy.sqrt(z**2 + 0.01)) ** 2
+            )
+            Phi_cos = Phi_cos[None]
+        Phi_cos = numpy.asarray(Phi_cos, dtype=float)
+        Phi = numpy.stack(
+            [
+                Phi_cos,
+                numpy.zeros_like(Phi_cos)
+                if Phi_sin is None
+                else numpy.asarray(Phi_sin, dtype=float),
+            ],
+            axis=-1,
+        )
+        if (
+            Phi.ndim != 4
+            or min(Phi.shape[1:3]) < 2 * _K
+            or not (zsym or Phi.shape[2] % 2)
+        ):
+            raise ValueError(
+                "Phi_cos should have shape (M,nR,nz), with nR and nz at least "
+                f"{2 * _K} and nz odd when zsym=False"
+            )
+        if not numpy.all(numpy.isfinite(Phi)):
+            raise ValueError("The potential should be finite everywhere on the grid")
+        # Drop the harmonics that are negligible
+        big = numpy.amax(numpy.fabs(Phi), axis=(1, 2, 3))
+        self._M = 1 + numpy.flatnonzero(big > 1e-14 * big[0]).max(initial=0)
+        self.isNonAxi = self._M > 1
+        self._ms = numpy.arange(self._M)
+        # Phi_m = tanh(u)^power g_m; not tanh(u)^m, because dividing by that
+        # makes roundoff in Phi_m near R=0 large
+        self._powers = numpy.where(self._ms > 0, 2 - self._ms % 2, 0)
+        self._setup_splines(Phi[: self._M])
+        self._setup_outside()
+        if normalize or (
+            isinstance(normalize, (int, float)) and not isinstance(normalize, bool)
+        ):
+            self.normalize(normalize)
+        return None
+
+    @staticmethod
+    def grid(
+        nR=80,
+        nz=80,
+        Rmax=100.0,
+        zmax=100.0,
+        Rscale=0.1,
+        zscale=0.05,
+        zsym=True,
+    ):
+        r"""
+        Return the grid in R and z on which the harmonics have to be given.
+
+        Parameters
+        ----------
+        nR : int, optional
+            Number of points in R.
+        nz : int, optional
+            Number of points in z >= 0.
+        Rmax : float, optional
+            Largest R of the grid.
+        zmax : float, optional
+            Largest \|z\| of the grid.
+        Rscale : float, optional
+            The grid is linear in R below this scale and logarithmic above it.
+        zscale : float, optional
+            The grid is linear in z below this scale and logarithmic above it.
+        zsym : bool, optional
+            If False, the grid in z also has the 2nz-1 points at negative z.
+
+        Returns
+        -------
+        tuple
+            (R,z), arrays of length nR and nz (2nz-1 when zsym is False).
+
+        Notes
+        -----
+        - 2026-12-27 - Written - Bovy (UofT)
+        """
+        R = Rscale * numpy.sinh(numpy.linspace(0.0, numpy.arcsinh(Rmax / Rscale), nR))
+        z = zscale * numpy.sinh(numpy.linspace(0.0, numpy.arcsinh(zmax / zscale), nz))
+        return R, z if zsym else numpy.concatenate([-z[:0:-1], z])
+
+    @classmethod
+    def from_potential(
+        cls,
+        pot,
+        M=None,
+        nR=80,
+        nz=80,
+        Rmax=100.0,
+        zmax=100.0,
+        Rscale=0.1,
+        zscale=0.05,
+        zsym=True,
+        phi_order=None,
+        t=0.0,
+        amp=1.0,
+        normalize=False,
+        ro=None,
+        vo=None,
+    ):
+        r"""
+        Initialize a CylSplinePotential that represents another potential.
+
+        Parameters
+        ----------
+        pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+            Potential to represent. Has to be finite at the origin.
+        M : int, optional
+            Number of azimuthal harmonics (m=0,...,M-1). Default: 1 for an axisymmetric potential, 13 otherwise.
+        nR : int, optional
+            Number of grid points in R.
+        nz : int, optional
+            Number of grid points in z >= 0.
+        Rmax : float or Quantity, optional
+            Largest R of the grid.
+        zmax : float or Quantity, optional
+            Largest \|z\| of the grid.
+        Rscale : float or Quantity, optional
+            The grid is linear in R below this scale and logarithmic above it; about a third of the smallest scale length works well.
+        zscale : float or Quantity, optional
+            The grid is linear in z below this scale and logarithmic above it; about the smallest scale height works well.
+        zsym : bool, optional
+            Set to False for a potential that is not symmetric around z=0.
+        phi_order : int, optional
+            Number of azimuths at which the potential is evaluated to compute the harmonics. Default: 4M.
+        t : float or Quantity, optional
+            Time at which to evaluate the potential.
+        amp : float, optional
+            Amplitude to be applied to the potential (default: 1).
+        normalize : bool or float, optional
+            If True, normalize such that vc(1.,0.)=1., or, if given as a number, such that the force is this fraction of the force necessary to make vc(1.,0.)=1.
+        ro : float or Quantity, optional
+            Distance scale for translation into internal units (default: that of ``pot``).
+        vo : float or Quantity, optional
+            Velocity scale for translation into internal units (default: that of ``pot``).
+
+        Returns
+        -------
+        CylSplinePotential
+
+        Notes
+        -----
+        - 2026-12-27 - Written - Bovy (UofT)
+        """
+        units = conversion.get_physical(pot, include_set=True)
+        ro = units["ro"] if ro is None and units["roSet"] else ro
+        vo = units["vo"] if vo is None and units["voSet"] else vo
+        Rmax, zmax, Rscale, zscale = (
+            conversion.parse_length(x, ro=units["ro"])
+            for x in (Rmax, zmax, Rscale, zscale)
+        )
+        t = conversion.parse_time(t, ro=units["ro"], vo=units["vo"])
+        if M is None:
+            M = 13 if _isNonAxi(pot) else 1
+        if phi_order is None:
+            phi_order = 4 * M
+        R, z = cls.grid(nR, nz, Rmax, zmax, Rscale, zscale, zsym=zsym)
+        phi = 2.0 * numpy.pi * numpy.arange(phi_order) / phi_order if M > 1 else [0.0]
+        coords = [x.ravel() for x in numpy.meshgrid(R, z, phi, indexing="ij")]
+        Phi = cls._evaluate_pot(pot, *coords, t)
+        # Potentials that are undefined (0/0) on the axis or in the plane
+        bad = ~numpy.isfinite(Phi)
+        if numpy.any(bad):
+            coords[0][bad] += 1e-6 * Rscale
+            coords[1][bad] += 1e-6 * zscale
+            Phi[bad] = cls._evaluate_pot(pot, *(x[bad] for x in coords), t)
+        harm = numpy.fft.rfft(Phi.reshape(len(R), len(z), len(phi)), axis=-1)
+        harm = numpy.moveaxis(harm[:, :, :M], -1, 0) * 2.0 / len(phi)
+        harm[0] /= 2.0
+        return cls(
+            amp=amp,
+            Phi_cos=harm.real,
+            Phi_sin=-harm.imag,
+            Rmax=Rmax,
+            zmax=zmax,
+            Rscale=Rscale,
+            zscale=zscale,
+            zsym=zsym,
+            normalize=normalize,
+            ro=ro,
+            vo=vo,
+        )
+
+    @staticmethod
+    def _evaluate_pot(pot, R, z, phi, t):
+        """Evaluate a potential at arrays of points, one by one when it does not accept arrays"""
+        func = lambda R, z, phi: evaluatePotentials(
+            pot, R, z, phi=phi, t=t, use_physical=False
+        )
+        with numpy.errstate(all="ignore"):
+            try:
+                out = numpy.array(func(R, z, phi), dtype=float)
+            except (TypeError, ValueError):
+                out = numpy.array([func(*x) for x in zip(R, z, phi)], dtype=float)
+        return numpy.array(numpy.broadcast_to(out, R.shape))
+
+    def _setup_splines(self, Phi):
+        """Compute the splines of g_m from the harmonics on the grid, shape (M,nR,nz,2)"""
+        nR = Phi.shape[1]
+        nz = Phi.shape[2] if self._zsym else (Phi.shape[2] + 1) // 2
+        du = numpy.arcsinh(self._Rmax / self._Rscale) / (nR - 1)
+        dv = numpy.arcsinh(self._zmax / self._zscale) / (nz - 1)
+        # Parts that are even and odd in z, both as a function of |z|
+        if self._zsym:
+            parts = [(Phi, (1,))]
+        else:
+            up, down = Phi[:, :, nz - 1 :], Phi[:, :, nz - 1 :: -1]
+            parts = [((up + down) / 2.0, (1,)), ((up - down) / 2.0, (2,))]
+        tanhu = numpy.tanh(du * numpy.arange(nR))
+        tanhu[0] = 1.0  # g_m(0) = 0 for m > 2, not used for m = 1 and 2
+        tu, other = _spline_matrix(nR, du, (1,))
+        # for m = 1 and 2, g_m = Phi_m/tanh(u)^m is 0/0 at u=0, but even in u
+        m12 = _spline_matrix(nR, du, (1, 3), skip_first=True)[1]
+        self._splines = []
+        for values, left in parts:
+            tv, toz = _spline_matrix(nz, dv, left)
+            coeffs = numpy.stack(
+                [
+                    numpy.einsum(
+                        "ai,bj,ijc->abc",
+                        m12 if m in (1, 2) else other,
+                        toz,
+                        values[m] / tanhu[:, None, None] ** self._powers[m],
+                        optimize=True,
+                    )
+                    for m in self._ms
+                ],
+                axis=2,
+            )
+            self._splines.append(NdBSpline((tu, tv), coeffs, _K))
+        return None
+
+    def _harmonics_inside(self, R, z, dR, dz):
+        """d^(dR+dz) Phi_m / dR^dR dz^dz inside of the grid, shape (len(R),M,2)"""
+        absz = numpy.fabs(z)
+        uv = numpy.stack(
+            [numpy.arcsinh(R / self._Rscale), numpy.arcsinh(absz / self._zscale)],
+            axis=-1,
+        )
+        sgn = numpy.where(z < 0.0, -1.0, 1.0)[:, None, None]
+
+        def g(nu, nv):
+            out = self._splines[0](uv, nu=(nu, nv)) * sgn**nv
+            if not self._zsym:
+                out += self._splines[1](uv, nu=(nu, nv)) * sgn ** (nv + 1)
+            return out
+
+        # The derivatives with respect to z of g for each order in u
+        if dz == 0:
+            gz = lambda nu: g(nu, 0)
+        else:
+            dv = (1.0 / numpy.hypot(absz, self._zscale))[:, None, None]
+            if dz == 1:
+                gz = lambda nu: g(nu, 1) * dv
+            else:
+                d2v = -z[:, None, None] * dv**3
+                gz = lambda nu: g(nu, 2) * dv**2 + g(nu, 1) * d2v
+        # Those with respect to R of tanh(u)^p g
+        p = self._powers[None, :, None]
+        th = (R / numpy.hypot(R, self._Rscale))[:, None, None]
+        f = th**p
+        if dR == 0:
+            return f * gz(0)
+        sech2 = 1.0 - th**2
+        df = p * th ** numpy.maximum(p - 1, 0) * sech2
+        du = (1.0 / numpy.hypot(R, self._Rscale))[:, None, None]
+        if dR == 1:
+            return (df * gz(0) + f * gz(1)) * du
+        d2f = p * (p - 1) * sech2**2 - 2.0 * p * f * sech2
+        g0, g1 = gz(0), gz(1)
+        return (d2f * g0 + 2.0 * df * g1 + f * gz(2)) * du**2 - (df * g0 + f * g1) * R[
+            :, None, None
+        ] * du**3
+
+    def _setup_outside(self):
+        """Fit the multipoles that represent the potential outside of the grid"""
+        step = 1 + self._zsym
+        self._ls = [numpy.arange(m, m + step * _N_OUTSIDE, step) for m in self._ms]
+        self._L = self._ls[-1][-1] + 1
+        # Fit the potential and forces at points on the edge equidistant in angle
+        theta = numpy.linspace(0.0, numpy.pi / 2.0, 101)
+        R, z = numpy.sin(theta) / self._Rmax, numpy.cos(theta) / self._zmax
+        scale = numpy.maximum(R, z)
+        R, z = R / scale * self._Rmax, z / scale * self._zmax
+        if not self._zsym:
+            R, z = numpy.concatenate([R, R]), numpy.concatenate([z, -z])
+        r = numpy.hypot(R, z)[:, None, None]
+        orders = ((0, 0), (1, 0), (0, 1))
+        target = numpy.concatenate(
+            [self._harmonics_inside(R, z, *o) * r ** sum(o) for o in orders]
+        )
+
+        def fit(slope, m):
+            A = numpy.concatenate(
+                [
+                    self._outside_basis(R, z, *o, slope, m) * r[..., 0] ** sum(o)
+                    for o in orders
+                ]
+            )
+            coeffs = numpy.linalg.lstsq(A, target[:, m], rcond=1e-13)[0]
+            return coeffs, numpy.sum((A @ coeffs - target[:, m]) ** 2.0)
+
+        # The slope is that for which the axisymmetric part fits best
+        slopes = numpy.linspace(0.55, 5.95, 28)
+        best = slopes[numpy.argmin([fit(slope, 0)[1] for slope in slopes])]
+        self._slope = optimize.minimize_scalar(
+            lambda slope: fit(slope, 0)[1],
+            bounds=(best - 0.2, best + 0.2),
+            method="bounded",
+        ).x
+        self._outside_coeffs = [fit(self._slope, m)[0] for m in self._ms]
+        return None
+
+    def _outside_basis(self, R, z, dR, dz, slope, m):
+        """
+        Derivatives of the terms that represent harmonic m outside of the grid.
+
+        These are P_l^m(cos theta) times r^-(l+1), for zero density, and times
+        r^(2-slope), for a density that falls as r^-slope, and a constant.
+        Returns an array with shape (len(R),nterms).
+        """
+        l = self._ls[m]
+        p = numpy.concatenate([-l - 1.0, numpy.full(len(l), 2.0 - slope), [0.0]])
+        l = numpy.concatenate([l, l, [0]])
+        if m > 0:
+            l, p = l[:-1], p[:-1]
+        r = numpy.hypot(R, z)
+        # not exactly on the axis, where derivatives of P_l^m diverge
+        x = numpy.clip(z / r, -1.0 + 1e-14, 1.0 - 1e-14)
+        norm = sph_harm_normalization(self._L, self._M)[l, m]
+        P, dP, d2P = (
+            y[:, l, m] * norm for y in compute_legendre(x, self._L, self._M, deriv=2)
+        )
+        R, z, r, x = (y[:, None] for y in (R, z, r, x))
+        s2 = 1.0 - x**2
+        f = (r / numpy.hypot(self._Rmax, self._zmax)) ** p
+        df = p * f / r
+        dP, d2P = -numpy.sqrt(s2) * dP, s2 * d2P - x * dP  # d/dtheta
+        if dR + dz == 0:
+            return f * P
+        elif dR + dz == 1:
+            a, b = (R, z) if dR else (z, -R)
+            return df * P * a / r + f * dP * b / r**2
+        # chain rule for (Phi_rr, Phi_tt, Phi_pp, Phi_rt, Phi_rp, Phi_tp, Phi_r, Phi_t)
+        return SphericalHarmonicPotentialMixin._cyl_2nd_deriv_from_spher(
+            {(2, 0): "R2", (0, 2): "z2", (1, 1): "Rz"}[dR, dz],
+            R,
+            z,
+            *((p - 1.0) * df / r * P, f * d2P, 0.0, df * dP, 0.0, 0.0, df * P, f * dP),
+        )
+
+    def _harmonics(self, R, z, dR, dz):
+        """d^(dR+dz) Phi_m / dR^dR dz^dz for 1D arrays, shape (len(R),M,2)"""
+        out = numpy.empty((len(R), self._M, 2))
+        inside = (R <= self._Rmax) & (numpy.fabs(z) <= self._zmax)
+        if numpy.any(inside):
+            out[inside] = self._harmonics_inside(R[inside], z[inside], dR, dz)
+        if not numpy.all(inside):
+            out[~inside] = numpy.stack(
+                [
+                    self._outside_basis(R[~inside], z[~inside], dR, dz, self._slope, m)
+                    @ self._outside_coeffs[m]
+                    for m in self._ms
+                ],
+                axis=1,
+            )
+        return out
+
+    def _derivative(self, R, z, phi, dR=0, dz=0, dphi=0):
+        """d^(dR+dz+dphi) Phi / dR^dR dz^dz dphi^dphi, for scalars or arrays"""
+        phi = 0.0 if phi is None else phi
+        R, z, phi = numpy.broadcast_arrays(
+            *(numpy.asarray(x, float) for x in (R, z, phi))
+        )
+        harm = self._harmonics(R.ravel(), z.ravel(), dR, dz)
+        # dphi derivatives shift the phase by dphi pi/2
+        arg = self._ms * phi.ravel()[:, None] + dphi * numpy.pi / 2.0
+        fac = self._ms.astype(float) ** dphi
+        out = numpy.sum(
+            fac * (harm[..., 0] * numpy.cos(arg) + harm[..., 1] * numpy.sin(arg)),
+            axis=-1,
+        )
+        return out.reshape(R.shape)[()]
+
+    def _evaluate(self, R, z, phi=0.0, t=0.0):
+        return self._derivative(R, z, phi)
+
+    def _Rforce(self, R, z, phi=0.0, t=0.0):
+        return -self._derivative(R, z, phi, dR=1)
+
+    def _zforce(self, R, z, phi=0.0, t=0.0):
+        return -self._derivative(R, z, phi, dz=1)
+
+    def _phitorque(self, R, z, phi=0.0, t=0.0):
+        return -self._derivative(R, z, phi, dphi=1)
+
+    def _R2deriv(self, R, z, phi=0.0, t=0.0):
+        return self._derivative(R, z, phi, dR=2)
+
+    def _z2deriv(self, R, z, phi=0.0, t=0.0):
+        return self._derivative(R, z, phi, dz=2)
+
+    def _Rzderiv(self, R, z, phi=0.0, t=0.0):
+        return self._derivative(R, z, phi, dR=1, dz=1)
+
+    def _phi2deriv(self, R, z, phi=0.0, t=0.0):
+        return self._derivative(R, z, phi, dphi=2)
+
+    def _Rphideriv(self, R, z, phi=0.0, t=0.0):
+        return self._derivative(R, z, phi, dR=1, dphi=1)
+
+    def _phizderiv(self, R, z, phi=0.0, t=0.0):
+        return self._derivative(R, z, phi, dz=1, dphi=1)
+
+    def _dens(self, R, z, phi=0.0, t=0.0):
+        # Poisson's equation; on the axis, dPhi/dR / R + d2Phi/dphi2 / R^2 is
+        # d2Phi/dR2 averaged over phi, plus terms that cancel for m > 0
+        R = numpy.asarray(R, dtype=float)
+        onaxis = R < 1e-4 * self._Rscale
+        invR = 1.0 / numpy.where(onaxis, 1.0, R)
+        d2R = self._R2deriv(R, z, phi)
+        axis = 0.0
+        if numpy.any(onaxis):
+            Rb, zb = numpy.broadcast_arrays(R, numpy.asarray(z, dtype=float))
+            axis = 2.0 * self._harmonics(Rb.ravel(), zb.ravel(), 2, 0)[:, 0, 0]
+            axis = axis.reshape(Rb.shape)
+        away = (
+            d2R - self._Rforce(R, z, phi) * invR + self._phi2deriv(R, z, phi) * invR**2
+        )
+        lap = numpy.where(onaxis, axis, away) + self._z2deriv(R, z, phi)
+        return (lap / 4.0 / numpy.pi)[()]
+
+    def OmegaP(self):
+        return 0
