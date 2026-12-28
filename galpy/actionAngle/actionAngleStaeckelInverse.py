@@ -1279,10 +1279,11 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             )
         )
         found_bk = None
+        if xp_bk is not None:
+            # (the set-up on the device of the backend actions or integrals,
+            # unless the model has jax/torch parameters: _bk_probe)
+            self._bk_actions_device = device_of(Lzs, jrs, jzs, Es, I3s)
         if traced:
-            # (the set-up on the device of the backend actions, unless the
-            # model has jax/torch parameters: _bk_probe)
-            self._bk_actions_device = device_of(Lzs, jrs, jzs)
             # (numpy actions among them: on the device of the set-up; a
             # scalar is one torus)
             self._Lzs, jrs, jzs = (
@@ -7835,13 +7836,18 @@ class actionAngleStaeckelInverse(actionAngleInverse):
 
     def _bk_probe(self, xp):
         """The model's potential at one point on the device of a backend
-        construction: that of the Staeckel model's jax/torch parameters,
-        else that of the backend actions the tori are set up from, else the
-        default"""
+        construction: that of the potential's jax/torch parameters or the
+        focal length, else that of the backend actions (or integrals) the tori
+        are set up from, else that of the constants the Staeckel model derives
+        (on the default device under a forced backend), else the default"""
         from ..backend._input import _grad_param
 
-        par = _grad_param(self._staeckelwrap)
-        anchor = self._bk_actions_device if par is None else device_of(par)
+        model = self._staeckelwrap
+        anchor = device_of(_grad_param(model._pot), model._delta)
+        if anchor is None:
+            anchor = self._bk_actions_device
+        if anchor is None:
+            anchor = device_of(_grad_param(model))
         return self._bk_Phi(asarray_on_device(xp, numpy.ones(1), anchor))
 
     def _bk_on_device(self, xp, *arrays):

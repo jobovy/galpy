@@ -1707,6 +1707,39 @@ def test_tori_from_cuda_actions_cpu_default_device():
     )
 
 
+@pytest.mark.skipif(
+    torch is None or not torch.cuda.is_available(), reason="CUDA torch not available"
+)
+@pytest.mark.parametrize("given", ("actions", "integrals"))
+def test_forced_tori_from_cuda_inputs_cpu_default_device(given):
+    # The same for inputs without derivatives under a forced backend
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.backend import use
+    from galpy.potential import MWPotential2014
+
+    kw = dict(pot=MWPotential2014, delta=0.45, mm_npt=32, progressbar=False)
+    aN = actionAngleStaeckelInverse(jrs=[0.05], Lzs=[1.0], jzs=[0.03], **kw)
+
+    def cuda(t):
+        return torch.as_tensor(t, dtype=torch.float64, device="cuda")
+
+    if given == "actions":
+        tori = dict(jrs=cuda([0.05]), Lzs=cuda([1.0]), jzs=cuda([0.03]))
+    else:
+        tori = dict(Es=cuda(aN._Es), Lzs=cuda([1.0]), I3s=cuda(aN._I3s))
+    with use("torch", force=True):
+        aB = actionAngleStaeckelInverse(**tori, **kw)
+        J = [aB._bk[k][0] for k in ("jrs", "Lzs", "jzs")]
+        R = aB(*J, cuda(0.4), cuda(1.0), cuda(2.0))[0]
+    assert R.device.type == "cuda"
+    numpy.testing.assert_allclose(
+        numpy.ravel(as_numpy(R))[0],
+        numpy.ravel(aN(0.05, 1.0, 0.03, 0.4, 1.0, 2.0)[0])[0],
+        rtol=0.0,
+        atol=1e-9,
+    )
+
+
 @pytest.mark.skipif(jax is None, reason="jax not installed")
 def test_jax_jit_construction_from_actions():
     # the whole set-up of tori from their actions, and their evaluation,
