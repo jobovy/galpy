@@ -71,8 +71,9 @@ _MIN_DELTA = 1e-4
 _FLAMBDA, _FMU, _FNU = 0.05, 0.3, 0.5
 _NMODEL = 40
 _MODELTOL = 1e-6
-# and to find the torus of a family through a point
+# and to find the torus of a family through a point, and that of halvings of a step
 _NFAMILY = 40
+_NHALF = 10
 # scan for turning points: largest number of steps between a point and the
 # symmetry plane, size of these, and the number of steps outward in u (~ln r)
 # before an orbit is unbound
@@ -216,7 +217,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
         Notes
         -----
-        - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point; one of the orbit class of the inverse is then preferred over one on the other side of the boundary between long-axis tubes and other orbits. For tori with given actions, there is a warning if the torus found is not of the orbit class of the inverse.
+        - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point; one of the orbit class of the inverse is then preferred over one on the other side of the boundary between long-axis tubes and other orbits. For tori with given actions, there is a warning if the torus found is not of the orbit class of the inverse. The class of each point's torus is given by orbit_class, for example to leave out points of another class.
         - For a family of tori (setup_interp=True), the actions, frequencies, and angles are those of the family: they are found by iteration, starting from those of the Staeckel potential of the torus through each point, until the family returns the point. Points that are of another orbit class or outside the range of the family are NaN, with a warning. EccZmaxRperiRap and orbit_class use the Staeckel potential of the torus.
         - 2026-12-22 - Written - Bovy (UofT)
         """
@@ -383,7 +384,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         v2 = numpy.sum(v**2.0, axis=0)
         vLv = numpy.sum(x * v, axis=0) ** 2.0 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
         if self._model is not None:
-            s.update(v2=v2, vLv=vLv)
+            s.update(v2=v2, vLv=vLv, xv=numpy.vstack((x * signs, v * signs)))
             self._set_models(s)
         elif not self._c or not kwargs.get("c", True):
             E = v2 / 2.0 + self._potential(*x)
@@ -700,79 +701,79 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _invert_family(self, s, kwargs):
         """The actions, frequencies, and angles of a family of tori of the inverse:
-        w = (J,theta) is corrected by the difference between the transformations T
-        in the Staeckel potentials of the tori through the point and through the
-        family's point at w, until these are the same point. This difference is
-        close to the error in w; Broyden's method learns how it is not"""
-        wrap = lambda angle: (angle + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
-        transform = lambda s: numpy.array(self._integrate_setup(s, kwargs, True, True))[
-            [0, 1, 2, 6, 7, 8]
-        ]
-        target = transform(s)
-        same = self._classes(self._limits(s)) == self._class
-        # the best w so far, its difference, and the step from it
-        w = numpy.where(same, target, numpy.nan)
-        npt = w.shape[1]
-        scale = numpy.ones((6, npt))
-        scale[:3] = numpy.sum(numpy.fabs(target[:3]), axis=0)
-        diff, step = numpy.zeros((6, npt)), numpy.zeros((6, npt))
-        change = numpy.full(npt, numpy.inf)
-        inverse = numpy.tile(numpy.eye(6), (npt, 1, 1))
-        damp = numpy.ones(npt)
+        the solution of (x,v)(J,theta) = (x,v) with Newton's method in (ln J,theta),
+        from (J,theta) of the Staeckel potential of the torus through each point"""
+        start = numpy.array(self._integrate_setup(s, kwargs, True, True))
+        sign = numpy.where(start[:3] < 0.0, -1.0, 1.0)
+        middle = numpy.log(self._family.middle())
+        with numpy.errstate(divide="ignore"):
+            w = numpy.vstack((numpy.log(numpy.fabs(start[:3])), start[6:]))
+        w[:, self._classes(self._limits(s)) != self._class] = numpy.nan
+        # the unit of each of (x,v)
+        scale = numpy.repeat(
+            [numpy.sqrt(numpy.sum(s["xv"][k : k + 3] ** 2.0, axis=0)) for k in (0, 3)],
+            3,
+            axis=0,
+        )
+
+        def residual(w, idx):
+            """(x,v) - (x,v)(w) for the points idx, NaN outside of the family"""
+            if len(idx) == 0:
+                return numpy.empty((6, 0))
+            R, vR, vT, z, vz, phi = self._family.evaluate(
+                sign[:, idx] * numpy.exp(w[:3]), w[3:]
+            )
+            c, s_ = numpy.cos(phi), numpy.sin(phi)
+            out = [R * c, R * s_, z, vR * c - vT * s_, vR * s_ + vT * c, vz]
+            return (s["xv"][:, idx] - numpy.array(out)) / scale[:, idx]
+
         todo = numpy.flatnonzero(numpy.all(numpy.isfinite(w), axis=0))
         with warnings.catch_warnings():
             # (there is a single warning for all of the points below)
             warnings.simplefilter("ignore", galpyWarning)
+            diff = numpy.full_like(w, numpy.nan)
+            diff[:, todo] = residual(w[:, todo], todo)
+            # start from the middle of the family where the actions are not in it
+            out = todo[numpy.isnan(diff[0, todo])]
+            w[:3, out] = middle
+            diff[:, out] = residual(w[:, out], out)
+            change = numpy.full(w.shape[1], numpy.inf)
             for ii in range(_NFAMILY):
+                todo = todo[numpy.isfinite(diff[0, todo]) & (change[todo] > 1e-9)]
                 if len(todo) == 0:
                     break
-                trial = w[:, todo] + damp[todo] * step[:, todo] * scale[:, todo]
-                # actions do not change sign
-                flip = trial[:3] * w[:3, todo] <= 0.0
-                trial[:3] = numpy.where(flip, w[:3, todo] / 2.0, trial[:3])
-                new = numpy.full((6, len(todo)), numpy.nan)
-                xv = self._family.evaluate(trial[:3], trial[3:])
-                inside = numpy.all(numpy.isfinite(xv), axis=0)
-                if numpy.any(inside):
-                    new[:, inside] = target[:, todo[inside]] - transform(
-                        self._setup(tuple(xv[:, inside]), {})
+                # derivatives from a step toward the middle, which is in the family
+                h = numpy.full((6, len(todo)), 1e-7)
+                h[:3] = numpy.where(w[:3, todo] > middle, -h[:3], h[:3])
+                steps = numpy.eye(6)[:, :, None] * h
+                near = (w[:, None, todo] + steps).reshape((6, -1))
+                near = residual(near, numpy.tile(todo, 6)).reshape((6, 6, -1))
+                jac = ((diff[:, None, todo] - near) / h).transpose((2, 0, 1))
+                ok = numpy.all(numpy.isfinite(jac), axis=(1, 2))
+                diff[:, todo[~ok]] = numpy.nan
+                todo, jac = todo[ok], jac[ok]
+                step = numpy.linalg.solve(jac, diff[:, todo].T[:, :, None])[:, :, 0].T
+                size = numpy.max(numpy.fabs(step), axis=0)
+                step /= numpy.maximum(size, 1.0)
+                change[todo] = size
+                # half of a step that leaves the family or makes the difference larger
+                left = numpy.arange(len(todo))
+                for _ in range(_NHALF):
+                    idx = todo[left]
+                    new = residual(w[:, idx] + step[:, left], idx)
+                    good = numpy.max(numpy.fabs(new), axis=0) < numpy.maximum(
+                        1.5 * numpy.max(numpy.fabs(diff[:, idx]), axis=0), 1e-12
                     )
-                new[3:] = wrap(new[3:])
-                new /= scale[:, todo]
-                size = numpy.max(numpy.fabs(new), axis=0)
-                # try half of a step that leaves the family or is much worse
-                good = size < 2.0 * change[todo]
-                damp[todo[~good]] /= 2.0
-                idx, new = todo[good], new[:, good]
-                if ii > 0:
-                    dw = (trial[:, good] - w[:, idx]) / scale[:, idx]
-                    dd = diff[:, idx] - new
-                    dd[3:] = wrap(dd[3:])
-                    dd = numpy.einsum("nij,jn->in", inverse[idx], dd)
-                    denom = numpy.sum(dw * dd, axis=0)
-                    # (no update where this is close to singular)
-                    regular = numpy.fabs(denom) > 0.1 * numpy.sum(dw**2.0, axis=0)
-                    update = numpy.where(
-                        regular, (dw - dd) / numpy.where(regular, denom, 1.0), 0.0
-                    )
-                    inverse[idx] += numpy.einsum(
-                        "in,jn,njk->nik", update, dw, inverse[idx]
-                    )
-                w[:, idx], diff[:, idx], change[idx] = trial[:, good], new, size[good]
-                step[:, idx] = numpy.einsum("nij,jn->in", inverse[idx], new)
-                damp[idx] = 1.0
-                if ii == 0:
-                    # start again from the middle of the family for points for which
-                    # the first actions are not in its range
-                    out = todo[change[todo] == numpy.inf]
-                    w[:3, out] = numpy.sign(target[:3, out]) * self._family.middle()
-                    damp[out] = 1.0
-                    continue
-                todo = todo[
-                    (change[todo] > 1e-11)
-                    & (change[todo] < numpy.inf)
-                    & (damp[todo] > 1e-3)
-                ]
+                    w[:, idx[good]] += step[:, left[good]]
+                    diff[:, idx[good]] = new[:, good]
+                    left = left[~good]
+                    if len(left) == 0:
+                        break
+                    step[:, left] /= 2.0
+                # no torus of the family where no step is possible
+                diff[:, todo[left]] = numpy.nan
+                change[todo[left]] = numpy.inf
+        w[:3] = sign * numpy.exp(w[:3])
         # points that are not on a torus of the family still have a large change
         bad = ~(change < 1e-7)
         if numpy.any(bad):
