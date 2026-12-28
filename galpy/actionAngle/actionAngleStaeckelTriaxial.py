@@ -474,7 +474,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
         # that is not of a class with this q0, with that of the class of each
         # iteration (but not if it does not end: the point can be on a torus of the
         # inverse and also on one of another class, which is then not the answer)
-        ref, change = self._iterate_reference(s, "long-axis" in self._class)
+        # (always the latter if the tori of the inverse are of different classes)
+        ref, change = self._iterate_reference(
+            s, None if self._class is None else "long-axis" in self._class
+        )
         redo = numpy.flatnonzero(~numpy.isfinite(change))
         if len(redo) > 0:
             ref[:, redo], change[redo] = self._iterate_reference(_take(s, redo))
@@ -489,7 +492,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 f"the {len(change)} points, for which the output is NaN",
                 galpyWarning,
             )
-        if self._family is None:
+        if self._family is None and self._class is not None:
             # (also used for the integrals)
             s["limits"] = self._limits(s)
             classes = self._classes(s["limits"])

@@ -97,6 +97,8 @@ _FITFRACTIONS = (0.8, 0.6, 0.4, 0.2, 0.0)
 _MAXCROSS = 1e-4
 # number of starting points tried in the search for a torus with given actions
 _NSTART = 4
+# number of iterations for each orbit class before trying the next one
+_NCLASS = 12
 # changes of the starting phases when Newton's method fails from the angles
 _STARTS = [
     (0.5 * a, 0.5 * b, 0.5 * c) for a in (1, -1) for b in (1, -1) for c in (1, -1)
@@ -129,8 +131,8 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
             Focal length of the ellipsoidal coordinate system in the (y,z) plane, as for actionAngleStaeckelTriaxial, or 'fit' (see delta1).
         rotation : numpy.ndarray or str, optional
             Directions of the axes of the potential, for one with axes that are not (x,y,z), as for actionAngleStaeckelTriaxial.
-        orbit_class : str
-            Class of the orbits: 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube' (see actionAngleStaeckelTriaxial.orbit_class).
+        orbit_class : str, optional
+            Class of the orbits: 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube' (see actionAngleStaeckelTriaxial.orbit_class). Required for setup_interp=True. For tori with given actions, the default is to find the class of each torus from its actions; the set-up is faster if it is given. Very close to the boundary between two classes, a torus of each can have the same actions: the default then gives one of them, so give the class there.
         jrs : float, array-like, or Quantity
             Radial actions J_lambda of the tori to set up.
         jphis : float, array-like, or Quantity
@@ -170,16 +172,19 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         """
         actionAngleInverse.__init__(self, *args, **kwargs)
         self._interp = kwargs.get("setup_interp", False)
-        for name in ("pot", "orbit_class") + (
-            () if self._interp else ("jrs", "jphis", "jzs")
+        for name in ("pot",) + (
+            ("orbit_class",) if self._interp else ("jrs", "jphis", "jzs")
         ):
             if name not in kwargs:
                 raise OSError(
                     f"Must specify {name}= for actionAngleStaeckelTriaxialInverse"
                 )
         self._pot = _check_potential_list_and_deprecate(kwargs["pot"])
-        self._class = kwargs["orbit_class"]
-        if self._class not in _MOTIONS:
+        # (None if it is not given, until the tori are set up)
+        self._class = kwargs.get("orbit_class")
+        if self._class not in _MOTIONS and not (
+            self._class is None and not self._interp
+        ):
             raise ValueError(f"orbit_class has to be one of {', '.join(_MOTIONS)}")
         self._maxiter = kwargs.get("maxiter", 100)
         self._rotation = _parse_rotation(kwargs.get("rotation", None), self._pot)
@@ -240,33 +245,49 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
             ),
             dtype="float64",
         ).reshape((3, -1))
-        # only the action of the rotation can be negative
-        sign = numpy.array(
-            [1.0 if m != "rotation" else -1.0 for m in _MOTIONS[self._class]]
-        )
-        if numpy.any(self._js == 0.0) or numpy.any(
-            (self._js < 0.0) & (sign[:, None] > 0.0)
+        if numpy.any(self._js == 0.0) or not all(
+            map(self._possible_classes, self._js.T)
         ):
             raise ValueError(
                 "The actions have to be positive, except for that of the rotation "
                 "of a tube, which has to be non-zero"
             )
         self._tori = [self._setup_torus(j) for j in self._js.T]
+        if len({torus._class for torus in self._tori}) == 1:
+            self._class = self._tori[0]._class
         return None
+
+    def _possible_classes(self, j):
+        """The orbit classes that tori with actions j can have from their signs: only the
+        action of the rotation can be negative"""
+        return [
+            c
+            for c in (_MOTIONS if self._class is None else (self._class,))
+            if all(jk > 0.0 or m == "rotation" for jk, m in zip(j, _MOTIONS[c]))
+        ]
 
     def _setup_torus(self, j):
         """The torus with actions j"""
-        try:
-            torus = _Torus(self._aA, self._class, numpy.sign(j)).solve(j, self._maxiter)
-        except _FAILURES:
+        tori = [
+            _Torus(self._aA, c, numpy.sign(j)).start(j)
+            for c in self._possible_classes(j)
+        ]
+        # The class for which the starting point is closest first. It takes much longer to
+        # find that there is no torus than to find one, so first with few iterations
+        tori.sort(key=lambda torus: torus.distance)
+        searches = [(self._maxiter, _NSTART)]
+        if len(tori) > 1:
+            searches.insert(0, (min(_NCLASS, self._maxiter), 1))
+        torus = next((t for args in searches for t in tori if t.solve(*args)), None)
+        if torus is None:
             raise RuntimeError(
-                f"No {self._class} found with actions (jr,jphi,jz) = ({j[0]:g},"
-                f"{j[1]:g},{j[2]:g}): these may be outside the range of the actions "
-                "of this class"
-            ) from None
+                f"No {self._class or 'torus'} found with actions (jr,jphi,jz) = "
+                f"({j[0]:g},{j[1]:g},{j[2]:g}): these may be outside the range of the "
+                f"actions of {'any' if self._class is None else 'this'} class"
+            )
         if torus.tail > _MAXTAIL:
             warnings.warn(
-                f"The Fourier series of the {self._class} with actions (jr,jphi,jz) = "
+                f"The Fourier series of the {torus._class} with actions (jr,jphi,jz) = "
                 f"({j[0]:g},{j[1]:g},{j[2]:g}) did not converge, so its positions, "
                 "velocities, and frequencies are not accurate, and some points can be on "
                 "orbits of another class; the torus is extremely close to the boundary "
@@ -505,9 +526,8 @@ class _Torus:
         self.tail = max(tails)
         return self
 
-    def solve(self, j, maxiter):
-        """Set up the torus with actions j: Newton's method for the logarithms
-        of the actions in the labels"""
+    def start(self, j):
+        """Find starting points for the labels of the torus with actions j"""
         target, scale = numpy.log(numpy.fabs(j)), numpy.sum(numpy.fabs(j))
 
         def residual(labels):
@@ -533,13 +553,23 @@ class _Torus:
         largest = 7.0 + numpy.ceil(max(0.0, -0.5 * numpy.log(self.d1)))
         starts = [numpy.append(x, shape) for x in numpy.arange(-6.0, largest)]
         starts = sorted(((x, residual(x)) for x in starts), key=lambda s: misfit(s[1]))
-        for labels, res in starts[:_NSTART]:
+        self.distance = misfit(starts[0][1])
+        self._search = residual, starts, noise
+        return self
+
+    def solve(self, maxiter, nstart):
+        """Set up the torus with the actions of start: Newton's method for the logarithms
+        of the actions in the labels; returns whether there is one"""
+        residual, starts, noise = self._search
+        for labels, res in starts[:nstart]:
             if numpy.all(numpy.isfinite(res)) and self._newton(
                 residual, labels, res, noise, maxiter
             ):
                 self._tabulate()
-                return self
-        raise _NoTorus()
+                # (a local function, with which the torus cannot be pickled)
+                del self._search
+                return True
+        return False
 
     def _newton(self, residual, labels, res, noise, maxiter):
         """Newton's method for the labels at which residual vanishes, from labels
