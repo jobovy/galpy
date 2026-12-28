@@ -982,10 +982,9 @@ at release.]
   for the old values), and no longer change the input array (values below 1e-6
   were set to 1e-6).
 
-- Fixed the orbit class and radial action of radial orbits in
-  ``actionAngleStaeckelTriaxial`` when ``delta1`` is very small, as in an
-  axisymmetric potential: rounding could turn the box of an orbit along the y
-  axis into an orbit of class 'inconsistent' with half of the radial action.
+- Fixed the radial action, frequency, and angle of radial orbits along the y
+  axis in ``actionAngleStaeckelTriaxial`` when ``delta1`` is very small, as in
+  an axisymmetric potential: rounding could halve the radial action.
 
 - [slot 81]
 
