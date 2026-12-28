@@ -13526,6 +13526,12 @@ def test_actionAngleStaeckelTriaxialInverse_units():
     Om, Omu = aAI.Freqs(*js), aAIu.Freqs(*(j * jo for j in js))
     for o, q in zip(Om, Omu):
         assert numpy.fabs((q * jo / vo**2.0).to_value("km2/s2") - o) < 1e-8
+    xv = aAI(*js, 0.1, 0.2, 0.3)
+    xvu = aAIu(*(j * jo for j in js), *(a * units.rad for a in (0.1, 0.2, 0.3)))
+    scales = [ro * units.kpc] + 2 * [vo * units.km / units.s]
+    for x, q, scale in zip(xv, xvu, 2 * scales):
+        x = x * (units.rad if x is xv[5] else scale)
+        assert numpy.all(numpy.fabs((q - x).value) < 1e-6)
     return None
 
 
