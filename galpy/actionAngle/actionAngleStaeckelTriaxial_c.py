@@ -8,7 +8,7 @@ from ..util import _load_extension_libs
 _lib, _ext_loaded = _load_extension_libs.load_libgalpy()
 
 # columns of the input and output arrays of the C code
-_NCOLIN, _NCOLOUT = 14, 16
+_NCOLIN, _NCOLOUT = 16, 16
 
 
 def actionAngleStaeckelTriaxial_c(pot, points, mode, order):
@@ -20,7 +20,7 @@ def actionAngleStaeckelTriaxial_c(pot, points, mode, order):
     pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         Potential
     points : numpy.ndarray
-        Array of shape [N,14] with the coordinates (u,p,q), their momenta, the signs of (x,y,z), delta1^2, delta2^2, v^2 / 2, and v^T (L-n) v / 2 for n = nu and mu
+        Array of shape [N,16] with the coordinates (u,p,q), their momenta, the signs of (x,y,z), delta1^2, delta2^2, v^2 / 2, v^T (L-nu) v / 2, and the kinetic part of G(tau) at tau = Delta1^2+Delta2^2, Delta2^2, and 0
     mode : int
         0: only the class and the limits, 1: also the actions, 2: also the frequencies, 3: also the angles
     order : int
