@@ -46,7 +46,6 @@ from .Potential import (
 from .WrapperPotential import WrapperPotential
 
 
-# Only implement 3D wrapper
 def _rotate(rot, xyz):
     """rot @ xyz for xyz of shape (3,...)"""
     if xyz.ndim <= 2:
@@ -54,6 +53,12 @@ def _rotate(rot, xyz):
     return (rot @ xyz.reshape((3, -1))).reshape(xyz.shape)
 
 
+def _is_array(t):
+    """Whether t is a numpy array (or a sequence) of more than one time"""
+    return not is_backend_array(t) and numpy.size(t) > 1
+
+
+# Only implement 3D wrapper
 class RotateAndTiltWrapperPotential(WrapperPotential):
     """Potential wrapper that allows a potential to be rotated in 3D
     according to three orientation angles. These angles can either be
@@ -713,20 +718,22 @@ class RotateAndTiltWrapperPotential(WrapperPotential):
 
     def _evaluate(self, R, z, phi=0.0, t=0.0):
         # (takes arrays of positions, but, on numpy, at one time)
-        if not is_backend_array(t) and numpy.size(t) > 1:
+        if _is_array(t):
             raise TypeError(
                 "RotateAndTiltWrapperPotential does not accept arrays of times. "
                 "Please input scalars"
             )
         xp, R, z, phi, t = self._eval_namespace(R, z, phi, t)
         R, z, phi = coerce_coords(xp, R, z, phi)
-        shape = numpy.broadcast(R, z, phi).shape if xp is numpy else ()
-        if len(shape) > 1:
-            R, z, phi = (a.ravel() for a in numpy.broadcast_arrays(R, z, phi))
+        shape = ()
+        if xp is numpy:
+            shape = numpy.broadcast(R, z, phi).shape
+            if len(shape) > 1:
+                R, z, phi = (a.ravel() for a in numpy.broadcast_arrays(R, z, phi))
         xyzp = self._rect_transformed(xp, R, z, phi, t=t, guard_inf=True)
         Rp, phip, zp = coords.rect_to_cyl(xyzp[0], xyzp[1], xyzp[2])
         out = _evaluatePotentials(self._pot, Rp, zp, phi=phip, t=t)
-        return out if len(shape) < 2 else numpy.reshape(out, shape)
+        return out if len(shape) < 2 else out.reshape(shape)
 
     @check_potential_inputs_not_arrays
     def _Rforce(self, R, z, phi=0.0, t=0.0):
