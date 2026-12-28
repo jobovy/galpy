@@ -9,7 +9,7 @@ import warnings
 import numpy
 from scipy import special
 
-from ..util import conversion, galpyWarning
+from ..util import conversion
 from .Potential import Potential
 
 # Integrals of f(k) J_nu(kR) over 0 < k < inf: Gauss-Legendre panels in
@@ -73,7 +73,7 @@ class DoubleExponentialDiskPotential(Potential):
         normalize : bool or float, optional
             If True, normalize such that vc(1.,0.)=1., or, if given as a number, such that the force is this fraction of the force necessary to make vc(1.,0.)=1.
         de_h, de_n : optional
-            No longer used (these set the step and number of points of a previous numerical integration).
+            Deprecated since v1.12.3 and will be removed in v1.14. No longer used (these set the step and number of points of a previous numerical integration).
         ro : float, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float, optional
@@ -101,8 +101,11 @@ class DoubleExponentialDiskPotential(Potential):
         self._zforceNotSetUp = True  # We have not calculated a typical Kz yet
         if de_h is not None or de_n is not None:
             warnings.warn(
-                "DoubleExponentialDiskPotential no longer uses de_h= and de_n=",
-                galpyWarning,
+                "The de_h= and de_n= keywords of DoubleExponentialDiskPotential "
+                "are no longer used; they are deprecated since v1.12.3 and will "
+                "be removed in v1.14.",
+                FutureWarning,
+                stacklevel=2,
             )
         # Normalize?
         if normalize or (

@@ -9065,12 +9065,12 @@ def test_DoubleExponentialDiskPotential_orbit_near_axis():
     return None
 
 
-def test_DoubleExponentialDiskPotential_unused_quadrature_parameters():
-    from galpy.util import galpyWarning
-
-    with pytest.warns(galpyWarning, match="no longer uses de_h= and de_n="):
-        dp = potential.DoubleExponentialDiskPotential(de_n=1000)
-    assert dp(1.0, 0.1) == potential.DoubleExponentialDiskPotential()(1.0, 0.1)
+def test_DoubleExponentialDiskPotential_deprecated_quadrature_parameters():
+    ref = potential.DoubleExponentialDiskPotential()(1.0, 0.1)
+    for kwargs in [{"de_h": 1e-3}, {"de_n": 1000}]:
+        with pytest.warns(FutureWarning, match="will be removed in v1.14"):
+            dp = potential.DoubleExponentialDiskPotential(**kwargs)
+        assert dp(1.0, 0.1) == ref
     return None
 
 
