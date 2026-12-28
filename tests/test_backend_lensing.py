@@ -1305,3 +1305,23 @@ def test_projected_shape_flat_inclined(name):
     exact = prefac0 * numpy.array([c**2 * r1**2 / b, b**2 * r2**2 / c]) / detP0
     for jac in _jacobians(name, lambda p: shape(p)[3], bp):
         numpy.testing.assert_allclose(as_numpy(jac), exact, rtol=1e-8)
+
+
+@pytest.mark.parametrize("q", (0.01, 0.7, 1.0 - 1e-9))
+@pytest.mark.parametrize("name", BACKENDS)
+def test_isothermal_deflection_derivatives(name, q):
+    # The Jacobian of the isothermal deflection, computed in real arithmetic
+    # for a shape given as floats, is the Hessian; also on the axes
+    pot = PowerTriaxialPotential(alpha=2.0, b=q, c=q)
+    xp = jnp if name == "jax" else torch
+
+    def deflection(p):
+        return xp.stack(lensing.deflection(pot, p[0], p[1]))
+
+    for x, y in ((0.3, 0.4), (1.0, 0.0), (0.0, 1.0), (1e-9, 0.5)):
+        fxx, fxy, fyy = lensing.hessian(pot, x, y)
+        want = numpy.array([[fxx, fxy], [fxy, fyy]], dtype="float64")
+        for jac in _jacobians(name, deflection, _arr(name, numpy.array([x, y]))):
+            numpy.testing.assert_allclose(
+                as_numpy(jac), want, rtol=0.0, atol=1e-13 * numpy.fabs(want).max()
+            )
