@@ -71,9 +71,6 @@ _MIN_DELTA = 1e-4
 _FLAMBDA, _FMU, _FNU = 0.05, 0.3, 0.5
 _NMODEL = 40
 _MODELTOL = 1e-6
-# and to find the torus of a family through a point, and that of halvings of a step
-_NFAMILY = 40
-_NHALF = 10
 # scan for turning points: largest number of steps between a point and the
 # symmetry plane, size of these, and the number of steps outward in u (~ln r)
 # before an orbit is unbound
@@ -105,6 +102,7 @@ _NOISE_AMPL = 0.3
 # angle by which orbits in the planes x=0 and y=0 are tilted: those that cross
 # a focal curve are on the boundary between two orbit classes
 _TILT = 1e-4
+_TILTFAMILY = 1e-9
 # Orbit classes from which coordinates reach the symmetry planes, as the binary number
 # with digits: u at its lower end, p at its lower and at its upper end, q at its upper end;
 # the other combinations do not exist in a Staeckel potential
@@ -289,9 +287,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
             root(lam * mu * nu / (Dx * Dy)),
         )
 
-    def _setup(self, args, kwargs):
+    def _setup(self, args, kwargs, models=True):
         """The ellipsoidal coordinates, their momenta, and the functions
-        G(tau) of every phase-space point"""
+        G(tau) of every phase-space point (without models, not those of the tori of the
+        inverse of from_inverse)"""
         if self._model is not None and ("delta1" in kwargs or "delta2" in kwargs):
             raise TypeError(
                 "delta1= and delta2= cannot be given for an instance set up with "
@@ -339,15 +338,17 @@ class actionAngleStaeckelTriaxial(actionAngle):
         # reflect to the octant x,y,z >= 0
         signs = numpy.where(x < 0.0, -1.0, 1.0)
         x, v = x * signs, v * signs
-        # tilt orbits in the planes y=0 and x=0 (and along z)
+        # tilt orbits in the planes y=0 and x=0 (and along z); less for the tori of a
+        # family of the inverse, which come much closer to these planes
+        tilt = _TILT if models else _TILTFAMILY
         in_x, in_y = (
-            (x[k] <= _TILT * numpy.sum(x, axis=0))
-            & (numpy.fabs(v[k]) <= _TILT * numpy.sum(numpy.fabs(v), axis=0))
+            (x[k] <= tilt * numpy.sum(x, axis=0))
+            & (numpy.fabs(v[k]) <= tilt * numpy.sum(numpy.fabs(v), axis=0))
             for k in range(2)
         )
         for w in (x, v):
-            w[1] = numpy.where(in_y, _TILT * numpy.where(in_x, w[2], w[0]), w[1])
-            w[0] = numpy.where(in_x, _TILT * numpy.where(in_y, w[2], w[1]), w[0])
+            w[1] = numpy.where(in_y, tilt * numpy.where(in_x, w[2], w[0]), w[1])
+            w[0] = numpy.where(in_x, tilt * numpy.where(in_y, w[2], w[1]), w[0])
         L = x.T[:, :, None] * x.T[:, None, :]
         L[:, 0, 0] += Dx
         L[:, 1, 1] += Dy
@@ -384,7 +385,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         s["momenta"] = (pu, pp, pq)
         v2 = numpy.sum(v**2.0, axis=0)
         vLv = numpy.sum(x * v, axis=0) ** 2.0 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
-        if self._model is not None:
+        if self._model is not None and models:
             s.update(v2=v2, vLv=vLv, xv=numpy.vstack((x * signs, v * signs)))
             self._set_models(s)
         elif not self._c or not kwargs.get("c", True):
@@ -698,99 +699,30 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _integrate(self, args, kwargs, freqs=False, angles=False):
         """The actions and, optionally, the frequencies and angles"""
-        s = self._setup(args, kwargs)
+        s = self._setup(args, kwargs, models=self._family is None)
         if self._family is not None:
-            return self._invert_family(s, kwargs)[: 3 * (1 + freqs + angles)]
+            return self._invert_family(s)[: 3 * (1 + freqs + angles)]
         return self._integrate_setup(s, kwargs, freqs, angles)
 
-    def _invert_family(self, s, kwargs):
-        """The actions, frequencies, and angles of a family of tori of the inverse:
-        the solution of (x,v)(J,theta) = (x,v) with Newton's method in (ln J,theta),
-        from (J,theta) of the Staeckel potential of the torus through each point"""
-        start = numpy.array(self._integrate_setup(s, kwargs, True, True))
-        sign = numpy.where(start[:3] < 0.0, -1.0, 1.0)
-        middle = numpy.log(self._family.middle())
-        with numpy.errstate(divide="ignore"):
-            w = numpy.vstack((numpy.log(numpy.fabs(start[:3])), start[6:]))
-        w[:, self._classes(self._limits(s)) != self._class] = numpy.nan
-        # the unit of each of (x,v)
-        scale = numpy.repeat(
-            [numpy.sqrt(numpy.sum(s["xv"][k : k + 3] ** 2.0, axis=0)) for k in (0, 3)],
-            3,
-            axis=0,
-        )
-
-        def residual(w, idx):
-            """(x,v) - (x,v)(w) for the points idx, NaN outside of the family"""
-            if len(idx) == 0:
-                return numpy.empty((6, 0))
-            R, vR, vT, z, vz, phi = self._family.evaluate(
-                sign[:, idx] * numpy.exp(w[:3]), w[3:]
+    def _invert_family(self, s):
+        """The actions, frequencies, and angles of a family of tori of the inverse,
+        from the torus of the family through each point"""
+        out = numpy.full((9, len(s["bad"])), numpy.nan)
+        todo = numpy.flatnonzero(~s["bad"])
+        if len(todo) > 0:
+            out[:, todo] = self._family.invert(
+                [y[todo] for y in s["coords"]],
+                [p[todo] for p in s["momenta"]],
+                s["signs"][:, todo],
+                [[lim[todo] for lim in lims[:2]] for lims in self._limits(s)],
             )
-            c, s_ = numpy.cos(phi), numpy.sin(phi)
-            out = [R * c, R * s_, z, vR * c - vT * s_, vR * s_ + vT * c, vz]
-            return (s["xv"][:, idx] - numpy.array(out)) / scale[:, idx]
-
-        todo = numpy.flatnonzero(numpy.all(numpy.isfinite(w), axis=0))
-        with warnings.catch_warnings():
-            # (there is a single warning for all of the points below)
-            warnings.simplefilter("ignore", galpyWarning)
-            diff = numpy.full_like(w, numpy.nan)
-            diff[:, todo] = residual(w[:, todo], todo)
-            # start from the middle of the family where the actions are not in it
-            out = todo[numpy.isnan(diff[0, todo])]
-            w[:3, out] = middle
-            diff[:, out] = residual(w[:, out], out)
-            change = numpy.full(w.shape[1], numpy.inf)
-            for ii in range(_NFAMILY):
-                todo = todo[numpy.isfinite(diff[0, todo]) & (change[todo] > 1e-9)]
-                if len(todo) == 0:
-                    break
-                # derivatives from a step toward the middle, which is in the family
-                h = numpy.full((6, len(todo)), 1e-7)
-                h[:3] = numpy.where(w[:3, todo] > middle, -h[:3], h[:3])
-                steps = numpy.eye(6)[:, :, None] * h
-                near = (w[:, None, todo] + steps).reshape((6, -1))
-                near = residual(near, numpy.tile(todo, 6)).reshape((6, 6, -1))
-                jac = ((diff[:, None, todo] - near) / h).transpose((2, 0, 1))
-                ok = numpy.all(numpy.isfinite(jac), axis=(1, 2))
-                diff[:, todo[~ok]] = numpy.nan
-                todo, jac = todo[ok], jac[ok]
-                step = numpy.linalg.solve(jac, diff[:, todo].T[:, :, None])[:, :, 0].T
-                size = numpy.max(numpy.fabs(step), axis=0)
-                step /= numpy.maximum(size, 1.0)
-                change[todo] = size
-                # half of a step that leaves the family or makes the difference larger
-                left = numpy.arange(len(todo))
-                for _ in range(_NHALF):
-                    idx = todo[left]
-                    new = residual(w[:, idx] + step[:, left], idx)
-                    good = numpy.max(numpy.fabs(new), axis=0) < numpy.maximum(
-                        1.5 * numpy.max(numpy.fabs(diff[:, idx]), axis=0), 1e-12
-                    )
-                    w[:, idx[good]] += step[:, left[good]]
-                    diff[:, idx[good]] = new[:, good]
-                    left = left[~good]
-                    if len(left) == 0:
-                        break
-                    step[:, left] /= 2.0
-                # no torus of the family where no step is possible
-                diff[:, todo[left]] = numpy.nan
-                change[todo[left]] = numpy.inf
-        w[:3] = sign * numpy.exp(w[:3])
-        # points that are not on a torus of the family still have a large change
-        bad = ~(change < 1e-7)
+        bad = numpy.isnan(out[0])
         if numpy.any(bad):
             warnings.warn(
                 f"{numpy.sum(bad)} of the {len(bad)} points are not on a torus of the "
                 "family of the inverse, so the output for these is NaN",
                 galpyWarning,
             )
-        out = numpy.full((9, len(bad)), numpy.nan)
-        good = ~bad
-        out[:3, good], out[6:, good] = w[:3, good], w[3:, good] % (2.0 * numpy.pi)
-        if numpy.any(good):
-            out[3:6, good] = self._family.Freqs(w[:3, good])
         return tuple(out)
 
     def _integrate_setup(self, s, kwargs, freqs, angles):

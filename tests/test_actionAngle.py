@@ -19621,8 +19621,8 @@ def test_actionAngleStaeckelTriaxialInverse_interp_boundary(
 
 
 # Test tori very close to all boundaries of their class (within 1e-4 in the labels of the
-# shape; 1e-2 for the inner long-axis tubes that are close to boxes, because the forward
-# transformation cannot tell these apart much closer) of families that cover all shapes
+# shape; 1e-2 for the inner long-axis tubes that are close to boxes, because the error of
+# the interpolation puts some points on boxes much closer) of families of all shapes
 @pytest.mark.parametrize(
     "orbit_class,js",
     [
@@ -19682,9 +19682,11 @@ def test_actionAngleStaeckelTriaxialInverse_interp_all_shapes(orbit_class, js):
         **kw,
     )
     aA = actionAngleStaeckelTriaxial(order=200, **kw)
+    aAF = actionAngleStaeckelTriaxial.from_inverse(aAI)
     angles = numpy.random.RandomState(6).uniform(0.0, 2.0 * numpy.pi, size=(3, 10))
     for j in js:
         xvO = numpy.array([numpy.broadcast_to(o, 10) for o in aAI.xvFreqs(*j, *angles)])
+        # the transformation of the potential itself
         jf = numpy.array(aA.actionsFreqs(*xvO[:6]))
         assert numpy.all(aA.orbit_class(*xvO[:6]) == orbit_class)
         assert numpy.all(numpy.fabs(jf[:3].T - j) < 1e-5), (
@@ -19692,6 +19694,15 @@ def test_actionAngleStaeckelTriaxialInverse_interp_all_shapes(orbit_class, js):
         )
         assert numpy.all(numpy.fabs(jf[3:] / xvO[6:] - 1.0) < 1e-2), (
             f"Frequencies of the {orbit_class} with actions {j} are wrong"
+        )
+        # and that of the family
+        jfa = numpy.array(aAF.actionsFreqsAngles(*xvO[:6]))
+        dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(jfa[:3].T - j) < 1e-10), (
+            f"from_inverse does not give the actions of the {orbit_class}"
+        )
+        assert numpy.all(numpy.fabs(dangle) < 1e-7), (
+            f"from_inverse does not give the angles of the {orbit_class}"
         )
     return None
 
@@ -20052,24 +20063,37 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
     )
     from galpy.potential import LogarithmicHaloPotential
 
-    aAI = actionAngleStaeckelTriaxialInverse(
-        pot=LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
-        delta1=0.33,
-        delta2=0.46,
-        orbit_class="box",
-        setup_interp=True,
-        Rmin=1.2,
-        Rmax=1.5,
-        nR=3,
-        nshape=4,
-        shape_max=0.9,
-    )
-    ja = numpy.array([0.6816, 0.1459, 0.1482, 0.04, 2.64, 3.07])
-    jfa = actionAngleStaeckelTriaxial.from_inverse(aAI).actionsFreqsAngles(*aAI(*ja))
-    out = numpy.array(jfa).ravel()[[0, 1, 2, 6, 7, 8]]
-    assert numpy.all(numpy.fabs(out - ja) < 1e-8), (
-        "from_inverse does not give the actions and angles of the family of boxes"
-    )
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.33,
+        "delta2": 0.46,
+        "setup_interp": True,
+        "Rmax": 1.5,
+        "nR": 3,
+    }
+    for setup, jas in (
+        (
+            {"orbit_class": "box", "Rmin": 1.2, "nshape": 4, "shape_max": 0.9},
+            [[0.6816, 0.1459, 0.1482, 0.04, 2.64, 3.07]],
+        ),
+        # points for which the search for the torus has to start from other tori
+        (
+            {"orbit_class": "inner long-axis tube", "Rmin": 1.0, "nshape": 5},
+            [
+                [0.30364032, 0.023989849, 0.53128115, 4.77182, 3.88438, 6.14956],
+                [0.43418695, 0.033247067, 0.49721313, 1.10998, 3.93048, 3.59744],
+                [0.33445581, 0.025325787, 0.47040263, 5.02835, 0.94238, 2.35985],
+            ],
+        ),
+    ):
+        aAI = actionAngleStaeckelTriaxialInverse(**setup, **kw)
+        aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+        ja = numpy.array(jas).T
+        jfa = numpy.array(aA.actionsFreqsAngles(*aAI(*ja)))
+        assert numpy.all(numpy.fabs(jfa[[0, 1, 2, 6, 7, 8]] - ja) < 1e-8), (
+            "from_inverse does not give the actions and angles of the family of "
+            f"{setup['orbit_class']} orbits"
+        )
     return None
 
 
