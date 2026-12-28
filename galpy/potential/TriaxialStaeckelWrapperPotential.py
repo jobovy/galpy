@@ -293,7 +293,10 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         """
         self._delta1 = conversion.parse_length(delta1, ro=self._ro)
         self._delta2 = conversion.parse_length(delta2, ro=self._ro)
-        if concretely_true(self._delta1 <= 0.0) or concretely_true(self._delta2 <= 0.0):
+        if any(
+            concretely_true(d <= 0.0) or concretely_true(d != d)  # (or nan)
+            for d in (self._delta1, self._delta2)
+        ):
             raise ValueError("delta1 and delta2 have to be positive")
         # not axisymmetric for any delta1, also if the wrapped potential is
         self.isNonAxi = True

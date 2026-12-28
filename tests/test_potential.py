@@ -18562,7 +18562,7 @@ def test_TriaxialStaeckelWrapperPotential_errors():
     ):
         with pytest.raises(ValueError, match="requires a static potential"):
             TriaxialStaeckelWrapperPotential(pot=bad)
-    for kw in ({"delta1": 0.0}, {"delta2": -0.1}):
+    for kw in ({"delta1": 0.0}, {"delta2": -0.1}, {"delta1": numpy.nan}):
         with pytest.raises(ValueError, match="delta1 and delta2 have to be positive"):
             TriaxialStaeckelWrapperPotential(pot=pot, **kw)
     with pytest.raises(ValueError, match="p0 has to be between 0 and pi/2"):
