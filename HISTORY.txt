@@ -758,7 +758,8 @@ at release.]
   a torus that does not converge from the estimated focal length starts
   again from that at which the energy varies least over the start, and
   then from the torus of an integrated orbit, fitted and moved to the
-  actions asked for);
+  actions asked for, which is announced with a warning and skipped with
+  orbit_start=False);
   explicit tori from their actions and
   families of tori interpolated over a box of actions; with
   resonance_band= a torus is set up at any actions, also at a resonance,

@@ -1097,6 +1097,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         maxiter=20,
         cut=1e-3,
         resonance_band=None,
+        orbit_start=True,
         ro=None,
         vo=None,
     ):
@@ -1137,6 +1138,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             Fourier modes whose divisor n . Omega is smaller than cut times the size of the frequencies are left out of a Newton step.
         resonance_band : float, optional
             If set, a torus is set up at any actions, also at a resonance: a Fourier mode whose divisor d = n . Omega is within resonance_band times the size of the frequencies of zero is tied to that mode of the torus of the Staeckel approximation, smoothly and fully at d = 0, and no mode is left out (cut is not used). The modes outside the band obey the invariance equation itself, so that away from resonances the torus is that of the potential to within the modes inside the band that it holds; near a resonance it is a torus close to the orbits, and invariance_error tells how far it is from one of the potential; the iteration stops when a step changes the torus by less than ten times tol. For tori from start="staeckel", without resonant_terms unless setup_interp. With setup_interp, the modes (n_R, n_z) up to n_R = 16 whose divisor comes within 2.5 resonance_band of zero at any node are tied at all nodes (resonances returns them), so that the family is smooth across the resonances in its box; its tori are then those of the potential without the terms of these resonances. With setup_interp and resonant_terms as well, each node's torus is taken further, to the torus that satisfies the invariance equation apart from the terms of all multiples of the tied resonances and of those of resonant_terms: on the family's tori the Hamiltonian is then a function of the resonant angles of these resonances alone, to within the interpolation between the nodes, the tied modes are not restored, and a node counts as converged by its invariance error without these terms (nmodes should resolve the vertical angle well; resonances returns the resonances).
+        orbit_start : bool, optional
+            If True (default), a torus that does not converge from the Staeckel approximation (with automatic modes) is set up from the torus of an integrated orbit, fitted and moved to the actions asked for; this can take minutes for a torus and is announced with a warning. If False, this is skipped and such a torus is returned with the warning of the earlier starts.
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -1146,6 +1149,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         -----
         - 2026-12-06 - Written - Bovy (UofT)
         - 2026-12-22 - Added resonance_band - Bovy (UofT)
+        - 2026-12-28 - Added orbit_start - Bovy (UofT)
         """
         actionAngleInverse.__init__(self, ro=ro, vo=vo)
         if pot is None:
@@ -1202,7 +1206,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._nmodes, self._oversample, self._shear = nmodes, oversample, shear
         self._maxmodes, self._mode_tol = maxmodes, mode_tol
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
-        self._band = resonance_band
+        self._band, self._orbit_start = resonance_band, orbit_start
         self._pinned = ()
         self._charts = {}
         if resonance_band is not None and (
@@ -2027,9 +2031,18 @@ class actionAngleLiftInverse(actionAngleInverse):
             if better and not caught:
                 return other
             # and then from the torus of an orbit, moved to these actions
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", galpyWarningVerbose)
-                found = self._orbit_torus(jr, Lz, jz, delta, e) if auto else None
+            found = None
+            if auto and self._orbit_start:
+                warnings.warn(
+                    f"The torus (J_R, L_z, J_z) = ({jr}, {Lz}, {jz}) does not "
+                    "converge from the Staeckel approximation: it is now set up "
+                    "from an integrated orbit, which can take minutes "
+                    "(orbit_start=False skips this)",
+                    galpyWarning,
+                )
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", galpyWarningVerbose)
+                    found = self._orbit_torus(jr, Lz, jz, delta, e)
             if found is not None:
                 torus, K, Om, errs = found
             elif better:
