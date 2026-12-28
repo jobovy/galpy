@@ -89,9 +89,16 @@ class PerfectEllipsoidPotential(EllipsoidalPotential):
         if self._aligned and numpy.fabs(self._b - 1.0) < 1e-10 and self._c < 1.0:
             self._delta = self.a * numpy.sqrt(1.0 - self._c2)
         # and a triaxial one in ellipsoidal coordinates
-        elif self._aligned and self._c < self._b < 1.0:
-            self._delta1 = self.a * numpy.sqrt(1.0 - self._b2)
-            self._delta2 = self.a * numpy.sqrt(self._b2 - self._c2)
+        elif self._c < self._b < 1.0:
+            deltas = (
+                self.a * numpy.sqrt(1.0 - self._b2),
+                self.a * numpy.sqrt(self._b2 - self._c2),
+            )
+            if self._aligned:
+                self._delta1, self._delta2 = deltas
+            else:
+                # those in the frame of its axes
+                self._rotated_deltas = deltas
         # Adjust amp
         self._amp *= self.a / (numpy.pi**2 * self._b * self._c)
         if normalize or (

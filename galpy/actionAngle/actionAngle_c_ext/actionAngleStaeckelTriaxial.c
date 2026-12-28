@@ -27,7 +27,12 @@
 #define NUSTEP 400
 static const double SMALL_AMPL[3]= {1.e-3,1.e-3,1.e-4};
 static const double HCURV[3]= {1.e-2,1.e-2,3.e-3};
+#define HARMONIC 1.e-4
+#define NCURV 12
+#define CURVTOL 1.e-9
+#define CURVBEST 1.e-3
 #define MINCOS 1.e-3
+#define MINCOS_NOISE 0.3
 #define MAXORDER 1024
 #define NORDERS 4 // the given order and 64, 256, and 1024
 #define TAIL 1.e-4
@@ -37,9 +42,9 @@ static const double HCURV[3]= {1.e-2,1.e-2,3.e-3};
 #define NOISE_AMPL 0.3
 #define MAXITER 100
 //Columns of the input: coordinates (u,p,q), their momenta, signs of (x,y,z),
-//delta1^2, delta2^2, v^2, v^T L v; and of the output: actions, frequencies,
-//angles, class, smallest and largest (u,p,q)
-#define NCOLIN 13
+//delta1^2, delta2^2, and v^T (L-n) v / 2 without L-n and for n = nu and mu; and
+//of the output: actions, frequencies, angles, class, smallest and largest (u,p,q)
+#define NCOLIN 14
 #define NCOLOUT 16
 //Macros to export functions in DLL on different OS
 #if defined(_WIN32)
@@ -56,9 +61,9 @@ static const double HCURV[3]= {1.e-2,1.e-2,3.e-3};
 struct triaxialArg{
   int k;
   double Dx, Dy, d1;
-  double E;
-  double tau0, m, ref; // tau of the point, references of the other two
-  double a, F0, G0;
+  double coords[3]; // (u,p,q) of the point
+  double sn[3], cs[3]; // their sines and cosines (hyperbolic for u)
+  double T, K, G0, Phi0; // see _separate and _G in Python
   bool mirror; // y = pi/2 - q rather than y = q
   int npot;
   struct potentialArg * pots;
@@ -91,24 +96,22 @@ static bool hasPotentialEval(int npot,struct potentialArg * pots){
 static inline double root0(double x){
   return x > 0. ? sqrt(x) : 0.;
 }
-//The potential at ellipsoidal coordinates
-static double potEllipsoidal(double lam,double mu,double nu,
-			     struct triaxialArg * p){
+//The potential at the ellipsoidal coordinates with sines sn and cosines cs
+static double potEllipsoidal(double * sn,double * cs,struct triaxialArg * p){
   int ii;
   double out= 0.;
-  double x= root0((lam-p->Dx) * (p->Dx-mu) * (p->Dx-nu) / (p->d1 * p->Dx));
-  double y= root0((lam-p->Dy) * (mu-p->Dy) * (p->Dy-nu) / (p->d1 * p->Dy));
-  double z= root0(lam * mu * nu / (p->Dx * p->Dy));
+  double lam= p->Dx + p->d1 * sn[0] * sn[0];
+  double mu= p->Dy + p->d1 * sn[1] * sn[1];
+  // always in the octant x,y,z >= 0, also for a potential without the symmetry
+  double x= sqrt(p->d1 * (p->Dx - p->Dy * sn[2] * sn[2]) / p->Dx)
+    * fabs(sn[0] * cs[1]);
+  double y= sqrt(p->d1) * cs[0] * fabs(sn[1] * cs[2]);
+  double z= sqrt(lam * mu / p->Dx) * fabs(sn[2]);
   double R= sqrt(x*x+y*y);
   double phi= atan2(y,x);
   for (ii=0; ii < p->npot; ii++)
     out+= (p->pots+ii)->potentialEval(R,z,phi,0.,p->pots+ii);
   return out;
-}
-static double potProfile(double t,struct triaxialArg * p){
-  if ( p->k == 0 ) return potEllipsoidal(t,p->m,p->ref,p);
-  if ( p->k == 1 ) return potEllipsoidal(p->m,t,p->ref,p);
-  return potEllipsoidal(p->m,p->ref,t,p);
 }
 static inline double tauOf(double q,struct triaxialArg * p){
   double s= p->k == 0 ? sinh(q) : sin(q);
@@ -122,22 +125,45 @@ static inline double weight(double tau,struct triaxialArg * p){
   if ( p->k == 1 ) return -1. / tau;
   return 1. / (p->Dx - tau);
 }
-//The squared momentum as a function of y = q or pi/2 - q
-static double momentum2(double y,void * params){
-  struct triaxialArg * p= (struct triaxialArg *) params;
-  double t= tauOf(p->mirror ? 0.5 * M_PI - y : y,p);
-  double G= p->E * (t * t - p->tau0 * p->tau0) - p->a * (t - p->tau0)
-    - ((t - p->m) * (t - p->ref) * potProfile(t,p) - p->F0) + p->G0;
-  return 2. * G * weight(t,p);
+//The squared momentum as a function of y = q or pi/2 - q, and its rounding error
+//from the terms that it is the sum of; see _G in Python
+static double momentum2AndError(double y,struct triaxialArg * p,double * err){
+  int ii, k= p->k;
+  double sn[3], cs[3], tau, diff, dm, dn;
+  double x= p->mirror ? 0.5 * M_PI - y : y, x0= p->coords[k];
+  for (ii=0; ii < 3; ii++) {
+    sn[ii]= p->sn[ii];
+    cs[ii]= p->cs[ii];
+  }
+  if ( k == 0 ) {
+    sn[0]= sinh(x);
+    cs[0]= sqrt(1. + sn[0] * sn[0]);
+    diff= p->d1 * sinh(x-x0) * sinh(x+x0);
+    tau= p->Dx + p->d1 * sn[0] * sn[0];
+  }
+  else {
+    sn[k]= sin(x);
+    cs[k]= cos(x);
+    diff= (k == 1 ? p->d1 : p->Dy) * sin(x-x0) * sin(x+x0);
+    tau= k == 1 ? p->Dy + p->d1 * sn[1] * sn[1] : p->Dy * sn[2] * sn[2];
+  }
+  // lambda-mu, lambda-nu, and mu-nu; tau minus the other two
+  double nuy= p->Dy * cs[2] * cs[2];
+  double lm= p->d1 * (sn[0] * sn[0] + cs[1] * cs[1]);
+  double ln= p->d1 * cs[0] * cs[0] + nuy;
+  double mn= p->d1 * sn[1] * sn[1] + nuy;
+  if ( k == 0 ) { dm= lm; dn= ln; }
+  else if ( k == 1 ) { dm= -lm; dn= mn; }
+  else { dm= -ln; dn= -mn; }
+  double Phi= potEllipsoidal(sn,cs,p), w= 2. * weight(tau,p);
+  if ( err )
+    *err= ROUNDING * fabs(w)
+      * ( fabs(diff) * (p->T * fabs(dm) + fabs(p->K)) + fabs(p->G0)
+	  + fabs(dm * dn) * (fabs(Phi) + fabs(p->Phi0)) );
+  return w * (diff * (p->T * dm + p->K) + p->G0 - dm * dn * (Phi - p->Phi0));
 }
-//Rounding error of the squared momentum, from the terms that it is the sum of
-static double momentum2Error(double y,struct triaxialArg * p){
-  double t= tauOf(p->mirror ? 0.5 * M_PI - y : y,p);
-  double terms= fabs(p->E) * (t * t + p->tau0 * p->tau0)
-    + fabs(p->a) * (t + p->tau0)
-    + fabs((t - p->m) * (t - p->ref) * potProfile(t,p))
-    + fabs(p->F0) + fabs(p->G0);
-  return 2. * ROUNDING * terms * fabs(weight(t,p));
+static double momentum2(double y,struct triaxialArg * p){
+  return momentum2AndError(y,p,NULL);
 }
 //The zero of the squared momentum between a and b, where it is fa and fb, with
 //the method of Chandrupatla (1997)
@@ -195,7 +221,7 @@ static double turningPoint(double x0,double end,struct triaxialArg * p,
 }
 //y = center + ampl sin(psi), or psi for a rotation
 struct motion{
-  double center, ampl, omega;
+  double center, ampl, omega, mincos;
   bool rot, tiny;
 };
 //saved: the squared momentum at the nodes of the last order, *nsaved of them
@@ -243,9 +269,9 @@ static void derivIntegrals(double psi1,double psi2,struct motion * o,
       cs= fabs(cos(psi));
       sn= sin(psi);
       bool known= gl->order == nsaved;
-      if ( cs < MINCOS ) {
+      if ( cs < o->mincos ) {
 	known= known && o->rot;
-	cs= MINCOS;
+	cs= o->mincos;
 	sn= copysign(sqrt(1. - cs * cs),sn);
       }
       y= o->rot ? psi : o->center + o->ampl * sn;
@@ -278,6 +304,37 @@ static void derivIntegrals(double psi1,double psi2,struct motion * o,
     if ( converged ) break;
   }
   for (kk=0; kk < 3; kk++) *(out+kk)*= half;
+}
+//The second derivative of the squared momentum at y, where it is f0, for a step h
+static double secondDeriv(double y,double h,double f0,struct triaxialArg * p){
+  return (16. * (momentum2(y+h,p) + momentum2(y-h,p)) - 30. * f0
+	  - momentum2(y+2.*h,p) - momentum2(y-2.*h,p)) / (12. * h * h);
+}
+//and with steps that are reduced until this only adds rounding error, and its relative
+//change per dy^2; see _curvature in Python
+static double curvature(double y,double h,double f0,double error,
+			struct triaxialArg * p,double * anharmonic){
+  int ii;
+  double new, size, change, best= INFINITY, width= h;
+  double last= secondDeriv(y,h,f0,p), out= last;
+  for (ii=0; ii < NCURV; ii++) {
+    new= secondDeriv(y,h/4.,f0,p);
+    size= fmax(fabs(new),fabs(last));
+    change= fabs(new - last) / (size > 0. ? size : 1.);
+    bool rounded= change * size <= 16. * error / h / h;
+    bool better= change < best;
+    bool done= rounded || change < CURVTOL || (!better && best < CURVBEST);
+    if ( better ) {
+      out= rounded ? last : new;
+      best= change;
+      width= h;
+    }
+    if ( done ) break;
+    last= new;
+    h/= 4.;
+  }
+  *anharmonic= sqrt(best) / width / width;
+  return out;
 }
 //The rules for the given order and the higher ones, which GSL has tabulated;
 //returns the memory to free
@@ -319,35 +376,33 @@ static int evalPoint(double * in,double * out,int npot,
   bool at_min[3], at_max[3];
   double * mom= in+3;
   double * signs= in+6;
-  double d1= *(in+9), Dy= *(in+10), v2= *(in+11), vLv= *(in+12);
+  double d1= *(in+9), Dy= *(in+10);
   double Dx= d1 + Dy;
   struct triaxialArg par[3];
+  double sn[3], cs[3];
   for (k=0; k < 3; k++) {
     coords[k]= *(in+k);
-    par[k].k= k;
-    par[k].d1= d1;
-    par[k].Dy= Dy;
-    par[k].Dx= Dx;
-    par[k].mirror= false;
-    par[k].npot= npot;
-    par[k].pots= pots;
+    sn[k]= k == 0 ? sinh(coords[k]) : sin(coords[k]);
+    cs[k]= k == 0 ? cosh(coords[k]) : cos(coords[k]);
   }
-  double lam= tauOf(coords[0],par);
-  double mu= tauOf(coords[1],par+1);
-  double nu= tauOf(coords[2],par+2);
-  double E= 0.5 * v2 + potEllipsoidal(lam,mu,nu,par);
-  double tau0[3]= {lam,mu,nu}, ms[3]= {mu,lam,lam}, ns[3]= {nu,nu,mu};
   for (k=0; k < 3; k++) {
     struct triaxialArg * p= par+k;
-    p->E= E;
-    p->tau0= tau0[k];
-    p->m= ms[k];
-    p->ref= k < 2 ? nu : mu;
-    p->G0= 0.5 * mom[k] * mom[k] / weight(tau0[k],p);
-    double Phi0= potProfile(p->tau0,p);
-    p->a= E * (p->tau0 + p->m) - (p->tau0 - p->ref) * Phi0
-      - 0.5 * (vLv - ns[k] * v2);
-    p->F0= (p->tau0 - p->m) * (p->tau0 - p->ref) * Phi0;
+    p->k= k;
+    p->d1= d1;
+    p->Dy= Dy;
+    p->Dx= Dx;
+    p->mirror= false;
+    p->npot= npot;
+    p->pots= pots;
+    for (ii=0; ii < 3; ii++) {
+      p->coords[ii]= coords[ii];
+      p->sn[ii]= sn[ii];
+      p->cs[ii]= cs[ii];
+    }
+    p->T= *(in+11);
+    p->K= *(in+(k < 2 ? 12 : 13));
+    p->G0= 0.5 * mom[k] * mom[k] / weight(tauOf(coords[k],p),p);
+    p->Phi0= k == 0 ? potEllipsoidal(sn,cs,p) : par[0].Phi0;
     double qend= 0.5 * M_PI;
     double qstart= coords[k];
     qmin[k]= turningPoint(coords[k],0.,p,at_min+k);
@@ -387,20 +442,24 @@ static int evalPoint(double * in,double * out,int npot,
     *(out+k)= sign / period
       * actionIntegral(start,start+period,&o,p,rules,saved,&nsaved);
     if ( mode == 1 ) continue;
+    // Stay away from the turning points if p^2 is close to its rounding error,
+    // see _integrate_setup in Python
+    double error, pc= momentum2AndError(o.center,p,&error);
+    double noise= pc > 0. ? error / pc : 1.;
+    o.mincos= fmin(MINCOS_NOISE,fmax(MINCOS,pow(noise / 64.,0.2)));
     // Small oscillations are harmonic
     o.tiny= false;
-    if ( o.ampl < NOISE_AMPL ) {
-      double h= fmax(HCURV[k],0.5 * o.ampl), pc= momentum2(o.center,p);
-      double curv= (16. * (momentum2(o.center+h,p) + momentum2(o.center-h,p))
-		    - momentum2(o.center+2.*h,p) - momentum2(o.center-2.*h,p)
-		    - 30. * pc) / (12. * h * h);
-      double ratio= -0.5 * curv * o.ampl * o.ampl / pc;
-      // also when p^2 is close to its rounding error
-      o.tiny= o.ampl < SMALL_AMPL[k]
-	|| ( fabs(ratio - 1.) < 0.5
-	     && momentum2Error(o.center,p) > NOISE * pc );
+    if ( o.ampl < SMALL_AMPL[k] || ( noise > NOISE && o.ampl < NOISE_AMPL ) ) {
+      double a2= o.ampl * o.ampl;
+      double anharmonic;
+      double curv= curvature(o.center,fmax(HCURV[k],0.5 * o.ampl),pc,error,p,
+			     &anharmonic);
+      double harmonic= fabs(-0.5 * curv * a2 / pc - 1.);
+      if ( o.ampl < SMALL_AMPL[k] ) harmonic= fmin(harmonic,anharmonic * a2);
+      harmonic= fmax(harmonic,2. * a2);
+      o.tiny= pc <= 0. || !( harmonic > fmax(pow(noise,0.6),HARMONIC) );
       // without a valid curvature (rounding), from p^2 at the center
-      double omega2= curv < 0. ? -0.5 * curv : pc / o.ampl / o.ampl;
+      double omega2= curv < 0. ? -0.5 * curv : pc / a2;
       o.omega= o.tiny && omega2 > 0. ? sqrt(omega2) : 1.;
     }
     double full[3], part[3];
@@ -492,7 +551,8 @@ void actionAngleStaeckelTriaxial_eval(int ndata,
     parse_leapFuncArgs_Full(npot,pots+tid*npot,&t_type,&t_args,&t_tfuncs);
   }
   struct glRule rules[NORDERS];
-  double * nodes= setupRules(rules,order);
+  // (not needed for the class and limits)
+  double * nodes= mode > 0 ? setupRules(rules,order) : NULL;
   gsl_error_handler_t * old= gsl_set_error_handler_off();
   *err= hasPotentialEval(npot,pots) ? 0 : -1;
   if ( *err == 0 ) {

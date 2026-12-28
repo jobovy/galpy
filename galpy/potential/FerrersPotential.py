@@ -14,7 +14,7 @@ from scipy import integrate
 from scipy.special import gamma
 
 from ..util import conversion, coords
-from .Potential import Potential
+from .Potential import Potential, check_potential_inputs_not_arrays
 
 
 class FerrersPotential(Potential):
@@ -105,6 +105,7 @@ class FerrersPotential(Potential):
             self.isNonAxi = True
         return None
 
+    @check_potential_inputs_not_arrays
     def _evaluate(self, R, z, phi=0.0, t=0.0):
         if not self.isNonAxi:
             phi = 0.0

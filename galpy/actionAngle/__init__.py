@@ -34,6 +34,9 @@ estimateDeltaStaeckel = actionAngleStaeckel.estimateDeltaStaeckel
 estimateDeltaStaeckelTriaxial = (
     actionAngleStaeckelTriaxial.estimateDeltaStaeckelTriaxial
 )
+estimateRotationStaeckelTriaxial = (
+    actionAngleStaeckelTriaxial.estimateRotationStaeckelTriaxial
+)
 estimateBIsochrone = actionAngleIsochroneApprox.estimateBIsochrone
 dePeriod = actionAngleIsochroneApprox.dePeriod
 #

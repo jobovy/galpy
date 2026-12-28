@@ -39,7 +39,6 @@ from ..potential.Potential import (
     _evaluatezforces,
     _isNonAxi,
 )
-from ..potential.WrapperPotential import WrapperPotential
 from ..util import conversion, coords, galpyWarning  # for prolate confocal transforms
 from ..util.conversion import physical_conversion, potential_physical_input
 from . import actionAngleStaeckel_c
@@ -96,20 +95,11 @@ class _PointwisePotential(Potential):
         return self._pointwise(_evaluatezforces, R, z)
 
 
-def _takes_arrays(pot):
-    """Whether the potential and forces of all components of pot, also of
-    those inside wrappers, take arrays"""
-    if isinstance(pot, CompositePotential):
-        return all(_takes_arrays(p) for p in pot)
-    return _accepts_node_array(pot, "_evaluate", "_Rforce", "_zforce") and (
-        not isinstance(pot, WrapperPotential) or _takes_arrays(pot._pot)
-    )
-
-
 def _staeckel_pot(pot):
     """pot, or its point-by-point evaluation if a component's potential or
     forces take scalar coordinates only"""
-    return pot if _takes_arrays(pot) else _PointwisePotential(pot)
+    takes_arrays = _accepts_node_array(pot, "_evaluate", "_Rforce", "_zforce")
+    return pot if takes_arrays else _PointwisePotential(pot)
 
 
 # ----------------------------------------------------------------------------

@@ -984,6 +984,7 @@ void parse_leapFuncArgs_Full(int npot,
       potentialArgs->requiresVelocity= true;
       break;
     case -8: //RotateAndTiltWrapperPotential
+      potentialArgs->potentialEval= &RotateAndTiltWrapperPotentialEval;
       potentialArgs->Rforce= &RotateAndTiltWrapperPotentialRforce;
       potentialArgs->zforce= &RotateAndTiltWrapperPotentialzforce;
       potentialArgs->phitorque= &RotateAndTiltWrapperPotentialphitorque;
