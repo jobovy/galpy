@@ -13491,33 +13491,36 @@ def test_actionAngleStaeckelTriaxial_units():
     from galpy.actionAngle import actionAngleStaeckelTriaxial as aAST
     from galpy.potential import PerfectEllipsoidPotential
 
-    ro, vo = 9.0, 230.0
+    ro, vo = 9.0 * units.kpc, 230.0 * units.km / units.s
     pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
-    kpc, kms = ro * units.kpc, vo * units.km / units.s
     aA = aAST(pot=pot, delta1=0.6, delta2=0.5)
-    aAu = aAST(pot=pot, delta1=0.6 * kpc, delta2=0.5 * kpc, ro=ro, vo=vo)
+    aAu = aAST(pot=pot, delta1=0.6 * ro, delta2=0.5 * ro, ro=ro, vo=vo)
     x = (1.2, 0.05, 0.62, 0.1, 0.15, 0.3)
-    xu = [c * u for c, u in zip(x, (kpc, kms, kms, kpc, kms, units.rad))]
+    xu = [c * u for c, u in zip(x, (ro, vo, vo, ro, vo, units.rad))]
     for d in ({}, {"delta1": 0.5, "delta2": 0.4}):
-        js, ju = aA(*x, **d), aAu(*xu, **{k: v * kpc for k, v in d.items()})
+        js, ju = aA(*x, **d), aAu(*xu, **{k: v * ro for k, v in d.items()})
         for j, q in zip(js, ju):
-            assert numpy.all(numpy.fabs((q / kpc / kms).to_value("") - j) < 1e-10)
+            assert numpy.all(
+                numpy.fabs((q / ro / vo).to_value(units.dimensionless_unscaled) - j)
+                < 1e-10
+            )
 
 
 def test_actionAngleStaeckelTriaxialInverse_units():
     from galpy.actionAngle import actionAngleStaeckelTriaxialInverse as aASTI
     from galpy.potential import LogarithmicHaloPotential
 
-    ro, vo = 9.0, 230.0
+    ro, vo = 9.0 * units.kpc, 230.0 * units.km / units.s
+    # units of the actions and frequencies
+    jo, Omegao = ro * vo, vo / ro
     pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
-    kpc, jo = ro * units.kpc, ro * vo * units.kpc * units.km / units.s
     js = (0.03, 1.0, 0.05)
     kw = {"pot": pot, "orbit_class": "short-axis tube"}
     names = ("jrs", "jphis", "jzs")
     aAI = aASTI(delta1=0.23, delta2=0.3, **kw, **dict(zip(names, js)))
     aAIu = aASTI(
-        delta1=0.23 * kpc,
-        delta2=0.3 * kpc,
+        delta1=0.23 * ro,
+        delta2=0.3 * ro,
         ro=ro,
         vo=vo,
         **kw,
@@ -13525,27 +13528,30 @@ def test_actionAngleStaeckelTriaxialInverse_units():
     )
     Om, Omu = aAI.Freqs(*js), aAIu.Freqs(*(j * jo for j in js))
     for o, q in zip(Om, Omu):
-        assert numpy.fabs((q * jo / vo**2.0).to_value("km2/s2") - o) < 1e-8
+        assert (
+            numpy.fabs((q / Omegao).to_value(units.dimensionless_unscaled) - o) < 1e-8
+        )
     xv = aAI(*js, 0.1, 0.2, 0.3)
     xvu = aAIu(*(j * jo for j in js), *(a * units.rad for a in (0.1, 0.2, 0.3)))
-    scales = [ro * units.kpc] + 2 * [vo * units.km / units.s]
-    for x, q, scale in zip(xv, xvu, 2 * scales):
-        x = x * (units.rad if x is xv[5] else scale)
-        assert numpy.all(numpy.fabs((q - x).value) < 1e-6)
+    for x, q, unit in zip(xv, xvu, (ro, vo, vo, ro, vo, units.rad)):
+        diff = (q / unit).to_value(units.dimensionless_unscaled) - x
+        assert numpy.all(numpy.fabs(diff) < 1e-8)
     # family of tori
     kw = dict(kw, setup_interp=True, nR=3, nshape=3, mm_npt=8)
     aAI = aASTI(delta1=0.23, delta2=0.3, Rmin=0.8, Rmax=1.5, **kw)
     aAIu = aASTI(
-        delta1=0.23 * kpc,
-        delta2=0.3 * kpc,
-        Rmin=0.8 * kpc,
-        Rmax=1.5 * kpc,
+        delta1=0.23 * ro,
+        delta2=0.3 * ro,
+        Rmin=0.8 * ro,
+        Rmax=1.5 * ro,
         ro=ro,
         vo=vo,
         **kw,
     )
     for o, q in zip(aAI.Freqs(*js), aAIu.Freqs(*(j * jo for j in js))):
-        assert numpy.fabs((q * jo / vo**2.0).to_value("km2/s2") - o) < 1e-8
+        assert (
+            numpy.fabs((q / Omegao).to_value(units.dimensionless_unscaled) - o) < 1e-8
+        )
     return None
 
 
