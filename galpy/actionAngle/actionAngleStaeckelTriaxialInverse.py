@@ -131,7 +131,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         """
         actionAngleInverse.__init__(self, *args, **kwargs)
         self._interp = kwargs.get("setup_interp", False)
-        for name in ("pot", "delta1", "delta2", "orbit_class") + (
+        for name in ("pot", "orbit_class") + (
             () if self._interp else ("jrs", "jphis", "jzs")
         ):
             if name not in kwargs:
@@ -146,9 +146,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         # also checks the symmetry of the potential and the units
         self._aA = actionAngleStaeckelTriaxial(
             pot=self._pot,
-            delta1=kwargs["delta1"],
-            delta2=kwargs["delta2"],
-            **{k: kwargs[k] for k in ("ro", "vo") if k in kwargs},
+            **{k: kwargs[k] for k in ("delta1", "delta2", "ro", "vo") if k in kwargs},
         )
         self._check_consistent_units()
         if self._interp:

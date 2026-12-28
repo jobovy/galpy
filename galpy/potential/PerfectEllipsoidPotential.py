@@ -22,7 +22,7 @@ class PerfectEllipsoidPotential(EllipsoidalPotential):
 
     where :math:`\\mathrm{amp} = GM` is the total mass and :math:`m^2 = x^2+y^2/b^2+z^2/c^2`.
 
-    An axisymmetric oblate perfect ellipsoid (b = 1, c < 1) is a Staeckel potential in the prolate spheroidal coordinates of focal length :math:`a\\sqrt{1-c^2}` (de Zeeuw 1985), which the potential supplies to ``actionAngleStaeckel``, so that no ``delta=`` is needed for it.
+    An axisymmetric oblate perfect ellipsoid (b = 1, c < 1) is a Staeckel potential in the prolate spheroidal coordinates of focal length :math:`a\\sqrt{1-c^2}` (de Zeeuw 1985), which the potential supplies to ``actionAngleStaeckel``, so that no ``delta=`` is needed for it. A triaxial one with c < b < 1 is a Staeckel potential in the ellipsoidal coordinates of focal lengths :math:`a\\sqrt{1-b^2}` and :math:`a\\sqrt{b^2-c^2}`, which it supplies to ``actionAngleStaeckelTriaxial`` in the same way.
     """
 
     def __init__(
@@ -88,6 +88,10 @@ class PerfectEllipsoidPotential(EllipsoidalPotential):
         # (de Zeeuw 1985), which actionAngleStaeckel picks up from here
         if self._aligned and numpy.fabs(self._b - 1.0) < 1e-10 and self._c < 1.0:
             self._delta = self.a * numpy.sqrt(1.0 - self._c2)
+        # and a triaxial one in ellipsoidal coordinates
+        elif self._aligned and self._c < self._b < 1.0:
+            self._delta1 = self.a * numpy.sqrt(1.0 - self._b2)
+            self._delta2 = self.a * numpy.sqrt(self._b2 - self._c2)
         # Adjust amp
         self._amp *= self.a / (numpy.pi**2 * self._b * self._c)
         if normalize or (

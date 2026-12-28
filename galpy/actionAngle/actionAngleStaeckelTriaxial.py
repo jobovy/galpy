@@ -131,9 +131,9 @@ class actionAngleStaeckelTriaxial(actionAngle):
         pot : potential or a combined potential formed using addition (pot1+pot2+…) (3D)
             The potential; must be static and symmetric about the planes x=0, y=0, and z=0.
         delta1 : float, numpy.ndarray, or Quantity
-            Focal length of the ellipsoidal coordinate system in the (x,y) plane (Delta_1 of Sanders & Binney 2015); zero in the axisymmetric limit. An array gives each phase-space point its own.
+            Focal length of the ellipsoidal coordinate system in the (x,y) plane (Delta_1 of Sanders & Binney 2015); zero in the axisymmetric limit. An array gives each phase-space point its own. Not necessary for a potential that supplies its own focal lengths: a TriaxialStaeckelWrapperPotential, a triaxial PerfectEllipsoidPotential, or an axisymmetric potential of Staeckel form.
         delta2 : float, numpy.ndarray, or Quantity
-            Focal length of the ellipsoidal coordinate system in the (y,z) plane (Delta_2 of Sanders & Binney 2015); the delta of actionAngleStaeckel in the axisymmetric limit. An array gives each phase-space point its own.
+            Focal length of the ellipsoidal coordinate system in the (y,z) plane (Delta_2 of Sanders & Binney 2015); the delta of actionAngleStaeckel in the axisymmetric limit. An array gives each phase-space point its own. Not necessary in the same cases as delta1.
         order : int, optional
             Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20. Integrals that are not converged automatically use more points; these are mainly those of orbits close to the boundary between two orbit classes.
         c : bool, optional
@@ -152,12 +152,16 @@ class actionAngleStaeckelTriaxial(actionAngle):
         if not "pot" in kwargs:
             raise OSError("Must specify pot= for actionAngleStaeckelTriaxial")
         self._pot = _check_potential_list_and_deprecate(kwargs["pot"])
-        if not ("delta1" in kwargs and "delta2" in kwargs):
+        self._delta1, self._delta2 = (
+            conversion.parse_length(kwargs.get(name, own), ro=self._ro)
+            for name, own in zip(("delta1", "delta2"), _focal_lengths_of(self._pot))
+        )
+        if self._delta1 is None or self._delta2 is None:
             raise OSError(
-                "Must specify delta1= and delta2= for actionAngleStaeckelTriaxial"
+                "Must specify delta1= and delta2= for actionAngleStaeckelTriaxial, "
+                "unless the potential supplies its own focal lengths (such as a "
+                "TriaxialStaeckelWrapperPotential)"
             )
-        self._delta1 = conversion.parse_length(kwargs["delta1"], ro=self._ro)
-        self._delta2 = conversion.parse_length(kwargs["delta2"], ro=self._ro)
         self._order = kwargs.get("order", 20)
         self._vectorized = _vectorizes(self._pot)
         self._check_symmetry()
@@ -704,6 +708,23 @@ class actionAngleStaeckelTriaxial(actionAngle):
             return _CLASSES[oclass % 2, oclass // 2]
         limits = self._limits(s)
         return _CLASSES[limits[0][2].astype(int), limits[2][3].astype(int)]
+
+
+def _focal_lengths_of(pot):
+    """The focal lengths (delta1,delta2) that a potential supplies, or that the
+    components of a combined potential all supply, if these are the same;
+    (None,None) otherwise"""
+    if isinstance(pot, CompositePotential):
+        deltas = [_focal_lengths_of(p) for p in pot]
+        if (None, None) in deltas or not numpy.allclose(
+            deltas, deltas[0], rtol=1e-10, atol=1e-10
+        ):
+            return (None, None)
+        return deltas[0]
+    if hasattr(pot, "_delta1"):
+        return (pot._delta1, pot._delta2)
+    # an axisymmetric Staeckel potential
+    return (0.0, pot._delta) if hasattr(pot, "_delta") else (None, None)
 
 
 def _vectorizes(pot):
