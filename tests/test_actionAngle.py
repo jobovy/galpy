@@ -19021,7 +19021,7 @@ def test_actionAngleStaeckelTriaxialInverse_rotation(setup_interp):
     pot, aligned, rotation, _, _ = _rotated_triaxial_setup()
     kwargs = dict(delta1=0.3, delta2=0.4, orbit_class="short-axis tube")
     if setup_interp:
-        kwargs.update(setup_interp=True, nR=3, nshape=5, shape_max=0.6)
+        kwargs.update(setup_interp=True, nR=3, nshape=5)
     else:
         kwargs.update(jrs=0.05, jphis=0.6, jzs=0.05)
     angles = numpy.array([[0.3, 2.0, 5.0], [1.0, 4.0, 0.2], [0.5, 3.0, 6.0]])
@@ -19731,7 +19731,6 @@ def test_actionAngleStaeckelTriaxialInverse_interp(orbit_class, jrs, jphis, jzs)
         Rmin=0.6,
         Rmax=2.5,
         nshape=8,
-        shape_max=0.9,
         **setup,
     )
     rng = numpy.random.RandomState(1)
@@ -19844,7 +19843,6 @@ def test_actionAngleStaeckelTriaxialInverse_interp_orbits():
         Rmax=1.6,
         nR=5,
         nshape=6,
-        shape_max=0.5,
     )
     rng = numpy.random.RandomState(2)
     js = numpy.array([0.02, 0.85, 0.02])[:, None] * rng.uniform(0.8, 1.2, (3, 50))
@@ -19882,12 +19880,13 @@ def test_actionAngleStaeckelTriaxialInverse_interp_errors():
     kw_large = {**kw, "delta1": 1.0, "delta2": 1.0, "Rmin": 0.3, "Rmax": 2.0}
     with pytest.raises(RuntimeError, match="change the range of sizes"):
         actionAngleStaeckelTriaxialInverse(**kw_large)
-    # and only some of the boxes, the error gives which
+    # and only some of the boxes, but all for fitted focal lengths
     kw_large.update({"orbit_class": "box", "delta1": 0.6, "delta2": 0.8})
-    with pytest.raises(RuntimeError, match="exist: decrease shape_max") as err:
+    with pytest.raises(RuntimeError, match="delta1='fit' and delta2='fit' may work"):
         actionAngleStaeckelTriaxialInverse(**kw_large)
-    shape_max = float(str(err.value).split("are at most ")[1].split()[0])
-    actionAngleStaeckelTriaxialInverse(shape_max=0.6 * shape_max, **kw_large)
+    kw_large.update({"delta1": "fit", "delta2": "fit"})
+    aAI = actionAngleStaeckelTriaxialInverse(**kw_large)
+    assert numpy.all(numpy.isfinite(aAI(0.4, 0.1, 0.15, 0.1, 0.2, 0.3)))
     aAI = actionAngleStaeckelTriaxialInverse(Rmin=1.5, Rmax=2.0, **kw)
     with pytest.raises(ValueError, match="outside the range of the family"):
         aAI(0.1, 30.0, 0.1, 0.1, 0.2, 0.3)
@@ -19926,7 +19925,7 @@ def test_actionAngleStaeckelTriaxialInverse_warnings():
         )
     with pytest.warns(galpyWarning, match="errors of 100% or more for 1% of its tori"):
         actionAngleStaeckelTriaxialInverse(
-            orbit_class="inner long-axis tube", shape_max=0.99, **family, **kw
+            orbit_class="inner long-axis tube", **family, **kw
         )
     return None
 
@@ -20215,25 +20214,19 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse():
 # Test families that come close to the boundaries of their class, in a potential of
 # Staeckel form
 @pytest.mark.parametrize(
-    "orbit_class,shape_max,nshape,js",
+    "orbit_class,js",
     [
         (
             "short-axis tube",
-            0.99,
-            7,
             ((0.0533, 0.32432, 0.70262), (0.25147, 0.14308, 0.56674)),
         ),
         (
             "inner long-axis tube",
-            0.95,
-            9,
             ((0.39103, 0.01137, 0.50095), (0.44757, 0.00066, 0.46537)),
         ),
     ],
 )
-def test_actionAngleStaeckelTriaxialInverse_interp_boundary(
-    orbit_class, shape_max, nshape, js
-):
+def test_actionAngleStaeckelTriaxialInverse_interp_boundary(orbit_class, js):
     from galpy.actionAngle import (
         actionAngleStaeckelTriaxial,
         actionAngleStaeckelTriaxialInverse,
@@ -20252,8 +20245,6 @@ def test_actionAngleStaeckelTriaxialInverse_interp_boundary(
         Rmin=1.0,
         Rmax=1.3,
         nR=3,
-        nshape=nshape,
-        shape_max=shape_max,
     )
     aA = actionAngleStaeckelTriaxial(pot=pot, order=100)
     angles = numpy.random.RandomState(9).uniform(0.0, 2.0 * numpy.pi, size=(3, 20))
@@ -20378,7 +20369,6 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family(orbit_class):
         Rmax=1.5,
         nR=3,
         nshape=4,
-        shape_max=0.7,
         **kw,
     )
     aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
@@ -20435,7 +20425,6 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_c():
         Rmax=1.5,
         nR=3,
         nshape=4,
-        shape_max=0.7,
     )
     js = numpy.array([0.1346, 0.6681, 0.4081])
     angles = numpy.random.RandomState(3).uniform(0.0, 2.0 * numpy.pi, size=(3, 5))
@@ -20770,14 +20759,13 @@ def test_actionAngleStaeckelTriaxialInverse_interp_accuracy():
             pot=PerfectEllipsoidPotential(normalize=1.0, a=1.0, b=0.8, c=0.6),
             orbit_class="short-axis tube",
             setup_interp=True,
-            shape_max=0.7,
             nR=4,
             nshape=5,
         )
     with warnings.catch_warnings():
         warnings.simplefilter("error", galpyWarning)
         actionAngleStaeckelTriaxialInverse(
-            orbit_class="short-axis tube", nshape=5, shape_max=0.7, **kw
+            orbit_class="short-axis tube", nshape=5, **kw
         )
     return None
 
@@ -20805,7 +20793,6 @@ def test_actionAngleStaeckelTriaxialInverse_interp_disk():
         Rmax=1.3,
         nR=4,
         nshape=7,
-        shape_max=0.7,
         **kw,
     )
     js = numpy.array([[0.06, 0.1, 0.05], [0.8, 0.7, 0.6], [0.1, 0.06, 0.2]])
@@ -21052,7 +21039,7 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
     }
     for setup, jas in (
         (
-            {"orbit_class": "box", "Rmin": 1.2, "nshape": 4, "shape_max": 0.9},
+            {"orbit_class": "box", "Rmin": 1.2, "nshape": 4},
             [[0.6816, 0.1459, 0.1482, 0.04, 2.64, 3.07]],
         ),
         # points for which the search for the torus has to start from other tori

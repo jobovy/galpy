@@ -162,9 +162,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         nR : int, optional
             Number of sizes of the tori of a family. Default is 6.
         nshape : int, optional
-            Number of values of each of the two labels of the shape of the tori of a family. Default is 9.
-        shape_max : float, optional
-            Largest value of the labels of the shape, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes. Default is 1, so that a family covers all shapes for which none of the actions is zero; smaller values are only necessary if the potential has no tori of the class close to the boundary, for which there is an error. The frequencies mainly depend on nR: with the default grid, the errors for 99% of the tori are about 1% or less (3% for inner long-axis tubes in a logarithmic halo; they are larger for some tori within about 0.01 of a boundary, up to 20% for outer long-axis tubes), while nR=3 gives errors of 10% to 20%. There is a warning if the frequencies are estimated to have errors, relative to the largest frequency of the torus, of more than 10% for 1% of the tori or of more than 30% for any. This estimate is rough, and can be too small for inner long-axis tubes for which both labels are close to 0.
+            Number of values of each of the two labels of the shape of the tori of a family, which are between 0, where an action vanishes, and 1, at a boundary between orbit classes. Default is 9. A family covers all shapes for which none of the actions is zero; there is an error if the potential does not have tori of all of these. The frequencies mainly depend on nR: with the default grid, the errors for 99% of the tori are about 1% or less (3% for inner long-axis tubes in a logarithmic halo; they are larger for some tori within about 0.01 of a boundary, up to 20% for outer long-axis tubes), while nR=3 gives errors of 10% to 20%. There is a warning if the frequencies are estimated to have errors, relative to the largest frequency of the torus, of more than 10% for 1% of the tori or of more than 30% for any. This estimate is rough, and can be too small for inner long-axis tubes for which both labels are close to 0.
         maxiter : int, optional
             Maximum number of iterations of the solutions for the integrals and for the phases. Default is 100.
         ro : float or Quantity, optional
@@ -249,7 +247,6 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
                 *size,
                 kwargs.get("nR", 6),
                 kwargs.get("nshape", 9),
-                kwargs.get("shape_max", 1.0),
                 fit=fit,
             )
             self._family = (
@@ -788,16 +785,14 @@ class _Family:
     is close to logarithmic above the height over which the potential changes, which can
     be small for disks."""
 
-    def __init__(self, aA, orbit_class, Rmin, Rmax, nR, nshape, shape_max, fit=False):
+    def __init__(self, aA, orbit_class, Rmin, Rmax, nR, nshape, fit=False):
         self._motions = _MOTIONS[orbit_class]
         self._inner = orbit_class == "inner long-axis tube"
         self.Dx, self.Dy, self.d1 = _foci(aA)
         self._torus = _Torus(aA, orbit_class, numpy.ones(3))
         self._foci_rule = None
         self._lo = numpy.array([2.0 * numpy.log(Rmin), 0.0, 0.0])
-        self._hi = numpy.array([2.0 * numpy.log(Rmax), shape_max, shape_max])
-        if self._inner:
-            self._lo[2], self._hi[2] = 0.5 - 0.5 * shape_max, 0.5 + 0.5 * shape_max
+        self._hi = numpy.array([2.0 * numpy.log(Rmax), 1.0, 1.0])
         self._height = None
         if self._motions[2] == "plane":
             self._height = self._height_scale(aA, Rmin * Rmax)
@@ -816,16 +811,12 @@ class _Family:
                 missing = self._set_tables(x)
         if numpy.any(missing):
             size = numpy.exp(x[0, missing] / 2.0)
-            largest = numpy.max(
-                numpy.fabs(2.0 * x[1:] - 1.0) if self._inner else x[1:], axis=0
-            )
-            exist = largest[largest < numpy.min(largest[missing])]
             raise RuntimeError(
                 f"There is no {self._torus._class} for {numpy.sum(missing)} of the "
                 f"family's {len(missing)} tori, of sizes {numpy.min(size):.3g} to "
-                f"{numpy.max(size):.3g}; all tori of which both labels of the shape "
-                f"are at most {numpy.max(exist, initial=0.0):.3g} exist: decrease "
-                "shape_max to about that or change the range of sizes Rmin to Rmax"
+                f"{numpy.max(size):.3g}; change the range of sizes Rmin to Rmax or the "
+                "focal lengths"
+                + ("" if fit else " (delta1='fit' and delta2='fit' may work)")
             )
         # The frequencies are the derivatives of the energy, so it has to be accurate
         # between tori: add the difference between the mean of the Hamiltonian over each
@@ -1965,7 +1956,7 @@ class _Family:
                 f"{100 * error:.0f}% or more for 1% of its tori and of up to "
                 f"{100 * largest:.0f}%{' or more' if largest == 1.0 else ''}, from the "
                 "interpolation between the tori that were set up; increase nshape and "
-                "nR, or decrease the range of sizes or shape_max",
+                "nR, or decrease the range of sizes",
                 galpyWarning,
             )
 
