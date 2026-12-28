@@ -15,7 +15,7 @@
 # for tau = (lambda,mu,nu) and w = (1/lambda,-1/mu,1/(Dx-nu)): that of
 # TriaxialStaeckelWrapperPotential, which equals the potential along three lines
 # through a reference point, up to small corrections, for a reference point that
-# follows the torus (see _FLAMBDA and _FMU). Each coordinate
+# follows the torus (_reference). Each coordinate
 # librates, y = c + a sin(psi), or rotates, psi = y, and
 #
 #   theta_j = sum_kI dI_I/dJ_j int dpsi_k dp_k/dI_I dy_k/dpsi_k.
@@ -48,7 +48,11 @@ from ..potential.TriaxialStaeckelWrapperPotential import (
 from ..util import conversion, galpyWarning
 from ..util._hermite import quintic_hermite_coeffs
 from .actionAngleInverse import actionAngleInverse
-from .actionAngleStaeckelTriaxial import _MIN_DELTA, actionAngleStaeckelTriaxial
+from .actionAngleStaeckelTriaxial import (
+    _MIN_DELTA,
+    _reference,
+    actionAngleStaeckelTriaxial,
+)
 
 _HALFPI = numpy.pi / 2.0
 # the motion in (u,p,q) of each class: librations about zero ("plane"), about
@@ -59,10 +63,6 @@ _MOTIONS = {
     "inner long-axis tube": ("plane", "radial", "rotation"),
     "outer long-axis tube": ("radial", "mirror", "rotation"),
 }
-# The reference values of lambda and mu, as fractions of the torus's extent in each
-# from its lower end; that of nu is zero (in the plane z = 0), or for long-axis
-# tubes, which rotate in q, that at the z axis
-_FLAMBDA, _FMU = 0.05, 0.3
 # numbers of samples of a period, doubled until the Fourier series is resolved
 _NMIN, _NMAX = 128, 4096
 # number of starting points tried in the search for a torus with given actions
@@ -278,8 +278,7 @@ class _Torus:
         self._model = TriaxialStaeckelWrapperPotential(
             pot=aA._pot, delta1=numpy.sqrt(self.d1), delta2=numpy.sqrt(self.Dy)
         )
-        # (not exactly at the z axis, where the line of varying mu is a point)
-        self._q0 = 0.0 if "long-axis" not in orbit_class else _HALFPI - 3e-5
+        self._long_axis = "long-axis" in orbit_class
 
     def _turning_points(self, labels):
         """The limits of (u,p,q) at the labels: the logarithm of the largest
@@ -307,11 +306,7 @@ class _Torus:
     def _set_labels(self, labels):
         """Set up the torus with these labels (see _turning_points)"""
         limits = self._turning_points(labels)
-        s2 = numpy.sinh(limits[0]) ** 2.0
-        u0 = numpy.arcsinh(numpy.sqrt(s2[0] + _FLAMBDA * (s2[1] - s2[0])))
-        s2 = numpy.sin(limits[1]) ** 2.0
-        p0 = numpy.arcsin(numpy.sqrt(s2[0] + _FMU * (s2[1] - s2[0])))
-        self._model._set_reference(u0, p0, self._q0)
+        self._model._set_reference(*_reference(*limits[:2], self._long_axis))
         self._ca, rows, rhs = [], [], []
         for k, (motion, (lo, hi)) in enumerate(zip(self._motions, limits)):
             # center and amplitude of y_k, or of pi/2-y_k for "mirror"
