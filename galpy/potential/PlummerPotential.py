@@ -8,7 +8,12 @@ import math
 
 from ..backend import coerce_coords, get_namespace, radial_limits, scalar_like
 from ..util import conversion
-from .Potential import Potential, _normalize_requested, kms_to_kpcGyrDecorator
+from .Potential import (
+    Potential,
+    _normalize_requested,
+    _surfdens_all_heights,
+    kms_to_kpcGyrDecorator,
+)
 
 
 class PlummerPotential(Potential):
@@ -81,7 +86,15 @@ class PlummerPotential(Potential):
         R, z = coerce_coords(xp, R, z)
         return 3.0 / 4.0 / math.pi * self._b2 * (R**2.0 + z**2.0 + self._b2) ** -2.5
 
+    def _surfdens_infinite(self, R):
+        # The limit z -> +infinity of _surfdens: the projection along the
+        # entire line of sight
+        return self._b2 / (R**2.0 + self._b2) ** 2.0 / math.pi
+
     def _surfdens(self, R, z, phi=0.0, t=0.0):
+        return _surfdens_all_heights(self, R, z)
+
+    def _surfdens_finite(self, R, z):
         xp = get_namespace(R, z)
         R, z = coerce_coords(xp, R, z)
         Rb = R**2.0 + self._b2

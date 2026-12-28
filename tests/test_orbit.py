@@ -12488,6 +12488,37 @@ def test_orbitint_planar_interprz_pythonfallback():
     return None
 
 
+def test_orbitint_dynamfric_isochrone_density_c():
+    # The density of IsochronePotential in C (used by
+    # ChandrasekharDynamicalFrictionForce) is that in Python: an orbit that
+    # sinks by dynamical friction in an isochrone is the same in C and Python
+    from galpy.orbit import Orbit
+
+    ip = potential.IsochronePotential(normalize=1.0, b=0.8)
+    cdf = potential.ChandrasekharDynamicalFrictionForce(
+        GMs=0.05, rhm=0.05, dens=ip, sigmar=lambda r: 0.7 + 0.0 * r
+    )
+    assert cdf.hasC, (
+        "ChandrasekharDynamicalFrictionForce with an isochrone density should have a C implementation"
+    )
+    ts = numpy.linspace(0.0, 20.0, 201)
+    o = Orbit([1.0, 0.1, 0.9, 0.2, 0.1, 0.3])
+    oc, op = o(), o()
+    oc.integrate(ts, ip + cdf, method="dop853_c")
+    op.integrate(ts, ip + cdf, method="dop853")
+    # The friction matters: the orbit loses much of its energy
+    assert oc.E(ts[-1], pot=ip) - oc.E(0.0, pot=ip) < -0.5, (
+        "Orbit with dynamical friction in an isochrone density does not sink"
+    )
+    assert numpy.amax(numpy.fabs(as_numpy(oc.R(ts)) - as_numpy(op.R(ts)))) < 1e-9, (
+        "Orbit with dynamical friction in an isochrone density differs between C and Python"
+    )
+    assert numpy.amax(numpy.fabs(as_numpy(oc.z(ts)) - as_numpy(op.z(ts)))) < 1e-9, (
+        "Orbit with dynamical friction in an isochrone density differs between C and Python"
+    )
+    return None
+
+
 def test_orbitint_planar_dynamfric_c():
     # Planar ChandrasekharDynamicalFrictionForce has no planar C
     # implementation of its own; it used to be silently dropped by the C

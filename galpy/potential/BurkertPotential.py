@@ -8,7 +8,7 @@ import numpy
 from ..backend import branch_where, coerce_coords, get_namespace, radial_limits
 from ..backend._coerce import fill_where, mask_where
 from ..util import conversion
-from .Potential import _normalize_requested
+from .Potential import _normalize_requested, _surfdens_all_heights
 from .SphericalPotential import SphericalPotential
 
 # Below this x = r/a, Phi and the radial force use cancellation-free forms (the
@@ -224,7 +224,35 @@ class BurkertPotential(SphericalPotential):
 
         return radial_limits(r, dens, atinf=0.0)
 
+    def _surfdens_infinite(self, R):
+        # The limit z -> +infinity of _surfdens: the projection along the
+        # entire line of sight. See _surfdens_finite for R = a
+        xp = get_namespace(R, self.a)
+        at_edge = R == self.a
+        d2 = R**2.0 - self.a**2.0
+        Rma = xp.sqrt(xp.astype(xp.where(at_edge, 1.0 + 0.0 * d2, d2), xp.complex128))
+        Rpa = xp.sqrt(R**2.0 + self.a**2.0)
+        generic = self.a**2.0 * xp.real(
+            xp.arctan(self.a / Rma) / Rma
+            + xp.arctanh(self.a / Rpa) / Rpa
+            - math.pi / 2.0 / Rma
+            + math.pi / 2.0 / Rpa
+        )
+        edge = (
+            self.a
+            / 2.0
+            * (
+                math.pi / math.sqrt(2.0)
+                - 2.0
+                + math.sqrt(2.0) * math.atanh(1.0 / math.sqrt(2.0))
+            )
+        )
+        return xp.where(at_edge, edge + 0.0 * d2, generic)
+
     def _surfdens(self, R, z, phi=0.0, t=0.0):
+        return _surfdens_all_heights(self, R, z)
+
+    def _surfdens_finite(self, R, z):
         xp = get_namespace(R, z)
         r = xp.sqrt(R**2.0 + z**2.0)
         x = r / self.a

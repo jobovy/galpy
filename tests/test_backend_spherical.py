@@ -31,9 +31,11 @@ from galpy.potential import (
     EinastoPotential,
     HernquistPotential,
     HomogeneousSpherePotential,
+    IsochronePotential,
     JaffePotential,
     KeplerPotential,
     NFWPotential,
+    PlummerPotential,
     PowerSphericalPotential,
     PowerSphericalPotentialwCutoff,
     SphericalShellPotential,
@@ -378,8 +380,9 @@ def test_force_hessian_identities(backend_name, pot, methods, methods1d, _ad):
 # These were migrated from the numpy `sqrt(neg + 0j)` + `if Rma == 0` scalar
 # branch to a backend-agnostic xp form: a complex sqrt built from a NaN-safe
 # real argument, the generic-branch result via xp.real, and the removable
-# singularity at R == a handled with a NaN-safe xp.where. The grids below
-# deliberately *include* R == a so the safe-`where` guards are exercised.
+# singularity at R == a handled with a NaN-safe xp.where (Burkert; the others
+# now use an expression that is regular there). The grids below deliberately
+# *include* R == a so the safe-`where` guards are exercised.
 ###############################################################################
 # (potential, scale-radius attribute)
 _SURFDENS_CASES = [
@@ -460,6 +463,98 @@ def test_surfdens_grad_finite_at_edge(backend_name, pot):
     a = pot.a
     ad = _surfdens_grad(backend_name, pot, float(a), 0.3)
     assert numpy.isfinite(ad), f"{type(pot).__name__} grad NaN at edge R==a"
+
+
+_A = 1.1
+_ALL_HEIGHTS_CASES = [
+    (HernquistPotential, {"a": _A}),
+    (JaffePotential, {"a": _A}),
+    (NFWPotential, {"a": _A}),
+    (BurkertPotential, {"a": _A}),
+    (IsochronePotential, {"b": _A}),
+    (PlummerPotential, {"b": _A}),
+    (PowerSphericalPotential, {"alpha": 2.2}),
+    (PowerSphericalPotential, {"alpha": 0.7}),
+    (KeplerPotential, {}),
+]
+
+
+@pytest.mark.parametrize(
+    "cls,kwargs", _ALL_HEIGHTS_CASES, ids=lambda v: getattr(v, "__name__", "")
+)
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+def test_surfdens_all_heights(backend_name, cls, kwargs):
+    # Finite and infinite heights together, eager and jitted, next to R = a,
+    # on both sides of the switch between the closed form and the quadrature,
+    # and with their derivatives: in z twice the density, in R and in the
+    # parameters those of finite differences of the numpy values
+    cuspy = cls in (HernquistPotential, JaffePotential, NFWPotential)
+    pot = cls(amp=1.3, **kwargs)
+    R = numpy.array([0.01, 0.3, 0.3, 0.8, _A * (1.0 + 1e-9), 3.0, 40.0, 0.4, 2.0])
+    z = numpy.array([5.0, 0.1, 2.0, -0.9, 0.7, 2.0, 1.0, numpy.inf, -numpy.inf])
+    if cls is BurkertPotential:  # (loses digits next to R = a)
+        R[4] = 1.4
+    elif cuspy:
+        R[4] = _A
+    # (numpy: one position at a time)
+    ref = numpy.array([float(pot._surfdens(*p)) for p in zip(R, z)])
+    bR, bz = _asarray(backend_name, R), _asarray(backend_name, z)
+    numpy.testing.assert_allclose(as_numpy(pot._surfdens(bR, bz)), ref, rtol=1e-11)
+    f = slice(0, 7)  # finite heights
+    numpy.testing.assert_allclose(
+        as_numpy(pot._surfdens(bR[f], bz[f])), ref[f], rtol=1e-11
+    )
+    if backend_name == "jax":
+        numpy.testing.assert_allclose(
+            as_numpy(jax.jit(pot._surfdens)(bR, bz)), ref, rtol=1e-11
+        )
+
+    def grad(func, x):
+        if backend_name == "jax":
+            return as_numpy(jax.jit(jax.jacrev(func))(_asarray(backend_name, x)))
+        return as_numpy(torch.func.jacrev(func)(_asarray(backend_name, x)))
+
+    def fd(func, x, h=1e-3):
+        return (
+            8.0 * (func(x + h) - func(x - h)) - func(x + 2 * h) + func(x - 2 * h)
+        ) / (12.0 * h)
+
+    dz = numpy.diag(grad(lambda v: pot._surfdens(bR, v), z))
+    rho = numpy.array([float(pot._dens(*p)) for p in zip(R[f], z[f])])
+    numpy.testing.assert_allclose(dz[f], 2.0 * rho, rtol=1e-9)
+    assert numpy.all(dz[7:] == 0.0)
+    if "alpha" in kwargs and kwargs["alpha"] < 1.0:
+        return  # infinite at the infinite heights
+    dR = numpy.diag(grad(lambda v: pot._surfdens(v, bz), R))
+    for ii in range(1, len(R)):
+        want = fd(lambda v: float(pot._surfdens(v, z[ii])), R[ii])
+        numpy.testing.assert_allclose(dR[ii], want, rtol=1e-6)
+    for name, val in kwargs.items():
+        dp = grad(lambda v: cls(amp=1.3, **{name: v})._surfdens(bR, bz), val)
+        want = fd(
+            lambda v: numpy.array(
+                [float(cls(amp=1.3, **{name: v})._surfdens(*p)) for p in zip(R, z)]
+            ),
+            val,
+        )
+        numpy.testing.assert_allclose(dp, want, rtol=1e-6, atol=1e-10)
+
+
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+def test_surfdens_on_the_axis(backend_name):
+    # Infinite at R = 0 for the cuspy profiles (0 for z = 0), finite for the
+    # isochrone, and without nan in the derivatives at the other positions
+    R, z = numpy.array([0.0, 0.0, 0.0, 0.5]), numpy.array([1.0, -numpy.inf, 0.0, 1.0])
+    bR, bz = _asarray(backend_name, R), _asarray(backend_name, z)
+    for cls in (HernquistPotential, JaffePotential, NFWPotential, IsochronePotential):
+        pot = cls(amp=1.3)
+        ref = numpy.array([float(pot._surfdens(*p)) for p in zip(R, z)])
+        numpy.testing.assert_allclose(as_numpy(pot._surfdens(bR, bz)), ref, rtol=1e-12)
+        assert ref[2] == 0.0 and numpy.isfinite(ref[0]) == (cls is IsochronePotential)
+        jac = (jax if backend_name == "jax" else torch.func).jacrev(
+            lambda v: pot._surfdens(v, bz)
+        )
+        assert numpy.isfinite(as_numpy(jac(bR))[3, 3])
 
 
 @pytest.mark.parametrize("backend_name", BACKENDS)

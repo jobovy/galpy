@@ -109,7 +109,7 @@ double IsochronePotentialDens(double R,double Z, double phi,
   double r2= R * R + Z * Z;
   double rb= sqrt ( r2 + b * b );
   double brbrb= ( b + rb ) * rb;
-  return amp * M_1_PI / 4. * ( 3. * brbrb * rb \
-			       - r2 * ( b + 3. * rb ) )	\
-    * pow ( brbrb , -3.);
+  // = [ 3 (b+rb) rb^2 - r^2 (b + 3 rb) ] / [ (b+rb) rb ]^3, in which the
+  // numerator cancels at r >> b
+  return amp * M_1_PI / 4. * b * ( 2. * rb + b ) / ( brbrb * brbrb * rb );
 }
