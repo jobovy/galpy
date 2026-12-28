@@ -20052,6 +20052,44 @@ def test_actionAngleStaeckelTriaxialInverse_unconverged():
     return None
 
 
+# Test that evaluating tori of a family again, or some of them more than once in a call,
+# does not change them
+def test_actionAngleStaeckelTriaxialInverse_interp_repeated():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+
+    aAI = actionAngleStaeckelTriaxialInverse(
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        nR=4,
+        nshape=5,
+        **_triaxial_inverse_setup(),
+    )
+    js = numpy.array([[0.1, 0.12, 0.1], [-0.4, 0.5, 0.4], [0.07, 0.08, 0.07]])
+    angles = numpy.random.RandomState(9).uniform(0.0, 2.0 * numpy.pi, size=(3, 3))
+    first = numpy.array(aAI.xvFreqs(*js, *angles))
+    # the same tori, others, and one of these again
+    again = numpy.array(aAI.xvFreqs(*js, *angles))
+    single = numpy.array(
+        [numpy.hstack(aAI.xvFreqs(*j, *a)) for j, a in zip(js.T, angles.T)]
+    ).T
+    assert numpy.all(numpy.fabs(again - first) < 1e-12), (
+        "Evaluating tori again changes these"
+    )
+    assert numpy.all(numpy.fabs(single - first) < 1e-10), (
+        "Tori evaluated one by one differ from those evaluated together"
+    )
+    Omegas = numpy.array(aAI.Freqs(*js))
+    assert numpy.all(numpy.fabs(Omegas - first[6:]) < 1e-10), (
+        "Freqs differ from those of xvFreqs"
+    )
+    assert numpy.all(numpy.fabs(Omegas[:, 0] / Omegas[:, 2] - [1.0, -1.0, 1.0]) < 1e-10)
+    # actions outside of the range do not affect the next evaluation
+    with pytest.raises(ValueError, match="outside the range"):
+        aAI(100.0, 0.4, 0.07, *angles[:, 0])
+    assert numpy.all(numpy.fabs(numpy.array(aAI.Freqs(*js)) - Omegas) < 1e-12)
+    return None
+
+
 # Test that a point without a torus does not affect the others in from_inverse
 @pytest.mark.parametrize("setup_interp", [False, True])
 def test_actionAngleStaeckelTriaxialInverse_from_inverse_degenerate(setup_interp):

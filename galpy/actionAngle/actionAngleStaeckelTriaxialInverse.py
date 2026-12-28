@@ -44,7 +44,6 @@ import warnings
 import numpy
 from numpy.polynomial import chebyshev
 from scipy.fft import dct
-from scipy.interpolate import PPoly
 from scipy.special import ellipkm1, elliprf
 
 from ..potential.Potential import (
@@ -81,10 +80,12 @@ _MAXTAIL = 1e-6
 # Estimated relative error of the frequencies of a family above which there is a warning,
 # and the typical ratio of successive orders of the interpolation in the size
 _MAXERROR, _SIZE_RATIO = 0.1, 0.15
+# largest number of tori of a family that are kept for the next evaluation
+_MAXKEEP = 5000
 # For families: number of coefficients of ln G in tau and in each shape for the correction
 # of the energy, and of points in the elliptic phase, doubled until the series converge
 _NTAU, _NENERGY = 16, 5
-_NPHASE, _NPHASEMAX = 16, 256
+_NPHASE, _NPHASEMAX = 32, 256
 # number of starting points tried in the search for a torus with given actions
 _NSTART = 4
 # changes of the starting phases when Newton's method fails from the angles
@@ -574,7 +575,7 @@ class _Torus:
     def _tabulate(self):
         """Tables of int_0^psi dpsi dp_k/dI dy_k/dpsi, less its secular part,
         and of P for every coordinate, from their Fourier series"""
-        self._int, self._dint, self._P, self._start = [], [], [], []
+        self._int, self._intzero, self._P, self._start = [], [], [], []
         for k in range(3):
             co = self._series[k]
             n = numpy.arange(co.shape[1])
@@ -593,19 +594,13 @@ class _Torus:
             g[:, 0] = 0.0
             G = g / (1j * numpy.maximum(n, 1))
             self._int.append(
-                PPoly(
-                    coeffs(on_grid(G), on_grid(g), on_grid(1j * n * g)),
-                    psi,
-                    extrapolate="periodic",
-                )
+                _Periodic(coeffs(on_grid(G), on_grid(g), on_grid(1j * n * g)))
             )
-            self._dint.append(self._int[k].derivative())
+            self._intzero.append(self._int[k](self._zero(k)))
             P = co[3:]
             self._P.append(
-                PPoly(
-                    coeffs(on_grid(P), on_grid(1j * n * P), on_grid(-(n**2.0) * P)),
-                    psi,
-                    extrapolate="periodic",
+                _Periodic(
+                    coeffs(on_grid(P), on_grid(1j * n * P), on_grid(-(n**2.0) * P))
                 )
             )
             # starting values for the inversion in _phase
@@ -621,27 +616,27 @@ class _Torus:
 
     def _integral(self, k, psi):
         """int dpsi dp_k/dI dy_k/dpsi from _zero to psi"""
-        zero = self._zero(k)
         return (
-            self._series[k][:3, :1].real * (psi - zero)
-            + (self._int[k](psi) - self._int[k](zero)).T
+            self._series[k][:3, :1].real * (psi - self._zero(k))
+            + (self._int[k](psi) - self._intzero[k]).T
         )
 
     def _phase(self, k, x):
         """psi_k at which the I3 component of _integral, which is monotonic,
         is x times its mean slope"""
-        mean = self._series[k][2, 0].real
+        mean, zero = self._series[k][2, 0].real, self._zero(k)
         turn = numpy.pi * numpy.floor(x / numpy.pi)
-        lo = self._zero(k) + turn
+        lo = zero + turn
         hi = lo + numpy.pi
         psi = turn + numpy.interp(x - turn, *self._start[k])
         for _ in range(60):
-            diff = self._integral(k, psi)[2] / mean - x
+            value, slope = self._int[k].component(2, psi)
+            diff = psi - zero + (value - self._intzero[k][2]) / mean - x
             lo, hi = (
                 numpy.where(diff < 0.0, psi, lo),
                 numpy.where(diff < 0.0, hi, psi),
             )
-            new = psi - diff / (1.0 + self._dint[k](psi)[:, 2] / mean)
+            new = psi - diff / (1.0 + slope / mean)
             # (a converged point is at an edge of its bracket)
             new = numpy.where((new < lo) | (new > hi), 0.5 * (lo + hi), new)
             change = numpy.max(numpy.fabs(new - psi) / (1.0 + numpy.fabs(psi)))
@@ -788,6 +783,7 @@ class _Family:
         # starting points for the labels of tori with given actions
         t = self._tori(x)
         self._nodes = (x, t["J"], t["dxdJ"])
+        self._last = (None, None)
         self._check_grid()
 
     def _grid(self, n):
@@ -1208,10 +1204,21 @@ class _Family:
 
     def __call__(self, js, theta, maxiter):
         """(R,vR,vT,z,vz,phi,Omegar,Omegaphi,Omegaz)"""
+        t, which = self._tori_actions(js)
+        return self._evaluate(t, which, numpy.sign(js), theta, maxiter)
+
+    def _tori_actions(self, js):
+        """The different tori with actions js and which of these is that of each js,
+        keeping the last ones, because the same tori are often used again, for example
+        for their positions at different times"""
         self._check_actions(js)
         unique, which = numpy.unique(numpy.fabs(js), axis=1, return_inverse=True)
-        t = self._tori(self._labels(unique), integrals=True)
-        return self._evaluate(t, which.ravel(), numpy.sign(js), theta, maxiter)
+        last, t = self._last
+        if not numpy.array_equal(last, unique):
+            t = self._tori(self._labels(unique), integrals=True)
+            if unique.shape[1] <= _MAXKEEP:
+                self._last = (unique, t)
+        return t, which.ravel()
 
     def _phases(self, t, which, theta, phi, maxiter):
         """The phases at which the angles of the tori t[which] are theta, with Newton's
@@ -1290,9 +1297,8 @@ class _Family:
 
     def Freqs(self, js):
         """The derivatives of the energy with respect to the actions"""
-        self._check_actions(js)
-        t = self._tori(self._labels(numpy.fabs(js)))
-        return self._frequencies(t) * numpy.sign(js)
+        t, which = self._tori_actions(js)
+        return self._frequencies(t)[:, which] * numpy.sign(js)
 
     # the tori with given actions
 
@@ -1565,18 +1571,25 @@ class _Family:
         for i in range(len(energy)):
             # double the number of points in each phase until the mean converges,
             # with few points in the other two phases: in a disk, some phases need many
-            few = numpy.array([12, 12, 12])
-            first, n = self._torus_energy(pot, tori, i, few)[0], few.copy()
+            few, means = numpy.array([12, 12, 12]), {}
+
+            def mean_energy(n):
+                """_torus_energy, kept for numbers of points that are used again"""
+                if tuple(n) not in means:
+                    means[tuple(n)] = self._torus_energy(pot, tori, i, n)
+                return means[tuple(n)]
+
+            first, n = mean_energy(few)[0], few.copy()
             for k in range(3):
                 trial, last = few.copy(), first
                 change, kinetic = numpy.inf, 0.0
                 while change > 1e-6 * kinetic and trial[k] < 192:
                     trial[k] *= 2
-                    mean, kinetic = self._torus_energy(pot, tori, i, trial)
+                    mean, kinetic = mean_energy(trial)
                     change, last = numpy.fabs(mean - last), mean
                 # (the number before the last doubling was sufficient)
                 n[k] = trial[k] // 2 if change <= 1e-6 * kinetic else trial[k]
-            energy[i] = self._torus_energy(pot, tori, i, n)[0]
+            energy[i] = mean_energy(n)[0]
         return energy - tori["E"]
 
     def _torus_energy(self, pot, tori, i, n):
@@ -1635,7 +1648,7 @@ class _Family:
         # (a grid with fewer than 3 tori in one direction is always too coarse)
         if min(self._n) > 2 and numpy.all(det * det[0] > 0.0):
             error, largest = numpy.minimum(
-                numpy.percentile(self._frequency_error(x), [99, 100]), 1.0
+                numpy.percentile(self._frequency_error(t), [99, 100]), 1.0
             )
         # (large errors can be limited to fewer tori, at the largest shapes)
         if error > _MAXERROR or largest > 3.0 * _MAXERROR:
@@ -1648,8 +1661,8 @@ class _Family:
                 galpyWarning,
             )
 
-    def _frequency_error(self, x):
-        """An estimate of the error of the frequencies at the labels x, relative to the
+    def _frequency_error(self, t):
+        """An estimate of the error of the frequencies of the tori t, relative to the
         largest frequency of each torus (one of them can be zero), from the change
         without the highest orders of the interpolation"""
         orders = numpy.indices(self._n).reshape((3, -1))
@@ -1663,22 +1676,24 @@ class _Family:
                 ]
             )
 
-        basis = self._basis(self._nodes[0], self._n)[0]
-        tables = basis @ self._coeffs
+            basis = self._basis(self._nodes[0], self._n)[0]
+            tables = basis @ self._coeffs
 
-        def frequencies(axis=0, drop=0):
+        def frequencies(axis, drop):
             """The frequencies without the highest orders for one of the labels"""
             keep = orders[axis] < self._n[axis] - drop
-            coeffs = numpy.zeros_like(self._coeffs)
-            # (fit again, because the polynomials of the inner long-axis tubes are not
-            # orthogonal)
-            coeffs[keep] = numpy.linalg.lstsq(basis[:, keep], tables, rcond=1e-14)[0]
-            return self._frequencies(self._tori(x, coeffs=coeffs))
+            coeffs = numpy.where(keep[:, None], self._coeffs, 0.0)
+            if self._inner:
+                # (fit again, because these polynomials are not orthogonal)
+                coeffs[keep] = numpy.linalg.lstsq(basis[:, keep], tables, rcond=1e-14)[
+                    0
+                ]
+            return self._frequencies(self._tori(t["x"], coeffs=coeffs))
 
         change = lambda a, b: (
             numpy.max(numpy.fabs(a - b), axis=0) / numpy.max(numpy.fabs(b), axis=0)
         )
-        full = frequencies()
+        full = self._frequencies(t)
         errors = []
         for axis in range(len(orders)):
             lower = frequencies(axis, 1)
@@ -1695,6 +1710,43 @@ class _Family:
             elif axis == 0:
                 errors[axis] *= _SIZE_RATIO
         return numpy.max(errors, axis=0)
+
+
+class _Periodic:
+    """Piecewise polynomials with period 2 pi on a regular grid, from their
+    coefficients [order,interval,component], as for scipy's PPoly, which has to search
+    the interval of each point"""
+
+    def __init__(self, coeffs):
+        self._coeffs = coeffs
+        # the coefficients of each component, together in memory for each interval
+        self._components = numpy.ascontiguousarray(coeffs.transpose((2, 1, 0)))
+        self._n = coeffs.shape[1]
+        self._width = 2.0 * numpy.pi / self._n
+
+    def _interval(self, x):
+        """The interval of each x and the position in it"""
+        x = x % (2.0 * numpy.pi)
+        i = numpy.minimum((x / self._width).astype(int), self._n - 1)
+        return i, x - i * self._width
+
+    def __call__(self, x):
+        """All components [...,component]"""
+        i, dx = self._interval(numpy.asarray(x))
+        dx, out = dx[..., None], self._coeffs[0][i]
+        for c in self._coeffs[1:]:
+            out = out * dx + c[i]
+        return out
+
+    def component(self, m, x):
+        """Component m and its derivative"""
+        i, dx = self._interval(x)
+        coeffs = self._components[m][i].T
+        out, deriv = coeffs[0], numpy.zeros_like(dx)
+        for c in coeffs[1:]:
+            deriv = deriv * dx + out
+            out = out * dx + c
+        return out, deriv
 
 
 def _take_tori(t, which):
