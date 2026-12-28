@@ -160,6 +160,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
         Notes
         -----
+        - The boundary between boxes and tubes depends strongly on delta1: if delta1 is too large, many short-axis tubes are taken to be boxes, especially in a potential that is close to axisymmetric. Check this for a few orbits: L_z = x v_y - y v_x of a short-axis tube never changes sign, while that of a box does.
         - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
         - In an axisymmetric potential, J_phi and J_z are those of actionAngleStaeckel, while J_r is only the same in a Staeckel potential: it uses the potential at the point's v, where actionAngleStaeckel uses that in the plane z = 0, and typically varies less along an orbit.
         - 2026-12-21 - Started - Bovy (UofT).

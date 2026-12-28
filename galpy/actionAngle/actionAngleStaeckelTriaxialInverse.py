@@ -32,6 +32,8 @@
 # S_k = J_k y_k + sum_n s_n sin(2 n y_k) for a rotation. (c,a^2/J_k,m_n) and s_n
 # are interpolated in labels of the turning points. The angles use the derivatives
 # of the interpolants, so that the transformation is canonical for any tables.
+import copy
+import functools
 import warnings
 
 import numpy
@@ -130,6 +132,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         - The frequencies of tori with given actions are those of each torus's own fixed Staeckel potential, like those of actionAngleStaeckelTriaxial, so outside Staeckel potentials they have the error of this approximation: a few percent for the vertical frequency in a disk and a halo. Those of a family are much closer to the frequencies of orbits, so use a family to follow orbits with the angles.
         - Points for which the solution for the phases does not converge in maxiter iterations are NaN, with a warning.
         - All actions have to be non-zero.
+        - delta1 has to suit the potential: if it is too large, orbits that start on a torus of boxes can be short-axis tubes (see actionAngleStaeckelTriaxial).
         - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
         - 2026-12-22 - Started - Bovy (UofT).
         """
@@ -275,12 +278,17 @@ def _mask_unconverged(xv, bad):
 class _Torus:
     """A torus of the Staeckel model of a potential"""
 
-    def __init__(self, aA, orbit_class, sign):
+    def __init__(self, aA, orbit_class, sign, model=None):
         self._motions = _MOTIONS[orbit_class]
         self._class, self._sign = orbit_class, sign
         self.Dx, self.Dy, self.d1 = _foci(aA)
-        self._model = TriaxialStaeckelWrapperPotential(
-            pot=aA._pot, delta1=numpy.sqrt(self.d1), delta2=numpy.sqrt(self.Dy)
+        # (model is that of another torus, to not set it up again)
+        self._model = (
+            TriaxialStaeckelWrapperPotential(
+                pot=aA._pot, delta1=numpy.sqrt(self.d1), delta2=numpy.sqrt(self.Dy)
+            )
+            if model is None
+            else copy.copy(model)
         )
         self._long_axis = "long-axis" in orbit_class
 
@@ -552,8 +560,7 @@ class _Torus:
                 continue
             c, a = self._ca[k]
             J = numpy.fabs(self.J[k])
-            phase = numpy.exp(1j * numpy.outer(x - _HALFPI, numpy.arange(len(co))))
-            flux = a * (2.0 * (phase @ co).real - co[0].real)
+            flux = a * (2.0 * (_phases(nmax, len(co)) @ co).real - co[0].real)
             sin, dsin = _harmonics(motion, nmax, x)
             m = numpy.zeros(nmax)
             for _ in range(30):
@@ -688,6 +695,13 @@ class _Torus:
         )
 
 
+@functools.lru_cache(maxsize=8)
+def _phases(nmax, n):
+    """exp(i k (x - pi/2)) for k < n at the 8 nmax phases x of _Torus.tables"""
+    x = numpy.pi * (numpy.arange(8 * nmax) + 0.5) / (8 * nmax)
+    return numpy.exp(1j * numpy.outer(x - _HALFPI, numpy.arange(n)))
+
+
 def _harmonics(motion, nmax, x):
     """sin(n x) and its derivative for the harmonics of an anomaly map: only the
     even ones for a libration about a symmetry plane"""
@@ -738,7 +752,8 @@ class _Family:
         shapes = self._shapes(x)[0]
         tori, missing = [], []
         for ii in range(x.shape[1]):
-            tori.append(_Torus(aA, orbit_class, numpy.ones(3)))
+            model = tori[0]._model if ii > 0 else None
+            tori.append(_Torus(aA, orbit_class, numpy.ones(3), model=model))
             try:
                 tori[ii]._set_labels(self._torus_labels(x[0, ii], *shapes[:, ii]))
             except _FAILURES:
@@ -873,18 +888,21 @@ class _Family:
         energy = numpy.empty(js.shape[1])
         for i in range(len(energy)):
             torus = (js[:, i : i + 1], out[i : i + 1], deriv[:, i : i + 1])
-            # double the number of points in each phase until the mean converges:
-            # close to a boundary between orbit classes, some phases need many
-            n = numpy.array([12, 12, 12])
-            last = self._torus_energy(pot, *torus, n)[0]
+            # double the number of points in each phase until the mean converges,
+            # with few points in the other two phases: close to a boundary between
+            # orbit classes or in a disk, some phases need many
+            few = numpy.array([12, 12, 12])
+            first, n = self._torus_energy(pot, *torus, few)[0], few.copy()
             for k in range(3):
+                trial, last = few.copy(), first
                 change, kinetic = numpy.inf, 0.0
-                while change > 1e-6 * kinetic and n[k] < 192:
-                    n[k] *= 2
-                    energy[i], kinetic = self._torus_energy(pot, *torus, n)
-                    change, last = numpy.fabs(energy[i] - last), energy[i]
+                while change > 1e-6 * kinetic and trial[k] < 192:
+                    trial[k] *= 2
+                    mean, kinetic = self._torus_energy(pot, *torus, trial)
+                    change, last = numpy.fabs(mean - last), mean
                 # (the number before the last doubling was sufficient)
-                n[k] //= 2
+                n[k] = trial[k] // 2 if change <= 1e-6 * kinetic else trial[k]
+            energy[i] = self._torus_energy(pot, *torus, n)[0]
         return energy
 
     def _torus_energy(self, pot, js, out, deriv, n):
@@ -909,7 +927,7 @@ class _Family:
         R, vR, vT, z, vz, phi = self._torus._xv(y, p)
         K = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
         # d(angles) = det(matrix) d(phases)
-        weight = numpy.linalg.det(matrix.transpose((2, 1, 0)))
+        weight = numpy.sum(matrix[0] * numpy.cross(*matrix[1:], axis=0), axis=0)
         weight /= numpy.sum(weight)
         H = K + _evaluatePotentials(pot, R, z, phi=phi)
         return numpy.sum(weight * H), numpy.sum(weight * K)
