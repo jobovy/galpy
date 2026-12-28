@@ -13504,6 +13504,22 @@ def test_actionAngleStaeckelTriaxial_units():
             assert numpy.all(numpy.fabs((q / kpc / kms).to_value("") - j) < 1e-10)
 
 
+def test_orbit_staeckelTriaxial_units():
+    from galpy.orbit import Orbit
+    from galpy.potential import TriaxialNFWPotential
+
+    pot = TriaxialNFWPotential(a=2.0, b=0.9, c=0.7, normalize=1.0)
+    ro, vo = 7.0, 200.0
+    o = Orbit([1.0, 0.1, 0.9, 0.1, 0.1, 0.3], ro=ro, vo=vo)
+    kwargs = {"pot": pot, "type": "staeckelTriaxial"}
+    jr = o.jr(delta1=0.2 * ro * units.kpc, delta2=0.3 * ro * units.kpc, **kwargs)
+    expected = o.jr(delta1=0.2, delta2=0.3, use_physical=False, **kwargs)
+    assert numpy.fabs(
+        jr.to(units.kpc * units.km / units.s).value / ro / vo - expected
+    ) < (1e-8)
+    return None
+
+
 def test_estimateDeltaStaeckelTriaxial_units():
     from galpy.actionAngle import estimateDeltaStaeckelTriaxial
     from galpy.potential import PerfectEllipsoidPotential
