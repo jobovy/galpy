@@ -226,6 +226,33 @@ def test_jax_jit_vmap():
     assert numpy.all(numpy.isnan(as_numpy(one(1.1 * j, angles))))
 
 
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_jax_copies_of_rows():
+    # Many points read different copies of the constants of a torus: neither the values
+    # nor the derivatives in either mode depend on this
+    from galpy.actionAngle.actionAngleStaeckelTriaxialInverse_backend import _rows_for
+
+    rng = numpy.random.RandomState(2)
+    a, b = rng.normal(size=(2, 3)), rng.normal(size=(2, 3, 3))
+    which = rng.randint(2, size=200)
+    wa, wb = rng.normal(size=(200, 3)), rng.normal(size=(200, 3, 3))
+
+    def total(a, b):
+        ra, rb = _rows_for(jnp, [a, b], jnp.asarray(which))
+        return jnp.sum(ra * wa) + jnp.sum(rb * wb), (ra, rb)
+
+    (_, rows), grad = jax.value_and_grad(total, argnums=(0, 1), has_aux=True)(
+        jnp.asarray(a), jnp.asarray(b)
+    )
+    forward = jax.jacfwd(lambda *x: total(*x)[0], argnums=(0, 1))(a, b)
+    for val, w, row, rev, fwd in zip((a, b), (wa, wb), rows, grad, forward):
+        assert numpy.all(as_numpy(row) == val[which])
+        exact = numpy.array([w[which == i].sum(axis=0) for i in range(2)])
+        assert numpy.all(numpy.fabs(as_numpy(rev) - exact) < 1e-12)
+        assert numpy.all(numpy.fabs(as_numpy(fwd) - exact) < 1e-12)
+    return None
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_float32_in_float32_out(backend):
     # computed in float64

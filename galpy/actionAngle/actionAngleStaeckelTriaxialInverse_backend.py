@@ -40,6 +40,8 @@ _NTRACE = 512
 _CHUNK = 2**22
 # size of the last terms of a series that is resolved for _NTRACE samples, for jax
 _JAXTAIL = 1e-10
+# largest number of copies of the constants of a torus, see _rows_for
+_NCOPIES = 1024
 
 
 def _inverse3(xp, m):
@@ -119,6 +121,21 @@ def _take(xp, data, at):
     elif isinstance(data, (tuple, list)):
         return tuple(_take(xp, a, at) for a in data)
     return xp.take(data, at, axis=0)
+
+
+def _rows_for(xp, arrays, which):
+    """The rows which [n] of arrays that have few rows. For jax, points read different
+    copies of a row: the reverse of a take adds up what the points give to a row, which
+    takes a GPU seconds when a million points add to the same address"""
+    m, n = arrays[0].shape[0], which.shape[0]
+    copies = min(_NCOPIES, n // (16 * m)) if name_of_namespace(xp) == "jax" else 1
+    if copies > 1:
+        which = which + m * like(which, numpy.arange(n) % copies)
+        arrays = [
+            xp.reshape(xp.broadcast_to(a[None], (copies, *a.shape)), (-1, *a.shape[1:]))
+            for a in arrays
+        ]
+    return [xp.take(a, which, axis=0) for a in arrays]
 
 
 def _iterate(xp, step, state, data, n, done):
@@ -935,7 +952,7 @@ class Tables(_Pickled):
         theta = theta - 2.0 * numpy.pi * stop_gradient(
             xp.floor((theta + numpy.pi) / (2.0 * numpy.pi))
         )
-        r = {key: xp.take(a, which, axis=0) for key, a in self.torus.items()}
+        r = dict(zip(self.torus, _rows_for(xp, [*self.torus.values()], which)))
         r["zero"] = xp.where(r["radial"], -_HALFPI + 0.0 * theta, 0.0 * theta)
         held = {key: stop_gradient(a) for key, a in r.items()}
         table, target = stop_gradient(self.table), stop_gradient(theta)
@@ -1114,14 +1131,14 @@ class TorusSet(_Pickled):
         which = xp.reshape(which, (-1,))
         theta = xp.stack([xp.reshape(a, (-1,)) for a in theta], axis=1)
         y, p, found = tables(which, theta, maxiter)
-        return xp, y, p, found, xp.take(tables.Omega, which, axis=0), shape
+        return xp, y, p, found, _rows_for(xp, [tables.Omega], which)[0], shape
 
     def Freqs(self, js):
         """The frequencies"""
         self = self._on(js)
         xp = self.xp
         tables, which = self._find(coerce_coords(xp, *js, device=device_of(self.js)))
-        Omega = xp.take(tables.Omega, xp.reshape(which, (-1,)), axis=0)
+        (Omega,) = _rows_for(xp, [tables.Omega], xp.reshape(which, (-1,)))
         Omega = [xp.reshape(Omega[:, k], tuple(which.shape)) for k in range(3)]
         ins = [j for j in js if is_backend_array(j)]
         return tuple(match_input_dtype(a, *ins) for a in Omega)
