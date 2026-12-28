@@ -344,6 +344,7 @@ def _parse_pot(pot, t=None):
                     for ii in range(p._Pot._glorder)
                 ]
             )
+            pot_args.append(p._Pot._mcut2)
         elif (
             isinstance(p, planarPotentialFromFullPotential)
             or isinstance(p, planarPotentialFromRZPotential)

@@ -565,7 +565,11 @@ at release.]
   ``R = 0`` is accepted. Its density, in Python and in C, no longer loses digits
   at large radii (before, 7e-11 at ``r = 1e6 b`` and 1e-4 at ``1e12 b``).
 
-- [slot 72]
+- ``TriaxialGaussianPotential`` is accurate at any distance at the default
+  ``glorder``, in Python and C (before, the relative error in the forces was
+  3e-6 at 100 sigma, 1e-3 at 300 sigma, and of order one at 3000 sigma, and
+  larger for very flattened Gaussians: 10 per cent at 300 sigma for an axis
+  ratio of 0.1).
 
 - [slot 73]
 
