@@ -1947,6 +1947,60 @@ def test_triaxialstaeckelwrapper_c():
     return None
 
 
+# Test TriaxialStaeckelWrapperPotential in C for a small delta1, close to the z axis
+def test_triaxialstaeckelwrapper_smalldelta1_c():
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        PerfectEllipsoidPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=numpy.sqrt(1.0 - 1e-6), c=0.6)
+    wrap = TriaxialStaeckelWrapperPotential(
+        pot=pot, delta1=1e-3, delta2=numpy.sqrt(0.64 - 1e-6)
+    )
+    ts = numpy.linspace(0.0, 10.0, 101)
+    for vxvv in ([0.01, 0.0, 0.002, 0.1, 0.1, 0.4], [0.3, 0.1, 0.01, 0.2, 0.4, 0.3]):
+        o, ow = Orbit(vxvv), Orbit(vxvv)
+        o.integrate(ts, pot, method="dop853_c")
+        ow.integrate(ts, wrap, method="dop853_c")
+        for coord in ("x", "y", "z", "vz"):
+            assert numpy.all(
+                numpy.fabs(getattr(o, coord)(ts) - getattr(ow, coord)(ts)) < 1e-6
+            ), (
+                "TriaxialStaeckelWrapperPotential in C changes orbits close to the z axis"
+            )
+    return None
+
+
+# Test that TriaxialStaeckelWrapperPotential is not used in C if only the forces of the
+# wrapped potential are implemented in C, not its value
+def test_triaxialstaeckelwrapper_valuenotinc():
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        PerfectEllipsoidPotential,
+        SolidBodyRotationWrapperPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+    from galpy.potential.Potential import _check_c
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    setup = {"delta1": 0.6, "delta2": numpy.sqrt(0.28)}
+    wrap = TriaxialStaeckelWrapperPotential(
+        pot=SolidBodyRotationWrapperPotential(pot=pot, omega=0.0), **setup
+    )
+    assert _check_c(TriaxialStaeckelWrapperPotential(pot=pot, **setup))
+    assert not _check_c(wrap)
+    assert not _check_c(TriaxialStaeckelWrapperPotential(pot=wrap, **setup))
+    ts = numpy.linspace(0.0, 1.0, 5)
+    o, ow = Orbit([1.0, 0.1, 0.5, 0.1, 0.1, 0.2]), Orbit([1.0, 0.1, 0.5, 0.1, 0.1, 0.2])
+    o.integrate(ts, pot, method="dop853")
+    with pytest.warns(galpyWarning, match="Cannot use C integration"):
+        ow.integrate(ts, wrap, method="dop853_c")
+    assert numpy.all(numpy.fabs(o.R(ts) - ow.R(ts)) < 1e-6)
+    return None
+
+
 # ---- "Staeckel-approximation" wrappers (OblateStaeckelWrapperPotential and
 # CylindricallySeparablePotentialWrapper): dedicated C-vs-Python parity tests
 # for the newly enabled planar (hasC_dxdv) and 3D (hasC_dxdv3d) C variational

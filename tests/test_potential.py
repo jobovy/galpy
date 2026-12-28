@@ -18859,6 +18859,57 @@ def test_TriaxialStaeckelWrapperPotential_oblate():
     return None
 
 
+# Test the potential and the forces close to the z axis for small delta1, where the
+# range of mu is very small
+def test_TriaxialStaeckelWrapperPotential_smalldelta1():
+    from galpy.potential import (
+        KuzminKutuzovStaeckelPotential,
+        LogarithmicHaloPotential,
+        PerfectEllipsoidPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    R, z = numpy.meshgrid(
+        [1e-7, 1e-5, 1e-4, 1e-3, 0.01, 0.1, 1.0], [0.1, 0.4, 1.3, 2.0]
+    )
+    R, z = R.ravel(), z.ravel()
+    phi = numpy.linspace(0.1, 6.0, len(R))
+    for delta1, tol in ((1e-2, 1e-6), (1e-3, 1e-3)):
+        pot = PerfectEllipsoidPotential(
+            amp=1.0, a=1.0, b=numpy.sqrt(1.0 - delta1**2.0), c=0.6
+        )
+        wrap = TriaxialStaeckelWrapperPotential(
+            pot=pot, delta1=delta1, delta2=numpy.sqrt(0.64 - delta1**2.0)
+        )
+        assert numpy.all(numpy.fabs(wrap(R, z, phi=phi) - pot(R, z, phi=phi)) < 1e-6), (
+            "TriaxialStaeckelWrapperPotential with a small delta1 changes a Staeckel potential"
+        )
+        for func in ("Rforce", "zforce", "phitorque"):
+            diff = getattr(wrap, func)(R, z, phi=phi) - getattr(pot, func)(
+                R, z, phi=phi
+            )
+            assert numpy.all(numpy.fabs(diff) < tol), (
+                f"TriaxialStaeckelWrapperPotential with a small delta1 changes {func} of a Staeckel potential"
+            )
+    # an axisymmetric potential with the smallest delta1 of actionAngleStaeckelTriaxial
+    pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=0.8)
+    wrap = TriaxialStaeckelWrapperPotential(pot=pot, delta1=1e-4, delta2=0.8)
+    assert numpy.all(numpy.fabs(wrap(R, z, phi=phi) - pot(R, z)) < 1e-5), (
+        "TriaxialStaeckelWrapperPotential with a small delta1 changes an axisymmetric Staeckel potential"
+    )
+    far = R > 5e-4
+    for func in ("Rforce", "zforce"):
+        diff = getattr(wrap, func)(R, z, phi=phi) - getattr(pot, func)(R, z)
+        assert numpy.all(numpy.fabs(diff[far]) < 1e-3), (
+            f"TriaxialStaeckelWrapperPotential with a small delta1 changes {func} of an axisymmetric Staeckel potential"
+        )
+    # not axisymmetric for a delta1 that is not small
+    halo = LogarithmicHaloPotential(normalize=1.0, q=0.75, core=0.2)
+    wrap = TriaxialStaeckelWrapperPotential(pot=halo, delta1=0.33, delta2=0.46)
+    assert wrap.isNonAxi and numpy.fabs(wrap.phitorque(0.5, 0.2, phi=0.4)) > 0.05
+    return None
+
+
 # Test that the actions in the Staeckel approximation are exactly conserved
 def test_TriaxialStaeckelWrapperPotential_actions():
     from galpy.actionAngle import actionAngleStaeckelTriaxial
