@@ -27,6 +27,7 @@
 #   p_u^2 = 2 G(lambda)/lambda, p_p^2 = -2 G(mu)/mu, p_q^2 = 2 G(nu)/(Dx-nu)
 #
 # with G(tau) = E tau^2 - a tau + b + f(tau) in a Staeckel potential.
+import functools
 import warnings
 
 import numpy
@@ -67,12 +68,30 @@ _NSCAN = 24
 _USTEP = 0.1
 _NUSTEP = 250
 _NBISECT = 52
-# amplitude below which the frequency of an oscillation is that of a harmonic
-# oscillator, and step in the second derivative that it follows from
-_SMALL = 1e-4
-_HCURV = 3e-3
+# amplitudes of (u,p,q) below which the frequency of an oscillation is that of a
+# harmonic oscillator, and steps in the second derivative that it follows from;
+# smaller for q, for which thin disks have structure on small scales
+_SMALL = (1e-3, 1e-3, 1e-4)
+_HCURV = (1e-2, 1e-2, 3e-3)
 # smallest |cos(psi)| at which the integrands of the angles are evaluated
 _MINCOS = 1e-3
+# orders for the integrals that are not converged at the given order, the size
+# of the last Legendre coefficients relative to the first at which they are (the
+# relative error of the integral is about its square), and the smallest momentum
+# relative to its maximum: orbits on the boundary between two classes have
+# infinite periods
+_ORDERS = (64, 256, 1024)
+_TAIL = 1e-4
+_MINMOM = 1e-6
+# rounding error of the squared momentum relative to the terms it is the sum of,
+# and its size relative to the squared momentum above which an oscillation with
+# at most the given amplitude is also treated as harmonic
+_ROUND = 64.0 * numpy.finfo(float).eps
+_NOISE = 1e-6
+_NOISE_AMPL = 0.3
+# angle by which orbits in the planes x=0 and y=0 are tilted: those that cross
+# a focal curve are on the boundary between two orbit classes
+_TILT = 1e-4
 _CLASSES = numpy.array(
     [
         ["short-axis tube", "outer long-axis tube"],
@@ -116,7 +135,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         delta2 : float, numpy.ndarray, or Quantity
             Focal length of the ellipsoidal coordinate system in the (y,z) plane (Delta_2 of Sanders & Binney 2015); the delta of actionAngleStaeckel in the axisymmetric limit. An array gives each phase-space point its own.
         order : int, optional
-            Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20.
+            Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20. Integrals that are not converged automatically use more points; these are mainly those of orbits close to the boundary between two orbit classes.
         c : bool, optional
             If True (default), use C where the potential has an implementation in C of its value.
         ro : float or Quantity, optional
@@ -236,6 +255,15 @@ class actionAngleStaeckelTriaxial(actionAngle):
         # reflect to the octant x,y,z >= 0
         signs = numpy.where(x < 0.0, -1.0, 1.0)
         x, v = x * signs, v * signs
+        # tilt orbits in the planes y=0 and x=0 (and along z)
+        in_x, in_y = (
+            (x[k] <= _TILT * numpy.sum(x, axis=0))
+            & (numpy.fabs(v[k]) <= _TILT * numpy.sum(numpy.fabs(v), axis=0))
+            for k in range(2)
+        )
+        for w in (x, v):
+            w[1] = numpy.where(in_y, _TILT * numpy.where(in_x, w[2], w[0]), w[1])
+            w[0] = numpy.where(in_x, _TILT * numpy.where(in_y, w[2], w[1]), w[0])
         L = x.T[:, :, None] * x.T[:, None, :]
         L[:, 0, 0] += Dx
         L[:, 1, 1] += Dy
@@ -288,7 +316,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         return out.T
 
     def _separate(self, E, taus, v2, vLv, s):
-        """The three functions G(tau): the profile of the potential along each
+        """The parameters of the three functions G(tau): the profile of the potential along each
         coordinate at fixed reference values of the other two (nu=0 for lambda
         and mu, as in the axisymmetric actionAngleStaeckel, otherwise those of
         the point), and the constants from the phase-space point"""
@@ -305,36 +333,44 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 (nu, lam, mu, mu, pq**2.0 * (s["Dx"] - nu) / 2.0),
             )
         ):
-
-            def pot(t, k=k, m=m, ref=ref):
-                m, ref = (numpy.broadcast_to(_expand(a, t), t.shape) for a in (m, ref))
-                order = ((t, m, ref), (m, t, ref), (m, ref, t))[k]
-                return self._potential_ellipsoidal(*order, s)
-
-            Phi0 = pot(tau0)
+            Phi0 = self._profile(k, tau0, m, ref, s)
             a = E * (tau0 + m) - (tau0 - ref) * Phi0 - (vLv - n * v2) / 2.0
             F0 = (tau0 - m) * (tau0 - ref) * Phi0
 
-            def G(t, pot=pot, a=a, F0=F0, tau0=tau0, m=m, ref=ref, G0=G0):
-                Et, a, F0, tau0, m, ref, G0 = (
-                    _expand(arr, t) for arr in (E, a, F0, tau0, m, ref, G0)
-                )
-                return (
-                    Et * (t**2.0 - tau0**2.0)
-                    - a * (t - tau0)
-                    - ((t - m) * (t - ref) * pot(t) - F0)
-                    + G0
-                )
-
-            out.append(G)
+            out.append((E, a, F0, tau0, m, ref, G0))
         return out
+
+    def _profile(self, k, tau, m, ref, s):
+        """The potential along coordinate k at fixed values of the other two"""
+        m, ref = (numpy.broadcast_to(_expand(a, tau), tau.shape) for a in (m, ref))
+        order = ((tau, m, ref), (m, tau, ref), (m, ref, tau))[k]
+        return self._potential_ellipsoidal(*order, s)
+
+    def _momentum2(self, k, x, s, rounding=False):
+        """The squared momentum of u, p, or q for k = 0, 1, or 2, and optionally
+        its rounding error"""
+        t = _tau(k, x, s)
+        E, a, F0, tau0, m, ref, G0 = (_expand(arr, t) for arr in s["G"][k])
+        F = (t - m) * (t - ref) * self._profile(k, t, s["G"][k][4], s["G"][k][5], s)
+        G = E * (t**2.0 - tau0**2.0) - a * (t - tau0) - (F - F0) + G0
+        weight = 2.0 / (t, -t, _expand(s["Dx"], t) - t)[k]
+        if not rounding:
+            return weight * G
+        terms = (
+            numpy.fabs(E) * (t**2.0 + tau0**2.0)
+            + numpy.fabs(a) * (t + tau0)
+            + numpy.fabs(F)
+            + numpy.fabs(F0)
+            + numpy.fabs(G0)
+        )
+        return weight * G, _ROUND * numpy.fabs(weight) * terms
 
     def _limits(self, s):
         """The range of each coordinate in the octant and whether it reaches
         the symmetry planes: [(qmin, qmax, at_min, at_max) for u, p, q]"""
         out = []
         for k in range(3):
-            func = lambda t, k=k: _momentum2(k, t, s)
+            func = lambda t, k=k: self._momentum2(k, t, s)
             x0 = s["coords"][k]
             qmin, at_min = _turning_point(func, x0, numpy.zeros_like(x0))
             if k == 0:
@@ -441,11 +477,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
     def _integrate(self, args, kwargs, freqs=False, angles=False):
         """The actions and, optionally, the frequencies and angles"""
         s = self._setup(args, kwargs)
-        order = kwargs.get("order", self._order)
+        order = min(kwargs.get("order", self._order), _ORDERS[-1])
         if "points" in s:
             mode = 1 + freqs + angles
             return tuple(self._evaluate_c(s, mode, order)[: 3 * mode])
-        glx, glw = numpy.polynomial.legendre.leggauss(order)
         sx, sy, sz = s["signs"]
         # M = d(J_lambda,J_mu,J_nu)/dI, W = d(int p dq)/dI from zero phase, for
         # G = E (tau-Dx) (tau-Dy) + I_2 (tau-Dy) + I_3
@@ -461,43 +496,34 @@ class actionAngleStaeckelTriaxial(actionAngle):
             start = numpy.where(plane, 0.0, -numpy.pi / 2.0)
             period = numpy.where(plane, 1.0, 2.0) * numpy.pi / 2.0
 
-            def p2(y, k=k, mirror=mirror):
-                mirror = _expand(mirror, y)
-                return _momentum2(k, numpy.where(mirror, numpy.pi / 2.0 - y, y), s)
+            motion = {"rot": rot, "mirror": mirror, "center": center, "ampl": ampl}
 
-            def integrals(psi1, psi2, action):
-                half = (psi2 - psi1) / 2.0
-                psi = psi1[:, None] + half[:, None] * (1.0 + glx)
-                wide = lambda arr: arr[:, None]
-                sin, cos = numpy.sin(psi), numpy.fabs(numpy.cos(psi))
-                if not action:
-                    # dy/p is smooth and even around the turning points, but
-                    # 0/0 there: evaluate it slightly away from them
-                    cos = numpy.maximum(cos, _MINCOS)
-                    sin = numpy.sign(sin) * numpy.sqrt(1.0 - cos**2.0)
-                y = numpy.where(wide(rot), psi, wide(center) + wide(ampl) * sin)
-                dy = numpy.where(wide(rot), 1.0, wide(ampl) * cos)
-                mom = numpy.sqrt(numpy.maximum(p2(y), 0.0))
-                if action:
-                    return half * numpy.sum(glw * mom * dy, axis=1)
-                q = numpy.where(wide(mirror), numpy.pi / 2.0 - y, y)
-                tau = _tau(k, q, s)
-                with numpy.errstate(divide="ignore", invalid="ignore"):
-                    dt = numpy.where(wide(small), wide(1.0 / omega), dy / mom)
-                dt = dt / (tau, -tau, wide(s["Dx"]) - tau)[k]
-                Dx, Dy = wide(s["Dx"]), wide(s["Dy"])
-                return (
-                    wide(half)
-                    * numpy.array(
-                        [
-                            numpy.sum(glw * dt * dGdI, axis=1)
-                            for dGdI in ((tau - Dx) * (tau - Dy), tau - Dy, 1.0)
-                        ]
-                    ).T
-                )
+            def p2(y, k=k, mirror=mirror, **kw):
+                return self._momentum2(k, _unmirror(y, mirror), s, **kw)
+
+            def integrals(psi1, psi2, action, k=k, motion=motion):
+                """Increase the order for the points that are not converged"""
+                out = numpy.empty((len(psi1), 1 if action else 3))
+                todo = numpy.arange(len(psi1))
+                for n in (order,) + tuple(n for n in _ORDERS if n > order):
+                    sub = {key: s[key][todo] for key in ("Dx", "Dy", "d1")}
+                    sub["G"] = {k: tuple(arr[todo] for arr in s["G"][k])}
+                    out[todo], converged = self._quadrature(
+                        k,
+                        psi1[todo],
+                        psi2[todo],
+                        action,
+                        n,
+                        {key: arr[todo] for key, arr in motion.items()},
+                        sub,
+                    )
+                    todo = todo[~converged]
+                    if len(todo) == 0:
+                        break
+                return out
 
             norm = 1.0 / period
-            action = norm * integrals(start, start + period, True)
+            action = norm * integrals(start, start + period, True)[:, 0]
             # sign of the rotation of tubes
             sense = (1.0, sx * sy, sy * sz)[k] * s["momenta"][k]
             sign = numpy.where(rot & (sense < 0.0), -1.0, 1.0)
@@ -505,13 +531,21 @@ class actionAngleStaeckelTriaxial(actionAngle):
             if not freqs:
                 continue
             # Small oscillations are harmonic: p^2 = omega^2 (ampl^2-(y-center)^2)
-            small = ampl < _SMALL
+            h = numpy.maximum(_HCURV[k], ampl / 2.0)
+            pc, error = p2(center, rounding=True)
             curv = (
-                16.0 * (p2(center + _HCURV) + p2(center - _HCURV))
-                - (p2(center + 2.0 * _HCURV) + p2(center - 2.0 * _HCURV))
-                - 30.0 * p2(center)
-            ) / (12.0 * _HCURV**2.0)
-            omega = numpy.sqrt(numpy.where(small, numpy.maximum(-curv / 2.0, 0.0), 1.0))
+                16.0 * (p2(center + h) + p2(center - h))
+                - (p2(center + 2.0 * h) + p2(center - 2.0 * h))
+                - 30.0 * pc
+            ) / (12.0 * h**2.0)
+            with numpy.errstate(divide="ignore", invalid="ignore"):
+                ratio = -curv / 2.0 * ampl**2.0 / pc
+                noisy = (error > _NOISE * pc) & (numpy.fabs(ratio - 1.0) < 0.5)
+                # without a valid curvature (rounding), from p^2 at the center
+                omega2 = numpy.where(curv < 0.0, -curv / 2.0, pc / ampl**2.0)
+            small = (ampl < _SMALL[k]) | (noisy & (ampl < _NOISE_AMPL))
+            omega = numpy.sqrt(numpy.where(small & (omega2 > 0.0), omega2, 1.0))
+            motion.update({"small": small, "omega": omega})
             full = integrals(start, start + period, False)
             M.append((sign * norm)[:, None] * full)
             if not angles:
@@ -582,6 +616,60 @@ class actionAngleStaeckelTriaxial(actionAngle):
         zmax = numpy.sqrt(lam * mu / s["Dx"]) * numpy.sin(q[1])
         return ((rap - rperi) / (rap + rperi), zmax, rperi, rap)
 
+    def _quadrature(self, k, psi1, psi2, action, order, motion, s):
+        """The integrals of the momentum (action) or of its derivatives with
+        respect to E and the two other integrals between two phases with a given
+        order, and whether they are converged"""
+        glx, glw, tail1, tail2 = _legendre(order)
+        wide = lambda arr: arr[:, None]
+        rot, center, ampl = (wide(motion[key]) for key in ("rot", "center", "ampl"))
+        half = wide(psi2 - psi1) / 2.0
+        psi = wide(psi1) + half * (1.0 + glx)
+        sin, cos = numpy.sin(psi), numpy.fabs(numpy.cos(psi))
+        if not action:
+            # dy/p is smooth and even around the turning points, but 0/0 there:
+            # evaluate it slightly away from them
+            cos = numpy.maximum(cos, _MINCOS)
+            sin = numpy.sign(sin) * numpy.sqrt(1.0 - cos**2.0)
+        y = numpy.where(rot, psi, center + ampl * sin)
+        cos = numpy.where(rot, 1.0, cos)
+        q = _unmirror(y, motion["mirror"])
+        mom2 = self._momentum2(k, q, s)
+        if action:
+            integrand = numpy.array(
+                [
+                    numpy.sqrt(numpy.maximum(mom2, 0.0))
+                    * cos
+                    * numpy.where(rot, 1.0, ampl)
+                ]
+            )
+        else:
+            tau = _tau(k, q, s)
+            Dx, Dy = wide(s["Dx"]), wide(s["Dy"])
+            # p/cos(psi)
+            mom2 = mom2 / cos**2.0
+            largest = numpy.maximum(
+                numpy.amax(mom2, axis=1, keepdims=True), numpy.finfo(float).tiny
+            )
+            dt = (
+                numpy.where(
+                    wide(motion["small"]),
+                    1.0 / wide(motion["omega"]),
+                    numpy.where(rot, 1.0, ampl)
+                    / numpy.sqrt(numpy.maximum(mom2, _MINMOM**2.0 * largest)),
+                )
+                / (tau, -tau, Dx - tau)[k]
+            )
+            integrand = dt * numpy.array(
+                [(tau - Dx) * (tau - Dy), tau - Dy, numpy.ones_like(tau)]
+            )
+        out = numpy.sum(glw * integrand, axis=-1)
+        tail = numpy.fabs(numpy.sum(tail1 * integrand, axis=-1)) + numpy.fabs(
+            numpy.sum(tail2 * integrand, axis=-1)
+        )
+        converged = numpy.all(tail <= _TAIL * numpy.fabs(out), axis=0)
+        return (half * out.T, converged)
+
     @actionAngle_physical_input
     def orbit_class(self, *args, **kwargs):
         """
@@ -627,6 +715,11 @@ def _vectorizes(pot):
     )
 
 
+def _unmirror(y, mirror):
+    """q from y = q or pi/2-q"""
+    return numpy.where(_expand(mirror, y), numpy.pi / 2.0 - y, y)
+
+
 def _split(a, b, product):
     """a >= 0 and b >= 0 with the smaller one computed from their product"""
     a, b = numpy.maximum(a, 0.0), numpy.maximum(b, 0.0)
@@ -648,15 +741,16 @@ def _tau(k, x, s):
     return Dy * numpy.sin(x) ** 2.0
 
 
-def _momentum2(k, x, s):
-    """The squared momentum of u, p, or q for k = 0, 1, or 2"""
-    tau = _tau(k, x, s)
-    G = s["G"][k](tau)
-    if k == 0:
-        return 2.0 * G / tau
-    elif k == 1:
-        return -2.0 * G / tau
-    return 2.0 * G / (_expand(s["Dx"], x) - tau)
+@functools.lru_cache(maxsize=16)
+def _legendre(order):
+    """Nodes and weights of the Gauss-Legendre quadrature, and the weights for
+    the last two Legendre coefficients of the integrand"""
+    x, w = numpy.polynomial.legendre.leggauss(order)
+    # P_{n-1} from the weights and P_{n-2} from the recurrence with P_n = 0
+    P1 = numpy.sqrt(2.0 * (1.0 - x**2.0) / w) / order
+    P1[order - 2 :: -2] *= -1.0
+    P2 = (2.0 * order - 1.0) / max(order - 1.0, 1.0) * x * P1
+    return x, w, (2.0 * order - 1.0) * w * P1, (2.0 * order - 3.0) * w * P2
 
 
 def _turning_point(func, x0, end):
