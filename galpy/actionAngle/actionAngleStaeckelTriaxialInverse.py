@@ -897,13 +897,15 @@ class _Family:
                 deriv[v + 1, :, k] += da[v] / a[v]
         return out, deriv
 
+    def middle(self):
+        """The absolute values of the actions of a torus in the middle of the range"""
+        mid = 0.5 * (self._lo + self._hi)[:, None]
+        return numpy.exp(self._interpolate(mid)[0][:, :3].T)
+
     def evaluate(self, js, theta):
         """(R,vR,vT,z,vz,phi), NaN for actions outside of the range of the family"""
         bad = self._find_labels(numpy.fabs(js))[1]
-        # (any action in the range for these)
-        mid = 0.5 * (self._lo + self._hi)[:, None]
-        inside = numpy.exp(self._interpolate(mid)[0][:, :3].T)
-        xv = self(numpy.where(bad, inside, js), theta, 100)[:6]
+        xv = self(numpy.where(bad, self.middle(), js), theta, 100)[:6]
         xv[:, bad] = numpy.nan
         return xv
 

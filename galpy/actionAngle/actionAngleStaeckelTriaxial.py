@@ -202,7 +202,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         aAI : actionAngleStaeckelTriaxialInverse instance
             The inverse transformation; it supplies the potential and the focal lengths. For tori with given actions, each phase-space point is transformed in the Staeckel potential of the torus of the inverse that passes through it, also if that torus is not one of those that were set up or is one of another orbit class.
         **kwargs
-            Other keywords of actionAngleStaeckelTriaxial (order=, ro=, vo=); the calculation is always in Python.
+            Other keywords of actionAngleStaeckelTriaxial (order=, ro=, vo=; the default order is 50); the calculation is always in Python.
 
         Returns
         -------
@@ -224,6 +224,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             kwargs.setdefault("ro", aAI._ro)
         if aAI._voSet:
             kwargs.setdefault("vo", aAI._vo)
+        kwargs.setdefault("order", 50)
         kwargs.update(
             pot=aAI._pot, delta1=aAI._aA._delta1, delta2=aAI._aA._delta2, c=False
         )
@@ -731,6 +732,13 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 w[:, idx], diff[:, idx], change[idx] = trial[:, good], new, size[good]
                 step[:, idx] = numpy.einsum("nij,jn->in", inverse[idx], new)
                 damp[idx] = 1.0
+                if ii == 0:
+                    # start again from the middle of the family for points for which
+                    # the first actions are not in its range
+                    out = todo[change[todo] == numpy.inf]
+                    w[:3, out] = numpy.sign(target[:3, out]) * self._family.middle()
+                    damp[out] = 1.0
+                    continue
                 todo = todo[
                     (change[todo] > 1e-11)
                     & (change[todo] < numpy.inf)
