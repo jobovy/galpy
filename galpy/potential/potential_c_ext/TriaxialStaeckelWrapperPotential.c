@@ -4,11 +4,15 @@
 //args: amp, Dx, Dy, lambda0, mu0, nu0, F0, (L,a,b) of the correction of
 //F(lambda) and of F(nu), the slope, the second derivatives at Dy and Dx, and the
 //values at Dy and Dx of that of F(mu), and the last point at which the gradient was computed, (R,z,phi), with
-//that gradient, (dPhi/dx,dPhi/dy,dPhi/dz)
+//that gradient, (dPhi/dx,dPhi/dy,dPhi/dz), and the same for the second derivatives,
+//(xx,yy,zz,xy,xz,yz)
 #define NREF 3
 #define NCORR 7
 #define NCORRMU 13
 #define NCACHE 18
+#define NCACHE2 24
+// smallest coordinate for the second derivatives along the lines
+#define MINX2 1e-3
 // smallest separation of the coordinates, relative to Dx and to the distances between
 // the foci, and that relative to Dx below which differences of F are integrals of dF
 #define APART 2e-5
@@ -113,6 +117,94 @@ static double staeckel_triaxial_F(int k,double tau,double * dF,
     }
   }
   return F;
+}
+// d^2F/dtau^2 from the wrapped potential for coordinate k, without the corrections
+static double staeckel_triaxial_line2(int k,double tau,
+				      struct potentialArg * potentialArgs){
+  double * args= potentialArgs->args;
+  double foci[3]= { args[1], args[2], 0. };
+  double other0= args[NREF+(k == 0 ? 1 : 0)];
+  double other1= args[NREF+(k == 2 ? 1 : 2)];
+  int n= potentialArgs->nwrapped;
+  struct potentialArg * wrapped= potentialArgs->wrappedPotentialArg;
+  double slope[3], x[3], div[3], first[3], grad[3], hess[3][3];
+  double shift= 0., Phi= 0., dPhi= 0., d2Phi= 0.;
+  double R, phi, c, s, pR, pp, pRR, pRp, pRz, ppz, tt, Rt, a, b;
+  int i, j;
+  for (i=0; i < 3; i++) {
+    double e= foci[i], e1= foci[(i+1)%3], e2= foci[(i+2)%3];
+    slope[i]= ( other0 - e ) * ( other1 - e ) / ( e1 - e ) / ( e2 - e );
+    x[i]= slope[i] * ( tau - e );
+    if ( slope[i] != 0. && x[i] < 0.5 * MINX2 * MINX2 )
+      shift+= ( MINX2 * MINX2 - x[i] ) / slope[i];
+    x[i]= sqrt( fmax( x[i] , 0. ) );
+    div[i]= fmax( x[i] , 0.5 * MINX2 );
+  }
+  // linear extrapolation from where the divisions below are precise
+  if ( shift != 0. )
+    return 2. * staeckel_triaxial_line2(k,tau+shift,potentialArgs)
+      - staeckel_triaxial_line2(k,tau+2.*shift,potentialArgs);
+  R= sqrt( x[0] * x[0] + x[1] * x[1] );
+  phi= atan2( x[1] , x[0] );
+  c= x[0] / R;
+  s= x[1] / R;
+  for (i=0; i < n; i++)
+    Phi+= (wrapped+i)->potentialEval(R,x[2],phi,0.,wrapped+i);
+  pR= -calcRforce(R,x[2],phi,0.,n,wrapped);
+  pp= -calcphitorque(R,x[2],phi,0.,n,wrapped) / R;
+  pRR= calcR2deriv(R,x[2],phi,0.,n,wrapped);
+  pRz= calcRzderiv(R,x[2],phi,0.,n,wrapped);
+  ppz= calczphideriv(R,x[2],phi,0.,n,wrapped) / R;
+  // in the local (R,phi) directions
+  tt= calcphi2deriv(R,x[2],phi,0.,n,wrapped) / R / R + pR / R;
+  Rt= ( calcRphideriv(R,x[2],phi,0.,n,wrapped) - pp ) / R;
+  pRp= c * s * ( pRR - tt ) + ( c * c - s * s ) * Rt;
+  grad[0]= c * pR - s * pp;
+  grad[1]= s * pR + c * pp;
+  grad[2]= -calczforce(R,x[2],phi,0.,n,wrapped);
+  hess[0][0]= c * c * pRR + s * s * tt - 2. * c * s * Rt;
+  hess[1][1]= s * s * pRR + c * c * tt + 2. * c * s * Rt;
+  hess[2][2]= calcz2deriv(R,x[2],phi,0.,n,wrapped);
+  hess[0][1]= hess[1][0]= pRp;
+  hess[0][2]= hess[2][0]= c * pRz - s * ppz;
+  hess[1][2]= hess[2][1]= s * pRz + c * ppz;
+  // with respect to the squares of (x,y,z)
+  for (i=0; i < 3; i++) {
+    first[i]= 0.5 * grad[i] / div[i];
+    dPhi+= slope[i] * first[i];
+  }
+  for (i=0; i < 3; i++)
+    for (j=0; j < 3; j++)
+      d2Phi+= slope[i] * slope[j] * ( hess[i][j] - ( i == j ? 2. * first[i] : 0. ) )
+	/ ( 4. * div[i] * div[j] );
+  a= tau - other0;
+  b= tau - other1;
+  return 2. * Phi + 2. * ( a + b ) * dPhi + a * b * d2Phi;
+}
+// The second derivative of x^2 (1-x)^3 / 2; 0 for x > 1
+static double staeckel_triaxial_d2h(double x){
+  return x < 1. ? ( 1. - x ) * ( 1. - 8. * x + 10. * x * x ) : 0.;
+}
+// d^2F/dtau^2 for coordinate k
+static double staeckel_triaxial_d2F(int k,double tau,
+				    struct potentialArg * potentialArgs){
+  double * args= potentialArgs->args;
+  double out= staeckel_triaxial_line2(k,tau,potentialArgs);
+  double * corr;
+  double L, d, y, d1= args[1] - args[2];
+  if ( k == 1 ) {
+    corr= args + NCORRMU;
+    L= fmin( d1 , args[2] );
+    d= ( tau - args[2] ) / d1;
+    return out + corr[1] * staeckel_triaxial_d2h(d*d1/L)
+      + corr[2] * staeckel_triaxial_d2h((1.-d)*d1/L)
+      - 60. * corr[0] / d1 * d * ( 1. - d ) * ( 1. - 2. * d );
+  }
+  corr= args + NCORR + ( k == 0 ? 0 : 3 );
+  L= corr[0];
+  d= k == 0 ? tau - args[1] : args[2] - tau;
+  y= fmax( 1. - d / L , 0. );
+  return out + ( 12. / L * ( corr[1] + corr[2] * d ) - 8. * corr[2] * y ) / L * y * y;
 }
 // The eigenvalues of diag(Dx,Dy,0) + x x^T, largest first, with Jacobi rotations
 static void staeckel_triaxial_eigen(double * x,double Dx,double Dy,double * tau){
@@ -245,6 +337,101 @@ static double * staeckel_triaxial_gradient(double R,double z,double phi,
   cache[2]= phi;
   return cache + 3;
 }
+// The divided differences F[tau_k,tau_k,tau_{k+1}] and F[tau_k,tau_{k+1},tau_{k+1}];
+// for close coordinates weighted means of d^2F/dtau^2, without the cancellation
+static void staeckel_triaxial_curvature(int k,double * tau,double * dF,double slope,
+					double * out,
+					struct potentialArg * potentialArgs){
+  double focus= potentialArgs->args[1+k];
+  double diff= tau[k] - tau[k+1];
+  double d, at, d2F;
+  int i, j;
+  if ( diff >= NEAR * potentialArgs->args[1] ) {
+    out[0]= ( dF[k] - slope ) / diff;
+    out[1]= ( slope - dF[k+1] ) / diff;
+    return;
+  }
+  out[0]= out[1]= 0.;
+  for (i=k; i < k+2; i++) {
+    d= tau[i] - focus;
+    for (j=0; j < NGAUSS; j++) {
+      at= focus + gaussx[j] * d;
+      d2F= gaussw[j] * fabs(d) * staeckel_triaxial_d2F(i,at,potentialArgs);
+      out[0]+= d2F * ( at - tau[k+1] ) / diff / diff;
+      out[1]+= d2F * ( tau[k] - at ) / diff / diff;
+    }
+  }
+}
+// The second derivatives in (x,y,z), (xx,yy,zz,xy,xz,yz), kept for the others
+static double * staeckel_triaxial_hessian(double R,double z,double phi,
+					  struct potentialArg * potentialArgs){
+  double * args= potentialArgs->args;
+  double * cache= args + NCACHE2;
+  double foci[3]= { args[1], args[2], 0. };
+  static const int ind[6][2]= { {0,0}, {1,1}, {2,2}, {0,1}, {0,2}, {1,2} };
+  double x[3], tau[3], F[3], dF[3], hF[3], den[3], dPhi[3], d2Phi[3][3];
+  double prod[3][3], dtau[3][3], s[2], cl[2], cm[2];
+  double d0, d1, d2, Phi, dlog;
+  int i, j, k, l, n;
+  if ( cache[0] == R && cache[1] == z && cache[2] == phi )
+    return cache + 3;
+  x[0]= R * cos(phi);
+  x[1]= R * sin(phi);
+  x[2]= z;
+  staeckel_triaxial_coords(x,args[1],args[2],tau);
+  for (k=0; k < 3; k++) {
+    F[k]= staeckel_triaxial_F(k,tau[k],dF+k,potentialArgs);
+    hF[k]= 0.5 * staeckel_triaxial_d2F(k,tau[k],potentialArgs);
+  }
+  // The potential is the divided difference F[lambda,mu,nu], and its derivatives are
+  // those with repeated coordinates
+  for (k=0; k < 2; k++) s[k]= staeckel_triaxial_slope(k,tau,F,potentialArgs);
+  staeckel_triaxial_curvature(0,tau,dF,s[0],cl,potentialArgs);
+  staeckel_triaxial_curvature(1,tau,dF,s[1],cm,potentialArgs);
+  d0= tau[0] - tau[1];
+  d1= tau[1] - tau[2];
+  d2= tau[0] - tau[2];
+  Phi= ( s[0] - s[1] ) / d2;
+  dPhi[0]= ( cl[0] - Phi ) / d2;
+  dPhi[1]= ( cl[1] - cm[0] ) / d2;
+  dPhi[2]= ( Phi - cm[1] ) / d2;
+  d2Phi[0][0]= 2. * ( ( hF[0] - cl[0] ) / d0 - dPhi[0] ) / d2;
+  d2Phi[1][1]= 2. * ( ( cl[1] - hF[1] ) / d0 - ( hF[1] - cm[0] ) / d1 ) / d2;
+  d2Phi[2][2]= 2. * ( dPhi[2] - ( cm[1] - hF[2] ) / d1 ) / d2;
+  d2Phi[0][1]= d2Phi[1][0]= ( ( cl[0] - cl[1] ) / d0 - dPhi[1] ) / d2;
+  d2Phi[1][2]= d2Phi[2][1]= ( dPhi[1] - ( cm[0] - cm[1] ) / d1 ) / d2;
+  d2Phi[0][2]= d2Phi[2][0]= ( dPhi[0] - dPhi[2] ) / d2;
+  // dtau_k/dx_i, from its product form
+  den[0]= d0 * d2;
+  den[1]= -d0 * d1;
+  den[2]= d1 * d2;
+  for (k=0; k < 3; k++)
+    for (i=0; i < 3; i++) {
+      prod[k][i]= ( tau[k] - foci[(i+1)%3] ) * ( tau[k] - foci[(i+2)%3] );
+      dtau[k][i]= 2. * x[i] * prod[k][i] / den[k];
+    }
+  for (n=0; n < 6; n++) {
+    i= ind[n][0];
+    j= ind[n][1];
+    cache[3+n]= 0.;
+    for (k=0; k < 3; k++) {
+      dlog= 0.;
+      for (l=0; l < 3; l++) {
+	cache[3+n]+= d2Phi[k][l] * dtau[k][i] * dtau[l][j];
+	if ( l != k ) dlog-= ( dtau[k][j] - dtau[l][j] ) / ( tau[k] - tau[l] );
+      }
+      // and the derivatives of dtau_k/dx_i
+      cache[3+n]+= dPhi[k]
+	* ( ( i == j ? 2. * prod[k][i] / den[k] : 0. ) + dtau[k][i] * dlog
+	    + 2. * x[i] * ( 2. * tau[k] - foci[(i+1)%3] - foci[(i+2)%3] )
+	    * dtau[k][j] / den[k] );
+    }
+  }
+  cache[0]= R;
+  cache[1]= z;
+  cache[2]= phi;
+  return cache + 3;
+}
 double TriaxialStaeckelWrapperPotentialRforce(double R,double z,double phi,
 					      double t,
 					      struct potentialArg * potentialArgs){
@@ -262,4 +449,49 @@ double TriaxialStaeckelWrapperPotentialphitorque(double R,double z,double phi,
 						 struct potentialArg * potentialArgs){
   double * grad= staeckel_triaxial_gradient(R,z,phi,potentialArgs);
   return potentialArgs->args[0] * R * ( sin(phi) * grad[0] - cos(phi) * grad[1] );
+}
+double TriaxialStaeckelWrapperPotentialR2deriv(double R,double z,double phi,
+					       double t,
+					       struct potentialArg * potentialArgs){
+  double * h= staeckel_triaxial_hessian(R,z,phi,potentialArgs);
+  double c= cos(phi), s= sin(phi);
+  return potentialArgs->args[0] * ( c * c * h[0] + s * s * h[1] + 2. * c * s * h[3] );
+}
+double TriaxialStaeckelWrapperPotentialz2deriv(double R,double z,double phi,
+					       double t,
+					       struct potentialArg * potentialArgs){
+  return potentialArgs->args[0]
+    * staeckel_triaxial_hessian(R,z,phi,potentialArgs)[2];
+}
+double TriaxialStaeckelWrapperPotentialRzderiv(double R,double z,double phi,
+					       double t,
+					       struct potentialArg * potentialArgs){
+  double * h= staeckel_triaxial_hessian(R,z,phi,potentialArgs);
+  return potentialArgs->args[0] * ( cos(phi) * h[4] + sin(phi) * h[5] );
+}
+double TriaxialStaeckelWrapperPotentialphi2deriv(double R,double z,double phi,
+						 double t,
+						 struct potentialArg * potentialArgs){
+  double * h= staeckel_triaxial_hessian(R,z,phi,potentialArgs);
+  double * grad= staeckel_triaxial_gradient(R,z,phi,potentialArgs);
+  double c= cos(phi), s= sin(phi);
+  return potentialArgs->args[0] * R
+    * ( R * ( s * s * h[0] + c * c * h[1] - 2. * c * s * h[3] )
+	- c * grad[0] - s * grad[1] );
+}
+double TriaxialStaeckelWrapperPotentialRphideriv(double R,double z,double phi,
+						 double t,
+						 struct potentialArg * potentialArgs){
+  double * h= staeckel_triaxial_hessian(R,z,phi,potentialArgs);
+  double * grad= staeckel_triaxial_gradient(R,z,phi,potentialArgs);
+  double c= cos(phi), s= sin(phi);
+  return potentialArgs->args[0]
+    * ( R * ( c * s * ( h[1] - h[0] ) + ( c * c - s * s ) * h[3] )
+	- s * grad[0] + c * grad[1] );
+}
+double TriaxialStaeckelWrapperPotentialzphideriv(double R,double z,double phi,
+						 double t,
+						 struct potentialArg * potentialArgs){
+  double * h= staeckel_triaxial_hessian(R,z,phi,potentialArgs);
+  return potentialArgs->args[0] * R * ( cos(phi) * h[5] - sin(phi) * h[4] );
 }

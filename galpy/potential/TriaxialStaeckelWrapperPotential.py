@@ -15,6 +15,7 @@
 #   derivatives, such that the force is continuous.
 ###############################################################################
 import copy
+from functools import partial
 
 import numpy
 
@@ -24,8 +25,45 @@ from .Potential import (
     _evaluatePotentials,
     _evaluateRforces,
     _evaluatezforces,
+    evaluatephi2derivs,
+    evaluatephizderivs,
+    evaluateR2derivs,
+    evaluateRphiderivs,
+    evaluateRzderivs,
+    evaluatez2derivs,
 )
 from .WrapperPotential import parentWrapperPotential
+
+
+def _cartesian_derivs(pot, R, z, phi):
+    """The gradient and the second derivatives of a potential in (x,y,z)"""
+    c, s = numpy.cos(phi), numpy.sin(phi)
+    pR, pphi, pz = (
+        -_call(func, pot, R, z, phi)
+        for func in (_evaluateRforces, _evaluatephitorques, _evaluatezforces)
+    )
+    pRR, pzz, pRz, pphiphi, pRphi, pphiz = (
+        _call(partial(func, use_physical=False), pot, R, z, phi)
+        for func in (
+            evaluateR2derivs,
+            evaluatez2derivs,
+            evaluateRzderivs,
+            evaluatephi2derivs,
+            evaluateRphiderivs,
+            evaluatephizderivs,
+        )
+    )
+    # in the local (R,phi) directions
+    tt = pphiphi / R**2.0 + pR / R
+    Rt = pRphi / R - pphi / R**2.0
+    xy = c * s * (pRR - tt) + (c**2.0 - s**2.0) * Rt
+    xz, yz = c * pRz - s / R * pphiz, s * pRz + c / R * pphiz
+    xx = c**2.0 * pRR + s**2.0 * tt - 2.0 * c * s * Rt
+    yy = s**2.0 * pRR + c**2.0 * tt + 2.0 * c * s * Rt
+    return (
+        (c * pR - s * pphi / R, s * pR + c * pphi / R, pz),
+        ((xx, xy, xz), (xy, yy, yz), (xz, yz, pzz)),
+    )
 
 
 def _call(func, pot, R, z, phi, t=0.0):
@@ -56,8 +94,9 @@ _NEAR = 1e-3
 _GAUSS = tuple(
     0.5 * (a + b) for a, b in zip(numpy.polynomial.legendre.leggauss(5), (1.0, 0.0))
 )
-# Smallest coordinate for the derivatives along the lines
+# Smallest coordinate for the first and for the second derivatives along the lines
 _MINX = 1e-6
+_MINX2 = 1e-3
 
 
 def _endpoint_weights(n):
@@ -135,8 +174,9 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         self.hasC = self._value_in_c()
         # (planar orbits use the 3D implementation at z = 0)
         self.hasC_planar = False
-        self.hasC_dxdv = False
-        self.hasC_dxdv3d = False
+        # (that recurses into the wrapped potential, as for hasC)
+        self.hasC_dxdv = self.hasC
+        self.hasC_dxdv3d = self.hasC
         return None
 
     def _value_in_c(self):
@@ -303,6 +343,59 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         )
         return F, (a + b) * Phi + a * b * dPhi + fac
 
+    def _line_2ndderiv(self, k, tau):
+        """d^2F/dtau^2 on the line of _line, without the corrections"""
+        others = [self._ref[i] for i in range(3) if i != k]
+        x2, slope, shift = [], [], 0.0
+        for i, e in enumerate(self._foci):
+            e1, e2 = (self._foci[j] for j in range(3) if j != i)
+            slope.append((others[0] - e) * (others[1] - e) / (e1 - e) / (e2 - e))
+            x2.append(slope[i] * (tau - e))
+            # distance from a focus at which the coordinate that is zero there is large
+            # enough for the divisions below
+            sl = numpy.where(slope[i] == 0.0, 1.0, slope[i])
+            low = (slope[i] != 0.0) & (x2[i] < 0.5 * _MINX2**2.0)
+            shift = shift + numpy.where(low, (_MINX2**2.0 - x2[i]) / sl, 0.0)
+        if numpy.any(shift != 0.0):
+            # linear extrapolation from there
+            near, far = (self._line_2ndderiv(k, tau + n * shift) for n in (1.0, 2.0))
+            return 2.0 * near - far
+        # (coordinates that do not vary can be zero, but do not contribute)
+        x = [numpy.sqrt(numpy.maximum(xx, 0.0)) for xx in x2]
+        div = [numpy.maximum(xi, 0.5 * _MINX2) for xi in x]
+        R, phi = numpy.hypot(x[0], x[1]), numpy.arctan2(x[1], x[0])
+        Phi = _call(_evaluatePotentials, self._pot, R, x[2], phi)
+        grad, hess = _cartesian_derivs(self._pot, R, x[2], phi)
+        # derivatives with respect to the squares of (x,y,z)
+        first = [g / 2.0 / xi for g, xi in zip(grad, div)]
+        dPhi = sum(sl * d for sl, d in zip(slope, first))
+        d2Phi = sum(
+            slope[i]
+            * slope[j]
+            * (hess[i][j] - (2.0 * first[i] if i == j else 0.0))
+            / (4.0 * div[i] * div[j])
+            for i in range(3)
+            for j in range(3)
+        )
+        a, b = tau - others[0], tau - others[1]
+        return 2.0 * Phi + 2.0 * (a + b) * dPhi + a * b * d2Phi
+
+    def _d2F(self, k, tau):
+        """The second derivative of F_k"""
+        out = self._line_2ndderiv(k, tau)
+        if k == 1:
+            d1 = self._foci[0] - self._foci[1]
+            x = (tau - self._foci[1]) / d1
+            L = numpy.minimum(d1, self._foci[1])
+            for c, y in zip(self._curv_mu, (x, 1.0 - x)):
+                y = numpy.minimum(y * d1 / L, 1.0)
+                out = out + c * (1.0 - y) * (1.0 - 8.0 * y + 10.0 * y**2.0)
+            return out - 60.0 * self._corr_mu / d1 * x * (1.0 - x) * (1.0 - 2.0 * x)
+        focus, sign, L, a, b = self._corr[k // 2]
+        x = sign * (tau - focus)
+        y = numpy.maximum(1.0 - x / L, 0.0)
+        return out + (12.0 / L * (a + b * x) - 8.0 * b * y) / L * y**2.0
+
     def _F(self, k, tau, deriv=True):
         """F_k and its derivative, which is None for deriv=False"""
         F, dF = self._line(k, tau, deriv=deriv)
@@ -419,6 +512,110 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
                 out[i] += dPhi[k] * 2.0 * x[i] * (tau[k] - e1) * (tau[k] - e2) / den[k]
         return out
 
+    def _hessian(self, R, z, phi):
+        """The gradient and the second derivatives in (x,y,z)"""
+        R, z, phi = numpy.broadcast_arrays(*(numpy.atleast_1d(a) for a in (R, z, phi)))
+        x, tau = self._coords(R, z, phi)
+        F, dF = zip(*(self._F(k, tau[k]) for k in range(3)))
+        # Half of the second derivatives, the divided differences F[tau_k,tau_k,tau_k]
+        hF = [0.5 * self._d2F(k, tau[k]) for k in range(3)]
+        # The potential is the divided difference F[lambda,mu,nu], and its derivatives
+        # are those with repeated coordinates
+        s0, s1 = self._slope(0, tau, F), self._slope(1, tau, F)
+        d0, d1, d2 = tau[0] - tau[1], tau[1] - tau[2], tau[0] - tau[2]
+        Phi = (s0 - s1) / d2
+        llm, lmm = self._curvature(0, tau, dF, s0)
+        mmn, mnn = self._curvature(1, tau, dF, s1)
+        dPhi = ((llm - Phi) / d2, (lmm - mmn) / d2, (Phi - mnn) / d2)
+        mixed = (((llm - lmm) / d0 - dPhi[1]) / d2, (dPhi[1] - (mmn - mnn) / d1) / d2)
+        d2Phi = numpy.array(
+            [
+                [
+                    2.0 * ((hF[0] - llm) / d0 - dPhi[0]) / d2,
+                    mixed[0],
+                    (dPhi[0] - dPhi[2]) / d2,
+                ],
+                [
+                    mixed[0],
+                    2.0 * ((lmm - hF[1]) / d0 - (hF[1] - mmn) / d1) / d2,
+                    mixed[1],
+                ],
+                [
+                    (dPhi[0] - dPhi[2]) / d2,
+                    mixed[1],
+                    2.0 * (dPhi[2] - (mnn - hF[2]) / d1) / d2,
+                ],
+            ]
+        )
+        # dtau_k/dx_i, from its product form, and the derivatives of that
+        den = (d0 * d2, -d0 * d1, d1 * d2)
+        e = self._foci
+        prod = [[(t - e[i - 1]) * (t - e[i - 2]) for i in range(3)] for t in tau]
+        dtau = numpy.array(
+            [[2.0 * x[i] * prod[k][i] / den[k] for i in range(3)] for k in range(3)]
+        )
+        grad = sum(dPhi[k] * dtau[k] for k in range(3))
+        hess = numpy.einsum("kl...,ki...,lj...->ij...", d2Phi, dtau, dtau)
+        for k in range(3):
+            for i in range(3):
+                hess[i, i] += dPhi[k] * 2.0 * prod[k][i] / den[k]
+                for j in range(3):
+                    dlog = -sum(
+                        (dtau[k, j] - dtau[l, j]) / (tau[k] - tau[l])
+                        for l in range(3)
+                        if l != k
+                    )
+                    hess[i, j] += dPhi[k] * (
+                        dtau[k, i] * dlog
+                        + 2.0
+                        * x[i]
+                        * (2.0 * tau[k] - e[i - 1] - e[i - 2])
+                        * dtau[k, j]
+                        / den[k]
+                    )
+        return grad, hess
+
+    def _curvature(self, k, tau, dF, slope):
+        """The divided differences F[tau_k,tau_k,tau_{k+1}] and
+        F[tau_k,tau_{k+1},tau_{k+1}]; for close coordinates weighted means of
+        d^2F/dtau^2 between them, without the cancellation"""
+        focus, diff = self._foci[k], tau[k] - tau[k + 1]
+        out = [(dF[k] - slope) / diff, (slope - dF[k + 1]) / diff]
+        near = diff < _NEAR * self._foci[0]
+        if numpy.any(near):
+            mean = [0.0, 0.0]
+            for i, end in ((k, tau[k]), (k + 1, tau[k + 1])):
+                for node, weight in zip(*_GAUSS):
+                    at = focus + node * (end - focus)
+                    d2F = weight * numpy.fabs(end - focus) * self._d2F(i, at)
+                    mean[0] = mean[0] + d2F * (at - tau[k + 1])
+                    mean[1] = mean[1] + d2F * (tau[k] - at)
+            out = [numpy.where(near, m / diff**2.0, o) for m, o in zip(mean, out)]
+        return out
+
+    def _2ndderiv(self, component, R, z, phi):
+        """The second derivatives in R, z, and phi"""
+        shape = numpy.broadcast(R, z, phi).shape
+        (dx, dy, _), h = self._hessian(R, z, phi)
+        R, phi = numpy.atleast_1d(R), numpy.atleast_1d(phi)
+        c, s = numpy.cos(phi), numpy.sin(phi)
+        out = {
+            "R2": lambda: c**2.0 * h[0, 0] + s**2.0 * h[1, 1] + 2.0 * c * s * h[0, 1],
+            "z2": lambda: h[2, 2],
+            "Rz": lambda: c * h[0, 2] + s * h[1, 2],
+            "phi2": lambda: (
+                R**2.0 * (s**2.0 * h[0, 0] + c**2.0 * h[1, 1] - 2.0 * c * s * h[0, 1])
+                - R * (c * dx + s * dy)
+            ),
+            "Rphi": lambda: (
+                R * (c * s * (h[1, 1] - h[0, 0]) + (c**2.0 - s**2.0) * h[0, 1])
+                - s * dx
+                + c * dy
+            ),
+            "phiz": lambda: R * (c * h[1, 2] - s * h[0, 2]),
+        }[component]()
+        return numpy.reshape(out, shape)[()]
+
     def _force(self, component, R, z, phi):
         """The force in R, phi (torque), or z"""
         shape = numpy.broadcast(R, z, phi).shape
@@ -439,3 +636,21 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
 
     def _phitorque(self, R, z, phi=0.0, t=0.0):
         return self._force("phi", R, z, phi)
+
+    def _R2deriv(self, R, z, phi=0.0, t=0.0):
+        return self._2ndderiv("R2", R, z, phi)
+
+    def _z2deriv(self, R, z, phi=0.0, t=0.0):
+        return self._2ndderiv("z2", R, z, phi)
+
+    def _Rzderiv(self, R, z, phi=0.0, t=0.0):
+        return self._2ndderiv("Rz", R, z, phi)
+
+    def _phi2deriv(self, R, z, phi=0.0, t=0.0):
+        return self._2ndderiv("phi2", R, z, phi)
+
+    def _Rphideriv(self, R, z, phi=0.0, t=0.0):
+        return self._2ndderiv("Rphi", R, z, phi)
+
+    def _phizderiv(self, R, z, phi=0.0, t=0.0):
+        return self._2ndderiv("phiz", R, z, phi)

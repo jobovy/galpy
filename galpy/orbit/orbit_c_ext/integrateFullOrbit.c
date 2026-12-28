@@ -1064,8 +1064,15 @@ void parse_leapFuncArgs_Full(int npot,
       potentialArgs->Rforce= &TriaxialStaeckelWrapperPotentialRforce;
       potentialArgs->zforce= &TriaxialStaeckelWrapperPotentialzforce;
       potentialArgs->phitorque= &TriaxialStaeckelWrapperPotentialphitorque;
-      // 18 params + 6 slots for the last gradient (see the .c file)
-      potentialArgs->nargs= (int) 24;
+      potentialArgs->R2deriv= &TriaxialStaeckelWrapperPotentialR2deriv;
+      potentialArgs->z2deriv= &TriaxialStaeckelWrapperPotentialz2deriv;
+      potentialArgs->Rzderiv= &TriaxialStaeckelWrapperPotentialRzderiv;
+      potentialArgs->phi2deriv= &TriaxialStaeckelWrapperPotentialphi2deriv;
+      potentialArgs->Rphideriv= &TriaxialStaeckelWrapperPotentialRphideriv;
+      potentialArgs->zphideriv= &TriaxialStaeckelWrapperPotentialzphideriv;
+      // 18 params + 6 slots for the last gradient and 9 for the last second
+      // derivatives (see the .c file)
+      potentialArgs->nargs= (int) 33;
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;

@@ -1947,6 +1947,73 @@ def test_triaxialstaeckelwrapper_c():
     return None
 
 
+# Test integrate_dxdv in C for TriaxialStaeckelWrapperPotential
+def test_TriaxialStaeckelWrapperPotential_dxdv_c():
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+    from galpy.potential.Potential import _check_c
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    wrap = TriaxialStaeckelWrapperPotential(pot=pot, delta1=0.33, delta2=0.46)
+    assert _check_c(wrap, dxdv3d=True) and _check_c(wrap.toPlanar(), dxdv=True)
+
+    def matrix(potential, vxvv, time, method):
+        out = []
+        for dxdv in numpy.eye(len(vxvv)):
+            o = Orbit(vxvv)
+            o.integrate_dxdv(
+                dxdv,
+                numpy.linspace(0.0, time, 11),
+                potential,
+                method=method,
+                rectIn=True,
+                rectOut=True,
+                rtol=1e-10,
+                atol=1e-10,
+            )
+            out.append(o.getOrbit_dxdv()[-1])
+        return numpy.array(out).T
+
+    for potential, vxvv in (
+        (wrap, [1.0, 0.1, 0.9, 0.1, 0.1, 0.3]),
+        (wrap, [0.3, 0.1, 0.05, 0.8, 0.9, 1.5]),
+        (wrap.toPlanar(), [1.0, 0.1, 0.9, 0.3]),
+    ):
+        short = [matrix(potential, vxvv, 0.3, m) for m in ("dop853_c", "dop853")]
+        assert numpy.all(numpy.fabs(short[0] - short[1]) < 1e-7), (
+            "integrate_dxdv in C and Python differ for TriaxialStaeckelWrapperPotential"
+        )
+        # over a long time, the matrix of the flow is symplectic
+        flow, n = matrix(potential, vxvv, 10.0, "dop853_c"), len(vxvv) // 2
+        form = numpy.kron([[0.0, 1.0], [-1.0, 0.0]], numpy.eye(n))
+        assert numpy.all(numpy.fabs(flow.T @ form @ flow - form) < 1e-5), (
+            "The flow in TriaxialStaeckelWrapperPotential in C is not symplectic"
+        )
+    # From a point on a focal curve, against displaced orbits: Python takes too long
+    x, y, z, vx, vy, vz = (
+        numpy.array([0.0, 0.264, 0.6 * numpy.hypot(0.33, 0.46), -0.05, 0.1, 0.1])
+        + 1e-5 * numpy.vstack((numpy.zeros(6), numpy.eye(6), -numpy.eye(6)))
+    ).T
+    R = numpy.hypot(x, y)
+    vxvv = numpy.array(
+        [R, (x * vx + y * vy) / R, (x * vy - y * vx) / R, z, vz, numpy.arctan2(y, x)]
+    ).T
+    flow = matrix(wrap, vxvv[0], 0.3, "dop853_c")
+    o = Orbit(vxvv)
+    ts = numpy.linspace(0.0, 0.3, 11)
+    o.integrate(ts, wrap, method="dop853_c")
+    end = numpy.array(
+        [getattr(o, c)(ts[-1]) for c in ("x", "y", "z", "vx", "vy", "vz")]
+    )
+    assert numpy.all(numpy.fabs(flow - (end[:, 1:7] - end[:, 7:]) / 2e-5) < 1e-3), (
+        "integrate_dxdv in C is wrong from a focal curve of TriaxialStaeckelWrapperPotential"
+    )
+    return None
+
+
 # Test TriaxialStaeckelWrapperPotential in C for a small delta1, close to the z axis
 def test_triaxialstaeckelwrapper_smalldelta1_c():
     from galpy.orbit import Orbit
