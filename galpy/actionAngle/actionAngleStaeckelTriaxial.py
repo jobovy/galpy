@@ -8,6 +8,9 @@
 #
 #      methods:
 #             __call__: returns (jr,lz,jz) = (J_lambda,J_mu,J_nu)
+#             orbit_class: returns the orbit class
+#
+#      function: estimateDeltaStaeckelTriaxial: estimates delta1 and delta2
 #
 ###############################################################################
 # Notation: with Dy = delta2^2 and Dx = delta1^2 + delta2^2, the ellipsoidal
@@ -28,9 +31,23 @@ from ..potential.Potential import (
     PotentialError,
     _accepts_node_array,
     _check_potential_list_and_deprecate,
+    _evaluatephitorques,
     _evaluatePotentials,
+    _evaluateRforces,
+    _evaluatezforces,
+    evaluatephi2derivs,
+    evaluatephizderivs,
+    evaluateR2derivs,
+    evaluateRphiderivs,
+    evaluateRzderivs,
+    evaluatez2derivs,
 )
 from ..util import conversion
+from ..util.conversion import (
+    actionAngle_physical_input,
+    physical_conversion,
+    potential_physical_input,
+)
 from .actionAngle import UnboundError, actionAngle
 
 # smallest focal length used: the axisymmetric limit delta1 -> 0 is approached
@@ -42,6 +59,12 @@ _NSCAN = 24
 _USTEP = 0.1
 _NUSTEP = 250
 _NBISECT = 52
+_CLASSES = numpy.array(
+    [
+        ["short-axis tube", "outer long-axis tube"],
+        ["box", "inner long-axis tube"],
+    ]
+)
 
 
 def _expand(arr, like):
@@ -351,6 +374,37 @@ class actionAngleStaeckelTriaxial(actionAngle):
             out.append(numpy.where(rot & (sense < 0.0), -action, action))
         return tuple(out)
 
+    @actionAngle_physical_input
+    def orbit_class(self, *args, **kwargs):
+        """
+        Determine the orbit class in the Staeckel approximation.
+
+        Parameters
+        ----------
+        *args : tuple
+            Either:
+            a) R,vR,vT,z,vz,phi:
+                1) floats: phase-space value for single object (each can be a Quantity)
+                2) numpy.ndarray: [N] phase-space values for N objects (each can be a Quantity)
+            b) Orbit instance: initial condition used if that's it, orbit(t) if there is a time given as well as the second argument
+        delta1: float, numpy.ndarray, or Quantity, optional
+            can be used to override the object-wide focal length delta1; can also be an array with length N to allow different delta1 for different phase-space points
+        delta2: float, numpy.ndarray, or Quantity, optional
+            same for delta2
+
+        Returns
+        -------
+        numpy.ndarray
+            array of 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube'
+
+        Notes
+        -----
+        - The class is that of the point: along an orbit close to the boundary between two classes, it can change in a potential that is not a Staeckel potential.
+        - 2026-12-21 - Written - Bovy (UofT)
+        """
+        limits = self._limits(self._setup(args, kwargs))
+        return _CLASSES[limits[0][2].astype(int), limits[2][3].astype(int)]
+
 
 def _split(a, b, product):
     """a >= 0 and b >= 0 with the smaller one computed from their product"""
@@ -403,3 +457,89 @@ def _turning_point(func, x0, end):
             numpy.where(negative, mid, outside),
         )
     return numpy.where(found, inside, end), ~found
+
+
+@potential_physical_input
+@physical_conversion("position", pop=True)
+def estimateDeltaStaeckelTriaxial(pot, R, z, *, phi, delta0=1e-6):
+    """
+    Estimate good values for the focal lengths delta1 and delta2 of actionAngleStaeckelTriaxial
+
+    Parameters
+    ----------
+    pot : Potential instance or a combined potential formed using addition (pot1+pot2+…)
+    R : float or numpy.ndarray
+        Galactocentric cylindrical radius; the last axis runs over the positions that are fit together, for example those along an orbit
+    z : float or numpy.ndarray
+        vertical height
+    phi : float or numpy.ndarray
+        azimuth
+    delta0 : float, optional
+        smallest value to return, for example for delta1 in an axisymmetric potential
+
+    Returns
+    -------
+    numpy.ndarray
+        [delta1,delta2]; for arrays R of shape [...,N], of shape [2,...]
+
+    Notes
+    -----
+    - In a Staeckel potential with F = diag(delta1^2+delta2^2,delta2^2,0) and any two axes i and j, (F_i-F_j) d_i d_j Phi = -3 (x_i d_j-x_j d_i) Phi - sum_k x_k (x_i d_j-x_j d_i) d_k Phi, with the last derivatives acting on Phi only. The estimate is the least-squares solution of these equations over the three pairs of axes and all positions.
+    - For an axisymmetric potential, the equation for the x and z axes is that of estimateDeltaStaeckel.
+    - Using the positions along an orbit, or those of a sample of orbits of similar energy, gives much better actions than using a single position.
+    - 2026-12-21 - Written - Bovy (UofT)
+    """
+    pot = _check_potential_list_and_deprecate(pot)
+    R, z, phi = numpy.broadcast_arrays(*numpy.atleast_1d(R, z, phi))
+    # The symmetry planes do not constrain the focal lengths: move off them
+    x = [R * numpy.cos(phi), R * numpy.sin(phi), z]
+    x = [numpy.where(numpy.fabs(xi) < 1e-4, 1e-4, xi) for xi in x]
+    R, phi = numpy.hypot(x[0], x[1]), numpy.arctan2(x[1], x[0])
+    c, s = numpy.cos(phi), numpy.sin(phi)
+    internal = {"use_physical": False}
+    # Cylindrical, then Cartesian first and second derivatives of the potential
+    fR, fz, fphi, RR, zz, Rz, pp, Rp, pz = (
+        sign
+        * numpy.array(
+            [
+                func(pot, tR, tz, phi=tphi, **kw)
+                for tR, tz, tphi in zip(R.flat, x[2].flat, phi.flat)
+            ]
+        ).reshape(R.shape)
+        for sign, func, kw in (
+            (-1.0, _evaluateRforces, {}),
+            (-1.0, _evaluatezforces, {}),
+            (-1.0, _evaluatephitorques, {}),
+            (1.0, evaluateR2derivs, internal),
+            (1.0, evaluatez2derivs, internal),
+            (1.0, evaluateRzderivs, internal),
+            (1.0, evaluatephi2derivs, internal),
+            (1.0, evaluateRphiderivs, internal),
+            (1.0, evaluatephizderivs, internal),
+        )
+    )
+    tt = fR / R + pp / R**2.0
+    Rt = Rp / R - fphi / R**2.0
+    grad = [c * fR - s * fphi / R, s * fR + c * fphi / R, fz]
+    xy = s * c * (RR - tt) + (c**2.0 - s**2.0) * Rt
+    xz, yz = c * Rz - s * pz / R, s * Rz + c * pz / R
+    hess = [
+        [c**2.0 * RR - 2.0 * s * c * Rt + s**2.0 * tt, xy, xz],
+        [xy, s**2.0 * RR + 2.0 * s * c * Rt + c**2.0 * tt, yz],
+        [xz, yz, zz],
+    ]
+    # Normal equations for (delta1^2,delta2^2)
+    A11, A12, A22, b1, b2 = numpy.zeros((5,) + R.shape[:-1])
+    for i, j, c1, c2 in ((0, 1, 1.0, 0.0), (1, 2, 0.0, 1.0), (0, 2, 1.0, 1.0)):
+        rhs = -3.0 * (x[i] * grad[j] - x[j] * grad[i]) - sum(
+            x[k] * (x[i] * hess[j][k] - x[j] * hess[i][k]) for k in range(3)
+        )
+        h2 = numpy.sum(hess[i][j] ** 2.0, axis=-1)
+        hr = numpy.sum(hess[i][j] * rhs, axis=-1)
+        A11, A12, A22 = A11 + c1 * h2, A12 + c1 * c2 * h2, A22 + c2 * h2
+        b1, b2 = b1 + c1 * hr, b2 + c2 * hr
+    det = A11 * A22 - A12**2.0
+    d1, d2 = (A22 * b1 - A12 * b2) / det, (A11 * b2 - A12 * b1) / det
+    # When one is negative, it is zero in the constrained solution
+    d1, d2 = numpy.where(d2 < 0.0, b1 / A11, d1), numpy.where(d1 < 0.0, b2 / A22, d2)
+    return numpy.sqrt(numpy.maximum([d1, d2], delta0**2.0))

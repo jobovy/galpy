@@ -30,6 +30,9 @@ UnboundError = actionAngle.UnboundError
 # Functions
 #
 estimateDeltaStaeckel = actionAngleStaeckel.estimateDeltaStaeckel
+estimateDeltaStaeckelTriaxial = (
+    actionAngleStaeckelTriaxial.estimateDeltaStaeckelTriaxial
+)
 estimateBIsochrone = actionAngleIsochroneApprox.estimateBIsochrone
 dePeriod = actionAngleIsochroneApprox.dePeriod
 #

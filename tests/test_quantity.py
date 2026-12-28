@@ -13504,6 +13504,20 @@ def test_actionAngleStaeckelTriaxial_units():
             assert numpy.all(numpy.fabs((q / kpc / kms).to_value("") - j) < 1e-10)
 
 
+def test_estimateDeltaStaeckelTriaxial_units():
+    from galpy.actionAngle import estimateDeltaStaeckelTriaxial
+    from galpy.potential import PerfectEllipsoidPotential
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    potu = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6, ro=9.0, vo=230.0)
+    est = estimateDeltaStaeckelTriaxial(pot, 0.5, 0.2, phi=0.4)
+    estu = estimateDeltaStaeckelTriaxial(
+        potu, 4.5 * units.kpc, 1.8 * units.kpc, phi=0.4 * units.rad
+    )
+    assert numpy.all(numpy.fabs(estu.to_value(units.kpc) / 9.0 - est) < 1e-10)
+    return None
+
+
 def test_actionAngleStaeckelGrid_setup_delta_units():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.potential import MWPotential
