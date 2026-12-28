@@ -42,9 +42,10 @@ static const double HCURV[3]= {1.e-2,1.e-2,3.e-3};
 #define NOISE_AMPL 0.3
 #define MAXITER 100
 //Columns of the input: coordinates (u,p,q), their momenta, signs of (x,y,z),
-//delta1^2, delta2^2, and v^T (L-n) v / 2 without L-n and for n = nu and mu; and
-//of the output: actions, frequencies, angles, class, smallest and largest (u,p,q)
-#define NCOLIN 14
+//delta1^2, delta2^2, v^2 / 2, v^T (L-nu) v / 2, and the kinetic part of G(tau) at
+//tau = delta1^2+delta2^2, delta2^2, and 0; and of the output: actions,
+//frequencies, angles, class, smallest and largest (u,p,q)
+#define NCOLIN 16
 #define NCOLOUT 16
 //Macros to export functions in DLL on different OS
 #if defined(_WIN32)
@@ -63,7 +64,7 @@ struct triaxialArg{
   double Dx, Dy, d1;
   double coords[3]; // (u,p,q) of the point
   double sn[3], cs[3]; // their sines and cosines (hyperbolic for u)
-  double T, K, G0, Phi0; // see _separate and _G in Python
+  double T, lower, upper, G0, Phi0; // see _separate and _G in Python
   bool mirror; // y = pi/2 - q rather than y = q
   int npot;
   struct potentialArg * pots;
@@ -129,7 +130,7 @@ static inline double weight(double tau,struct triaxialArg * p){
 //from the terms that it is the sum of; see _G in Python
 static double momentum2AndError(double y,struct triaxialArg * p,double * err){
   int ii, k= p->k;
-  double sn[3], cs[3], tau, diff, dm, dn;
+  double sn[3], cs[3], tau, diff, dm, dn, kin1, kin2, kin3;
   double x= p->mirror ? 0.5 * M_PI - y : y, x0= p->coords[k];
   for (ii=0; ii < 3; ii++) {
     sn[ii]= p->sn[ii];
@@ -155,12 +156,26 @@ static double momentum2AndError(double y,struct triaxialArg * p,double * err){
   if ( k == 0 ) { dm= lm; dn= ln; }
   else if ( k == 1 ) { dm= -lm; dn= mn; }
   else { dm= -ln; dn= -mn; }
+  // The kinetic part, interpolated between the point and a symmetry plane
+  if ( k == 0 && diff >= 0. ) {
+    kin1= diff * p->T * dm;
+    kin2= diff * p->upper;
+    kin3= p->G0;
+  }
+  else {
+    double size= k == 2 ? p->Dy : p->d1;
+    double * near= diff >= 0. ? cs : sn, * near0= diff >= 0. ? p->cs : p->sn;
+    double sq= near[k] * near[k], sq0= near0[k] * near0[k];
+    kin1= diff * p->T * size * (diff >= 0. ? -sq : sq);
+    kin2= fabs(diff) / (size * sq0) * (diff >= 0. ? p->upper : p->lower);
+    kin3= sq / sq0 * p->G0;
+  }
   double Phi= potEllipsoidal(sn,cs,p), w= 2. * weight(tau,p);
   if ( err )
     *err= ROUNDING * fabs(w)
-      * ( fabs(diff) * (p->T * fabs(dm) + fabs(p->K)) + fabs(p->G0)
+      * ( fabs(kin1) + fabs(kin2) + fabs(kin3)
 	  + fabs(dm * dn) * (fabs(Phi) + fabs(p->Phi0)) );
-  return w * (diff * (p->T * dm + p->K) + p->G0 - dm * dn * (Phi - p->Phi0));
+  return w * (kin1 + kin2 + kin3 - dm * dn * (Phi - p->Phi0));
 }
 static double momentum2(double y,struct triaxialArg * p){
   return momentum2AndError(y,p,NULL);
@@ -400,7 +415,8 @@ static int evalPoint(double * in,double * out,int npot,
       p->cs[ii]= cs[ii];
     }
     p->T= *(in+11);
-    p->K= *(in+(k < 2 ? 12 : 13));
+    p->lower= *(in+13+k);
+    p->upper= *(in+12+k);
     p->G0= 0.5 * mom[k] * mom[k] / weight(tauOf(coords[k],p),p);
     p->Phi0= k == 0 ? potEllipsoidal(sn,cs,p) : par[0].Phi0;
     double qend= 0.5 * M_PI;
