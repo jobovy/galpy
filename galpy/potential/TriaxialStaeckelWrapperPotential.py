@@ -226,6 +226,13 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             side / width * (dF @ deriv)[:, None],
         )
 
+    def __copy__(self):
+        """A shallow copy; without this, wrappers are copied by setting them up again,
+        which takes much longer"""
+        out = object.__new__(type(self))
+        out.__dict__.update(self.__dict__)
+        return out
+
     def _select(self, indx):
         """The potential with the rows indx of its arrays of reference points"""
         out = copy.copy(self)
