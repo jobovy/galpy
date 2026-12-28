@@ -217,7 +217,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
         Notes
         -----
-        - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point; one of the orbit class of the inverse is then preferred over one on the other side of the boundary between long-axis tubes and other orbits. For tori with given actions, there is a warning if the torus found is not of the orbit class of the inverse. The class of each point's torus is given by orbit_class, for example to leave out points of another class.
+        - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point; one of the orbit class of the inverse is then preferred over one on the other side of the boundary between long-axis tubes and other orbits. For tori with given actions, there is a warning if the torus found is not of the orbit class of the inverse. Rarely, two tori of the orbit class of the inverse, each with its own Staeckel potential, pass through a point; there is no warning for this. The class of each point's torus is given by orbit_class, for example to leave out points of another class.
         - For a family of tori (setup_interp=True), the actions, frequencies, and angles are those of the family: they are found by iteration, starting from those of the Staeckel potential of the torus through each point, until the family returns the point. Points that are of another orbit class or outside the range of the family are NaN, with a warning. EccZmaxRperiRap and orbit_class use the Staeckel potential of the torus.
         - 2026-12-22 - Written - Bovy (UofT)
         """
@@ -598,7 +598,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
                         break
                     far = numpy.where(inside, far + _SCANSTEP, far)
                 else:
-                    raise UnboundError("Orbit seems to be unbound")
+                    if self._model is None:
+                        raise UnboundError("Orbit seems to be unbound")
+                    # (in the potential of a torus that is not that of the point)
+                    s["bad"] = s.get("bad", False) | inside
             else:
                 far = numpy.full_like(x0, numpy.pi / 2.0)
             near = numpy.maximum(x0, far - _SCANSTEP) if k == 0 else x0
