@@ -188,8 +188,8 @@ def test_fallback_table_matches_installed_backends():
     # module lacks (hasattr, under the _NATIVE_ALIASES name); the UNRELIABLE set
     # is the opposite (must be present, else there is nothing to override).
     tier12 = [
-        "gammaln", "gamma", "gammainc", "gammaincc", "erf", "erfc", "i0", "i1",
-        "hyp2f1", "hyp1f1", "ellipk", "ellipe", "elliprf", "k0", "k1", "kn", "iv", "sici",
+        "elliprf", "gammaln", "gamma", "gammainc", "gammaincc", "erf", "erfc", "i0", "i1",
+        "hyp2f1", "hyp1f1", "ellipk", "ellipe", "k0", "k1", "kn", "iv", "sici",
         "exp1",
     ]  # fmt: skip
     for backend in AD_BACKENDS:
