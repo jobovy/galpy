@@ -23,6 +23,7 @@ from galpy.actionAngle import (
 from galpy.backend import as_numpy
 from galpy.potential import (
     LogarithmicHaloPotential,
+    MiyamotoNagaiPotential,
     PerfectEllipsoidPotential,
     RotateAndTiltWrapperPotential,
 )
@@ -692,6 +693,31 @@ def test_family_parameters_all_classes(backend):
         forward, reverse = _forward_and_reverse(lambda q: torch.stack(f(q)), x)
         assert numpy.all(numpy.fabs(forward - reverse) < 1e-9)
         assert numpy.all(numpy.amax(numpy.fabs(forward), axis=0) > 1e-3)
+
+
+@pytest.mark.skipif("jax" not in BACKENDS, reason="needs jax")
+def test_family_parameters_thin_disk():
+    # under a trace, the numbers of points for the energies of the tori are fixed, but
+    # frequencies are as accurate as NumPy's, also in a thin disk
+    def frequencies(q):
+        pot = MiyamotoNagaiPotential(amp=0.6, a=0.4, b=0.03)
+        pot += LogarithmicHaloPotential(amp=0.6, b=0.9, q=q, core=0.2)
+        aAI = actionAngleStaeckelTriaxialInverse(
+            pot=pot,
+            delta1=0.33,
+            delta2=0.46,
+            orbit_class="short-axis tube",
+            setup_interp=True,
+            nR=4,
+            nshape=5,
+        )
+        return aAI.xvFreqs(*js, *angles)[6:]
+
+    js = numpy.array([[0.01, 0.05, 0.1], [0.9, 0.8, 0.7], [0.002, 0.005, 0.02]])
+    angles = numpy.ones((3, 3))
+    ref = _array(frequencies(0.85))
+    out = as_numpy(jax.jit(lambda q: jnp.stack(frequencies(q)))(0.85))
+    assert numpy.all(numpy.fabs(out / ref - 1.0) < 3e-5)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
