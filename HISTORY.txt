@@ -1013,7 +1013,9 @@ at release.]
 
 - [slot 82]
 
-- [slot 83]
+- ``actionAngleStaeckelTriaxialInverse``: fixed the frequencies of families of
+  tori with fitted focal lengths (``delta1='fit', delta2='fit'``), which could
+  be wrong by several percent.
 
 - [slot 84]
 

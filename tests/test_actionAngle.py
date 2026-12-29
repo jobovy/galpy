@@ -20793,6 +20793,45 @@ def test_actionAngleStaeckelTriaxialInverse_interp_fit(orbit_class):
 
 
 # Test that focal lengths can only be fitted both and for a family
+def test_actionAngleStaeckelTriaxialInverse_interp_fit_freqs():
+    # The frequencies of a family with fitted focal lengths are the derivatives of the
+    # mean of the Hamiltonian over each torus with respect to its actions
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential, evaluatePotentials
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=pot,
+        delta1="fit",
+        delta2="fit",
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.4,
+        nR=3,
+        nshape=6,
+    )
+    phases = 2.0 * numpy.pi * (numpy.arange(12) + 0.5) / 12.0
+    angles = [a.ravel() for a in numpy.meshgrid(phases, phases, phases)]
+
+    def energy(j):
+        R, vR, vT, z, vz, phi = aAI(*j, *angles)
+        return numpy.mean(
+            evaluatePotentials(pot, R, z, phi=phi) + (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
+        )
+
+    eps = 2e-3
+    for j in ((0.05, 1.0, 0.1), (0.1, 0.9, 0.1)):
+        Omega = numpy.ravel(aAI.Freqs(*j))
+        dEdJ = [
+            (energy(j + dj) - energy(j - dj)) / (2.0 * eps) for dj in eps * numpy.eye(3)
+        ]
+        assert numpy.all(numpy.fabs(Omega - dEdJ) < 5e-3 * numpy.amax(Omega)), (
+            "Frequencies are not the derivatives of the energy for fitted focal lengths"
+        )
+    return None
+
+
 def test_actionAngleStaeckelTriaxialInverse_interp_fit_errors():
     from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
     from galpy.potential import LogarithmicHaloPotential

@@ -1895,6 +1895,7 @@ class _Family:
         y, p = self._coordinates(_take_tori(fixed, which), phi)
         grid = [g.ravel() for g in numpy.indices(size)]
         y, p = ([v[k][grid[k]] for k in range(3)] for v in (y, p))
+        # matrix[k,j]: the derivative of angle j with respect to phase k
         matrix = numpy.array([matrix[:, k, grid[k]] for k in range(3)])
         foci = tori["variables"][3:, i]
         if tori["chain"] is not None:
@@ -1908,7 +1909,7 @@ class _Family:
                 order *= 1.0 if motion == "radial" else 2.0
                 order = order.reshape([-1 if m == k else 1 for m in range(3)])
                 deriv = numpy.fft.ifftn(1j * order * shift, axes=(1, 2, 3)).real
-                matrix[:, k] += tori["dxdJ"][i].T @ deriv.reshape((3, -1))
+                matrix[k] += tori["dxdJ"][i].T @ deriv.reshape((3, -1))
         R, vR, vT, z, vz, phi = _phase_space(y, p, *foci)
         K = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
         # d(angles) = det(matrix) d(phases)
