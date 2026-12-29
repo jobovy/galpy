@@ -138,3 +138,21 @@ def test_helpers_take_the_fallback_when_torch_is_not_imported():
         # the point of the guard: neither helper imported torch to answer
         assert "torch" not in sys.modules, "the numpy-only path must not import torch"
     assert built == [21], "the wrapped builder must run exactly once"
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_eager_memo_applies_on_jax_when_torch_is_not_imported():
+    # without torch none of its transforms can be active, so values are reused,
+    # and torch is not imported to find that out
+    import sys
+    from unittest import mock
+
+    from galpy.backend._namespaces import eager_memo_applies
+
+    class Owner:
+        pass
+
+    with mock.patch.dict(sys.modules):  # copies; restored on exit
+        sys.modules.pop("torch", None)
+        assert eager_memo_applies(Owner(), jnp.asarray(2.0))
+        assert "torch" not in sys.modules
