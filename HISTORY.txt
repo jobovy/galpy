@@ -611,7 +611,9 @@ at release.]
   for the old values), and no longer change the input array (values below 1e-6
   were set to 1e-6).
 
-- [slot 75]
+- Made the ellipsoidal potentials (e.g., ``TriaxialNFWPotential``) faster in
+  C, including orbit integration, and, for up to about a thousand positions, in
+  Python.
 
 - [slot 76]
 
