@@ -12265,6 +12265,13 @@ def test_scf_tupleindexwarning():
 def test_scf_xiToR():
     from galpy.potential.SCFPotential import _RToxi, _xiToR
 
+    # _RToxi must not warn about uninitialized output (numpy.divide where=)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _RToxi(1.4)
+        _RToxi(numpy.inf)
+        _RToxi(numpy.array([0.0, 1.4, numpy.inf]))
+
     a = numpy.pi
     r = 1.4
     assert numpy.fabs(_xiToR(_RToxi(r, a=a), a=a) - r) < 1e-10, (
@@ -12312,6 +12319,22 @@ def test_scf_xiToR():
     assert numpy.all(numpy.fabs(_RToxi(_xiToR(xi, a=a), a=a) - xi) < 1e-10), (
         "_RToxi and _xiToR aren't each other's inverse in  r <-> xi conversion used in SCF potential"
     )
+    return None
+
+
+def test_dehnenbar_incomplete_omegab_parameters():
+    # omegab without rb/Af used to fail later with a cryptic TypeError
+    # ('<=' not supported between float and NoneType) on evaluation
+    for kwargs in (
+        {"omegab": 1.0},
+        {"omegab": 1.0, "rb": 0.5},
+        {"omegab": 1.0, "Af": 0.01},
+    ):
+        with pytest.raises(ValueError, match="must be provided together"):
+            potential.DehnenBarPotential(**kwargs)
+    # Complete omegab branch and default chi branch still work
+    potential.DehnenBarPotential(omegab=1.0, rb=0.5, Af=0.01)
+    potential.DehnenBarPotential()
     return None
 
 
