@@ -542,7 +542,10 @@ class Family:
         diff, deriv = family._misfit(x.T, self._split(point))
         deriv = stop_gradient(xp.permute_dims(deriv, (2, 0, 1)))
         change = _solve(xp, deriv, diff.T)
-        x = (x - _pick(xp, found, change, 0.0 * x)).T
+        x = x - _pick(xp, found, change, 0.0 * x)
+        # (within the range of the labels, whose edges are the planar orbits)
+        now = stop_gradient(x)
+        x = (x + (xp.clip(now, self._lo, self._hi) - now)).T
         t = family._tori(x, integrals=nout > 3)
         y, p = family._point(self._split(point), t["variables"][3:])
         # the sense of rotation of the coordinates for the positive actions

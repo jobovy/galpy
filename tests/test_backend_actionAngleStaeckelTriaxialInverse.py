@@ -446,6 +446,33 @@ def test_family_derivatives(backend, fit, inverse):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_family_planar(backend):
+    # orbits in the plane z=0 are at the edge of the range of the labels
+    aA = actionAngleStaeckelTriaxial.from_inverse(_family()[0])
+    rng = numpy.random.RandomState(9)
+    x = numpy.zeros((6, 12))
+    x[0], x[1] = rng.uniform(0.7, 1.2, size=12), rng.normal(0.0, 0.2, size=12)
+    x[2], x[5] = rng.uniform(0.5, 1.0, size=12), rng.uniform(0.0, 6.0, size=12)
+    x[2, ::2] *= -1.0
+    f = aA.actionsFreqsAngles
+    val, weights = _array(f(*x)), rng.normal(size=(9, 12))
+
+    def wrap(diff):
+        diff[6:] = _wrap_angles(diff[6:])
+        return diff
+
+    # half of the changes are in the plane, and half out of it, where the vertical angle is
+    # not differentiable
+    change = rng.normal(size=x.shape)
+    change[3:5, :6], weights[6:, 6:] = 0.0, 0.0
+    out, deriv = _weighted_derivative(backend, f, x, change, weights)
+    assert numpy.all(numpy.fabs(wrap(out - val)) < 1e-9)
+    d = lambda h: wrap(_array(f(*(x + h * change))) - _array(f(*(x - h * change))))
+    num = numpy.sum((8.0 * d(1e-4) - d(2e-4)) * weights) / 12.0 / 1e-4
+    assert numpy.fabs(deriv - num) < 1e-5
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_family_missing(backend):
     aAI, js, angles, ref = _family()
     j, a = _arr(backend, js), _arr(backend, angles)
