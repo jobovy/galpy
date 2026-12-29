@@ -342,44 +342,164 @@ def test_lists():
     assert numpy.all(numpy.fabs(_array(Om)[:, 0] - ref[6:, 0]) < 1e-12)
 
 
+# Actions of tori of each class in the range of the families, in groups by class
+_FAMILYTORI = numpy.array(
+    [
+        [0.2, 0.19, 0.05, 0.052, 0.604, 0.59, 0.05, 0.048],
+        [0.15, 0.155, -0.9, -0.85, 0.0051, 0.0052, 0.1, 0.105],
+        [0.25, 0.24, 0.1, 0.104, -0.567, -0.56, 0.9, 0.93],
+    ]
+)
+_FAMILYANGLES = numpy.random.RandomState(5).uniform(-4.0, 7.0, size=(3, 8))
+
+
 @functools.lru_cache(maxsize=None)
-def _family():
-    return actionAngleStaeckelTriaxialInverse(
-        pot=_pot(),
-        delta1=_PARAMS[0],
-        delta2=_PARAMS[1],
-        orbit_class="short-axis tube",
-        setup_interp=True,
-        nR=5,
-        nshape=5,
+def _family(fit=False):
+    """The families of all classes, or one with fitted focal lengths, the actions and
+    angles of some points, and their (R,...,phi,Omegar,...)"""
+    kw = {"delta1": 0.33, "delta2": 0.46}
+    if fit:
+        kw = {"delta1": "fit", "delta2": "fit", "orbit_class": "short-axis tube"}
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=_pot(), setup_interp=True, nR=4, nshape=5, **kw
     )
+    which = slice(2, 4) if fit else slice(None)
+    js, angles = _FAMILYTORI[:, which], _FAMILYANGLES[:, which]
+    return aAI, js, angles, _array(aAI.xvFreqs(*js, *angles))
+
+
+def _wrap_angles(a):
+    return (a + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_family(backend):
-    # evaluated with numpy: values only
-    js, aAI = (0.06, -0.8, 0.1), _family()
+@pytest.mark.parametrize("fit", [False, True])
+def test_family(backend, fit):
+    aAI, js, angles, ref = _family(fit)
     aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
-    ref = _array(aAI.xvFreqs(*js, *_ANGLES))
-    x = _arr(backend, [*js, *_ANGLES[:, 0]])
-    out = aAI.xvFreqs(*x)
-    assert all(type(o) is type(x) for o in out)
-    assert _close([o[None] if o.ndim == 0 else o for o in out], ref[:, :1], 1e-12)
-    jfa = as_numpy(aA.actionsFreqsAngles(*_arr(backend, ref[:6]))[0])
-    assert numpy.all(numpy.fabs(jfa - js[0]) < 1e-9)
-    message = "do not support derivatives"
+    j, a = _arr(backend, js), _arr(backend, angles)
+    out = aAI.xvFreqs(*j, *a)
+    assert all(type(o) is type(j) for o in out)
+    assert _close(out, ref, 1e-10)
+    assert numpy.all(numpy.fabs(_array(aAI.Freqs(*j)) - ref[6:]) < 1e-11)
+    # one torus, with numbers for its frequencies
+    out = aAI.xvFreqs(*j[:, 0], *a)
+    assert all(o.ndim == 0 for o in out[6:])
+    assert _close(out, _array(aAI.xvFreqs(*js[:, 0], *angles)), 1e-10)
+    # back
+    out = aA.actionsFreqsAngles(*_arr(backend, ref[:6]))
+    assert all(type(o) is type(j) for o in out)
+    out = _array(out)
+    assert numpy.all(numpy.fabs(out[:3] - js) < 1e-9)
+    assert numpy.all(numpy.fabs(out[3:6] - ref[6:]) < 1e-9)
+    assert numpy.all(numpy.fabs(_wrap_angles(out[6:] - angles)) < 1e-9)
+    # float32 in, float32 out, with the accuracy of the input
+    j, a = (_arr(backend, x.astype("float32")) for x in (js, angles))
+    out = aAI.xvFreqs(*j, *a)
+    assert all(o.dtype == j.dtype for o in out)
+    assert _close(out, ref, 1e-4)
+
+
+def _weighted_derivative(backend, f, x, change, weights):
+    """The values of f(x) and the derivative along change of their weighted sum, in
+    reverse mode, under jit for jax"""
+    if backend == "jax":
+
+        def total(x):
+            out = jnp.stack(f(*x))
+            return jnp.sum(out * weights), out
+
+        grad, val = jax.jit(jax.grad(total, has_aux=True))(jnp.asarray(x))
+    else:
+        x = _arr("torch", x, requires_grad=True)
+        val = torch.stack(f(*x))
+        torch.sum(val * _arr("torch", weights)).backward()
+        grad = x.grad
+    return as_numpy(val), numpy.sum(as_numpy(grad) * change)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("fit", [False, True])
+@pytest.mark.parametrize("inverse", [True, False])
+def test_family_derivatives(backend, fit, inverse):
+    aAI, js, angles, ref = _family(fit)
+    rng = numpy.random.RandomState(6)
+    if inverse:
+        f, x, val, wrapped = aAI.xvFreqs, numpy.vstack((js, angles)), ref, slice(5, 6)
+        change, eps = rng.normal(size=x.shape), 2e-3
+        change[:3] *= 0.1 * js
+    else:
+        f = actionAngleStaeckelTriaxial.from_inverse(aAI).actionsFreqsAngles
+        x, val, wrapped = ref[:6], numpy.vstack((js, ref[6:], angles)), slice(6, 9)
+        change, eps = 1e-3 * rng.normal(size=x.shape), 0.1
+
+    def wrap(diff):
+        diff[wrapped] = _wrap_angles(diff[wrapped])
+        return diff
+
+    weights = rng.normal(size=val.shape)
+    out, deriv = _weighted_derivative(backend, f, x, change, weights)
+    assert numpy.all(numpy.fabs(wrap(out - val)) < 1e-9)
+    d = lambda h: wrap(_array(f(*(x + h * change))) - _array(f(*(x - h * change))))
+    num = numpy.sum((8.0 * d(eps) - d(2.0 * eps)) * weights) / 12.0 / eps
+    assert numpy.fabs(deriv - num) < 1e-5 * (1.0 if inverse else 1e-2)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_family_missing(backend):
+    aAI, js, angles, ref = _family()
+    j, a = _arr(backend, js), _arr(backend, angles)
+    # outside of the range of the families, and signs that no class has
+    for bad, match in (
+        ((5.0, 0.1, 0.1), "no torus with actions"),
+        ((-0.1, 0.3, 0.1), "actions have to be positive"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            aAI(*_arr(backend, bad), *a)
+    # NaN for the points that are not on a torus of a family: at rest at the center, far
+    # away, and unbound in the approximation
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    x = numpy.column_stack(
+        (ref[:6, 1], numpy.zeros(6), [50.0, 0.0, 0.2, 0.0, 0.0, 0.1])
+    )
+    x = _arr(backend, x)
+    with pytest.warns(galpyWarning, match="2 of the 3 points are not on a torus"):
+        out = _array(aA(*x))
+    assert numpy.all(numpy.isnan(out) == numpy.array([False, True, True]))
+    assert numpy.all(numpy.fabs(out[:, 0] - js[:, 1]) < 1e-9)
+    if backend == "jax":
+        # (only NaN under jit)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", galpyWarning)
+            traced = jax.jit(lambda x: jnp.stack(aA(*x)))(x)
+            both = jnp.column_stack((j[:, 1], jnp.array([5.0, 0.1, 0.1])))
+            xv = jax.jit(lambda j: jnp.stack(aAI(*j, *a[:, 1:3])))(both)
+        assert numpy.allclose(as_numpy(traced), out, atol=1e-10, equal_nan=True)
+        assert numpy.all(numpy.isnan(as_numpy(xv)) == numpy.array([False, True]))
+        assert numpy.all(numpy.fabs(as_numpy(xv)[:5, 0] - ref[:5, 1]) < 1e-10)
+    # too few iterations for the phases
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=_pot(),
+        delta1=0.33,
+        delta2=0.46,
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        nR=3,
+        nshape=3,
+        maxiter=1,
+    )
+    with pytest.warns(galpyWarning, match="did not converge"):
+        out = _array(aAI(*j[:, 2], *a))
+    assert numpy.any(numpy.isnan(out))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_family_parameters(backend):
     param = lambda q: actionAngleStaeckelTriaxialInverse(
         pot=_pot(q), delta1=0.23, delta2=0.3, orbit_class="box", setup_interp=True
     )
-    if backend == "jax":
-        for f, a in (
-            (lambda j: aAI(j, *js[1:], *_ANGLES[:, 0])[0][0], js[0]),
-            (lambda q: param(q)._family.Dx, 0.75),
-        ):
-            with pytest.raises(NotImplementedError, match=message):
-                jax.jacfwd(f)(a)
-    else:
-        with pytest.raises(NotImplementedError, match=message):
-            aAI(*x.requires_grad_(True))
-        with pytest.raises(NotImplementedError, match=message):
+    with pytest.raises(NotImplementedError, match="do not support derivatives"):
+        if backend == "jax":
+            jax.jacfwd(lambda q: param(q)._family.Dx)(0.75)
+        else:
             param(torch.tensor(0.75, requires_grad=True))

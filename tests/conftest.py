@@ -1,4 +1,5 @@
 import atexit
+import ctypes
 import os
 import shutil
 import signal
@@ -787,6 +788,26 @@ def pytest_sessionfinish(session, exitstatus):
         # pytest_unconfigure, which runs last; the 60 s daemon armed above still
         # covers a hang in the summary itself.
         session.config._galpy_force_exit_status = exitstatus
+
+
+# resident memory (GB) above which a jax process drops its compiled code
+_JAX_CACHE_LIMIT = 3.0
+
+
+@pytest.fixture(autouse=True)
+def _limit_jax_caches():
+    """Eager jax compiles every loop again and keeps the compiled code (up to 4096
+    entries): several GB over the tests of a file that are too much for a CI runner"""
+    yield
+    jax = sys.modules.get("jax")
+    if jax is None or not os.path.exists("/proc/self/statm"):
+        return
+    with open("/proc/self/statm") as fh:
+        resident = int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2.0**30
+    if resident > _JAX_CACHE_LIMIT:
+        jax.clear_caches()
+        # (glibc keeps the freed memory otherwise)
+        getattr(ctypes.CDLL(None), "malloc_trim", lambda pad: None)(0)
 
 
 @pytest.hookimpl(trylast=True)

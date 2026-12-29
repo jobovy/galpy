@@ -24,7 +24,7 @@ from .._resolver import get_namespace
 _NATIVE_MISSING = {
     # jax.scipy.special has i0/i1 and sici; kn and iv only from jax 0.12.1.
     "jax": frozenset(
-        ("ellipk", "ellipkm1", "ellipe", "k0", "k1")
+        ("ellipk", "ellipkm1", "ellipe", "elliprf", "k0", "k1")
         + (() if _JAX_GE_0121 else ("kn", "iv"))
     ),
     # torch.special lacks all of these. (Its modified_bessel_k0/k1 have no
@@ -37,6 +37,7 @@ _NATIVE_MISSING = {
             "ellipk",
             "ellipkm1",
             "ellipe",
+            "elliprf",
             "hyp2f1",
             "hyp1f1",
             "kn",
@@ -227,6 +228,11 @@ def ellipkm1(m1):
 def ellipe(m):
     # Complete elliptic integral E(m) (scipy parameter-m convention).
     return _dispatch("ellipe", (m,), "elliptic.ellipe_fallback")
+
+
+def elliprf(x, y, z):
+    # Carlson's symmetric elliptic integral R_F(x,y,z), for incomplete integrals.
+    return _dispatch("elliprf", (x, y, z), "elliptic.elliprf_fallback")
 
 
 # --- Tier 3: modified Bessel functions of the second kind (disk force paths) --

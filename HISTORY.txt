@@ -530,9 +530,10 @@ at release.]
   ``estimateDeltaStaeckelTriaxial`` estimates the focal lengths, optionally
   weighting the positions by a power of radius. A potential with axes other than
   (x,y,z) is used with ``rotation``, and ``estimateRotationStaeckelTriaxial``
-  finds its axes. Implemented in Python, in C, and on jax and torch, with derivatives with respect to the phase-space
-  point, the focal lengths, and the parameters of the potential, and
-  available in ``Orbit`` methods with ``type='staeckelTriaxial'``.
+  finds its axes. Implemented in Python, in C, and on jax and torch, with
+  derivatives with respect to the phase-space point, the focal lengths, and the
+  parameters of the potential, and available in ``Orbit`` methods with
+  ``type='staeckelTriaxial'``.
   ``actionAngleStaeckelTriaxialInverse`` is the inverse transformation, for tori
   with given actions, with derivatives with respect to the actions, angles, focal
   lengths, and the parameters of the potential on jax and torch; the class of each
@@ -540,7 +541,9 @@ at release.]
   ``actionAngleStaeckelTriaxial.from_inverse`` sets up the forward transformation
   that it exactly inverts. The inverse can also interpolate a family of tori,
   of one orbit class or of all classes, and the focal lengths of a family of one
-  class can be fitted to each torus with ``delta1='fit'`` and ``delta2='fit'``.
+  class can be fitted to each torus with ``delta1='fit'`` and ``delta2='fit'``;
+  a family can be evaluated on jax and torch, with derivatives with respect to the
+  actions and angles, and the phase-space point for its forward transformation.
   ``TriaxialStaeckelWrapperPotential`` turns a triaxial potential into a
   potential of Staeckel form, like ``OblateStaeckelWrapperPotential``, with
   second derivatives in Python and C.

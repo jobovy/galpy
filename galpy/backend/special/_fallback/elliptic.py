@@ -10,6 +10,9 @@
 # Fixed iteration count: the AGM converges quadratically, so this is ample for
 # float64 across m in [0, 1); extra iterations are harmless (c_n -> 0).
 _AGM_NITER = 16
+# Each duplication step for R_F makes the relative differences between its arguments
+# four times smaller, after some steps for arguments of very different sizes.
+_RF_NITER = 12
 
 
 def _agm_KE(xp, m, m1=None):
@@ -75,3 +78,19 @@ def ellipkm1_fallback(xp, m1):
     """
     m1 = xp.asarray(m1) * 1.0
     return _agm_KE(xp, 1.0 - m1, m1=m1)[0]
+
+
+def elliprf_fallback(xp, x, y, z):
+    """Carlson's R_F(x,y,z) for x, y, z >= 0, at most one of which is zero (DLMF
+    19.36.1), mirroring ``scipy.special.elliprf``."""
+    x, y, z = xp.broadcast_arrays(*(xp.asarray(a) * 1.0 for a in (x, y, z)))
+    for _ in range(_RF_NITER):
+        rx, ry, rz = xp.sqrt(x), xp.sqrt(y), xp.sqrt(z)
+        shift = rx * ry + rx * rz + ry * rz
+        x, y, z = 0.25 * (x + shift), 0.25 * (y + shift), 0.25 * (z + shift)
+    mean = (x + y + z) / 3.0
+    X, Y = 1.0 - x / mean, 1.0 - y / mean
+    Z = -X - Y
+    E2, E3 = X * Y - Z * Z, X * Y * Z
+    series = 1.0 - E2 / 10.0 + E3 / 14.0 + E2 * E2 / 24.0 - 3.0 * E2 * E3 / 44.0
+    return series / xp.sqrt(mean)

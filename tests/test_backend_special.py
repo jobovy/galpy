@@ -189,7 +189,7 @@ def test_fallback_table_matches_installed_backends():
     # is the opposite (must be present, else there is nothing to override).
     tier12 = [
         "gammaln", "gamma", "gammainc", "gammaincc", "erf", "erfc", "i0", "i1",
-        "hyp2f1", "hyp1f1", "ellipk", "ellipe", "k0", "k1", "kn", "iv", "sici",
+        "hyp2f1", "hyp1f1", "ellipk", "ellipe", "elliprf", "k0", "k1", "kn", "iv", "sici",
         "exp1",
     ]  # fmt: skip
     for backend in AD_BACKENDS:
@@ -1299,6 +1299,17 @@ def test_ellipkm1_grad_matches_closed_form(backend):
             gsp.ellipkm1(t).backward()
             got = float(t.grad)
         numpy.testing.assert_allclose(got, ref, rtol=1e-11)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_elliprf_matches_scipy(backend):
+    # for arguments of very different sizes, and one that is zero
+    rng = numpy.random.RandomState(1)
+    x, y, z = 10.0 ** rng.uniform(-18.0, 1.0, size=(3, 500))
+    x[:5] = 0.0
+    ref = scipy_special.elliprf(x, y, z)
+    got = as_numpy(gsp.elliprf(*(_asarray(backend, a) for a in (x, y, z))))
+    numpy.testing.assert_allclose(got, ref, rtol=1e-14)
 
 
 @pytest.mark.parametrize("backend", AD_BACKENDS)
