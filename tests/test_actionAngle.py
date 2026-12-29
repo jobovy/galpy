@@ -19366,3 +19366,127 @@ def test_actionAngleLiftInverse_delta_fit():
         with pytest.raises(ValueError, match="the only string value"):
             actionAngleLiftInverse(**{**kwargs, **bad})
     return None
+
+
+# actionAngleIslandInverse: the tori of a resonant island, from a trapped orbit
+@pytest.fixture(scope="module")
+def island_orbit():
+    # an orbit trapped by the 1:1 resonance of the radial and vertical motions
+    from galpy.orbit import Orbit
+
+    return Orbit([0.28538503, -0.19420021, -0.2512967, 0.13776989, -0.0363907, 0.3])
+
+
+@pytest.fixture(scope="module")
+def island_inverse(island_orbit):
+    from galpy.actionAngle import actionAngleIslandInverse
+    from galpy.potential import MWPotential2014
+
+    return actionAngleIslandInverse(
+        pot=MWPotential2014, orbit=island_orbit, nmodes=(12, 128), nloops=150, tol=1e-6
+    )
+
+
+def _check_island_orbit(aA, o, pot, tol):
+    # the torus at theta_0 + Omega t against its orbit, over three loops
+    Ol, Op, Of = aA.Freqs(*aA.actions)
+    ts = numpy.linspace(0.0, 3.0 * 2.0 * numpy.pi / Of, 301)
+    o.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
+    xv = aA(
+        *aA.actions, *(aA.angles[:, None] + numpy.array([Ol, Op, Of])[:, None] * ts)
+    )
+    for x, xo in zip(xv[:5], (o.R(ts), o.vR(ts), o.vT(ts), o.z(ts), o.vz(ts))):
+        assert numpy.amax(numpy.fabs(x - xo)) < tol, (
+            "The torus of a trapped orbit does not follow the orbit"
+        )
+    dphi = (xv[5] - o.phi(ts) + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.amax(numpy.fabs(dphi)) < tol, (
+        "The azimuth of the torus of a trapped orbit does not follow the orbit"
+    )
+    return None
+
+
+def test_actionAngleIslandInverse_orbit(island_inverse, island_orbit):
+    # The torus set up from a trapped orbit is the one that the orbit lies
+    # on: it passes through the orbit's initial point at the attribute
+    # angles, and the orbit moves along it at its frequencies
+    from galpy.potential import MWPotential2014, evaluatePotentials
+
+    aA, o = island_inverse, island_orbit
+    errs = aA.invariance_error(*aA.actions)
+    assert errs[-1] < 1e-6 and errs[-1] < 1e-2 * errs[0], (
+        "The Newton iteration does not improve the torus fitted to a trapped orbit"
+    )
+    assert aA.actions[0] > 0.0, "The libration action is not positive"
+    assert numpy.fabs(aA.actions[1] - o.Lz()) < 1e-12, (
+        "The azimuthal action of the torus of a trapped orbit is not its L_z"
+    )
+    x0 = aA(*aA.actions, *aA.angles)
+    assert numpy.allclose(
+        x0, [o.R(), o.vR(), o.vT(), o.z(), o.vz(), o.phi()], rtol=0.0, atol=1e-8
+    ), "The torus of a trapped orbit does not pass through its initial point"
+    _check_island_orbit(aA, o, MWPotential2014, 1e-4)
+    # the energy is constant on the torus
+    rng = numpy.random.default_rng(1)
+    R, vR, vT, z, vz, _ = aA(*aA.actions, *rng.uniform(0.0, 2.0 * numpy.pi, (3, 50)))
+    E = evaluatePotentials(MWPotential2014, R, z) + 0.5 * (vR**2 + vT**2 + vz**2)
+    assert numpy.std(E) < 1e-5 * numpy.fabs(numpy.mean(E)), (
+        "The energy is not constant on the torus of a trapped orbit"
+    )
+    return None
+
+
+def test_actionAngleIslandInverse_interface(island_inverse):
+    # Shapes, the frequencies of xvFreqs, physical outputs, and the errors
+    from galpy.actionAngle import actionAngleIslandInverse
+
+    aA = island_inverse
+    Om = aA.Freqs(*aA.actions)
+    assert all(numpy.ndim(o) == 0 for o in Om), "Freqs of a torus are not scalars"
+    assert Om[0] < 0.2 * numpy.fabs(Om[2]), "The libration is not slower than the loop"
+    angles = numpy.linspace(0.0, 1.0, 12).reshape((3, 4))
+    out = aA.xvFreqs(*aA.actions, *angles)
+    assert all(o.shape == (4,) for o in out[:6]), "xvFreqs does not broadcast"
+    assert numpy.allclose(out[6:], Om), "xvFreqs and Freqs differ"
+    assert numpy.allclose(out[:6], aA(*aA.actions, *angles)), (
+        "xvFreqs and __call__ differ"
+    )
+    full = aA.Freqs(*(a * numpy.ones(3) for a in aA.actions))
+    assert numpy.allclose(numpy.array(full), numpy.array(Om)[:, None]), (
+        "Freqs does not broadcast"
+    )
+    phys = aA(*aA.actions, *angles, ro=8.0, vo=220.0)
+    assert numpy.allclose(phys[0], 8.0 * out[0]) and numpy.allclose(
+        phys[1], 220.0 * out[1]
+    ), "Physical outputs of actionAngleIslandInverse are off"
+    # only the orbit's torus, and a potential is required
+    with pytest.raises(ValueError, match="evaluates the torus of its orbit"):
+        aA(1.1 * aA.actions[0], *aA.actions[1:], 0.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="evaluates the torus of its orbit"):
+        aA.Freqs(aA.actions[0], aA.actions[1], 2.0 * aA.actions[2])
+    with pytest.raises(ValueError, match="evaluates the torus of its orbit"):
+        aA.invariance_error(aA.actions[0], 0.0, aA.actions[2])
+    with pytest.raises(OSError, match="Must specify pot="):
+        actionAngleIslandInverse(orbit=None)
+    return None
+
+
+def test_actionAngleIslandInverse_loop_of_several_crossings():
+    # An orbit trapped by the 2:3 resonance: its loop crosses z = 0 upwards
+    # three times, and with these few modes the torus does not reach the
+    # default tolerance (a warning) but does follow the orbit
+    from galpy.actionAngle import actionAngleIslandInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    vxvv = [0.47801027, -0.32840363, -0.42524389, -0.04025281, 0.11408618]
+    with pytest.warns(galpyWarning, match="the torus did not converge"):
+        aA = actionAngleIslandInverse(
+            pot=MWPotential2014, orbit=Orbit(vxvv), nmodes=(12, 192), nloops=120
+        )
+    assert aA.invariance_error(*aA.actions)[-1] < 1e-5, (
+        "The torus of an orbit trapped by the 2:3 resonance is far from invariant"
+    )
+    _check_island_orbit(aA, Orbit([*vxvv, 0.0]), MWPotential2014, 3e-4)
+    return None

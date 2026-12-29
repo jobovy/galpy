@@ -767,6 +767,11 @@ at release.]
   the resonant angles alone, and resonant_torus returns the potential's
   tori at the resonance, those trapped by it and those that are not. Added
   actionAngleLift, the forward transformation through such a family.
+  Added actionAngleIslandInverse, the torus of an orbit that is trapped by
+  a resonance of its radial and vertical motions, in the torus's own angles
+  (those of the libration and of the orbit's loop in the meridional plane):
+  fitted to the integrated orbit and made a solution of the invariance
+  equation by the same Newton iteration.
 
 - Added the methods SOS and plotSOS to the inverse action-angle classes
   (actionAngleInverse): the surface of section of a torus, the closed curve
