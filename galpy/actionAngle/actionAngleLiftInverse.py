@@ -15,6 +15,7 @@
 #   vertical angle and in a Kepler-like anomaly of the radial angle, in
 #   which the series of an eccentric torus is short.
 ###############################################################################
+import contextlib
 import warnings
 from math import gcd
 
@@ -1180,6 +1181,12 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._jrs, self._Lzs, self._jzs = (
             numpy.array(t, dtype="float").ravel() for t in (jrs, Lzs, jzs)
         )
+        if min(self._jrs.min(), self._jzs.min()) <= 0.0:
+            raise ValueError(
+                "jrs= and jzs= must be positive: tori with J_R = 0 or J_z = 0 "
+                "have fewer angles and are not lifted; use a small action "
+                "instead (e.g., 1e-6 of L_z)"
+            )
         if isinstance(delta, str) and (delta != "fit" or not setup_interp):
             raise ValueError(
                 "the only string value delta= accepts is 'fit', for a family of "
@@ -1890,14 +1897,21 @@ class actionAngleLiftInverse(actionAngleInverse):
         with warnings.catch_warnings():
             # the start need not be a converged torus of the approximation
             warnings.simplefilter("ignore", galpyWarning)
-            aAI = actionAngleStaeckelInverse(
-                pot=self._pot,
-                **({} if delta is None else dict(delta=delta, u0="torus")),
-                jrs=jr,
-                Lzs=numpy.fabs(Lz),
-                jzs=jz,
-                progressbar=False,
-            )
+            for npt in (32, 64, 128, 256, 512):
+                # (a very eccentric torus needs more harmonics in the maps
+                # of the approximation than their default: its error for too
+                # few of them is only raised for the last number)
+                with contextlib.suppress(*((RuntimeError,) if npt < 512 else ())):
+                    aAI = actionAngleStaeckelInverse(
+                        pot=self._pot,
+                        **({} if delta is None else dict(delta=delta, u0="torus")),
+                        jrs=jr,
+                        Lzs=numpy.fabs(Lz),
+                        jzs=jz,
+                        mm_npt=npt,
+                        progressbar=False,
+                    )
+                    break
         o = numpy.ones(grid.tr.size)
         R, vR, _, z, vz, _ = (
             x.reshape(grid.tr.shape)
