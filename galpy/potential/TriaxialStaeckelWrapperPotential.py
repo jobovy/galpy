@@ -26,7 +26,9 @@ from ..backend import (
     use,
 )
 from ..backend._coerce import cotangent_cut, lazy_cond, positive_sqrt
+from ..backend._input import _grad_param
 from ..backend._namespaces import (
+    device_of,
     eager_value_memo,
     like,
     namespace_from_arrays,
@@ -319,7 +321,11 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
             for name in _SETUP:
                 setattr(self, name, untyped(getattr(self, name)))
         else:
-            self._delta1, self._delta2, u0, p0, q0 = coerce_coords(xp, *params)
+            # (a parameter of the potential can be on a GPU when the others are numbers)
+            device = device_of(_grad_param(self._pot), *params)
+            self._delta1, self._delta2, u0, p0, q0 = coerce_coords(
+                xp, *params, device=device
+            )
             self._check_symmetry(xp)
             self._set_reference(u0, p0, q0)
         self.hasC = self._value_in_c()

@@ -326,7 +326,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
         xp = get_namespace() if param is None else namespace_from_arrays((param,))
         signs = numpy.array([[1, 1, 1], [-1, 1, 1], [1, -1, 1], [1, 1, -1]])
         for xyz in ([0.7, 0.4, 0.3], [2.1, 1.7, 0.9]):
-            x, y, z = coerce_coords(xp, *(signs * numpy.array(xyz)).T)
+            xyz = (signs * numpy.array(xyz)).T
+            x, y, z = coerce_coords(xp, *xyz, device=device_of(param))
             pots = as_numpy(self._potential(x, y, z))
             later = as_numpy(self._potential(x, y, z, t=1.234))
             tol = 1e-8 * numpy.fabs(pots[0])
