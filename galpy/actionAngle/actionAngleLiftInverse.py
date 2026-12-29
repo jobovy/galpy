@@ -20,7 +20,7 @@ from math import gcd
 
 import numpy
 from numpy.polynomial import chebyshev
-from scipy import integrate, interpolate, linalg
+from scipy import integrate, interpolate, linalg, optimize
 
 from ..potential import (
     evaluatePotentials,
@@ -1592,6 +1592,31 @@ class actionAngleLiftInverse(actionAngleInverse):
             tuple(2.0 * (th * numpy.sin(k * tau)).mean() for k in (1, 2)),
         )
 
+    def _refit_delta(self, jr, Lz, jz):
+        """The focal length at which the energy varies least over the torus
+        of the Staeckel approximation, among focal lengths between a
+        twentieth of and three times the radius of the circular orbit"""
+        G = _TorusGrid((8, 4), (4, 4))
+
+        def spread(lnd):
+            K = self._staeckel_torus(jr, Lz, jz, numpy.exp(lnd), G)
+            E = (
+                evaluatePotentials(self._pot, K[0], K[1], use_physical=False)
+                + 0.5 * (K[2] ** 2 + K[3] ** 2)
+                + 0.5 * Lz**2 / K[0] ** 2
+            )
+            return E.std()
+
+        Rc = rl(self._pot, numpy.fabs(Lz), use_physical=False)
+        return numpy.exp(
+            optimize.minimize_scalar(
+                spread,
+                bounds=numpy.log(Rc * numpy.array([0.05, 3.0])),
+                method="bounded",
+                options=dict(xatol=0.02),
+            ).x
+        )
+
     def _fit_delta(self):
         """The rule delta(E, Lz, f) of the focal lengths fitted to the tori
         of the Staeckel approximation (actionAngleStaeckelInverse with
@@ -1672,7 +1697,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             Gs = _TorusGrid((G.Mr, G.Mz), [min(o, 3) for o in self._oversample], *e)
             return Gs.resample(self._staeckel_torus(jr, Lz, jz, delta, Gs), G)
 
-        efam = e
+        efam, refit = e, delta is None and not self._staeckel
         if prev is None:
             delta, *e = self._start_parameters(jr, Lz, jz, delta)
             if efam is not None:
@@ -1763,6 +1788,22 @@ class actionAngleLiftInverse(actionAngleInverse):
             # approximation, and the better of the two
             other = self._setup_torus(jr, Lz, jz, delta, e=efam, nmodes=nmodes)
             if not errs[-1] < other[0]["errors"][-1]:
+                return other
+        if prev is None and self._band is None and failed(errs) and refit:
+            # the focal length that the potential has along the torus may be
+            # far from that at which the Staeckel approximation is closest
+            # to the torus (e.g., in a potential with very thin disks): then
+            # also from the focal length at which the energy varies least
+            # over the torus of the Staeckel approximation, and the better
+            # of the two
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                other = self._setup_torus(
+                    jr, Lz, jz, self._refit_delta(jr, Lz, jz), e=efam, nmodes=nmodes
+                )
+            if other[0]["errors"][-1] < errs[-1]:
+                for w in caught:
+                    warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
                 return other
         if prev is None and self._band is None and failed(errs):
             # near a resonance there may be no torus to converge to: again

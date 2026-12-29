@@ -18308,6 +18308,30 @@ def test_actionAngleLiftInverse_resonance():
     return None
 
 
+def test_actionAngleLiftInverse_refit_delta():
+    # A halo torus that does not converge from the torus of the Staeckel
+    # approximation with the focal length estimated along it: the iteration
+    # starts again from the focal length at which the energy varies least
+    # over the torus of the Staeckel approximation, and converges
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    # (whether the first start converges is sensitive to the actions)
+    jr, lz, jz = 0.3243240074211364, 0.1523556301191823, 0.3323965596097079
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        aAL = actionAngleLiftInverse(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz)
+    assert aAL.invariance_error(jr, lz, jz)[-1] < 1e-6
+    Or, _, Oz = aAL.Freqs(jr, lz, jz)
+    ts = numpy.linspace(0.0, 20.0 * numpy.pi / Or, 1001)
+    o = Orbit(list(aAL(jr, lz, jz, 0.3, 0.0, 1.0)))
+    o.integrate(ts, MWPotential2014, method="dop853_c", rtol=1e-12, atol=1e-12)
+    R, _, _, z, _, _ = aAL(jr, lz, jz, 0.3 + Or * ts, 0.0, 1.0 + Oz * ts)
+    assert numpy.sqrt((o.R(ts) - R) ** 2 + (o.z(ts) - z) ** 2).max() < 1e-5
+    return None
+
+
 def test_actionAngleLiftInverse_resonance_band():
     # With resonance_band= the modes with a small divisor are tied to those
     # of the Staeckel approximation instead of left out: away from
