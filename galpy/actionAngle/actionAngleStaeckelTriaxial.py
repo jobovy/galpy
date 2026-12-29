@@ -29,6 +29,7 @@
 #   p_u^2 = 2 G(lambda)/lambda, p_p^2 = -2 G(mu)/mu, p_q^2 = 2 G(nu)/(Dx-nu)
 #
 # with G(tau) = E tau^2 - a tau + b + f(tau) in a Staeckel potential.
+import copy
 import functools
 import warnings
 
@@ -48,6 +49,7 @@ from ..backend._namespaces import (
     as_numpy,
     as_numpy_constant,
     eager_memo_applies,
+    has_concrete_truth_value,
     like,
     name_of_namespace,
     namespace_from_arrays,
@@ -57,7 +59,11 @@ from ..backend._namespaces import (
     under_trace,
     untraceable_setup,
 )
-from ..potential import CompositePotential, RotateAndTiltWrapperPotential
+from ..potential import (
+    CompositePotential,
+    RotateAndTiltWrapperPotential,
+    TriaxialStaeckelWrapperPotential,
+)
 from ..potential.Potential import (
     PotentialError,
     _accepts_node_array,
@@ -138,6 +144,8 @@ _CLASSES[0b1001] = "inner long-axis tube"
 _CLASSES[0b0011] = "outer long-axis tube"
 # largest number of jax/torch points that are evaluated at once
 _CHUNK = {"torch": 2**15, "jax": 2**18}
+# smallest number of points on eager jax, which compiles every operation for each number
+_NPAD = 32
 # point used instead of those that are not finite: R,vR,vT,z,vz,phi,delta1,delta2
 _REGULAR = (1.0, 0.0, 0.0, 0.5, 0.0, 0.5, numpy.sqrt(0.1), numpy.sqrt(0.1))
 
@@ -152,6 +160,8 @@ def _expand(arr, like):
 # from its lower end (for wide ranges, see _reference); for long-axis tubes, which
 # rotate in q, that of nu is at the z axis
 _FLAMBDA, _FMU, _FNU = 0.05, 0.3, 0.5
+_NMODEL = 40
+_MODELTOL = 1e-6
 
 
 class actionAngleStaeckelTriaxial(actionAngle):
@@ -225,6 +235,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 "TriaxialStaeckelWrapperPotential)"
             )
         self._order = _parse_order(kwargs.get("order", 20))
+        # set by from_inverse
+        self._model = None
         self._vectorized = _accepts_node_array(self._pot, "_evaluate")
         self._check_symmetry()
         self._c = (
@@ -247,6 +259,58 @@ class actionAngleStaeckelTriaxial(actionAngle):
         # Check the units
         self._check_consistent_units()
         return None
+
+    @classmethod
+    def from_inverse(cls, aAI, **kwargs):
+        """
+        Set up the transformation (x,v) -> (J,theta) that an actionAngleStaeckelTriaxialInverse instance inverts.
+
+        Parameters
+        ----------
+        aAI : actionAngleStaeckelTriaxialInverse instance
+            The inverse transformation; it supplies the potential and the focal lengths. For tori with given actions, each phase-space point is transformed in the Staeckel potential of the torus of the inverse that passes through it, also if that torus is not one of those that were set up or is one of another orbit class.
+        **kwargs
+            Other keywords of actionAngleStaeckelTriaxial (order=, ro=, vo=; the default order is 50); C is not used.
+
+        Returns
+        -------
+        actionAngleStaeckelTriaxial instance
+            Such that aAI(J,theta) returns (x,v) for its (J,theta) at (x,v).
+
+        Notes
+        -----
+        - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point; one of the orbit class of the inverse is then preferred over one on the other side of the boundary between long-axis tubes and other orbits. For tori with given actions, there is a warning if the torus found is not of the orbit class of the inverse. Rarely, two tori of the orbit class of the inverse, each with its own Staeckel potential, pass through a point; there is no warning for this. The class of each point's torus is given by orbit_class, for example to leave out points of another class.
+        - jax and torch phase-space points, focal lengths, and parameters of the potential are supported, with first derivatives with respect to all of these, which include the change of the torus's Staeckel potential.
+        - 2026-12-22 - Written - Bovy (UofT)
+        """
+        for name in ("pot", "delta1", "delta2", "rotation"):
+            if name in kwargs:
+                raise TypeError(
+                    f"{name}= cannot be given to from_inverse: the inverse supplies it"
+                )
+        if aAI._roSet:
+            kwargs.setdefault("ro", aAI._ro)
+        if aAI._voSet:
+            kwargs.setdefault("vo", aAI._vo)
+        kwargs.setdefault("order", 50)
+        kwargs["c"] = False
+        kwargs.update(
+            pot=aAI._pot,
+            delta1=aAI._aA._delta1,
+            delta2=aAI._aA._delta2,
+            rotation=aAI._rotation,
+        )
+        out = cls(**kwargs)
+        out._c = False
+        out._model = TriaxialStaeckelWrapperPotential(
+            pot=aAI._aA._pot,
+            **{
+                name: _MIN_DELTA if concretely_true(delta < _MIN_DELTA) else delta
+                for name, delta in (("delta1", out._delta1), ("delta2", out._delta2))
+            },
+        )
+        out._class = aAI._class
+        return out
 
     def _check_symmetry(self):
         """Raise an error for a potential without the required symmetry, or give a
@@ -311,11 +375,22 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """The potential at arrays of ellipsoidal positions"""
         xp = get_namespace(u, p, q)
         lam, mu, nu = (_tau(k, x, s) for k, x in enumerate((u, p, q)))
+        if "model" in s:
+            tau = (xp.reshape(a, (a.shape[0], -1)) for a in (lam, mu, nu))
+            return xp.reshape(s["model"]._potential_tau(*tau), lam.shape)
         Dx, d1 = (_expand(s[k], u) for k in ("Dx", "d1"))
         trig = [f(x) for x in (p, q) for f in (xp.sin, xp.cos)]
         return self._potential(
             *_position(Dx, d1, lam, mu, nu, xp.sinh(u), xp.cosh(u), *trig)
         )
+
+    def _check_deltas(self, kwargs):
+        """Check that focal lengths are only given if they can be"""
+        if self._model is not None and ("delta1" in kwargs or "delta2" in kwargs):
+            raise TypeError(
+                "delta1= and delta2= cannot be given for an instance set up with "
+                "from_inverse: the inverse supplies them"
+            )
 
     def _parse(self, args, kwargs):
         """The phase-space points and focal lengths, in internal units"""
@@ -376,7 +451,20 @@ class actionAngleStaeckelTriaxial(actionAngle):
         points = xp.broadcast_arrays(
             *(xp.reshape(a, (-1,)) for a in coerce_coords(xp, *points))
         )
-        step = _CHUNK[name_of_namespace(xp)]
+        step, n = _CHUNK[name_of_namespace(xp)], len(points[0])
+        if (
+            0 < n < _NPAD
+            and name_of_namespace(xp) == "jax"
+            and has_concrete_truth_value(xp.all(stop_gradient(points[0]) == 0.0))
+        ):
+            # with points that are not finite, which are not used
+            nan = lambda a: xp.broadcast_to(0.0 * a[:1] + numpy.nan, (_NPAD - n,))
+            points = [xp.concat([a, nan(a)]) for a in points]
+            kwargs = {**kwargs, "npoints": n}
+            out = method(
+                points[:6], {**kwargs, "delta1": points[6], "delta2": points[7]}
+            )
+            return tuple(o[:n] for o in out)
         return map_row_chunks(
             xp,
             lambda *a: method(a[:6], {**kwargs, "delta1": a[6], "delta2": a[7]}),
@@ -515,6 +603,12 @@ class actionAngleStaeckelTriaxial(actionAngle):
             # v^T (L-mu) v / 2
             Kmu = xv2 + mux * v[0] ** 2.0 - muy * v[1] ** 2.0 - mu * v[2] ** 2.0
             s["rows"] = _bk.make_rows(xp, s, Phi0, Kmu / 2.0)
+            if self._model is not None:
+                s["vLv"] = xv2 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
+                self._bk_set_models(xp, s, kwargs.get("npoints", len(Dx)))
+        elif self._model is not None:
+            s["vLv"] = xv2 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
+            self._set_models(s)
         elif not self._c or not kwargs.get("c", True):
             self._separate(s)
         else:
@@ -526,6 +620,189 @@ class actionAngleStaeckelTriaxial(actionAngle):
         return numpy.vstack(
             [s[k] for k in ("coords", "momenta", "signs", "d1", "Dy", "kinetic")]
         ).T
+
+    def _set_models(self, s):
+        """Give each point the Staeckel potential of the torus of the inverse that
+        passes through it (see from_inverse)"""
+        # First with q0 that of the class of the inverse; if this ends at a torus
+        # that is not of a class with this q0, with that of the class of each
+        # iteration (but not if it does not end: the point can be on a torus of the
+        # inverse and also on one of another class, which is then not the answer)
+        # (always the latter if the tori of the inverse are of different classes)
+        ref, change = self._iterate_reference(
+            s, None if self._class is None else "long-axis" in self._class
+        )
+        redo = numpy.flatnonzero(~numpy.isfinite(change))
+        if len(redo) > 0:
+            ref[:, redo], change[redo] = self._iterate_reference(_take(s, redo))
+        s["model"] = self._with_reference(ref)
+        self._separate_model(s)
+        # (the turning points of a very small libration are less precise)
+        lost = (change > _MODELTOL) & ~s["bad"]
+        s["bad"] = s["bad"] | lost
+        self._warn_lost(lost)
+        if self._class is not None:
+            # (also used for the integrals)
+            s["limits"] = self._limits(s)
+            self._warn_class(self._classes(s["limits"]), s["bad"])
+        return None
+
+    def _warn_lost(self, lost):
+        if numpy.any(lost):
+            warnings.warn(
+                f"No torus of the inverse was found through {numpy.sum(lost)} of "
+                f"the {len(lost)} points, for which the output is NaN",
+                galpyWarning,
+            )
+
+    def _warn_class(self, classes, bad):
+        other = numpy.sum((classes != self._class) & ~bad)
+        if other > 0:
+            warnings.warn(
+                f"The tori found through {other} of the {len(classes)} points are "
+                f"not of the orbit class of the inverse ({self._class}); "
+                "orbit_class gives their class",
+                galpyWarning,
+            )
+
+    def _bk_set_models(self, xp, s, n):
+        """_set_models on jax/torch, where the first n points are not padding"""
+        scan = (_SCANSTEP, _NSCAN, _NUSTEP)
+        models = _bk_model().Models(
+            xp, self._model, scan, _reference, (_NMODEL, 1e-10, _MODELTOL)
+        )
+        start = _bk.limits(
+            xp,
+            functools.partial(_bk.momentum2, self._potential, _position),
+            s["rows"],
+            *scan,
+            strict=False,
+        )
+        ref, change = models.solve(
+            s, start, None if self._class is None else "long-axis" in self._class
+        )
+        lost = ~(change <= _MODELTOL)
+        s["model"], s["rows"], s["limits"] = models.finish(
+            s, ref, lost, (param_grad_array(self._pot), self._delta1, self._delta2)
+        )
+        lost = lost & ~s["bad"]
+        s["bad"] = s["bad"] | lost
+        if has_concrete_truth_value(xp.any(lost)):
+            self._warn_lost(as_numpy_constant(lost)[:n])
+            if self._class is not None:
+                at = [as_numpy_constant(a).reshape((3, -1)) for a in s["limits"][2:4]]
+                classes = self._classes([(0, 0, *a) for a in zip(*at)])
+                self._warn_class(classes[:n], as_numpy_constant(s["bad"])[:n])
+        return None
+
+    def _iterate_reference(self, s, long_axis=None):
+        """The reference points of the Staeckel potentials of the tori through the
+        points, by iteration, and their last change, which is infinite for a torus
+        that is not a long-axis tube or not, as long_axis if that is given"""
+        n = s["kinetic"].shape[1]
+        ref, change = numpy.empty((3, n)), numpy.full(n, numpy.inf)
+        last, step = numpy.zeros((3, n)), numpy.ones(n)
+        todo = numpy.arange(n)
+        for ii in range(_NMODEL):
+            sub = _take(s, todo)
+            if ii > 0:
+                sub["model"] = self._with_reference(ref[:, todo])
+            self._separate_model(sub)
+            limits = self._limits(sub)
+            is_long = limits[2][3] if long_axis is None else long_axis
+            new = numpy.empty((3, len(todo)))
+            with numpy.errstate(divide="ignore", invalid="ignore"):
+                new[0], new[1], new[2] = _reference(
+                    *(numpy.array(lim[:2]) for lim in limits), is_long
+                )
+            # no torus for a point without a range in u or p, such as one at rest at
+            # the center: stop with any valid reference point
+            none = ~((new[0] > 0.0) & (new[1] > 0.0) & (new[1] < numpy.pi / 2.0))
+            new[:, none] = 0.5
+            if ii > 0:
+                diff = new - ref[:, todo]
+                change[todo] = numpy.max(numpy.fabs(diff), axis=0)
+                # The step follows from how much the last one changed the
+                # difference (secant method); without it some points jump back and
+                # forth around their solution
+                if ii > 3:
+                    dd = last[:, todo] - diff
+                    with numpy.errstate(divide="ignore", invalid="ignore"):
+                        new_step = (
+                            step[todo]
+                            * numpy.sum(last[:, todo] * dd, axis=0)
+                            / numpy.sum(dd**2.0, axis=0)
+                        )
+                    good = (new_step > 0.02) & (new_step < 5.0)
+                    # (otherwise, larger steps if the difference hardly changes or
+                    # grows in the same direction, and small ones if it does not)
+                    same = numpy.sum(last[:, todo] * diff, axis=0) > 0.0
+                    other = numpy.where(same, numpy.minimum(2.0 * step[todo], 5.0), 0.3)
+                    step[todo] = numpy.where(good, new_step, other)
+                last[:, todo] = diff
+                # (q0 is larger than pi/4 for long-axis tubes, for which it is fixed)
+                fixed = numpy.maximum(new[2], ref[2, todo]) > 1.0
+                q0 = new[2]
+                new = ref[:, todo] + step[todo] * diff
+                # (inside the ranges of u, p, and q, for a step larger than one)
+                new[0] = numpy.maximum(new[0], ref[0, todo] / 2.0)
+                new[1] = numpy.clip(
+                    new[1], ref[1, todo] / 2.0, (ref[1, todo] + numpy.pi / 2.0) / 2.0
+                )
+                new[2] = numpy.clip(new[2], ref[2, todo] / 2.0, numpy.pi / 4.0)
+                new[2] = numpy.where(fixed, q0, new[2])
+            ref[:, todo] = new
+            change[todo[none]] = numpy.inf
+            done = (change[todo] <= 1e-10) | none
+            if long_axis is not None:
+                change[todo[done & (limits[2][3] != long_axis)]] = numpy.inf
+            todo = todo[~done]
+            if len(todo) == 0:
+                break
+        return ref, change
+
+    def _with_reference(self, ref):
+        """The Staeckel potentials with reference points ref [3,n]"""
+        model = copy.copy(self._model)
+        model._set_reference(*ref[:, :, None])
+        return model
+
+    def _separate_model(self, s):
+        """_separate in the points' Staeckel potentials, or in the approximation
+        at each point if there are none yet"""
+        if "model" not in s:
+            return self._separate(s)
+        taus = [_tau(k, s["coords"][k], s) for k in range(3)]
+        v2 = 2.0 * s["kinetic"][0]
+        Phi = self._potential_ellipsoidal(*s["coords"], s)
+        E = v2 / 2.0 + Phi
+        # the functions F at the point and that of nu at nu=0
+        F = [self._model_F(k, tau, s) for k, tau in enumerate(taus)]
+        zero = numpy.zeros_like(E)
+        Fzero = self._model_F(2, zero, s)
+        Phi_zero = s["model"]._potential_tau(
+            *(tau[:, None] for tau in (*taus[:2], zero))
+        )[:, 0]
+        s["G"] = []
+        for k, G0 in enumerate(self._G0(s)):
+            # tau at the point, the coordinate m whose reference is that of the
+            # point, and the third coordinate n, whose reference is nu=0, which
+            # keeps the precision near the foci, or mu
+            km, kn = ((1, 2), (0, 2), (0, 1))[k]
+            tau0, m, n = taus[k], taus[km], taus[kn]
+            ref, Fref, Phi0 = (n, F[kn], Phi) if k == 2 else (zero, Fzero, Phi_zero)
+            # F is that of the potential up to a linear function
+            far = numpy.maximum(m - ref, 1e-7 * s["Dx"])
+            linear = (F[km] / far, -Fref / far)
+            F0 = F[k] - linear[0] * (tau0 - ref) - linear[1] * (tau0 - m)
+            a = E * (tau0 + m) - (tau0 - ref) * Phi0 - (s["vLv"] - n * v2) / 2.0
+            s["G"].append((E, a, F0, tau0, m, ref, G0, *linear))
+        return None
+
+    def _model_F(self, k, t, s):
+        """F_k of the points' Staeckel potentials"""
+        tau = t.reshape((t.shape[0], -1))
+        return s["model"]._F([k], [tau], deriv=False)[0][0].reshape(t.shape)
 
     def _evaluate_c(self, s, mode, order):
         """The orbit class, actions, frequencies, and angles using C"""
@@ -568,9 +845,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """The squared momentum of u, p, or q for k = 0, 1, or 2, and optionally
         its rounding error"""
         t = _tau(k, x, s)
-        G, terms = self._G(
-            k, x, t, s, rounding, *(_expand(arr, t) for arr in s["G"][k])
-        )
+        G = self._G_model if "model" in s else self._G
+        G, terms = G(k, x, t, s, rounding, *(_expand(arr, t) for arr in s["G"][k]))
         weight = 2.0 / (t, -t, _expand(s["Dx"], t) - t)[k]
         if not rounding:
             return weight * G
@@ -618,15 +894,27 @@ class actionAngleStaeckelTriaxial(actionAngle):
             return out, None
         return out, (*terms, dm * dn * Phi, dm * dn * Phi0)
 
+    def _G_model(self, k, x, t, s, rounding, E, a, F0, tau0, m, ref, G0, *linear):
+        """_G for the points' Staeckel potentials"""
+        F = self._model_F(k, t, s) - linear[0] * (t - ref) - linear[1] * (t - m)
+        out = E * (t**2.0 - tau0**2.0) - a * (t - tau0) - (F - F0) + G0
+        if not rounding:
+            return out, None
+        return out, (E * t**2.0, E * tau0**2.0, a * t, a * tau0, F, F0, G0)
+
     def _subset(self, k, s, indx):
         """What _momentum2 along coordinate k uses, for the points indx"""
         sub = {key: s[key][indx] for key in ("Dx", "Dy", "d1")}
         sub["G"] = {k: tuple(arr[indx] for arr in s["G"][k])}
+        if "model" in s:
+            sub["model"] = s["model"]._select(indx)
         return sub
 
     def _limits(self, s):
         """The range of each coordinate in the octant and whether it reaches
         the symmetry planes: [(qmin, qmax, at_min, at_max) for u, p, q]"""
+        if "limits" in s:
+            return s["limits"]
         at_once = self._vectorized and len(s["Dx"]) <= _NSCANALL
         out = []
         for k in range(3):
@@ -651,7 +939,10 @@ class actionAngleStaeckelTriaxial(actionAngle):
                         break
                     far = numpy.where(inside, far + _SCANSTEP, far)
                 else:
-                    raise UnboundError("Orbit seems to be unbound")
+                    if self._model is None:
+                        raise UnboundError("Orbit seems to be unbound")
+                    # (in the potential of a torus that is not that of the point)
+                    s["bad"] = s.get("bad", False) | inside
             else:
                 far = numpy.full_like(x0, numpy.pi / 2.0)
             near = numpy.maximum(x0, far - _SCANSTEP) if k == 0 else x0
@@ -665,7 +956,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
 
     def _bk_limits(self, xp, s):
         """_limits on jax/torch: (qmin, qmax, at_min, at_max) for the rows"""
-        *out, s["bound"] = _bk.limits(
+        *out, s["bound"] = s.get("limits") or _bk.limits(
             xp, self._bk_momentum2, s["rows"], _SCANSTEP, _NSCAN, _NUSTEP
         )
         return out
@@ -759,6 +1050,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
     @untraceable_setup
     def _integrate(self, args, kwargs, freqs=False, angles=False):
         """The actions and, optionally, the frequencies and angles"""
+        self._check_deltas(kwargs)
         out = self._using_c(
             lambda a, kw: self._integrate(a, kw, freqs=freqs, angles=angles),
             args,
@@ -913,6 +1205,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """_integrate_setup on jax/torch, for all three coordinates at once: the rows are
         those of u, of p, and of q"""
         p2, rows, (sx, sy, sz) = self._bk_momentum2, s["rows"], s["signs"]
+        if "model" in s:
+            p2 = functools.partial(_bk_model().momentum2, s["model"])
         qmin, qmax, at_min, at_max = self._bk_limits(xp, s)
         rot, plane = at_min & at_max, at_min | at_max
         mirror = at_max & ~at_min
@@ -1020,6 +1314,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         - rperi and rap are the smallest and largest distance from the center that a non-resonant orbit reaches after a long time; for a box orbit rperi=0 and e=1.
         - 2026-12-22 - Written - Bovy (UofT)
         """
+        self._check_deltas(kwargs)
         out = self._using_c(lambda a, kw: self._EccZmaxRperiRap(*a, **kw), args, kwargs)
         if out is not None:
             return out
@@ -1140,6 +1435,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         - In a potential that is not a Staeckel potential, the approximation treats the motion in each coordinate separately, and the ranges of the three coordinates can then be a combination that does not exist in a Staeckel potential, for example those of a box in two coordinates and those of a short-axis tube in the third. This is typically so for 2% to 13% of all points, mostly close to the boundaries between classes, and the same orbit can go in and out of this state. The class of these points is 'inconsistent'. Their actions, frequencies, and angles are still computed, but they are less accurate: in tests, the largest error of an action was typically 6% to 19% of the sum of the actions, compared to 3% to 5% for other points on the same orbits. Focal lengths that are fit to the positions along the orbit (estimateDeltaStaeckelTriaxial) often help.
         - 2026-12-21 - Written - Bovy (UofT)
         """
+        self._check_deltas(kwargs)
         points = self._parse(args, kwargs)
         kwargs = {**kwargs, "delta1": points[6], "delta2": points[7]}
         # (numpy positions do not mix with jax/torch parameters outside of C)
@@ -1179,6 +1475,13 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """The orbit classes from the ranges of the coordinates"""
         planes = (limits[0][2], limits[1][2], limits[1][3], limits[2][3])
         return _CLASSES[numpy.dot([8, 4, 2, 1], numpy.array(planes, dtype=int))]
+
+
+def _bk_model():
+    # (only here, because it uses the implementation of the inverse, which uses this module)
+    from . import actionAngleStaeckelTriaxialModel_backend
+
+    return actionAngleStaeckelTriaxialModel_backend
 
 
 def _reference(u, p, q, long_axis):
@@ -1230,8 +1533,17 @@ def _focal_lengths_of(pot, rotated=False):
     return (0.0, pot._delta) if hasattr(pot, "_delta") else (None, None)
 
 
+def _take(s, indx):
+    """The set-up of the points indx"""
+    return {
+        key: numpy.asarray(s[key])[..., indx]
+        for key in ("Dx", "Dy", "d1", "coords", "momenta", "kinetic", "vLv")
+    }
+
+
 def _mask_bad(s, out):
-    """Set the output to NaN for points that are not finite"""
+    """Set the output to NaN for points that are not finite or that have no torus of
+    the inverse"""
     return tuple(numpy.where(s["bad"], numpy.nan, o) for o in out)
 
 

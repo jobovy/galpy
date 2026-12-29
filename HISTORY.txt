@@ -537,6 +537,8 @@ at release.]
   with given actions, with derivatives with respect to the actions, angles, focal
   lengths, and the parameters of the potential on jax and torch; the class of each
   torus is found from its actions if it is not given.
+  ``actionAngleStaeckelTriaxial.from_inverse`` sets up the forward transformation
+  that it exactly inverts.
   ``TriaxialStaeckelWrapperPotential`` turns a triaxial potential into a
   potential of Staeckel form, like ``OblateStaeckelWrapperPotential``, with
   second derivatives in Python and C.

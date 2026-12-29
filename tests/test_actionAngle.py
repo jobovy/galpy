@@ -20998,7 +20998,10 @@ def test_actionAngleStaeckelTriaxialInverse_unconverged():
 def test_actionAngleStaeckelTriaxialInverse_find_class():
     import pickle
 
-    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
     from galpy.potential import LogarithmicHaloPotential
 
     kw = {
@@ -21014,6 +21017,7 @@ def test_actionAngleStaeckelTriaxialInverse_find_class():
     }
     jrs, jphis, jzs = numpy.array(list(classes.values())).T
     aAI = actionAngleStaeckelTriaxialInverse(jrs=jrs, jphis=jphis, jzs=jzs, **kw)
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
     angles = numpy.random.RandomState(4).uniform(0.0, 2.0 * numpy.pi, size=(3, 10))
     for orbit_class, js in classes.items():
         xv = numpy.array(aAI(*js, *angles))
@@ -21023,6 +21027,15 @@ def test_actionAngleStaeckelTriaxialInverse_find_class():
         assert numpy.all(numpy.fabs(xv - numpy.array(given(*js, *angles))) < 1e-10), (
             f"The torus found without the class is not that of the {orbit_class}"
         )
+        assert numpy.all(aA.orbit_class(*xv) == orbit_class)
+        jfa = numpy.array(aA.actionsFreqsAngles(*xv))
+        dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(jfa[:3].T - js) < 1e-7), (
+            f"from_inverse does not give the actions of the {orbit_class}"
+        )
+        assert numpy.all(numpy.fabs(dangle) < 1e-5), (
+            f"from_inverse does not give the angles of the {orbit_class}"
+        )
     # the instance can be pickled
     xv = numpy.array(aAI(*classes["box"], *angles))
     aAI = pickle.loads(pickle.dumps(aAI))
@@ -21031,6 +21044,218 @@ def test_actionAngleStaeckelTriaxialInverse_find_class():
     for js in ((-0.1, 0.8, 0.1), (0.1, -0.8, -0.1)):
         with pytest.raises(ValueError, match="actions have to be positive"):
             actionAngleStaeckelTriaxialInverse(jrs=js[0], jphis=js[1], jzs=js[2], **kw)
+    return None
+
+
+# Test that a point without a torus does not affect the others in from_inverse
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_degenerate():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+
+    j, angles = (0.1, 0.1, 0.1), (0.2, 0.3, 0.4)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        orbit_class="box",
+        jrs=j[0],
+        jphis=j[1],
+        jzs=j[2],
+        **_triaxial_inverse_setup(),
+    )
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    xv = numpy.ravel(aAI(*j, *angles))
+    # at rest at the center
+    with pytest.warns(galpyWarning, match="1 of the 3 points"):
+        js = numpy.array(aA(*numpy.column_stack((xv, numpy.zeros(6), xv))))
+    assert numpy.all(numpy.isnan(js[:, 1]))
+    assert numpy.all(numpy.fabs(js[:, [0, 2]] - 0.1) < 1e-8), (
+        "Point without a torus affects the other points"
+    )
+    return None
+
+
+# Test the forward transformation that an instance inverts, in a potential that is
+# not of Staeckel form
+def test_actionAngleStaeckelTriaxialInverse_from_inverse():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    kw = {"pot": pot, "delta1": 0.33, "delta2": 0.46}
+    angles = numpy.random.RandomState(6).uniform(0.0, 2.0 * numpy.pi, size=(3, 8))
+    for orbit_class, j in (
+        ("box", (0.07, 0.05, 0.13)),
+        ("short-axis tube", (0.03, -1.0, 0.05)),
+        ("inner long-axis tube", (0.604, 0.0051, 0.567)),
+        ("outer long-axis tube", (0.03, 0.05, 1.0)),
+    ):
+        aAI = actionAngleStaeckelTriaxialInverse(
+            orbit_class=orbit_class,
+            jrs=j[0],
+            jphis=j[1],
+            jzs=j[2],
+            ro=8.0,
+            vo=220.0,
+            **kw,
+        )
+        aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+        assert aA._roSet and aA._voSet, "Units are not those of the inverse"
+        aAI.turn_physical_off()
+        aA.turn_physical_off()
+        xv = aAI(*j, *angles)
+        jfa = numpy.array(aA.actionsFreqsAngles(*xv))
+        assert numpy.all(numpy.fabs(jfa[:3].T - j) < 1e-8), (
+            f"from_inverse does not give the actions of the {orbit_class}"
+        )
+        assert numpy.all(numpy.fabs(jfa[3:6].T - aAI.Freqs(*j)) < 1e-6), (
+            f"from_inverse does not give the frequencies of the {orbit_class}"
+        )
+        dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(dangle) < 1e-6), (
+            f"from_inverse does not give the angles of the {orbit_class}"
+        )
+        assert numpy.all(aA.orbit_class(*xv) == orbit_class)
+        # the orbit fills the torus, on which rap is the largest distance
+        rap = as_numpy(aA.EccZmaxRperiRap(*xv)[3])
+        r = numpy.hypot(as_numpy(xv[0]), as_numpy(xv[3]))
+        assert numpy.ptp(rap) < 1e-7 and numpy.all(rap > r)
+    # other points, with a point for which there is no torus
+    xv = numpy.array(
+        [
+            [1.38, -0.01, 1.91, -0.31, -1.23, 5.75],
+            [1.4, -0.5, 0.08, 0.52, 0.5, 0.51],
+            [0.86, -0.09, -0.25, 0.53, -0.22, 3.68],
+        ]
+    ).T
+    with pytest.warns(galpyWarning, match="No torus of the inverse was found"):
+        jfa = numpy.array(aA.actionsFreqsAngles(*xv))
+    assert numpy.all(numpy.isnan(jfa) == numpy.array([False, True, False]))
+    for ii in (0, 2):
+        j = jfa[:3, ii]
+        aAI = actionAngleStaeckelTriaxialInverse(
+            orbit_class=aA.orbit_class(*xv[:, ii])[0],
+            **dict(zip(("jrs", "jphis", "jzs"), j)),
+            **kw,
+        )
+        diff = numpy.ravel(aAI(*j, *jfa[6:, ii])) - xv[:, ii]
+        diff[5] = (diff[5] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(diff) < 1e-5), (
+            "Forward transformation followed by its inverse is not the identity"
+        )
+    for name in ("pot", "delta1", "delta2"):
+        with pytest.raises(TypeError, match=f"{name}= cannot be given"):
+            actionAngleStaeckelTriaxial.from_inverse(aAI, **{name: kw[name]})
+    for name in ("delta1", "delta2"):
+        with pytest.raises(TypeError, match="cannot be given for an instance"):
+            aA(*xv, **{name: kw[name]})
+    return None
+
+
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_slow():
+    # A point for which the iteration to its torus starts far from it, and for
+    # which there is also a box
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    js = (0.005, 0.041, -0.242)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        delta1=0.23,
+        delta2=0.3,
+        orbit_class="outer long-axis tube",
+        jrs=js[0],
+        jphis=js[1],
+        jzs=js[2],
+    )
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    xv = aAI(*js, 4.30520366, 2.29289186, 0.25440727)
+    assert aA.orbit_class(*xv) == "outer long-axis tube"
+    assert numpy.all(numpy.fabs(numpy.ravel(aA(*xv)) - js) < 1e-8), (
+        "from_inverse does not give the actions of the torus"
+    )
+    return None
+
+
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_otherclass():
+    # A torus of another orbit class than that of the inverse comes with a warning
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+    from galpy.util import galpyWarning
+
+    kwargs = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.23,
+        "delta2": 0.3,
+    }
+
+    def from_inverse(orbit_class, js):
+        aAI = actionAngleStaeckelTriaxialInverse(
+            orbit_class=orbit_class, jrs=js[0], jphis=js[1], jzs=js[2], **kwargs
+        )
+        return aAI, actionAngleStaeckelTriaxial.from_inverse(aAI)
+
+    js = (0.5, 0.06, 0.2)
+    box, aA = from_inverse("box", js)
+    xv = box(*js, 0.3, 0.4, 0.5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        assert numpy.all(numpy.fabs(numpy.ravel(aA(*xv)) - js) < 1e-8), (
+            "from_inverse does not give the actions of the torus"
+        )
+    _, aA = from_inverse("short-axis tube", (0.05, 0.6, 0.1))
+    with pytest.warns(galpyWarning, match="not of the orbit class of the inverse"):
+        found = numpy.ravel(aA(*xv))
+    assert numpy.all(numpy.fabs(found - js) < 1e-8), (
+        "from_inverse does not give the actions of a torus of another class"
+    )
+    # Very close to the boundary with boxes, of which one also passes through the
+    # point, and where the iteration converges less far
+    js = (6.84578533e-02, 9.72915538e-07, 1.97110604e-01)
+    tube, aA = from_inverse("inner long-axis tube", js)
+    xv = tube(*js, 1.09808639, 3.08341109, 2.95186319)
+    assert aA.orbit_class(*xv) == "inner long-axis tube"
+    assert numpy.all(numpy.fabs(numpy.ravel(aA(*xv)) - js) < 1e-6), (
+        "from_inverse does not give the actions of a torus close to a boundary"
+    )
+    return None
+
+
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_unbound():
+    # The second point is unbound in a Staeckel potential of the iteration that
+    # finds its torus, which should not affect the first point
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import MWPotential2014, TriaxialNFWPotential
+
+    js = (0.056335374963237234, 0.1174981553941238, 0.005221929472421878)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=MWPotential2014[0]
+        + MWPotential2014[1]
+        + TriaxialNFWPotential(a=2.0, b=0.9, c=0.8, normalize=0.35),
+        delta1=0.3,
+        delta2=0.4,
+        orbit_class="box",
+        jrs=js[0],
+        jphis=js[1],
+        jzs=js[2],
+    )
+    angles = numpy.array([[0.3, 0.4, 0.5], [6.15964593, 1.41846001, 1.02705265]]).T
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    out = numpy.array(aA(*aAI(*js, *angles)))
+    assert numpy.all(numpy.fabs(out[:, 0] - js) < 1e-8), (
+        "from_inverse does not give the actions of the torus"
+    )
     return None
 
 
@@ -21108,8 +21333,11 @@ def test_actionAngleStaeckelTriaxialInverse_nonstaeckel():
 
 def test_actionAngleStaeckelTriaxialInverse_rotation():
     # The inverse for a rotated potential gives the rotated points of that for the
-    # potential along its axes
-    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    # potential along its axes, and from_inverse returns the actions and angles
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
     from galpy.util import coords
 
     pot, aligned, rotation, _, _ = _rotated_triaxial_setup()
@@ -21134,4 +21362,8 @@ def test_actionAngleStaeckelTriaxialInverse_rotation():
         assert numpy.all(
             numpy.fabs(rotation @ cart[0][k : k + 3] - cart[1][k : k + 3]) < 1e-7
         )
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    back = numpy.array(aA.actionsFreqsAngles(*out))
+    assert numpy.all(numpy.fabs(back[:3].T - [0.05, 0.6, 0.05]) < 1e-7)
+    assert numpy.all(numpy.fabs(back[6:] - angles) < 1e-6)
     return None
