@@ -565,6 +565,11 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 )
                 new[2] = numpy.clip(new[2], ref[2, todo] / 2.0, numpy.pi / 4.0)
                 new[2] = numpy.where(fixed, q0, new[2])
+            # the same if rounding puts mu0 at a focus, such as very close to the center
+            d1, Dy = self._model._delta1**2.0, self._model._delta2**2.0
+            mu0 = Dy + d1 * numpy.sin(new[1]) ** 2.0
+            none = none | ~((mu0 > Dy) & (mu0 < d1 + Dy))
+            new[:, none] = 0.5
             ref[:, todo] = new
             change[todo[none]] = numpy.inf
             done = (change[todo] <= 1e-10) | none
