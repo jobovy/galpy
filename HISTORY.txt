@@ -18,6 +18,11 @@ at release.]
   the cancellation of the closed form), and ``DehnenBarPotential`` change at
   the round-off level, so that their values are those of galpy 2.0.
 
+- The surface density ``surfdens(R, z)`` of ``BurkertPotential`` no longer
+  loses digits next to ``R = a`` (relative errors up to 5e-9) and next to the
+  axis (1e-6 at ``R = 1e-4 a``), is finite at ``R = 0``, where it was nan, and
+  accepts arrays of ``R``.
+
 - Potentials and forces no longer hold lambda functions or closures that
   galpy builds itself, so that they can be pickled (e.g., to send them to
   other processes with ``multiprocessing``) whenever the functions given to

@@ -16,6 +16,11 @@ from .SphericalPotential import SphericalPotential
 _BURKERT_SMALL_X = 0.25
 _BURKERT_NTERMS = 10
 
+# Below this |y|, arctan(sqrt(y)) / sqrt(y) is its series in y, of which 12
+# terms reach round-off
+_ARCTANC_SMALL_Y = 0.05
+_ARCTANC_COEFFS = tuple((-1.0) ** k / (2 * k + 1) for k in range(12))
+
 
 class BurkertPotential(SphericalPotential):
     """BurkertPotential.py: Potential with a Burkert density
@@ -194,62 +199,68 @@ class BurkertPotential(SphericalPotential):
         x = r / self.a
         return 1.0 / (1.0 + x) / (1.0 + x**2.0)
 
+    # With r^2 = R^2 + z^2, p^2 = R^2 + a^2, and m^2 = R^2 - a^2, the surface
+    # density is a^2 {[arcsinh(v) + arctan(z / p)] / p - arctan(s m) / m} with
+    #
+    #   v = a z / [R sqrt(r^2 + a^2)] and s = z / (R^2 + a r),
+    #
+    # where arctan(s m) / m is a function of m^2 that is regular at R = a, and
+    # equal to arcsinh(u |m|) / |m| with u = z / [R (r + a)] for R < a. These
+    # forms do not cancel at r = a or for R -> 0
+    def _surfdens_terms(self, R, s, u, v, arctan_zp):
+        m2 = (R - self.a) * (R + self.a)
+        y = s**2.0 * m2
+        small = numpy.fabs(y) < _ARCTANC_SMALL_Y
+
+        def series():
+            out = 0.0
+            for c in _ARCTANC_COEFFS[::-1]:
+                out = out * y + c
+            return s * out
+
+        def closed():
+            # (a stand-in where the series is used)
+            m = numpy.sqrt(numpy.where(small, 1.0, numpy.fabs(m2)))
+            return numpy.where(m2 > 0.0, numpy.arctan(s * m), numpy.arcsinh(u * m)) / m
+
+        if numpy.ndim(y) == 0:  # (without the overhead of arrays)
+            if small:
+                arctanc = series()
+            else:
+                m = numpy.sqrt(numpy.fabs(m2))
+                arctanc = (
+                    numpy.arctan(s * m) if m2 > 0.0 else numpy.arcsinh(u * m)
+                ) / m
+        else:
+            arctanc = numpy.where(small, series(), closed())
+        return self.a**2.0 * (
+            (numpy.arcsinh(v) + arctan_zp) / numpy.sqrt(R**2.0 + self.a**2.0) - arctanc
+        )
+
+    def _surfdens_offaxis(self, R):
+        # (u and v diverge on the axis, but the surface density differs from
+        # its value there by O(R^2 ln R) only)
+        if numpy.ndim(R) == 0:
+            return max(float(R), 1e-20 * self.a)
+        return numpy.maximum(R, 1e-20 * self.a)
+
     def _surfdens_infinite(self, R):
         # The limit z -> +infinity of _surfdens: the projection along the
         # entire line of sight
-        if R == self.a:
-            return (
-                self.a
-                / 2.0
-                * (
-                    numpy.pi / numpy.sqrt(2.0)
-                    - 2.0
-                    + numpy.sqrt(2.0) * numpy.arctanh(1.0 / numpy.sqrt(2.0))
-                )
-            )
-        Rpa = numpy.sqrt(R**2.0 + self.a**2.0)
-        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        return (
-            self.a**2.0
-            * (
-                numpy.arctan(self.a / Rma) / Rma
-                + numpy.arctanh(self.a / Rpa) / Rpa
-                - numpy.pi / 2.0 / Rma
-                + numpy.pi / 2.0 / Rpa
-            ).real
+        R = self._surfdens_offaxis(R)
+        return self._surfdens_terms(
+            R, 1.0 / self.a, 1.0 / R, self.a / R, numpy.pi / 2.0
         )
 
     def _surfdens(self, R, z, phi=0.0, t=0.0):
         if numpy.any(numpy.isinf(z)):
             return _surfdens_at_infinite_height(self, R, z, phi, t)
+        R = self._surfdens_offaxis(R)
         r = numpy.sqrt(R**2.0 + z**2.0)
-        x = r / self.a
-        Rpa = numpy.sqrt(R**2.0 + self.a**2.0)
-        Rma = numpy.sqrt(R**2.0 - self.a**2.0 + 0j)
-        if Rma == 0:
-            za = z / self.a
-            return (
-                self.a**2.0
-                / 2.0
-                * (
-                    (
-                        2.0
-                        - 2.0 * numpy.sqrt(za**2.0 + 1)
-                        + numpy.sqrt(2.0) * za * numpy.arctan(za / numpy.sqrt(2.0))
-                    )
-                    / z
-                    + numpy.sqrt(2 * za**2.0 + 2.0)
-                    * numpy.arctanh(za / numpy.sqrt(2.0 * (za**2.0 + 1)))
-                    / numpy.sqrt(self.a**2.0 + z**2.0)
-                )
-            )
-        else:
-            return (
-                self.a**2.0
-                * (
-                    numpy.arctan(z / x / Rma) / Rma
-                    + numpy.arctanh(z / x / Rpa) / Rpa
-                    - numpy.arctan(z / Rma) / Rma
-                    + numpy.arctan(z / Rpa) / Rpa
-                ).real
-            )
+        return self._surfdens_terms(
+            R,
+            z / (R**2.0 + self.a * r),
+            z / R / (r + self.a),
+            self.a * z / R / numpy.sqrt(r**2.0 + self.a**2.0),
+            numpy.arctan(z / numpy.sqrt(R**2.0 + self.a**2.0)),
+        )
