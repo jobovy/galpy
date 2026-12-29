@@ -18350,9 +18350,11 @@ def test_actionAngleLiftInverse_orbit_start():
             (0.3825, 0.0733, 0.0014),
         ),
     ]:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", galpyWarning)
+        # (the only warning is the one that announces the orbit)
+        with pytest.warns(galpyWarning) as record:
             aAL = actionAngleLiftInverse(pot=pot, jrs=jr, Lzs=lz, jzs=jz)
+        raised = [str(w.message) for w in record if w.category is galpyWarning]
+        assert len(raised) == 1 and "from an integrated orbit" in raised[0]
         assert aAL.invariance_error(jr, lz, jz)[-1] < 1e-8
         Or, _, Oz = aAL.Freqs(jr, lz, jz)
         ts = numpy.linspace(0.0, 20.0 * numpy.pi / Or, 1001)
@@ -18360,6 +18362,16 @@ def test_actionAngleLiftInverse_orbit_start():
         o.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
         R, _, _, z, _, _ = aAL(jr, lz, jz, 0.3 + Or * ts, 0.0, 1.0 + Oz * ts)
         assert numpy.sqrt((o.R(ts) - R) ** 2 + (o.z(ts) - z) ** 2).max() < 1e-7
+    # with orbit_start=False the orbit is skipped: the torus is then the one
+    # of the earlier starts, with its warning alone
+    jr, lz, jz = 0.1004, 0.0598, 0.0001
+    with pytest.warns(galpyWarning) as record:
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, orbit_start=False
+        )
+    raised = [str(w.message) for w in record if w.category is galpyWarning]
+    assert len(raised) == 1 and "lies within the resonance" in raised[0]
+    assert (7, -4) in aAL.resonances(jr, lz, jz)
     return None
 
 
@@ -18368,17 +18380,16 @@ def test_actionAngleLiftInverse_orbit_start_reseed():
     # lies on the other side of a resonance (here 8:7 in an oblate Hernquist
     # potential), where the steps to the actions asked for stall: a new
     # orbit is seeded on the far side from the stalled torus
-    import warnings
-
     from galpy.actionAngle import actionAngleLiftInverse
     from galpy.orbit import Orbit
     from galpy.potential import TriaxialHernquistPotential
 
     pot = TriaxialHernquistPotential(a=1.0, b=1.0, c=0.6, normalize=1.0)
     jr, lz, jz = 0.7229, 0.6563, 0.0284
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", galpyWarning)
+    with pytest.warns(galpyWarning) as record:
         aAL = actionAngleLiftInverse(pot=pot, jrs=jr, Lzs=lz, jzs=jz)
+    raised = [str(w.message) for w in record if w.category is galpyWarning]
+    assert len(raised) == 1 and "from an integrated orbit" in raised[0]
     assert aAL.invariance_error(jr, lz, jz)[-1] < 1e-8
     Om = numpy.array(aAL.Freqs(jr, lz, jz))
     ts = numpy.linspace(0.0, 20.0 * numpy.pi / Om[0], 501)
