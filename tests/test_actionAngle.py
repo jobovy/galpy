@@ -19548,3 +19548,30 @@ def test_actionAngleIslandInverse_family(island_orbit):
     with pytest.raises(ValueError, match="evaluates the tori of its orbit"):
         aA.Freqs(0.6**2.0 * jl, Lz, jf)
     return None
+
+
+def test_actionAngleIslandInverse_unconverged_stays_near_orbit():
+    # An orbit trapped by the 3:2 resonance, with far too few modes: the
+    # Newton iteration does not converge (a warning), and the torus stays the
+    # one fitted to the orbit instead of being moved by diverging steps
+    from galpy.actionAngle import actionAngleIslandInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+    from galpy.util import galpyWarning
+
+    vxvv = [0.23926191, 0.27332282, 0.11749674, 0.39339323, 0.77498975]
+    with pytest.warns(galpyWarning, match="the torus did not converge"):
+        aA = actionAngleIslandInverse(
+            pot=MWPotential2014, orbit=Orbit(vxvv), nmodes=(12, 192), nloops=120
+        )
+    errs = aA.invariance_error(*aA.actions)
+    assert errs[-1] < 10.0 * errs[0], (
+        "The torus of an orbit that does not converge is moved away from its fit"
+    )
+    assert aA.actions[0] > 0.0 and numpy.all(numpy.isfinite(aA.Freqs(*aA.actions))), (
+        "The actions and frequencies of a torus that does not converge are off"
+    )
+    assert numpy.allclose(aA(*aA.actions, *aA.angles)[:5], vxvv, rtol=0.0, atol=2e-3), (
+        "The torus of an orbit that does not converge is far from the orbit"
+    )
+    return None
