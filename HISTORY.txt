@@ -1011,7 +1011,8 @@ at release.]
   leaves no valid torus, such as a point at rest very close to the center, are
   now NaN with a warning instead of raising an error for all points.
 
-- [slot 82]
+- SoftenedNeedleBarPotential: positions can be arrays when the time is a single number
+  (this raised a ValueError).
 
 - ``actionAngleStaeckelTriaxialInverse``: fixed the frequencies of families of
   tori with fitted focal lengths (``delta1='fit', delta2='fit'``), which could

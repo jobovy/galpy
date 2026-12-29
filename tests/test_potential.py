@@ -8673,6 +8673,20 @@ def test_nonaxi_missingattr():
         _ = _isNonAxi([pot, pot, pot])
 
 
+# Test that positions can be arrays when the time is a single number
+def test_SoftenedNeedleBarPotential_array_scalartime():
+    pot = potential.SoftenedNeedleBarPotential(normalize=1.0)
+    R, z = numpy.array([0.7, 1.3, 0.4]), numpy.array([0.4, 0.2, -0.3])
+    phi = numpy.array([0.4, 1.1, 2.0])
+    for t in (0.0, 0.3):
+        for func in ("Rforce", "zforce", "phitorque", "R2deriv", "phizderiv"):
+            ref = [getattr(pot, func)(*x[:2], phi=x[2], t=t) for x in zip(R, z, phi)]
+            assert numpy.allclose(
+                getattr(pot, func)(R, z, phi=phi, t=t), ref, rtol=1e-12
+            ), f"{func} of SoftenedNeedleBarPotential is wrong for arrays at one time"
+    return None
+
+
 def test_SoftenedNeedleBarPotential_density():
     # Some simple tests of the density of the SoftenedNeedleBarPotential
     # For a spherical softening kernel, density should be symmetric to y/z
