@@ -481,7 +481,10 @@ at release.]
   the error of the adiabatic transformation (also on the jax and PyTorch
   backends).
 
-- [slot 58]
+- ``actionAngleStaeckel`` is faster: by up to 1.8 times in C and 4 times in
+  Python for frequencies and angles, by up to 3 times in Python for actions,
+  and by about 2 times for ``useu0=True`` in C. On torch, it is about twice as
+  fast, and on jax it compiles up to 3 times faster.
 
 - actionAngleAdiabaticApproxInverse with an auxiliary that has a Staeckel
   potential for each torus: the iteration for the angles in each point's
