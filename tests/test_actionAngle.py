@@ -20181,13 +20181,16 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_degenerate(setup_interp
     )
     aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
     xv = numpy.ravel(aAI(*j, *angles))
-    # at rest at the center
-    with pytest.warns(galpyWarning, match="1 of the 3 points"):
-        js = numpy.array(aA(*numpy.column_stack((xv, numpy.zeros(6), xv))))
-    assert numpy.all(numpy.isnan(js[:, 1]))
-    assert numpy.all(numpy.fabs(js[:, [0, 2]] - 0.1) < 1e-8), (
-        "Point without a torus affects the other points"
-    )
+    # at rest at the center, and so close to it that rounding matters
+    for R in (0.0, 1e-6):
+        with pytest.warns(galpyWarning, match="1 of the 3 points"):
+            js = numpy.array(
+                aA(*numpy.column_stack((xv, [R, 0.0, 0.0, 0.0, 0.0, 0.0], xv)))
+            )
+        assert numpy.all(numpy.isnan(js[:, 1]))
+        assert numpy.all(numpy.fabs(js[:, [0, 2]] - 0.1) < 1e-8), (
+            "Point without a torus affects the other points"
+        )
     return None
 
 

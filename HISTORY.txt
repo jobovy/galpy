@@ -986,7 +986,9 @@ at release.]
   axis in ``actionAngleStaeckelTriaxial`` when ``delta1`` is very small, as in
   an axisymmetric potential: rounding could halve the radial action.
 
-- [slot 81]
+- ``actionAngleStaeckelTriaxial.from_inverse``: points for which rounding
+  leaves no valid torus, such as a point at rest very close to the center, are
+  now NaN with a warning instead of raising an error for all points.
 
 - [slot 82]
 
