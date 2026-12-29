@@ -18428,6 +18428,24 @@ def test_actionAngleLiftInverse_orbit_start_resonance():
     pot = TriaxialHernquistPotential(a=1.0, b=1.0, c=0.6, normalize=1.0)
     with pytest.warns(galpyWarning, match="did not converge"):
         actionAngleLiftInverse(pot=pot, jrs=0.3898, Lzs=0.074, jzs=0.0013)
+    # and an orbit whose frequencies are commensurate at a high order (here
+    # 40:37) returns to the lines of the fit at radial angles that do not
+    # cover the circle: no fit, and here none of its neighbor either
+    with pytest.warns(galpyWarning, match="did not converge"):
+        actionAngleLiftInverse(
+            pot=MWPotential2014,
+            jrs=0.21530550638526422,
+            Lzs=0.04521685424140886,
+            jzs=0.044678166910062135,
+        )
+    # and a chaotic orbit has no series
+    with pytest.warns(galpyWarning, match="did not converge"):
+        actionAngleLiftInverse(
+            pot=MWPotential2014,
+            jrs=0.09191989973695203,
+            Lzs=0.05004819553253653,
+            jzs=0.03345637453842054,
+        )
     return None
 
 
