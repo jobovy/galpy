@@ -557,7 +557,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
             js, which = xp.take(js, like(js, first), axis=0), back.reshape(which.shape)
         theta = xp.broadcast_arrays(*args[3:])
         shape = numpy.broadcast_shapes(which.shape, tuple(theta[0].shape))
-        which = numpy.broadcast_to(which, shape).ravel()
+        which = numpy.broadcast_to(which, shape).flatten()
         theta = xp.stack(
             [xp.reshape(xp.broadcast_to(a, shape), (-1,)) for a in theta], axis=1
         )
