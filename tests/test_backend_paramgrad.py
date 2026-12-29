@@ -14,6 +14,8 @@
 #
 # Backends that are not installed self-skip, so this is green on numpy alone.
 ###############################################################################
+import warnings
+
 import numpy
 import pytest
 
@@ -573,9 +575,12 @@ def test_param_grad_array_torch_forward_mode():
         found.append(param_grad_array(other) is None)
         return b**2.0
 
-    torch.func.jvp(f, (torch.tensor(0.5),), (torch.tensor(1.0),))
-    with forward_ad.dual_level():
-        f(forward_ad.make_dual(torch.tensor(0.5), torch.tensor(1.0)))
+    with warnings.catch_warnings():
+        # (from torch, for the first forward-mode derivative)
+        warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+        torch.func.jvp(f, (torch.tensor(0.5),), (torch.tensor(1.0),))
+        with forward_ad.dual_level():
+            f(forward_ad.make_dual(torch.tensor(0.5), torch.tensor(1.0)))
     assert len(found) == 4 and all(found)
 
 
