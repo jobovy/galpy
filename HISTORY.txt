@@ -771,7 +771,9 @@ at release.]
   a resonance of its radial and vertical motions, in the torus's own angles
   (those of the libration and of the orbit's loop in the meridional plane):
   fitted to the integrated orbit and made a solution of the invariance
-  equation by the same Newton iteration.
+  equation by the same Newton iteration; with amplitudes=, a family of the
+  island's tori in the libration action, continued from the orbit's torus
+  and interpolated.
 
 - Added the methods SOS and plotSOS to the inverse action-angle classes
   (actionAngleInverse): the surface of section of a torus, the closed curve
