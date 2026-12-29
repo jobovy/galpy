@@ -20834,7 +20834,198 @@ def test_actionAngleStaeckelTriaxialInverse_orbit():
     return None
 
 
-# Test the warning for phases that do not converge
+# Test that an interpolated family of tori returns the input (J,theta)
+@pytest.mark.parametrize(
+    "orbit_class,jrs,jphis,jzs",
+    [
+        ("box", (0.2, 0.6), (0.05, 0.1), (0.05, 0.1)),
+        ("short-axis tube", (0.02, 0.2), (-0.5, 0.6), (0.03, 0.2)),
+        ("inner long-axis tube", (0.25, 0.5), (0.005, 0.01), (0.27, -0.4)),
+        ("outer long-axis tube", (0.02, 0.1), (0.05, 0.2), (0.6, -0.8)),
+    ],
+)
+def test_actionAngleStaeckelTriaxialInverse_interp(orbit_class, jrs, jphis, jzs):
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+
+    setup = _triaxial_inverse_setup()
+    aA = actionAngleStaeckelTriaxial(order=100, **setup)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        orbit_class=orbit_class,
+        setup_interp=True,
+        Rmin=0.6,
+        Rmax=2.5,
+        nshape=8,
+        **setup,
+    )
+    rng = numpy.random.RandomState(1)
+    js = [numpy.array(j)[:, None] for j in (jrs, jphis, jzs)]
+    angles = rng.uniform(0.0, 2.0 * numpy.pi, size=(3, 50))
+    xvO = aAI.xvFreqs(*js, *angles)
+    assert all(o.shape == (2, 50) for o in xvO), "Actions and angles not broadcast"
+    assert numpy.all(aA.orbit_class(*(o.ravel() for o in xvO[:6])) == orbit_class)
+    jfa = numpy.array(aA.actionsFreqsAngles(*(o.ravel() for o in xvO[:6])))
+    jfa = jfa.reshape((9, 2, 50))
+    total = sum(numpy.fabs(j) for j in js)
+    for k in range(3):
+        assert numpy.all(numpy.fabs(jfa[k] - js[k]) < 1e-3 * total), (
+            f"Actions not recovered for the {orbit_class}"
+        )
+    assert numpy.all(numpy.fabs(jfa[3:6] / numpy.array(xvO[6:]) - 1.0) < 0.02), (
+        f"Frequencies not recovered for the {orbit_class}"
+    )
+    dangle = (jfa[6:] - angles[:, None] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(dangle) < 0.03), (
+        f"Angles not recovered for the {orbit_class}"
+    )
+    # a single point
+    one = aAI.xvFreqs(*(j[0, 0] for j in js), *angles[:, 0])
+    assert all(numpy.fabs(o - x[0, 0]) < 1e-9 for o, x in zip(one, xvO))
+    Om = aAI.Freqs(*(j[0, 0] for j in js))
+    assert all(numpy.fabs(o - x[0, 0]) < 1e-9 for o, x in zip(Om, xvO[6:]))
+    Om = aAI.Freqs(*(j[:, 0] for j in js))
+    assert all(
+        numpy.all(numpy.fabs(as_numpy(o - x[:, 0])) < 1e-9) for o, x in zip(Om, xvO[6:])
+    )
+    return None
+
+
+# Test that an interpolated family is a canonical transformation, also in a
+# potential that is not of Staeckel form and for a small number of tori
+def test_actionAngleStaeckelTriaxialInverse_interp_canonical():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    rng = numpy.random.RandomState(3)
+    omega = numpy.kron([[0.0, 1.0], [-1.0, 0.0]], numpy.eye(3))
+    for orbit_class, js in (
+        ("box", (0.4, 0.1, 0.15)),
+        ("short-axis tube", (0.06, -0.8, 0.1)),
+        ("inner long-axis tube", (0.486, 0.0094, -0.385)),
+        ("outer long-axis tube", (0.05, 0.1, 0.9)),
+    ):
+        aAI = actionAngleStaeckelTriaxialInverse(
+            pot=pot,
+            delta1=0.23,
+            delta2=0.3,
+            orbit_class=orbit_class,
+            setup_interp=True,
+            Rmin=0.7,
+            Rmax=2.0,
+            nR=4,
+            nshape=5,
+        )
+
+        def xv(w):
+            R, vR, vT, z, vz, phi = aAI(*w)
+            c, s = numpy.cos(phi), numpy.sin(phi)
+            return numpy.array([R * c, R * s, z, vR * c - vT * s, vR * s + vT * c, vz])
+
+        w = numpy.empty((6, 20))
+        w[:3] = numpy.array(js)[:, None]
+        w[3:] = rng.uniform(0.0, 2.0 * numpy.pi, size=(3, 20))
+        jac = numpy.empty((20, 6, 6))
+        for i in range(6):
+            dw = numpy.zeros((6, 1))
+            dw[i] = 1e-5 * (abs(js[i]) if i < 3 else 1.0)
+            jac[:, :, i] = ((xv(w + dw) - xv(w - dw)) / 2.0 / dw[i]).T
+        # d(x,v)/d(theta,J) is symplectic, so d(x,v)/d(J,theta) is with a minus
+        bracket = jac.transpose((0, 2, 1)) @ omega @ jac
+        assert numpy.all(numpy.fabs(bracket + omega) < 1e-6), (
+            f"Family of the {orbit_class} is not canonical"
+        )
+        # the actions and angles from the positions and velocities
+        jfa = numpy.array(
+            actionAngleStaeckelTriaxial.from_inverse(aAI).actionsFreqsAngles(*aAI(*w))
+        )
+        dangle = (jfa[6:] - w[3:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(jfa[:3] - w[:3]) < 1e-10), (
+            f"from_inverse does not give the actions of the family of {orbit_class}"
+        )
+        assert numpy.all(numpy.fabs(dangle) < 1e-8), (
+            f"from_inverse does not give the angles of the family of {orbit_class}"
+        )
+    return None
+
+
+# Test that the frequencies of an interpolated family are close to those of the
+# integrated orbits in a potential that is not of Staeckel form
+def test_actionAngleStaeckelTriaxialInverse_interp_orbits():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=pot,
+        delta1=0.4,
+        delta2=0.46,
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        Rmin=0.6,
+        Rmax=1.6,
+        nR=5,
+        nshape=6,
+    )
+    rng = numpy.random.RandomState(2)
+    js = numpy.array([0.02, 0.85, 0.02])[:, None] * rng.uniform(0.8, 1.2, (3, 50))
+    angles = rng.uniform(0.0, 2.0 * numpy.pi, size=(3, 50))
+    ts = numpy.linspace(0.0, 10.0, 101)
+    o = Orbit(numpy.array(aAI(*js, *angles)).T.copy())
+    o.integrate(ts, pot, method="dop853_c", progressbar=False)
+    R, _, _, z, _, phi = aAI(*js, *(angles + ts[-1] * numpy.array(aAI.Freqs(*js))))
+    distance = numpy.sqrt(
+        (R * numpy.cos(phi) - o.x(ts[-1])) ** 2.0
+        + (R * numpy.sin(phi) - o.y(ts[-1])) ** 2.0
+        + (z - o.z(ts[-1])) ** 2.0
+    )
+    assert numpy.median(distance) < 0.1, (
+        "Family of tori does not follow the integrated orbits"
+    )
+    return None
+
+
+# Test the errors of the interpolated family
+def test_actionAngleStaeckelTriaxialInverse_interp_errors():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.33,
+        "delta2": 0.46,
+        "orbit_class": "short-axis tube",
+        "setup_interp": True,
+        "nR": 3,
+        "nshape": 3,
+    }
+    # there are no tubes at small sizes for focal lengths that are too large
+    kw_large = {**kw, "delta1": 1.0, "delta2": 1.0, "Rmin": 0.3, "Rmax": 2.0}
+    with pytest.raises(RuntimeError, match="change the range of sizes"):
+        actionAngleStaeckelTriaxialInverse(**kw_large)
+    # and only some of the boxes, but all for fitted focal lengths
+    kw_large.update({"orbit_class": "box", "delta1": 0.6, "delta2": 0.8})
+    with pytest.raises(RuntimeError, match="delta1='fit' and delta2='fit' may work"):
+        actionAngleStaeckelTriaxialInverse(**kw_large)
+    kw_large.update({"delta1": "fit", "delta2": "fit"})
+    aAI = actionAngleStaeckelTriaxialInverse(**kw_large)
+    assert numpy.all(numpy.isfinite(aAI(0.4, 0.1, 0.15, 0.1, 0.2, 0.3)))
+    aAI = actionAngleStaeckelTriaxialInverse(Rmin=1.5, Rmax=2.0, **kw)
+    with pytest.raises(ValueError, match="outside the range of the family"):
+        aAI(0.1, 30.0, 0.1, 0.1, 0.2, 0.3)
+    for js in ((-0.1, 1.5, 0.1), (0.1, 0.0, 0.1), (0.1, 1.5, 0.0)):
+        with pytest.raises(ValueError, match="actions have to be positive"):
+            aAI.Freqs(*js)
+    return None
+
+
+# Test the warnings for phases that do not converge and for grids that are too coarse
 def test_actionAngleStaeckelTriaxialInverse_warnings():
     from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
     from galpy.potential import PerfectEllipsoidPotential
@@ -20845,18 +21036,26 @@ def test_actionAngleStaeckelTriaxialInverse_warnings():
         "delta2": numpy.sqrt(0.28),
     }
     angles = numpy.random.RandomState(3).uniform(0.0, 2.0 * numpy.pi, size=(3, 200))
-    js = (0.1, -0.37, 0.067)
-    kw.update(orbit_class="short-axis tube", jrs=js[0], jphis=js[1], jzs=js[2])
-    ref = numpy.array(actionAngleStaeckelTriaxialInverse(**kw)(*js, *angles))
-    aAI = actionAngleStaeckelTriaxialInverse(maxiter=8, **kw)
-    with pytest.warns(galpyWarning, match="phases did not converge"):
-        xv = numpy.array(aAI(*js, *angles))
-    bad = numpy.isnan(xv[0])
-    assert 0 < numpy.sum(bad) < 200, "Unconverged points are not NaN"
-    assert numpy.all(numpy.isnan(xv[:, bad])), "Unconverged points are not NaN"
-    assert numpy.all(numpy.fabs(xv - ref)[:, ~bad] < 1e-8), (
-        "Points that are not flagged as unconverged are wrong"
-    )
+    family = {"setup_interp": True, "nR": 2, "nshape": 5}
+    for setup, maxiter, js in (
+        ({"jrs": 0.1, "jphis": -0.37, "jzs": 0.067}, 8, (0.1, -0.37, 0.067)),
+        (family, 3, (0.1, -0.4, 0.05)),
+    ):
+        setup = dict(kw, orbit_class="short-axis tube", **setup)
+        ref = numpy.array(actionAngleStaeckelTriaxialInverse(**setup)(*js, *angles))
+        aAI = actionAngleStaeckelTriaxialInverse(maxiter=maxiter, **setup)
+        with pytest.warns(galpyWarning, match="phases did not converge"):
+            xv = numpy.array(aAI(*js, *angles))
+        bad = numpy.isnan(xv[0])
+        assert 0 < numpy.sum(bad) < 200, "Unconverged points are not NaN"
+        assert numpy.all(numpy.isnan(xv[:, bad])), "Unconverged points are not NaN"
+        assert numpy.all(numpy.fabs(xv - ref)[:, ~bad] < 1e-8), (
+            "Points that are not flagged as unconverged are wrong"
+        )
+    with pytest.warns(galpyWarning, match="errors of 100% or more for 1% of its tori"):
+        actionAngleStaeckelTriaxialInverse(
+            orbit_class="inner long-axis tube", **family, **kw
+        )
     return None
 
 
@@ -20993,6 +21192,44 @@ def test_actionAngleStaeckelTriaxialInverse_unconverged():
     return None
 
 
+# Test that evaluating tori of a family again, or some of them more than once in a call,
+# does not change them
+def test_actionAngleStaeckelTriaxialInverse_interp_repeated():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+
+    aAI = actionAngleStaeckelTriaxialInverse(
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        nR=4,
+        nshape=5,
+        **_triaxial_inverse_setup(),
+    )
+    js = numpy.array([[0.1, 0.12, 0.1], [-0.4, 0.5, 0.4], [0.07, 0.08, 0.07]])
+    angles = numpy.random.RandomState(9).uniform(0.0, 2.0 * numpy.pi, size=(3, 3))
+    first = numpy.array(aAI.xvFreqs(*js, *angles))
+    # the same tori, others, and one of these again
+    again = numpy.array(aAI.xvFreqs(*js, *angles))
+    single = numpy.array(
+        [numpy.hstack(aAI.xvFreqs(*j, *a)) for j, a in zip(js.T, angles.T)]
+    ).T
+    assert numpy.all(numpy.fabs(again - first) < 1e-12), (
+        "Evaluating tori again changes these"
+    )
+    assert numpy.all(numpy.fabs(single - first) < 1e-10), (
+        "Tori evaluated one by one differ from those evaluated together"
+    )
+    Omegas = numpy.array(aAI.Freqs(*js))
+    assert numpy.all(numpy.fabs(Omegas - first[6:]) < 1e-10), (
+        "Freqs differ from those of xvFreqs"
+    )
+    assert numpy.all(numpy.fabs(Omegas[:, 0] / Omegas[:, 2] - [1.0, -1.0, 1.0]) < 1e-10)
+    # actions outside of the range do not affect the next evaluation
+    with pytest.raises(ValueError, match="outside the range"):
+        aAI(100.0, 0.4, 0.07, *angles[:, 0])
+    assert numpy.all(numpy.fabs(numpy.array(aAI.Freqs(*js)) - Omegas) < 1e-12)
+    return None
+
+
 # Test that the orbit class of tori with given actions is found if it is not given, also
 # for tori of different classes in one instance
 def test_actionAngleStaeckelTriaxialInverse_find_class():
@@ -21047,8 +21284,333 @@ def test_actionAngleStaeckelTriaxialInverse_find_class():
     return None
 
 
+# Test the families of all orbit classes together: the class of each torus follows from
+# its actions, also close to the boundaries between the classes, and the transformation
+# is that of the family of the class
+def test_actionAngleStaeckelTriaxialInverse_all_classes():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+
+    setup = _triaxial_inverse_setup()
+    kw = {"setup_interp": True, "Rmin": 0.8, "Rmax": 2.0, "nR": 4, "nshape": 5, **setup}
+    aAI = actionAngleStaeckelTriaxialInverse(**kw)
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    exact = actionAngleStaeckelTriaxial(order=100, **setup)
+    # bound points in all classes
+    rng = numpy.random.RandomState(2)
+    R, phi = rng.uniform(0.6, 1.1, size=200), rng.uniform(0.0, 2.0 * numpy.pi, size=200)
+    vR, vT, vz = rng.normal(scale=0.35, size=(3, 200))
+    points = numpy.array([R, vR, vT, rng.uniform(-0.5, 0.5, size=200), vz, phi])
+    energy = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0 + numpy.array(
+        [setup["pot"](r, z, phi=p) for r, z, p in points[[0, 3, 5]].T]
+    )
+    points = points[:, energy < 0.0]
+    classes = exact.orbit_class(*points)
+    js = numpy.array(exact(*points))
+    # (of which the range of sizes of the families includes most)
+    with pytest.warns(galpyWarning, match="not on a torus"):
+        inside = numpy.isfinite(as_numpy(aA(*points)[0]))
+    assert numpy.sum(inside) > 100, "Too few points on the tori of the families"
+    js, classes = js[:, inside], classes[inside]
+    angles = rng.uniform(0.0, 2.0 * numpy.pi, size=js.shape)
+    out = numpy.array(aAI.xvFreqs(*js, *angles))
+    assert numpy.all(exact.orbit_class(*out[:6]) == classes), (
+        "Wrong orbit class for the actions"
+    )
+    assert len(set(classes)) == 4
+    jfa = numpy.array(aA.actionsFreqsAngles(*out[:6]))
+    assert numpy.all(numpy.fabs(jfa[:3] - js) < 1e-8), "Actions not recovered"
+    assert numpy.all(numpy.fabs(jfa[3:6] - out[6:]) < 1e-7), "Freqs not recovered"
+    dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(dangle) < 1e-6), "Angles not recovered"
+    assert numpy.all(numpy.array(aAI.Freqs(*js)) == out[6:])
+    # the same as with the class given
+    boxes = classes == "box"
+    box = actionAngleStaeckelTriaxialInverse(orbit_class="box", **kw)
+    assert numpy.all(
+        numpy.fabs(numpy.array(box(*js[:, boxes], *angles[:, boxes])) - out[:6, boxes])
+        < 1e-10
+    ), "The families of all classes do not agree with that of one class"
+    # actions that no class has: between those of the boxes and those of the tubes
+    j = js[:, boxes][:, numpy.argmin(js[0, boxes])]
+    for bad, match in (
+        ((0.5 * j[0], *j[1:]), "no torus with actions|outside the range"),
+        ((5.0, 0.1, 0.1), "no torus with actions|outside the range"),
+        ((0.1, 0.0, 0.1), "actions have to be positive"),
+        ((-0.1, 0.3, 0.1), "actions have to be positive"),
+        ((0.1, -0.3, -0.1), "actions have to be positive"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            aAI(*bad, 0.1, 0.2, 0.3)
+    return None
+
+
+# Test that classes of which a potential does not have all tori of the family are left
+# out if the families of all classes are set up
+def test_actionAngleStaeckelTriaxialInverse_all_classes_missing():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "setup_interp": True,
+        "nR": 3,
+        "nshape": 3,
+    }
+    # there are no boxes and short-axis tubes for focal lengths that are too large
+    with pytest.warns(galpyWarning) as record:
+        aAI = actionAngleStaeckelTriaxialInverse(
+            delta1=1.5, delta2=1.5, Rmin=1.0, Rmax=1.5, **kw
+        )
+    for orbit_class in ("box", "short-axis tube"):
+        assert any(
+            f"The family of the {orbit_class} class could not be set up"
+            in str(r.message)
+            for r in record
+        ), f"No warning that there is no family of the {orbit_class} class"
+    with pytest.raises(ValueError, match="actions have to be positive"):
+        aAI(0.1, -0.5, 0.1, 0.0, 0.0, 0.0)
+    # or all classes
+    with pytest.raises(RuntimeError, match="There is no box"):
+        actionAngleStaeckelTriaxialInverse(
+            delta1=3.0, delta2=0.1, Rmin=0.1, Rmax=0.3, **kw
+        )
+    return None
+
+
+# Test that the class is also found for families that are so inaccurate that their
+# actions do not increase with the size of the torus, and that the focal lengths cannot
+# be fitted for the families of all classes
+def test_actionAngleStaeckelTriaxialInverse_all_classes_coarse():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    kw = {"setup_interp": True, "delta1": 20.0, "delta2": 20.0, "pot": pot}
+    kw.update({"Rmin": 0.1, "Rmax": 0.3, "nR": 3, "nshape": 3})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", galpyWarning)
+        aAI = actionAngleStaeckelTriaxialInverse(**kw)
+    with pytest.raises(ValueError, match="no torus with actions|outside the range"):
+        aAI(5.0, 0.1, 0.1, 0.0, 0.0, 0.0)
+    # the focal lengths can only be fitted for one class
+    with pytest.raises(ValueError, match="require orbit_class="):
+        actionAngleStaeckelTriaxialInverse(
+            pot=pot, delta1="fit", delta2="fit", setup_interp=True
+        )
+    return None
+
+
+# Test families of tori with focal lengths that are fitted for each torus: the Hamiltonian
+# varies less over the tori than for constant focal lengths, the transformation is
+# canonical, and from_inverse is its inverse
+@pytest.mark.parametrize(
+    "orbit_class", ["box", "short-axis tube", "inner long-axis tube"]
+)
+def test_actionAngleStaeckelTriaxialInverse_interp_fit(orbit_class):
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        evaluatePotentials,
+    )
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    kw = {
+        "pot": pot,
+        "orbit_class": orbit_class,
+        "setup_interp": True,
+        "Rmin": 0.8,
+        "Rmax": 1.2,
+        "nR": 3,
+        "nshape": 3,
+    }
+    j = {
+        "box": (0.4, 0.15, 0.2),
+        "short-axis tube": (0.1, 0.65, 0.2),
+        "inner long-axis tube": (0.2336, 0.029, 0.6057),
+    }[orbit_class]
+    with warnings.catch_warnings():
+        # (this grid is too coarse for accurate frequencies)
+        warnings.filterwarnings("ignore", message="The frequencies of the family")
+        aAI = actionAngleStaeckelTriaxialInverse(delta1="fit", delta2="fit", **kw)
+    angles = numpy.random.RandomState(8).uniform(0.0, 2.0 * numpy.pi, size=(3, 100))
+
+    def spread(aAI):
+        R, vR, vT, z, vz, phi = map(as_numpy, aAI(*j, *angles))
+        return numpy.std(
+            as_numpy(evaluatePotentials(pot, R, z, phi=phi))
+            + (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
+        )
+
+    # (a family with constant focal lengths has no inner tube with these actions)
+    if orbit_class != "inner long-axis tube":
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="The frequencies of the family")
+            fixed = actionAngleStaeckelTriaxialInverse(delta1=0.33, delta2=0.46, **kw)
+        assert spread(aAI) < spread(fixed), (
+            "Fitted focal lengths do not give a smaller variation of the Hamiltonian"
+        )
+
+    # canonical: the matrix of derivatives of (x,v) is symplectic
+    def xv(w):
+        R, vR, vT, z, vz, phi = aAI(*w)
+        c, s = numpy.cos(phi), numpy.sin(phi)
+        return numpy.array(
+            [R * c, R * s, z, vR * c - vT * s, vR * s + vT * c, vz]
+        ).ravel()
+
+    w0, eps = numpy.array([*j, *angles[:, 0]]), 1e-4
+    M = numpy.array(
+        [
+            (8.0 * (xv(w0 + e) - xv(w0 - e)) - xv(w0 + 2.0 * e) + xv(w0 - 2.0 * e))
+            / (12.0 * eps)
+            for e in eps * numpy.eye(6)
+        ]
+    ).T
+    # (d(x,v)/d(J,angle), for which dx.dv = dangle.dJ)
+    unit = numpy.kron([[0.0, 1.0], [-1.0, 0.0]], numpy.eye(3))
+    assert numpy.all(numpy.fabs(M.T @ unit @ M + unit) < 1e-6), (
+        f"A family of {orbit_class} with fitted focal lengths is not canonical"
+    )
+    # from_inverse
+    jfa = numpy.array(
+        actionAngleStaeckelTriaxial.from_inverse(aAI).actionsFreqsAngles(
+            *aAI(*j, *angles[:, :10])
+        )
+    )
+    assert numpy.all(numpy.fabs(jfa[:3].T - j) < 1e-8), (
+        "from_inverse does not give the actions for fitted focal lengths"
+    )
+    assert numpy.all(numpy.fabs(jfa[3:6].T - numpy.ravel(aAI.Freqs(*j))) < 1e-7), (
+        "from_inverse does not give the frequencies for fitted focal lengths"
+    )
+    dangle = (jfa[6:] - angles[:, :10] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(dangle) < 1e-6), (
+        "from_inverse does not give the angles for fitted focal lengths"
+    )
+    return None
+
+
+# Test that focal lengths can only be fitted both and for a family
+def test_actionAngleStaeckelTriaxialInverse_interp_fit_errors():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    for kw in (
+        {"delta1": "fit", "delta2": "fit", "jrs": 0.1, "jphis": 0.6, "jzs": 0.1},
+        {"delta1": "fit", "delta2": 0.5, "setup_interp": True},
+        {"delta1": 0.5, "delta2": "fit", "setup_interp": True},
+        {"delta1": "fit", "setup_interp": True},
+        {"delta1": "other", "delta2": "other", "setup_interp": True},
+    ):
+        with pytest.raises(ValueError, match="if both are 'fit'"):
+            actionAngleStaeckelTriaxialInverse(
+                pot=pot, orbit_class="short-axis tube", **kw
+            )
+    return None
+
+
+# Test that there is a warning for families with a grid that is too coarse for accurate
+# frequencies, but not for one that is not
+def test_actionAngleStaeckelTriaxialInverse_interp_accuracy():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential, PerfectEllipsoidPotential
+
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.33,
+        "delta2": 0.46,
+        "setup_interp": True,
+        "Rmin": 1.0,
+        "Rmax": 1.5,
+        "nR": 3,
+    }
+    with pytest.warns(galpyWarning, match="estimated to have errors of"):
+        actionAngleStaeckelTriaxialInverse(
+            orbit_class="outer long-axis tube", nshape=4, **kw
+        )
+    # Also for a large range of sizes with few of them
+    with pytest.warns(galpyWarning, match="estimated to have errors of"):
+        actionAngleStaeckelTriaxialInverse(
+            pot=PerfectEllipsoidPotential(normalize=1.0, a=1.0, b=0.8, c=0.6),
+            orbit_class="short-axis tube",
+            setup_interp=True,
+            nR=4,
+            nshape=5,
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        actionAngleStaeckelTriaxialInverse(
+            orbit_class="short-axis tube", nshape=5, **kw
+        )
+    return None
+
+
+# Test that the frequency of an action close to zero is that of small oscillations, also
+# in a potential that is not a Staeckel potential
+def test_actionAngleStaeckelTriaxialInverse_interp_disk():
+    # In a disk, the potential changes over a height that is small compared to
+    # the heights of the tori
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+
+    kw = {
+        "pot": KuzminKutuzovStaeckelPotential(normalize=1.0, ac=15.0, Delta=0.5),
+        "delta1": 0.0,
+        "delta2": 0.5,
+    }
+    aAI = actionAngleStaeckelTriaxialInverse(
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        Rmin=0.9,
+        Rmax=1.3,
+        nR=4,
+        nshape=7,
+        **kw,
+    )
+    js = numpy.array([[0.06, 0.1, 0.05], [0.8, 0.7, 0.6], [0.1, 0.06, 0.2]])
+    xv = aAI(*js, 0.3, 0.4, 0.5)
+    freqs = numpy.array(actionAngleStaeckelTriaxial(**kw).actionsFreqs(*xv)[3:])
+    assert numpy.all(numpy.fabs(numpy.array(aAI.Freqs(*js)) / freqs - 1.0) < 0.01), (
+        "Frequencies of a family of tori in a disk are not accurate"
+    )
+    return None
+
+
+def test_actionAngleStaeckelTriaxialInverse_interp_smallaction():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential
+
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        delta1=0.33,
+        delta2=0.46,
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.5,
+        nR=3,
+        nshape=5,
+    )
+    Or = aAI.Freqs([0.0007, 0.02], 0.5759, 0.7)[0]
+    assert numpy.fabs(Or[0] / Or[1] - 1.0) < 0.03, (
+        "Radial frequency of a family of tori is not continuous for small radial actions"
+    )
+    return None
+
+
 # Test that a point without a torus does not affect the others in from_inverse
-def test_actionAngleStaeckelTriaxialInverse_from_inverse_degenerate():
+@pytest.mark.parametrize("setup_interp", [False, True])
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_degenerate(setup_interp):
     from galpy.actionAngle import (
         actionAngleStaeckelTriaxial,
         actionAngleStaeckelTriaxialInverse,
@@ -21060,17 +21622,23 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_degenerate():
         jrs=j[0],
         jphis=j[1],
         jzs=j[2],
+        setup_interp=setup_interp,
+        nR=4,
+        nshape=5,
         **_triaxial_inverse_setup(),
     )
     aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
     xv = numpy.ravel(aAI(*j, *angles))
-    # at rest at the center
-    with pytest.warns(galpyWarning, match="1 of the 3 points"):
-        js = numpy.array(aA(*numpy.column_stack((xv, numpy.zeros(6), xv))))
-    assert numpy.all(numpy.isnan(js[:, 1]))
-    assert numpy.all(numpy.fabs(js[:, [0, 2]] - 0.1) < 1e-8), (
-        "Point without a torus affects the other points"
-    )
+    # at rest at the center, and so close to it that rounding matters
+    for R in (0.0, 1e-6):
+        with pytest.warns(galpyWarning, match="1 of the 3 points"):
+            js = numpy.array(
+                aA(*numpy.column_stack((xv, [R, 0.0, 0.0, 0.0, 0.0, 0.0], xv)))
+            )
+        assert numpy.all(numpy.isnan(js[:, 1]))
+        assert numpy.all(numpy.fabs(js[:, [0, 2]] - 0.1) < 1e-8), (
+            "Point without a torus affects the other points"
+        )
     return None
 
 
@@ -21151,6 +21719,244 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse():
     for name in ("delta1", "delta2"):
         with pytest.raises(TypeError, match="cannot be given for an instance"):
             aA(*xv, **{name: kw[name]})
+    return None
+
+
+# Test families that come close to the boundaries of their class, in a potential of
+# Staeckel form
+@pytest.mark.parametrize(
+    "orbit_class,js",
+    [
+        (
+            "short-axis tube",
+            ((0.0533, 0.32432, 0.70262), (0.25147, 0.14308, 0.56674)),
+        ),
+        (
+            "inner long-axis tube",
+            ((0.39103, 0.01137, 0.50095), (0.44757, 0.00066, 0.46537)),
+        ),
+    ],
+)
+def test_actionAngleStaeckelTriaxialInverse_interp_boundary(orbit_class, js):
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    pot = TriaxialStaeckelWrapperPotential(pot=halo, delta1=0.33, delta2=0.46, u0=1.8)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=pot,
+        orbit_class=orbit_class,
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.3,
+        nR=3,
+    )
+    aA = actionAngleStaeckelTriaxial(pot=pot, order=100)
+    angles = numpy.random.RandomState(9).uniform(0.0, 2.0 * numpy.pi, size=(3, 20))
+    for j in js:
+        xvO = numpy.array([numpy.broadcast_to(o, 20) for o in aAI.xvFreqs(*j, *angles)])
+        jf = numpy.array(aA.actionsFreqs(*xvO[:6]))
+        assert numpy.all(aA.orbit_class(*xvO[:6]) == orbit_class)
+        assert numpy.all(numpy.fabs(jf[:3].T - j) < 1e-3 * numpy.sum(j)), (
+            f"Actions of a {orbit_class} close to the boundary of its class are wrong"
+        )
+        assert numpy.all(numpy.fabs(xvO[6:] / jf[3:] - 1.0) < 0.02), (
+            f"Frequencies of a {orbit_class} close to the boundary of its class are wrong"
+        )
+    return None
+
+
+# Test tori very close to all boundaries of their class (within 1e-4 in the labels of the
+# shape; 1e-2 for the inner long-axis tubes that are close to boxes, because the error of
+# the interpolation puts some points on boxes much closer) of families of all shapes
+@pytest.mark.parametrize(
+    "orbit_class,js",
+    [
+        (
+            "box",
+            (
+                (0.17636442, 0.22079487, 0.10034709),
+                (0.24152657, 0.026245483, 0.22112073),
+                (0.34587609, 0.0792689, 2.203511e-05),
+            ),
+        ),
+        (
+            "short-axis tube",
+            (
+                (0.1656592, 0.2540232, 0.10953276),
+                (0.040300743, -0.27161437, 0.35954902),
+                (0.034372273, 0.62087233, 3.3089219e-05),
+            ),
+        ),
+        (
+            "inner long-axis tube",
+            (
+                (0.14956937, 0.054266563, 0.26739191),
+                (0.11711957, 0.007586669, -0.4257146),
+                (0.25243322, 0.0091867902, 0.21248148),
+            ),
+        ),
+        (
+            "outer long-axis tube",
+            (
+                (0.11923409, 0.018139359, 0.47419547),
+                (0.040299248, 0.27136615, -0.35980566),
+                (0.023790351, 1.5545093e-05, 0.69449215),
+            ),
+        ),
+    ],
+)
+def test_actionAngleStaeckelTriaxialInverse_interp_all_shapes(orbit_class, js):
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import PerfectEllipsoidPotential
+
+    kw = {
+        "pot": PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6),
+        "delta1": 0.6,
+        "delta2": numpy.sqrt(0.28),
+    }
+    aAI = actionAngleStaeckelTriaxialInverse(
+        orbit_class=orbit_class,
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.5,
+        nR=4,
+        nshape=7,
+        **kw,
+    )
+    aA = actionAngleStaeckelTriaxial(order=200, **kw)
+    aAF = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    angles = numpy.random.RandomState(6).uniform(0.0, 2.0 * numpy.pi, size=(3, 10))
+    for j in js:
+        xvO = numpy.array([numpy.broadcast_to(o, 10) for o in aAI.xvFreqs(*j, *angles)])
+        # the transformation of the potential itself
+        jf = numpy.array(aA.actionsFreqs(*xvO[:6]))
+        assert numpy.all(aA.orbit_class(*xvO[:6]) == orbit_class)
+        assert numpy.all(numpy.fabs(jf[:3].T - j) < 1e-5), (
+            f"Actions of the {orbit_class} with actions {j} are wrong"
+        )
+        assert numpy.all(numpy.fabs(jf[3:] / xvO[6:] - 1.0) < 1e-2), (
+            f"Frequencies of the {orbit_class} with actions {j} are wrong"
+        )
+        # and that of the family
+        jfa = numpy.array(aAF.actionsFreqsAngles(*xvO[:6]))
+        dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(jfa[:3].T - j) < 1e-10), (
+            f"from_inverse does not give the actions of the {orbit_class}"
+        )
+        assert numpy.all(numpy.fabs(dangle) < 1e-7), (
+            f"from_inverse does not give the angles of the {orbit_class}"
+        )
+    return None
+
+
+# Test the forward transformation that an interpolated family inverts
+@pytest.mark.parametrize("orbit_class", ["box", "short-axis tube"])
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_family(orbit_class):
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.33,
+        "delta2": 0.46,
+    }
+    aAI = actionAngleStaeckelTriaxialInverse(
+        orbit_class=orbit_class,
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.5,
+        nR=3,
+        nshape=4,
+        **kw,
+    )
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    # actions and angles from points and back
+    angles = numpy.random.RandomState(8).uniform(0.0, 2.0 * numpy.pi, size=(3, 6))
+    j = {"box": (0.59, 0.1, 0.2), "short-axis tube": (0.1, -0.78, 0.28)}[orbit_class]
+    xv = numpy.array(aAI(*j, *angles))
+    # and one point that is not in the range of the family, and one of another class
+    other = {
+        "box": [1.0, 0.0, 1.0, 0.1, 0.1, 0.3],
+        "short-axis tube": [0.8, 0.1, 0.1, 0.3, 0.2, 0.4],
+    }[orbit_class]
+    far = numpy.array(xv[:, 0])
+    far[[0, 3]] *= 5.0
+    points = numpy.vstack((xv.T, far, other)).T
+    with pytest.warns(galpyWarning, match="2 of the 8 points are not on a torus"):
+        jfa = numpy.array(aA.actionsFreqsAngles(*points))
+    assert numpy.all(numpy.isnan(jfa) == (numpy.arange(8) > 5))
+    jfa = jfa[:, :6]
+    assert numpy.all(numpy.fabs(jfa[:3].T - j) < 1e-8), (
+        f"from_inverse does not give the actions of the family of {orbit_class}"
+    )
+    assert numpy.all(numpy.fabs(jfa[3:6].T - numpy.ravel(aAI.Freqs(*j))) < 1e-7), (
+        f"from_inverse does not give the frequencies of the family of {orbit_class}"
+    )
+    dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(dangle) < 1e-6), (
+        f"from_inverse does not give the angles of the family of {orbit_class}"
+    )
+    # no point on the family
+    for point in (far, other):
+        with pytest.warns(galpyWarning, match="1 of the 1 points"):
+            assert numpy.all(numpy.isnan(aA(*point)))
+    return None
+
+
+# Test that the search for the tori of a family that starts from the turning points from C
+# gives the same as that from those from Python, also with unbound points, and that the
+# actions and frequencies do not depend on whether the angles are computed
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_c():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import TriaxialNFWPotential
+
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=TriaxialNFWPotential(normalize=1.0, a=2.0, b=0.9, c=0.75),
+        delta1=0.3,
+        delta2=0.4,
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.5,
+        nR=3,
+        nshape=4,
+    )
+    js = numpy.array([0.1346, 0.6681, 0.4081])
+    angles = numpy.random.RandomState(3).uniform(0.0, 2.0 * numpy.pi, size=(3, 5))
+    xv = numpy.array(aAI(*js, *angles))
+    unbound = numpy.array([[1.0, 0.0, 10.0, 0.1, 0.1, 0.3]]).T
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    aA_py = actionAngleStaeckelTriaxial.from_inverse(aAI, c=False)
+    for points in (xv, numpy.hstack((xv, unbound))):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*not on a torus of the family")
+            jfa = numpy.array(aA.actionsFreqsAngles(*points))
+            jfa_py = numpy.array(aA_py.actionsFreqsAngles(*points))
+            jf = numpy.array(aA.actionsFreqs(*points))
+            j = numpy.array(aA(*points))
+        assert numpy.all(numpy.isnan(jfa[0]) == (numpy.arange(points.shape[1]) > 4))
+        assert numpy.all(numpy.fabs(jfa[:3, :5].T - js) < 1e-8)
+        assert numpy.all(numpy.fabs(jfa - jfa_py)[:, :5] < 1e-9), (
+            "from_inverse for a family differs between C and Python"
+        )
+        assert numpy.array_equal(jf, jfa[:6], equal_nan=True)
+        assert numpy.array_equal(j, jfa[:3], equal_nan=True)
     return None
 
 
@@ -21259,6 +22065,47 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_unbound():
     return None
 
 
+def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    kw = {
+        "pot": LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        "delta1": 0.33,
+        "delta2": 0.46,
+        "setup_interp": True,
+        "Rmax": 1.5,
+        "nR": 3,
+    }
+    for setup, jas in (
+        (
+            {"orbit_class": "box", "Rmin": 1.2, "nshape": 4},
+            [[0.6816, 0.1459, 0.1482, 0.04, 2.64, 3.07]],
+        ),
+        # points for which the search for the torus has to start from other tori
+        (
+            {"orbit_class": "inner long-axis tube", "Rmin": 1.0, "nshape": 5},
+            [
+                [0.30364032, 0.023989849, 0.53128115, 4.77182, 3.88438, 6.14956],
+                [0.43418695, 0.033247067, 0.49721313, 1.10998, 3.93048, 3.59744],
+                [0.33445581, 0.025325787, 0.47040263, 5.02835, 0.94238, 2.35985],
+            ],
+        ),
+    ):
+        aAI = actionAngleStaeckelTriaxialInverse(**setup, **kw)
+        aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+        ja = numpy.array(jas).T
+        jfa = numpy.array(aA.actionsFreqsAngles(*aAI(*ja)))
+        assert numpy.all(numpy.fabs(jfa[[0, 1, 2, 6, 7, 8]] - ja) < 1e-8), (
+            "from_inverse does not give the actions and angles of the family of "
+            f"{setup['orbit_class']} orbits"
+        )
+    return None
+
+
 # Test tori in the Staeckel potential that is made from another potential
 def test_actionAngleStaeckelTriaxialInverse_wrapper():
     from galpy.actionAngle import (
@@ -21331,7 +22178,8 @@ def test_actionAngleStaeckelTriaxialInverse_nonstaeckel():
     return None
 
 
-def test_actionAngleStaeckelTriaxialInverse_rotation():
+@pytest.mark.parametrize("setup_interp", [False, True])
+def test_actionAngleStaeckelTriaxialInverse_rotation(setup_interp):
     # The inverse for a rotated potential gives the rotated points of that for the
     # potential along its axes, and from_inverse returns the actions and angles
     from galpy.actionAngle import (
@@ -21342,10 +22190,16 @@ def test_actionAngleStaeckelTriaxialInverse_rotation():
 
     pot, aligned, rotation, _, _ = _rotated_triaxial_setup()
     kwargs = dict(delta1=0.3, delta2=0.4, orbit_class="short-axis tube")
-    kwargs.update(jrs=0.05, jphis=0.6, jzs=0.05)
+    if setup_interp:
+        kwargs.update(setup_interp=True, nR=3, nshape=5)
+    else:
+        kwargs.update(jrs=0.05, jphis=0.6, jzs=0.05)
     angles = numpy.array([[0.3, 2.0, 5.0], [1.0, 4.0, 0.2], [0.5, 3.0, 6.0]])
-    aAI = actionAngleStaeckelTriaxialInverse(pot=pot, rotation="auto", **kwargs)
-    aAIa = actionAngleStaeckelTriaxialInverse(pot=aligned, **kwargs)
+    with warnings.catch_warnings():
+        # (that of the coarse grid of the family)
+        warnings.filterwarnings("ignore", message=".*frequencies.*")
+        aAI = actionAngleStaeckelTriaxialInverse(pot=pot, rotation="auto", **kwargs)
+        aAIa = actionAngleStaeckelTriaxialInverse(pot=aligned, **kwargs)
     out, expected = (
         numpy.array(a.xvFreqs(0.05, 0.6, 0.05, *angles)[:6]) for a in (aAI, aAIa)
     )
