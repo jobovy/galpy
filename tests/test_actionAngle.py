@@ -18363,6 +18363,32 @@ def test_actionAngleLiftInverse_orbit_start():
     return None
 
 
+def test_actionAngleLiftInverse_orbit_start_reseed():
+    # A torus that fails from the Staeckel starts and whose orbit's torus
+    # lies on the other side of a resonance (here 8:7 in an oblate Hernquist
+    # potential), where the steps to the actions asked for stall: a new
+    # orbit is seeded on the far side from the stalled torus
+    import warnings
+
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import TriaxialHernquistPotential
+
+    pot = TriaxialHernquistPotential(a=1.0, b=1.0, c=0.6, normalize=1.0)
+    jr, lz, jz = 0.7229, 0.6563, 0.0284
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        aAL = actionAngleLiftInverse(pot=pot, jrs=jr, Lzs=lz, jzs=jz)
+    assert aAL.invariance_error(jr, lz, jz)[-1] < 1e-8
+    Om = numpy.array(aAL.Freqs(jr, lz, jz))
+    ts = numpy.linspace(0.0, 20.0 * numpy.pi / Om[0], 501)
+    xv = aAL(jr, lz, jz, *(numpy.array([0.3, 0.0, 1.0])[:, None] + Om[:, None] * ts))
+    o = Orbit([float(x[0]) for x in xv])
+    o.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
+    assert numpy.hypot(o.R(ts) - xv[0], o.z(ts) - xv[3]).max() < 1e-7
+    return None
+
+
 def test_actionAngleLiftInverse_orbit_start_resonance():
     # Actions inside the island of a resonance (here 4:3): the torus of the
     # orbit cannot be moved to them, and the torus returned is the one

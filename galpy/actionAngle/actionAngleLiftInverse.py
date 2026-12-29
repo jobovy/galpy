@@ -1681,23 +1681,15 @@ class actionAngleLiftInverse(actionAngleInverse):
         made a solution of the invariance equation at its own actions; this
         torus is then moved to the actions asked for in steps, each started
         from the torus before it displaced along its normal vectors, that
-        are halved when one fails and doubled when one succeeds -> the
-        iteration, the torus, its frequencies, and the errors of the
-        iterates, or None when the orbit has no torus or the steps stall
-        (at a resonance)"""
+        are halved when one fails and doubled when one succeeds; when the
+        steps stall (at a resonance), a new orbit is seeded on its far side
+        from the stalled torus, and so on -> the iteration, the torus, its
+        frequencies, and the errors of the iterates, or None when the orbit
+        has no torus or the actions are not reached (inside a resonance)"""
         # (imported here: that module imports this one)
         from .actionAngleIslandInverse import _SeedOrbit
 
-        x0 = self._staeckel_torus(jr, Lz, jz, delta, _TorusGrid((8, 4), (4, 4), *e))
-        x0 = x0[:, 0, 0]
-        fit = _fit_orbit(
-            _SeedOrbit(self._pot, [x0[0], 0.0, Lz / x0[0], 0.0, x0[3]]),
-            *e,
-            self._maxmodes,
-        )
-        if fit is None:
-            return None
-        Om, c, k, m, _ = fit
+        J = numpy.array([jr, jz])
 
         def more(G, K, tol):
             return tuple(
@@ -1717,57 +1709,109 @@ class actionAngleLiftInverse(actionAngleInverse):
                 G = _TorusGrid(new, self._oversample, *e)
                 torus, K = _LiftedTorus(self._pot, Lz, G), torus.G.resample(K, G)
 
-        # the fitted series on the grid, with modes that hold it: those whose
-        # outer quarter is below a hundred times the tolerance of the modes
-        a = numpy.abs(c).max(axis=0)
-        big = a > 100.0 * self._mode_tol * a.max()
-        modes = tuple(
-            int(min(mx, 32 * 2 ** max(numpy.ceil(numpy.log2(n / 24.0)), 0)))
-            for n, mx in zip(
-                (
-                    numpy.fabs(k)[big.any(axis=1)].max(),
-                    numpy.fabs(m)[big.any(axis=0)].max(),
-                ),
+        def seed(x0):
+            # the torus of the orbit through the pericenter x0 = (R, p_z) in
+            # the plane -> the iteration, the torus, its frequencies, and
+            # the errors of the iterates, or None when the orbit has none
+            fit = _fit_orbit(
+                _SeedOrbit(self._pot, [x0[0], 0.0, Lz / x0[0], 0.0, x0[1]]),
+                *e,
                 self._maxmodes,
             )
-        )
-        G = _TorusGrid(modes, self._oversample, *e)
-        keep = numpy.fabs(m) < min(G.Nz, len(m)) / 2.0
-        K = numpy.zeros((4, G.Nr, G.Nz), dtype="complex")
-        K[:, :, m[keep].astype("int")] = numpy.einsum(
-            "ik,ckm->cim",
-            numpy.exp(2j * numpy.pi * numpy.outer(numpy.arange(G.Nr), k) / G.Nr),
-            c[:, :, keep],
-        )
-        K = G.trunc(numpy.fft.ifft(K, axis=2).real * G.Nz)
-        torus = _LiftedTorus(self._pot, Lz, G)
-        J0, J = torus.actions(K), numpy.array([jr, jz])
-        torus, K, Om, errs = refine(torus, K, J0, numpy.inf)
-        # (a step is accepted at the level of the orbit's torus, when this
-        # is itself good)
-        accept = max(1e-7, 2.0 * min(errs[-1], 5e-6))
-        f, h = 0.0, 1.0
-        while f < 1.0:
-            Jn = J0 + (J - J0) * min(f + h, 1.0)
-            tn, Kn, Omn, err = refine(
-                torus,
-                torus.G.trunc(
-                    K
-                    + numpy.einsum(
-                        "cj...,j->c...", torus.torsion(K, Om)[1], Jn - torus.actions(K)
-                    )
-                ),
-                Jn,
-                accept,
+            if fit is None:
+                return None
+            Om, c, k, m, _ = fit
+            # the fitted series on the grid, with modes that hold it: those whose
+            # outer quarter is below a hundred times the tolerance of the modes
+            a = numpy.abs(c).max(axis=0)
+            big = a > 100.0 * self._mode_tol * a.max()
+            modes = tuple(
+                int(min(mx, 32 * 2 ** max(numpy.ceil(numpy.log2(n / 24.0)), 0)))
+                for n, mx in zip(
+                    (
+                        numpy.fabs(k)[big.any(axis=1)].max(),
+                        numpy.fabs(m)[big.any(axis=0)].max(),
+                    ),
+                    self._maxmodes,
+                )
             )
-            if err[-1] < accept:
-                torus, K, Om, errs = tn, Kn, Omn, numpy.append(errs, err)
-                f, h = min(f + h, 1.0), 2.0 * h
+            G = _TorusGrid(modes, self._oversample, *e)
+            keep = numpy.fabs(m) < min(G.Nz, len(m)) / 2.0
+            K = numpy.zeros((4, G.Nr, G.Nz), dtype="complex")
+            K[:, :, m[keep].astype("int")] = numpy.einsum(
+                "ik,ckm->cim",
+                numpy.exp(2j * numpy.pi * numpy.outer(numpy.arange(G.Nr), k) / G.Nr),
+                c[:, :, keep],
+            )
+            K = G.trunc(numpy.fft.ifft(K, axis=2).real * G.Nz)
+            torus = _LiftedTorus(self._pot, Lz, G)
+            return refine(torus, K, torus.actions(K), numpy.inf)
+
+        def march(torus, K, Om, errs):
+            # the torus moved toward the actions asked for -> the last torus
+            # and whether it is there
+            J0 = torus.actions(K)
+            # (a step is accepted at the level of the orbit's torus)
+            accept = max(1e-7, 2.0 * errs[-1])
+            f, h = 0.0, 1.0
+            while f < 1.0 and h > 1e-3:
+                Jn = J0 + (J - J0) * min(f + h, 1.0)
+                tn, Kn, Omn, err = refine(
+                    torus,
+                    torus.G.trunc(
+                        K
+                        + numpy.einsum(
+                            "cj...,j->c...",
+                            torus.torsion(K, Om)[1],
+                            Jn - torus.actions(K),
+                        )
+                    ),
+                    Jn,
+                    accept,
+                )
+                if err[-1] < accept:
+                    torus, K, Om, errs = tn, Kn, Omn, numpy.append(errs, err)
+                    f, h = min(f + h, 1.0), 2.0 * h
+                else:
+                    h = 0.5 * h
+            return (torus, K, Om, errs), f >= 1.0
+
+        x0 = self._staeckel_torus(jr, Lz, jz, delta, _TorusGrid((8, 4), (4, 4), *e))
+        x0, stall, step = x0[::3, 0, 0], None, 1.0
+        for _ in range(4):
+            found = seed(x0)
+            # (a new orbit counts when its torus is good and nearer to the
+            # actions asked for than the torus that it was seeded from)
+            if (
+                found is not None
+                and found[3][-1] < 5e-6
+                and (
+                    stall is None
+                    or numpy.linalg.norm(found[0].actions(found[1]) - J)
+                    < 0.9 * numpy.linalg.norm(stall[2] - J)
+                )
+            ):
+                found, there = march(*found)
+                if there:
+                    return found
+                # stalled (at a resonance): on from a new orbit, seeded at
+                # the pericenter of the stalled torus displaced along its
+                # normal vectors to the actions asked for, which lies on the
+                # far side of the resonance
+                torus, K, Om, _ = found
+                stall = (
+                    K[::3, 0, 0],
+                    torus.torsion(K, Om)[1][::3, :, 0, 0],
+                    torus.actions(K),
+                )
+                step = 1.0
+            elif stall is None:
+                return None
             else:
-                h = 0.5 * h
-                if h < 1e-3:
-                    return None
-        return torus, K, Om, errs
+                # (the displacement is linear in the actions: less far)
+                step = 0.5 * step
+            x0 = stall[0] + step * stall[1] @ (J - stall[2])
+        return None
 
     def _refit_delta(self, jr, Lz, jz):
         """The focal length at which the energy varies least over the torus
