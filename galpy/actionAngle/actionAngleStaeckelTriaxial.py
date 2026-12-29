@@ -1138,7 +1138,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             xp.where(good, xp.stack(tuple(s[key])), numpy.nan)
             for key in ("coords", "momenta")
         )
-        family = _bk_family.Families(self._family, s["Dx"])
+        family = _bk_family.families(self, self._family, s["Dx"])
         limits = [(lo[k], hi[k]) for k in range(3)]
         out = family.invert(y, p, s["signs"], limits, nout)
         bad = xp.isnan(stop_gradient(out[:, 0]))

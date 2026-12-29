@@ -7,6 +7,7 @@
 # and forward mode; jit, vmap, float32, errors, tori close to the boundary of a class or
 # with a very small action, and pickling
 ###############################################################################
+import copy
 import functools
 import pickle
 import warnings
@@ -470,6 +471,38 @@ def test_family_planar(backend):
     d = lambda h: wrap(_array(f(*(x + h * change))) - _array(f(*(x - h * change))))
     num = numpy.sum((8.0 * d(1e-4) - d(2e-4)) * weights) / 12.0 / 1e-4
     assert numpy.fabs(deriv - num) < 1e-5
+
+
+@pytest.mark.skipif("jax" not in BACKENDS, reason="needs jax")
+def test_family_compiled_once(monkeypatch):
+    # eager jax only compiles the evaluation of a family for the first of calls with
+    # arguments of the same shapes
+    from galpy.actionAngle import actionAngleStaeckelTriaxialFamily_backend as backend
+
+    traced = []
+    for name in ("labels", "evaluate", "invert"):
+
+        def record(self, *args, name=name, method=getattr(backend.Family, name)):
+            traced.append(name)
+            return method(self, *args)
+
+        monkeypatch.setattr(backend.Family, name, record)
+    aAI = copy.copy(_family()[0])
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    js, angles = _FAMILYTORI[:, 2:4], _FAMILYANGLES[:, 2:4]
+    for change in (0.0, 1e-3):
+        xv = aAI(*jnp.asarray(js), *jnp.asarray(angles + change))
+        out = _array(aA.actionsFreqsAngles(*xv))
+        assert numpy.all(numpy.fabs(out[:3] - js) < 1e-9)
+        assert numpy.all(numpy.fabs(_wrap_angles(out[6:] - angles - change)) < 1e-9)
+        if change == 0.0:
+            assert set(traced) == {"labels", "evaluate", "invert"}
+            traced.clear()
+    assert len(traced) == 0
+    # but again for another number of iterations
+    aAI._maxiter = aAI._maxiter + 1
+    aAI(*jnp.asarray(js), *jnp.asarray(angles))
+    assert "evaluate" in traced
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

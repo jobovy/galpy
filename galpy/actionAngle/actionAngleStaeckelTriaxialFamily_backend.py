@@ -3,6 +3,7 @@
 # shared with numpy. The solutions are found without derivatives, for all points at once,
 # and a last step of Newton's method gives these
 import copy
+import weakref
 
 import numpy
 
@@ -10,19 +11,22 @@ from ..backend import bucket_size, concretely_true, get_namespace
 from ..backend._coerce import lazy_cond, map_row_chunks
 from ..backend._namespaces import (
     as_numpy_constant,
+    device_of,
+    eager_memo_applies,
     has_concrete_truth_value,
     like,
     name_of_namespace,
     stop_gradient,
+    under_trace,
 )
 from ..backend.optimize import iterate_to_fixed_point
 from .actionAngleStaeckelTriaxial_backend import split_roots
 from .actionAngleStaeckelTriaxialInverse_backend import (
+    _concrete,
     _inverse3,
     _iterate,
     _pick,
     _sign,
-    _staged,
 )
 
 _HALFPI = numpy.pi / 2.0
@@ -610,6 +614,32 @@ class Family:
         return xp.stack(out)
 
 
+def _padded(index):
+    """index with its last element repeated, to one of a few lengths: eager jax compiles
+    for every new one"""
+    n = len(index)
+    return numpy.append(index, numpy.repeat(index[-1:], bucket_size(n) - n))
+
+
+# the Families of instances, with what jax compiled for them
+_FAMILIES = weakref.WeakKeyDictionary()
+
+
+def families(owner, numpy_families, ref, *constants):
+    """Families(numpy_families, ref, *constants), under eager jax kept for the instance
+    owner: jax compiles again for new ones, and does not free what it compiled"""
+    jax = name_of_namespace(get_namespace(ref)) == "jax"
+    if not jax or not eager_memo_applies(None, ref):
+        return Families(numpy_families, ref, *constants)
+    key = (str(device_of(ref)), *(c[0] for c in constants))
+    kept = _FAMILIES.get(owner)
+    if kept is None or kept[0] is not numpy_families or kept[1] != key:
+        kept = (numpy_families, key, Families(numpy_families, ref, *constants))
+        if not under_trace(*kept[2]._families[0]._nodes):
+            _FAMILIES[owner] = kept
+    return kept[2]
+
+
 class Families:
     """The families of all orbit classes (_Families), or that of one, on jax/torch"""
 
@@ -618,24 +648,44 @@ class Families:
         self._maxiter, self._starts, self._outtol = constants
         self._all = getattr(families, "_families", [families])
         self._families = [Family(f, ref) for f in self._all]
+        self._steps = {}
 
-    def _part(self, this, function, *args, step=_NTORI):
-        """function(active, *args) [n,k] for the rows for which this holds, and NaN for the
-        others: for only those rows without a trace, for which all are then active"""
-        xp = self.xp
-        evaluate = lambda *a: _chunks(xp, function, a, step or len(a[0]))
+    def _staged(self, key, f, *args):
+        """f(*args), under eager jax as one step of a loop that is compiled as a whole, for
+        the first f with this key: only once for arguments of the same shapes"""
+        if name_of_namespace(self.xp) != "jax" or not _concrete(self.xp, *args):
+            return f(*args)
+        import jax
+
+        if key not in self._steps:
+            self._steps[key] = lambda carry, a: (carry, f(*a))
+        out = jax.lax.scan(self._steps[key], None, tuple(a[None] for a in args))
+        return out[1][0]
+
+    def _part(self, key, this, function, *args, shared=(), step=_NTORI):
+        """function(active, *args, *shared) [n,k] for the rows of args for which this holds,
+        and NaN for the others: for only those rows without a trace, for which all are then
+        active. key is that of the function, which cannot use other arrays (see _staged)"""
+        xp, nargs = self.xp, len(args) + 1
+
+        def evaluate(*a):
+            rows, rest = a[:nargs], a[nargs:]
+            return _chunks(
+                xp, lambda *r: function(*r, *rest), rows, step or len(rows[0])
+            )
+
         if not has_concrete_truth_value(xp.all(this)):
-            return _pick(xp, this, evaluate(this, *args), numpy.nan)
+            return _pick(xp, this, evaluate(this, *args, *shared), numpy.nan)
         index = numpy.flatnonzero(as_numpy_constant(this))
         if len(index) == 0:
             return None
         n = len(index)
         if name_of_namespace(xp) == "jax":
             # (padded to a few sizes: eager jax compiles for every new one)
-            index = numpy.append(index, numpy.repeat(index[-1:], bucket_size(n) - n))
+            index = _padded(index)
         at = like(args[0], index)
         args = [xp.take(a, at, axis=0) for a in (this, *args)]
-        (new,) = _staged(xp, lambda *a: (evaluate(*a),), *args)
+        new = self._staged(key, evaluate, *args, *shared)
         position = numpy.full(len(this), len(new))
         position[index[:n]] = numpy.arange(n)
         new = xp.concat([new, 0.0 * new[:1] + numpy.nan])
@@ -707,8 +757,8 @@ class Families:
                 for k in range(len(self._families))
             ]
         labels, has = [], []
-        for family, mask in zip(self._families, masks):
-            x = self._part(mask, family.labels, size)
+        for k, (family, mask) in enumerate(zip(self._families, masks)):
+            x = self._part(("labels", k), mask, family.labels, size)
             x = xp.tile(0.0 * size[:, :1], (1, 13)) if x is None else x
             labels.append(x)
             has.append(x[:, 12] > 0.5)
@@ -738,7 +788,7 @@ class Families:
         # (each point on its own torus?)
         single = numpy.array_equal(which, numpy.arange(len(js)))
         points = like(js, which)
-        for family, x, exists in zip(self._families, *tori):
+        for k, (family, x, exists) in enumerate(zip(self._families, *tori)):
             this, data = xp.take(exists, points, axis=0), (size, x, exists, signs)
             evaluate = lambda *a, family=family: family.evaluate(
                 *a, self._maxiter, self._starts
@@ -748,7 +798,7 @@ class Families:
                 def each(_, theta, *data, evaluate=evaluate):
                     return evaluate(*data, like(js, numpy.arange(len(theta))), theta)
 
-                parts.append(self._part(this, each, theta, *data))
+                parts.append(self._part(("each", k), this, each, theta, *data))
                 continue
             row = points
             if len(self._families) > 1 and has_concrete_truth_value(xp.all(exists)):
@@ -758,21 +808,25 @@ class Families:
                     continue
                 position = numpy.zeros(len(exists), dtype=int)
                 position[rows] = numpy.arange(len(rows))
+                rows = _padded(rows) if name_of_namespace(xp) == "jax" else rows
                 data = [xp.take(a, like(js, rows), axis=0) for a in data]
                 row = xp.take(like(js, position), points, axis=0)
 
-            def some(_, row, theta, evaluate=evaluate, data=data):
+            def some(_, row, theta, *data, evaluate=evaluate):
                 return evaluate(*data, row, theta)
 
-            parts.append(self._part(this, some, row, theta, step=None))
+            part = self._part(
+                ("some", k), this, some, row, theta, shared=tuple(data), step=None
+            )
+            parts.append(part)
         return self._combine(parts)
 
     def Freqs(self, js, tori):
         """The frequencies [m,3] of the tori with actions js [m,3]"""
         xp = self.xp
         parts = [
-            self._part(exists, family.frequencies, xp.abs(js), x)
-            for family, x, exists in zip(self._families, *tori)
+            self._part(("frequencies", k), exists, family.frequencies, xp.abs(js), x)
+            for k, (family, x, exists) in enumerate(zip(self._families, *tori))
         ]
         return self._combine(parts) * stop_gradient(_sign(xp, js))
 
@@ -802,7 +856,7 @@ class Families:
                 todo = finite & (number < 0.0)
                 if len(self._families) > 1:
                     todo = todo & (likely == (later < 0.5))
-                new = self._part(todo, search, points)
+                new = self._part(("search", k), todo, search, points)
                 if new is not None:
                     found = new[:, 3] > 0.5
                     x = _pick(xp, found, new[:, :3], x)
@@ -835,7 +889,9 @@ class Families:
                 c = points.T
                 return family.invert(active, c[:3], c[3:6], c[6:9], x, nout)
 
-            parts.append(self._part(number == k, evaluate, points, x))
+            parts.append(
+                self._part(("invert", k, nout), number == k, evaluate, points, x)
+            )
         out = self._combine(parts)
         return (
             xp.tile(0.0 * points[:, :1] + numpy.nan, (1, nout)) if out is None else out

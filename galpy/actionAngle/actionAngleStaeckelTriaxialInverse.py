@@ -213,7 +213,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         - delta1 has to suit the potential: if it is too large, orbits that start on a torus of boxes can be short-axis tubes (see actionAngleStaeckelTriaxial).
         - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
         - For tori with given actions, jax and torch actions, angles, focal lengths, and parameters of the potential are supported: the output has first derivatives with respect to all of these, for actions both those that the tori are set up for and those at which they are evaluated. The class of a torus found from its actions does not have derivatives. Under jax.jit, the Fourier series have a fixed length that is only enough for tori that are not very close to a boundary between classes (relative distances larger than about 1e-3), and actions without a torus give NaN instead of an error.
-        - A family of tori can be evaluated at jax and torch actions and angles, with first derivatives with respect to these. It is set up with NumPy, so there are no derivatives with respect to the focal lengths or the parameters of the potential. For jax, use jax.jit: without it, every call compiles the evaluation again, which takes much longer than the evaluation itself.
+        - A family of tori can be evaluated at jax and torch actions and angles, with first derivatives with respect to these. It is set up with NumPy, so there are no derivatives with respect to the focal lengths or the parameters of the potential. For jax, the first call for inputs of a given shape compiles the evaluation, which takes much longer than the evaluation itself; use jax.jit for derivatives, because without it, these are compiled for every call.
         - 2026-12-22 - Started - Bovy (UofT).
         """
         actionAngleInverse.__init__(self, *args, **kwargs)
@@ -512,8 +512,8 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
     def _family_tori(self, js, ref):
         """The families on jax/torch, their tori with actions js [n,3], and an error if
         one of these does not exist"""
-        family = _bk_family.Families(
-            self._family, ref, (self._maxiter, numpy.array(_STARTS), _OUTTOL)
+        family = _bk_family.families(
+            self, self._family, ref, (self._maxiter, numpy.array(_STARTS), _OUTTOL)
         )
         tori = family.tori(js)
         j, fine = family.missing(js, tori[1])
