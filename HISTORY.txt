@@ -757,9 +757,9 @@ at release.]
   given, a rule delta(E, Lz, f), or fitted for a family with delta='fit';
   a torus that does not converge from the estimated focal length starts
   again from that at which the energy varies least over the start, and
-  then from the torus of an integrated orbit, fitted and moved to the
-  actions asked for, which is announced with a warning and skipped with
-  orbit_start=False);
+  then from the fitted torus of the integrated orbit with the actions
+  asked for, which is found from the actions of integrated orbits; this
+  is announced with a warning and skipped with orbit_start=False);
   explicit tori from their actions and
   families of tori interpolated over a box of actions; with
   resonance_band= a torus is set up at any actions, also at a resonance,
