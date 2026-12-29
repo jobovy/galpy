@@ -1003,11 +1003,7 @@ class Families:
             found = lambda state: xp.any(state[:, 12:-1:13] > 0.5, axis=1)
             done = lambda state: xp.all(found(state))
             state = xp.concat([*labels, 0.0 * size[:, :1]], axis=1)
-            if has_concrete_truth_value(done(state)):
-                state = step(state)
-                state = state if bool(done(state)) else step(state)
-            else:
-                state = iterate_to_fixed_point(step, state, 2, done)
+            state = iterate_to_fixed_point(step, state, 2, done)
             labels = [state[:, 13 * k : 13 * (k + 1)] for k in range(len(masks))]
         else:
             labels = search(labels, masks[0] | True)
