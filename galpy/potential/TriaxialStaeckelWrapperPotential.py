@@ -459,16 +459,6 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         out.__dict__.update(self.__dict__)
         return out
 
-    def _select(self, indx):
-        """The potential with the rows indx of its arrays of reference points"""
-        rows = lambda a: a[indx] if numpy.ndim(a) > 0 else a
-        out = copy.copy(self)
-        for name in ("_ref", "_line_mu", "_curv_mu"):
-            setattr(out, name, tuple(map(rows, getattr(self, name))))
-        out._F0, out._corr_mu = rows(self._F0), rows(self._corr_mu)
-        out._corr = [tuple(map(rows, c)) for c in self._corr]
-        return out
-
     def _check_symmetry(self, xp):
         """Check that the wrapped potential is static and has the symmetry"""
         R, z = numpy.array([0.7, 1.3]), numpy.array([0.4, 0.2])
