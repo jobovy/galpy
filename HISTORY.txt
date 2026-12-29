@@ -1009,7 +1009,8 @@ at release.]
 
 - [slot 81]
 
-- [slot 82]
+- SoftenedNeedleBarPotential: positions can be arrays when the time is a single number
+  (this raised a ValueError).
 
 - [slot 83]
 
