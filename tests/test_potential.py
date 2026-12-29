@@ -8395,6 +8395,35 @@ def test_TriaxialGaussianPotential_far():
     return None
 
 
+# Test that ellipsoidal potentials, for which the number of quadrature nodes that are
+# evaluated together depends on the number of positions, do not depend on the latter
+def test_EllipsoidalPotential_number_of_positions():
+    rng = numpy.random.RandomState(7)
+    R = rng.uniform(0.1, 20.0, size=40000)
+    z, phi = rng.uniform(-2.0, 2.0, size=(2, 40000))
+    for pot in (
+        potential.TriaxialNFWPotential(amp=1.0, a=2.0, b=0.8, c=0.6),
+        # with a cutoff of the integral that depends on the position
+        potential.TriaxialGaussianPotential(amp=1.0, sigma=0.7, b=0.8, c=0.5),
+    ):
+        for method in ("__call__", "Rforce", "phitorque", "R2deriv", "phi2deriv"):
+            func = getattr(pot, method)
+            many = func(R, z, phi=phi)
+            scale = numpy.fabs(many[:50]) + 1e-10
+            few = func(R[:50], z[:50], phi=phi[:50])
+            grid = func(
+                *(a[:50].reshape((5, 10)) for a in (R, z)),
+                phi=phi[:50].reshape((5, 10)),
+            )
+            one = numpy.array([func(R[ii], z[ii], phi=phi[ii]) for ii in range(50)])
+            assert grid.shape == (5, 10)
+            for other in (few, grid.ravel(), one):
+                assert numpy.all(numpy.fabs(other - many[:50]) < 1e-10 * scale), (
+                    f"{method} of {type(pot).__name__} depends on the number of positions"
+                )
+    return None
+
+
 def test_TriaxialGaussianPotential_far_c():
     # The same in C: a very narrow Gaussian is a point mass
     from galpy.actionAngle import actionAngleStaeckel

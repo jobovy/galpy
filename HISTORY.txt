@@ -975,7 +975,9 @@ at release.]
   Python for frequencies and angles, by up to 3 times in Python for actions,
   and by about 2 times for ``useu0=True`` in C.
 
-- [slot 78]
+- Made the ellipsoidal potentials (e.g., ``TriaxialNFWPotential``) faster in
+  C, including orbit integration, and, for up to about a thousand positions, in
+  Python.
 
 - Fixed the ``Orbit`` action-angle methods with ``type='staeckel'`` for a
   ``delta`` array that was changed in place between calls (the result was that
