@@ -406,8 +406,8 @@ def param_grad_array(obj, any_backend=False, _depth=0, _seen=None):
     df's potential, an actionAngle's -- as ``_jit._object_key`` does, and into
     what the functions it holds capture (a ``center=`` function of time closing
     over a fit's parameters). A parameter "carries a gradient" when it is
-    traced (jax tracer, torch under compile) or a grad-tracking torch tensor: a
-    merely-forced backend array does not count, so plain numpy objects keep
+    traced (jax tracer, torch under compile), a grad-tracking torch tensor, or one
+    with a forward-mode tangent: a merely-forced backend array does not count, so plain numpy objects keep
     their path. ``any_backend=True`` counts any backend array, for callers that
     must match the parameters' FRAMEWORK rather than detect a gradient -- but
     not inside caches (dicts, galpy.backend objects), where only a gradient
@@ -463,6 +463,7 @@ def param_grad_array(obj, any_backend=False, _depth=0, _seen=None):
             (any_backend and is_backend_array(v))
             or under_trace(v)
             or requires_backend_grad(v)
+            or _has_torch_tangent(v)
         ):
             return v
     return None
@@ -508,6 +509,23 @@ def _in_torch_transform():
     from ._torch.optimize import _in_functorch
 
     return _in_functorch() or forward_ad._current_level >= 0
+
+
+def _has_torch_tangent(x):
+    """Whether x is a torch tensor with a forward-mode tangent, or wrapped by a
+    torch.func transform"""
+    if not _in_torch_transform():
+        return False
+    import torch
+    from torch.autograd import forward_ad
+
+    return isinstance(x, torch.Tensor) and (
+        torch._C._functorch.is_functorch_wrapped_tensor(x)
+        or (
+            forward_ad._current_level >= 0
+            and forward_ad.unpack_dual(x).tangent is not None
+        )
+    )
 
 
 def eager_value_memo(owner, slot, args, compute):

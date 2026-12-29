@@ -11,9 +11,11 @@ from ..backend import bucket_size, concretely_true, get_namespace
 from ..backend._coerce import lazy_cond, map_row_chunks
 from ..backend._namespaces import (
     as_numpy_constant,
+    at_least_float64,
     device_of,
     eager_memo_applies,
     has_concrete_truth_value,
+    is_backend_array,
     like,
     name_of_namespace,
     stop_gradient,
@@ -35,6 +37,16 @@ _NAGM = 8
 # largest numbers of points for which the phases, of tori that are evaluated, and of tori of
 # the grid that are compared at once, for the memory
 _CHUNK, _NTORI, _NCLOSEST = 2**13, 2**11, 2**15
+# numbers of points per period of each phase for the energy of a torus when they cannot be
+# chosen from its values
+_NPHASES = {
+    "box": (64, 48, 64),
+    "short-axis tube": (48, 48, 48),
+    "inner long-axis tube": (96, 24, 128),
+    "outer long-axis tube": (48, 48, 96),
+}
+# number of points that are evaluated at once for it
+_NENERGYPOINTS = 2**20
 
 
 def series(family, k, t, sizes):
@@ -143,6 +155,156 @@ def ellipsoidal(x, v, d1, Dy):
     return y, xp.einsum("ip,kip->kp", v, _tangents(y, d1, Dy))
 
 
+def solve_precise(matrix, rhs):
+    """The solutions [n,i] for matrices [n,i,j] and rhs [n,j], with one refinement"""
+    xp = get_namespace(matrix)
+    inverse = _inverse3(xp, matrix)
+    out = _multiply(xp, inverse, rhs)
+    return out + _multiply(xp, inverse, rhs - _multiply(xp, matrix, out))
+
+
+def height_scale(aA, r2, foci, a):
+    """_Family._height_scale, without derivatives"""
+    xp, one = get_namespace(a), 0.0 * a + 1.0
+    Dx, Dy, d1 = (stop_gradient(d) * one for d in foci)
+    pot = aA._potential_ellipsoidal(
+        xp.arcsinh(xp.sqrt(r2 / d1)),
+        numpy.pi / 4.0 * one,
+        xp.arcsin(xp.sqrt(a)),
+        {"Dx": Dx, "Dy": Dy, "d1": d1},
+    )
+    slope = stop_gradient(pot[1:] - pot[:1]) / a[1:]
+    below = slope < slope[0] / 2.0
+    # (the first below is the smallest)
+    first = xp.amin(xp.where(below, a[1:], 4.0 * one[1:]))
+    return xp.clip(first / 4.0, 1e-3, None)
+
+
+def _grid(family, n, ref):
+    """_Family._grid, and the matrix with the coefficients of the polynomials for values
+    at its tori, which does not depend on the scale of the last label"""
+    shell = copy.copy(family)
+    shell._height = None if family._height is None else 1.0
+    grid = shell._grid(n)
+    matrix = numpy.linalg.pinv(shell._basis(grid, n)[0], rcond=1e-14)
+    matrix, x = like(ref, matrix, grid)
+    if family._height is None:
+        return x, matrix
+    # from the scale 1
+    xp = get_namespace(ref)
+    height = family._height
+    if not is_backend_array(height):
+        height = like(ref, numpy.asarray(height))
+    last = height * xp.expm1(xp.log1p(x[2]) / numpy.log(2.0) * xp.log1p(1.0 / height))
+    return xp.stack([x[0], x[1], last]), matrix
+
+
+def set_up(family, aA, ref):
+    """A _Family with the tables of family computed on jax/torch, with derivatives with
+    respect to the focal lengths and the parameters of the potential of aA (for fitted
+    focal lengths, for the fixed fit), or, without those of family, all of its set-up"""
+    from .actionAngleStaeckelTriaxialInverse import _foci, _Torus
+
+    xp, ref = get_namespace(ref), at_least_float64(ref)
+    out = copy.copy(family)
+    out._last = (None, None)
+    foci = [at_least_float64(d) if is_backend_array(d) else float(d) for d in _foci(aA)]
+    out.Dx, out.Dy, out.d1 = foci
+    out._torus = _Torus(aA, family._torus._class, numpy.ones(3))
+    if family._foci_rule is not None:
+        rule = out._foci_rule = copy.copy(family._foci_rule)
+        rule._family, rule._coeffs = out, like(ref, rule._coeffs)
+    x, matrix = _grid(family, family._n, ref)
+    tables, missing = out._model_tables(out._variables(x)[0])
+    out._exists = ~xp.any(missing)
+    out._coeffs = matrix @ _pick(xp, ~missing, tables, 0.0)
+    z, matrix = _grid(family, family._nenergy, ref)
+    nphases = getattr(family, "_nphases", None)
+    if nphases is None:
+        nphases = numpy.tile(_NPHASES[family._torus._class], (z.shape[1], 1))
+    out._energy = matrix @ _energy_differences(out, aA._pot, z, nphases)
+    if getattr(family, "_nodes", None) is None:
+        t = out._tori(stop_gradient(x))
+        out._nodes = tuple(stop_gradient(a) for a in (x, t["J"], t["dxdJ"]))
+    return out
+
+
+def _energy_differences(family, pot, x, nphases):
+    """_Family._energy_differences, with nphases [n,3] points per period of each phase"""
+    xp = get_namespace(x)
+    tori = family._tori(x, integrals=True)
+    parts, order = [], []
+    for n in numpy.unique(nphases, axis=0):
+        size = [m if v == "radial" else m // 2 for m, v in zip(n, family._motions)]
+        which = numpy.flatnonzero(numpy.all(nphases == n, axis=1))
+        step = max(1, _NENERGYPOINTS // int(numpy.prod(size)))
+        mean = lambda which, n=n, size=size: _mean_energy(
+            family, pot, tori, which, n, size
+        )
+        parts.append(_chunks(xp, mean, (like(x, which),), step))
+        order.append(which)
+    back = like(x, numpy.argsort(numpy.concatenate(order)))
+    return xp.take(xp.concat(parts), back, axis=0) - tori["E"]
+
+
+def _mean_energy(family, pot, tori, which, n, size):
+    """The mean of the Hamiltonian over the angles of the tori which, see
+    _Family._torus_energy"""
+    from ..potential.Potential import _evaluatePotentials
+    from .actionAngleStaeckelTriaxialInverse import (
+        _foci_shift,
+        _phase_space,
+        _take_tori,
+    )
+
+    xp, m, longest = get_namespace(tori["x"]), len(which), max(size)
+    phi = 2.0 * numpy.pi * (numpy.arange(longest) + 0.5) / n[:, None]
+    phi = xp.tile(like(tori["x"], phi), (1, m))
+    row = xp.reshape(xp.broadcast_to(which[:, None], (m, longest)), (-1,))
+    fixed = dict(tori, chain=None)
+    matrix = family._angles(fixed, phi, row)[1]
+    y, p = family._coordinates(_take_tori(fixed, row), phi)
+
+    # from the points of phase k to those of the grid of the three phases (as a gather,
+    # because XLA compiles a broadcast again for everything that uses it)
+    points = longest * numpy.arange(m)[:, None] + numpy.indices(size).reshape(
+        (3, 1, -1)
+    )
+    points = [like(phi, index.ravel()) for index in points]
+    # (y, p, and the derivatives of the angles with respect to phase k)
+    y, p, *matrix = zip(
+        *(
+            xp.take(xp.stack([y[k], p[k], *matrix[:, k]]), points[k], axis=1)
+            for k in range(3)
+        )
+    )
+    matrix = [[row[k] for row in matrix] for k in range(3)]
+    torus = xp.reshape(
+        xp.broadcast_to(which[:, None], (m, int(numpy.prod(size)))), (-1,)
+    )
+    foci = xp.take(tori["variables"][3:], torus, axis=1)
+    if tori["chain"] is not None:
+        shift = _foci_shift(y, p, foci, xp.take(tori["chain"][3:], torus, axis=2))
+        shift = xp.fft.fftn(xp.reshape(shift, (3, m, *size)), axes=(2, 3, 4))
+        dxdJ = xp.take(tori["dxdJ"], torus, axis=0)
+        for k, motion in enumerate(family._motions):
+            order = numpy.fft.fftfreq(size[k], 1.0 / size[k])
+            order[numpy.fabs(order) == size[k] / 2] = 0.0
+            order *= 1.0 if motion == "radial" else 2.0
+            order = order.reshape([-1 if i == k else 1 for i in range(3)])
+            deriv = xp.real(
+                xp.fft.ifftn(1j * like(y[0], order) * shift, axes=(2, 3, 4))
+            )
+            change = xp.einsum("plj,lp->jp", dxdJ, xp.reshape(deriv, (3, -1)))
+            matrix[k] = [a + change[j] for j, a in enumerate(matrix[k])]
+    R, vR, vT, z, vz, phi = _phase_space(y, p, *foci)
+    H = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0 + _evaluatePotentials(pot, R, z, phi=phi)
+    a, b, c = matrix
+    weight = sum(a[i] * (b[i - 2] * c[i - 1] - b[i - 1] * c[i - 2]) for i in range(3))
+    weight, H = (xp.reshape(v, (m, -1)) for v in (weight, H))
+    return xp.sum(weight * H, axis=1) / xp.sum(weight, axis=1)
+
+
 def _multiply(xp, matrix, vector):
     """The products [n,i] of matrices [n,i,j] and vectors [n,j]"""
     return xp.sum(matrix * vector[:, None, :], axis=2)
@@ -177,18 +339,28 @@ class Family:
     def __init__(self, family, ref):
         self.xp = get_namespace(ref)
         self.family = out = copy.copy(family)
-        out._coeffs, out._energy = like(ref, family._coeffs, family._energy)
+        # (already there with derivatives with respect to the parameters)
+        self._params = is_backend_array(family._coeffs)
+        if not self._params:
+            out._coeffs, out._energy = like(ref, family._coeffs, family._energy)
         if family._foci_rule is not None:
             rule = out._foci_rule = copy.copy(family._foci_rule)
-            rule._family, rule._coeffs = out, like(ref, rule._coeffs)
+            rule._family = out
+            if not is_backend_array(rule._coeffs):
+                rule._coeffs = like(ref, rule._coeffs)
         out._last = (None, None)
         x, J, inverse = family._nodes
-        self._nodes = like(ref, x.T, J.T, inverse)
+        self._nodes = (x.T, J.T, inverse)
+        if not is_backend_array(x):
+            self._nodes = like(ref, *self._nodes)
         lo, hi = (edge[:, 0] for edge in family._edges())
         self._lo, self._hi = like(ref, lo, hi)
-        # (with derivatives with respect to the parameters)
+        # without derivatives with respect to the parameters
         self._fixed = copy.copy(out)
-        self._fixed._coeffs = stop_gradient(out._coeffs)
+        for name in ("_coeffs", "d1", "Dx", "Dy", "_height"):
+            value = getattr(out, name)
+            if is_backend_array(value):
+                setattr(self._fixed, name, stop_gradient(value))
 
     # the tori with given actions
 
@@ -278,6 +450,9 @@ class Family:
         any_torus = xp.concat([nodes[0], xp.reshape(inverse[0], (-1,))])
         labels = _pick(xp, exists, labels[:, :12], any_torus[None])
         change = js - stop_gradient(js)
+        if self._params:
+            J = self.family._tori(labels[:, :3].T)["J"].T
+            change = change - (J - stop_gradient(J))
         x = labels[:, :3] + _multiply(
             xp, xp.reshape(labels[:, 3:12], (-1, 3, 3)), change
         )
@@ -363,7 +538,9 @@ class Family:
     def allowed(self, js):
         """_Family.allowed, for actions js [n,3]"""
         rotates = like(js, numpy.array([m == "rotation" for m in self.family._motions]))
-        return self.xp.all((js > 0.0) | ((js < 0.0) & rotates), axis=1)
+        fine = self.xp.all((js > 0.0) | ((js < 0.0) & rotates), axis=1)
+        # (under a trace of the parameters, all classes have a family)
+        return fine if self.family._exists is True else fine & self.family._exists
 
     def frequencies(self, exists, js, x):
         """The frequencies [m,3] of the tori with (positive) actions js [m,3] and labels
@@ -489,28 +666,16 @@ class Family:
             y, p = _position(y, *foci), _velocity(y, p, *foci)
         return xp.concat([xp.stack(tuple(y)), xp.stack(tuple(p))]).T
 
-    def torus(self, active, point, limits):
-        """The labels of the tori through the points [n,6], and 1 or 0 for whether there are
-        any [n,4], see _Family._find_torus; only for the active rows"""
-        xp = self.xp
-        point = stop_gradient(point)
-        x, found = self._descend(
-            active, point, self._fixed._limits_labels(limits).T[:, None, :]
-        )
-        nodes = self._nodes[0]
+    def _closest(self, point):
+        """The labels [n,32,3] of the tori of the grid that are closest to the points"""
+        xp, nodes = self.xp, self._nodes[0]
         m = nodes.shape[0]
 
-        # from the tori of the grid that are closest
         def closest(point):
             n = point.shape[0]
+            points = xp.reshape(xp.broadcast_to(point[:, None], (n, m, 6)), (-1, 6))
             diff, deriv = self._fixed._misfit(
-                xp.tile(nodes.T, (1, n)),
-                self._split(
-                    xp.reshape(
-                        xp.broadcast_to(point[:, None], (n, m, 6)),
-                        (-1, 6),
-                    )
-                ),
+                xp.tile(nodes.T, (1, n)), self._split(points)
             )
             size = xp.sum(xp.abs(deriv), axis=1)
             misfit = xp.reshape(xp.sum((diff / size) ** 2.0, axis=0), (n, m))
@@ -519,20 +684,70 @@ class Family:
                 xp.take(nodes, xp.reshape(order, (-1,)), axis=0), (n, -1, 3)
             )
 
+        return _chunks(xp, closest, (point,), _NCLOSEST // m)
+
+    def _from_nodes(self, active, point):
+        """The output of torus for the first start on the grid that works, without a trace:
+        a number of starts at a time"""
+        from .actionAngleStaeckelTriaxialInverse import _NSTART
+
+        xp, starts = self.xp, self._closest(point)
+        n, out = point.shape[0], None
+        todo = numpy.arange(n)
+        for group in numpy.split(numpy.arange(starts.shape[1]), (1, _NSTART)):
+            m = len(group)
+            if len(todo) == 0:
+                break
+            # one row for each point and start
+            row, at = like(point, numpy.repeat(todo, m), numpy.tile(group, len(todo)))
+            x, ok = self._descend(
+                xp.take(active, row, axis=0),
+                xp.take(point, row, axis=0),
+                xp.take(
+                    xp.reshape(starts, (-1, 3)), row * starts.shape[1] + at, axis=0
+                )[:, None],
+            )
+            works = as_numpy_constant(ok).reshape((-1, m))
+            first = numpy.argmax(works, axis=1) + m * numpy.arange(len(todo))
+            new = xp.concat([x, _flag(xp, ok, x[:, 0])[:, None]], axis=1)
+            new = xp.take(new, like(point, first), axis=0)
+            if out is None:
+                out = new
+            else:
+                position = numpy.arange(n)
+                position[todo] = n + numpy.arange(len(todo))
+                out = xp.take(xp.concat([out, new]), like(point, position), axis=0)
+            todo = todo[~numpy.any(works, axis=1)]
+        return out
+
+    def torus(self, active, point, limits, grid=None):
+        """The labels of the tori through the points [n,6], and 1 or 0 for whether there are
+        any [n,4], see _Family._find_torus; only for the active rows, starting from the
+        limits, and, if there is no torus, from the grid, or from the grid instead if grid
+        [n] holds"""
+        xp = self.xp
+        point = stop_gradient(point)
+        x, found = self._descend(
+            active if grid is None else active & ~grid,
+            point,
+            self._fixed._limits_labels(limits).T[:, None, :],
+        )
+
+        # from the tori of the grid that are closest
         def again(active, point):
-            starts = _chunks(xp, closest, (point,), _NCLOSEST // m)
-            new, ok = self._descend(active, point, starts)
+            new, ok = self._descend(active, point, self._closest(point))
             return xp.concat([new, _flag(xp, ok, new[:, 0])[:, None]], axis=1)
 
         out = xp.concat([x, _flag(xp, found, x[:, 0])[:, None]], axis=1)
-        left = active & ~found
+        left = active & ~found if grid is None else active & grid
         if has_concrete_truth_value(xp.all(left)):
             todo = numpy.flatnonzero(as_numpy_constant(left))
             if len(todo) == 0:
                 return out
             at, position = like(point, todo), numpy.arange(len(x))
             position[todo] = len(x) + numpy.arange(len(todo))
-            new = again(xp.take(active, at, axis=0), xp.take(point, at, axis=0))
+            search = again if name_of_namespace(xp) == "jax" else self._from_nodes
+            new = search(xp.take(active, at, axis=0), xp.take(point, at, axis=0))
             return xp.take(xp.concat([out, new]), like(point, position), axis=0)
         new = lazy_cond(xp, xp.any(left), lambda: again(left, point), lambda: out)
         return _pick(xp, left, new, out)
@@ -628,8 +843,14 @@ _FAMILIES = weakref.WeakKeyDictionary()
 def families(owner, numpy_families, ref, *constants):
     """Families(numpy_families, ref, *constants), under eager jax kept for the instance
     owner: jax compiles again for new ones, and does not free what it compiled"""
-    jax = name_of_namespace(get_namespace(ref)) == "jax"
-    if not jax or not eager_memo_applies(None, ref):
+    if (
+        name_of_namespace(get_namespace(ref)) != "jax"
+        or any(
+            is_backend_array(f._coeffs)
+            for f in getattr(numpy_families, "_families", [numpy_families])
+        )
+        or not eager_memo_applies(None, ref)
+    ):
         return Families(numpy_families, ref, *constants)
     key = (str(device_of(ref)), *(c[0] for c in constants))
     kept = _FAMILIES.get(owner)
@@ -833,10 +1054,12 @@ class Families:
     def _search(self, points):
         """The labels [n,3] of the torus through each of the points (see invert), and the
         number of its family, or -1 if there is none, first for the families of the class
-        with the limits, and then for the others"""
-        xp = self.xp
+        with the limits, and then for the others. The search from the grid is slow if there
+        is no torus, so it is only done for points that no family has from the limits"""
+        xp, several = self.xp, len(self._families) > 1
         radial, around_x = points[:, 9] > 0.0, points[:, 14] >= _HALFPI
         finite = xp.all(xp.isfinite(points), axis=1)
+        exists = [f.family._exists for f in self._families]
         none = 0.0 * points[:, 0]
         none = xp.where(finite, none, 0.0) - 1.0
 
@@ -848,15 +1071,18 @@ class Families:
                     around_x == (motions[2] == "rotation")
                 )
 
-                def search(active, points, family=family):
+                def search(active, points, grid=None, family=family):
                     c = points.T
                     limits = [(c[9 + 2 * i], c[10 + 2 * i]) for i in range(3)]
-                    return family.torus(active, family.start(c[:3], c[3:6]), limits)
+                    start = family.start(c[:3], c[3:6])
+                    return family.torus(active, start, limits, grid)
 
                 todo = finite & (number < 0.0)
-                if len(self._families) > 1:
-                    todo = todo & (likely == (later < 0.5))
-                new = self._part(("search", k), todo, search, points)
+                if several:
+                    todo = todo & (likely == (later % 2.0 < 0.5))
+                todo = todo if exists[k] is True else todo & exists[k]
+                grid = (later > 1.5,) if several else ()
+                new = self._part(("search", k), todo, search, points, *grid)
                 if new is not None:
                     found = new[:, 3] > 0.5
                     x = _pick(xp, found, new[:, :3], x)
@@ -866,13 +1092,13 @@ class Families:
         zero = none[:, None] + 1.0
         state = xp.concat([zero, zero, zero, none[:, None], zero], axis=1)
         done = lambda state: xp.all((state[:, 3] >= 0.0) | ~finite)
-        if len(self._families) == 1:
+        if not several:
             state = step(state)
         elif has_concrete_truth_value(done(state)):
-            state = step(state)
-            state = state if bool(done(state)) else step(state)
+            for _ in range(4):
+                state = state if bool(done(state)) else step(state)
         else:
-            state = iterate_to_fixed_point(step, state, 2, done)
+            state = iterate_to_fixed_point(step, state, 4, done)
         return state[:, :3], state[:, 3]
 
     def invert(self, y, p, signs, limits, nout):

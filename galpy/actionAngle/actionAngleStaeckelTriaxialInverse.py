@@ -68,7 +68,6 @@ from ..backend._namespaces import (
     match_input_dtype,
     namespace_from_arrays,
     param_grad_array,
-    requires_backend_grad,
     under_trace,
 )
 from ..potential.Potential import (
@@ -213,7 +212,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         - delta1 has to suit the potential: if it is too large, orbits that start on a torus of boxes can be short-axis tubes (see actionAngleStaeckelTriaxial).
         - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
         - For tori with given actions, jax and torch actions, angles, focal lengths, and parameters of the potential are supported: the output has first derivatives with respect to all of these, for actions both those that the tori are set up for and those at which they are evaluated. The class of a torus found from its actions does not have derivatives. Under jax.jit, the Fourier series have a fixed length that is only enough for tori that are not very close to a boundary between classes (relative distances larger than about 1e-3), and actions without a torus give NaN instead of an error.
-        - A family of tori can be evaluated at jax and torch actions and angles, with first derivatives with respect to these. It is set up with NumPy, so there are no derivatives with respect to the focal lengths or the parameters of the potential. For jax, the first call for inputs of a given shape compiles the evaluation, which takes much longer than the evaluation itself; use jax.jit for derivatives, because without it, these are compiled for every call.
+        - A family of tori can also be set up for jax and torch focal lengths and parameters of the potential, and evaluated at jax and torch actions and angles, with first derivatives with respect to all of these, but not with respect to Rmin and Rmax. For fitted focal lengths, these are the derivatives for the fit that was done, and jax transformations of the parameters are not supported. Under jax.jit, a family without tori gives NaN instead of an error, and the accuracy of a family is not checked. For jax, the first call for inputs of a given shape compiles the evaluation, which takes much longer than the evaluation itself; use jax.jit for derivatives, because without it, these are compiled for every call.
         - 2026-12-22 - Started - Bovy (UofT).
         """
         actionAngleInverse.__init__(self, *args, **kwargs)
@@ -272,29 +271,23 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         )
         self._check_consistent_units()
         if self._interp:
-            values = [
-                a
-                for a in (*deltas, *size, param_grad_array(self._pot))
-                if is_backend_array(a)
-            ]
-            if requires_backend_grad(*values) or under_trace(*values):
+            if any(
+                is_backend_array(a) and not eager_memo_applies(None, a) for a in size
+            ):
                 raise NotImplementedError(
-                    "Families of tori do not support derivatives with respect to "
-                    "the parameters of the potential or the focal lengths"
+                    "Families of tori do not support derivatives with respect to Rmin "
+                    "and Rmax"
                 )
-            aA = host_copy(self._aA)
-            setup = lambda orbit_class: _Family(
-                aA,
-                orbit_class,
-                *map(as_numpy, size),
-                kwargs.get("nR", 6),
-                kwargs.get("nshape", 9),
-                fit=fit,
+            size = [float(as_numpy(a)) for a in size]
+            self._family = self._setup_family(
+                [
+                    a
+                    for a in (*deltas, param_grad_array(self._pot))
+                    if is_backend_array(a)
+                ],
+                (*size, kwargs.get("nR", 6), kwargs.get("nshape", 9)),
+                fit,
             )
-            with use("numpy", force=True):
-                self._family = (
-                    _Families(setup) if self._class is None else setup(self._class)
-                )
             return None
         # (_parse_grid_quantity gives numpy arrays)
         js = [
@@ -334,6 +327,32 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         if len({torus._class for torus in self._tori}) == 1:
             self._class = self._tori[0]._class
         return None
+
+    def _setup_family(self, params, grid, fit):
+        """The family of tori, or those of all classes, for parameters params of the
+        potential and focal lengths that are on jax/torch"""
+        traced = under_trace(*params)
+        if traced and fit:
+            raise NotImplementedError(
+                "delta1='fit' and delta2='fit' are not supported under jax transformations "
+                "of the parameters of the potential"
+            )
+        set_up = lambda family: _bk_family.set_up(family, self._aA, params[0])
+        if traced:
+            setup = lambda orbit_class: set_up(
+                _Family(self._aA, orbit_class, *grid, ref=params[0])
+            )
+            return _Families(setup) if self._class is None else setup(self._class)
+        aA = host_copy(self._aA)
+        setup = lambda orbit_class: _Family(aA, orbit_class, *grid, fit=fit)
+        with use("numpy", force=True):
+            family = _Families(setup) if self._class is None else setup(self._class)
+        if params and not eager_memo_applies(None, *params):
+            # the same tables with derivatives
+            if self._class is not None:
+                return set_up(family)
+            family._families = [set_up(f) for f in family._families]
+        return family
 
     def _setup_backend(self, xp, js):
         """Set up the tori with actions js on jax/torch"""
@@ -637,7 +656,11 @@ class _Torus:
         # (model is that of another torus, to not set it up again)
         self._model = (
             TriaxialStaeckelWrapperPotential(
-                pot=aA._pot, delta1=numpy.sqrt(self.d1), delta2=numpy.sqrt(self.Dy)
+                pot=aA._pot,
+                **{
+                    name: d**0.5 if is_backend_array(d) else numpy.sqrt(d)
+                    for name, d in (("delta1", self.d1), ("delta2", self.Dy))
+                },
             )
             if model is None
             else copy.copy(model)
@@ -1016,7 +1039,7 @@ class _Family:
     is close to logarithmic above the height over which the potential changes, which can
     be small for disks."""
 
-    def __init__(self, aA, orbit_class, Rmin, Rmax, nR, nshape, fit=False):
+    def __init__(self, aA, orbit_class, Rmin, Rmax, nR, nshape, fit=False, ref=None):
         self._motions = _MOTIONS[orbit_class]
         self._inner = orbit_class == "inner long-axis tube"
         self.Dx, self.Dy, self.d1 = _foci(aA)
@@ -1026,10 +1049,15 @@ class _Family:
         self._hi = numpy.array([2.0 * numpy.log(Rmax), 1.0, 1.0])
         self._height = None
         if self._motions[2] == "plane":
-            self._height = self._height_scale(aA, Rmin * Rmax)
+            self._height = self._height_scale(aA, Rmin * Rmax, ref)
         if fit:
             self._foci_rule = _FociFit(self, aA._pot)
         self._n = (nR, nshape, nshape)
+        self._nenergy = (nR, min(nshape, _NENERGY), min(nshape, _NENERGY))
+        self._outline, self._exists = None, True
+        if ref is not None:
+            # (the rest is set up on the backend)
+            return None
         x = self._grid(self._n)
         missing = self._set_tables(x)
         if fit:
@@ -1053,7 +1081,6 @@ class _Family:
         # between tori: add the difference between the mean of the Hamiltonian over each
         # torus and the energy of its Staeckel model. This is singular at the
         # boundaries (first-order perturbation theory), so use a low order
-        self._nenergy = (nR, min(nshape, _NENERGY), min(nshape, _NENERGY))
         z = self._grid(self._nenergy)
         self._energy = numpy.linalg.lstsq(
             self._basis(z, self._nenergy)[0],
@@ -1141,25 +1168,21 @@ class _Family:
     def _model_tables(self, v):
         """The energy and the coefficients of ln G_k of the tori of the Staeckel
         models with _variables v, and which tori do not exist"""
-        d1, Dy = v[3:]
+        xp = get_namespace(v)
+        d1, Dy = v[3], v[4]
         Dx = d1 + Dy
         r = self._turning_points(v)
-        tau = [
-            numpy.array(
-                [(0.0, Dy, Dx)[focus] + offset for focus, offset in rk]
-            ).reshape((len(rk), v.shape[1]))
-            for rk in r
-        ]
+        tau = [[(0.0, Dy, Dx)[focus] + offset for focus, offset in rk] for rk in r]
         # the limits of (u,p,q)
-        zero, one = numpy.zeros_like(d1), numpy.ones_like(d1)
+        zero, one = xp.zeros_like(d1), xp.ones_like(d1)
         u, p, q = (
-            f(numpy.sqrt(numpy.clip((t - t0) / width, 0.0, top)))
-            for f, t, t0, width, top in zip(
-                (numpy.arcsinh, numpy.arcsin, numpy.arcsin),
+            [f(xp.sqrt(xp.clip((t - t0) / width, 0.0, top))) for t in tk]
+            for f, tk, t0, width, top in zip(
+                (xp.arcsinh, xp.arcsin, xp.arcsin),
                 tau,
                 (Dx, Dy, 0.0),
                 (d1, d1, Dy),
-                (numpy.inf, 1.0, 1.0),
+                (None, 1.0, 1.0),
             )
         )
         half = _HALFPI * one
@@ -1175,25 +1198,27 @@ class _Family:
         ]
         model = copy.copy(self._torus._model)
         d1, Dy, Dx = d1[:, None], Dy[:, None], Dx[:, None]
-        model._delta1, model._delta2 = numpy.sqrt(d1), numpy.sqrt(Dy)
-        model._set_reference(
-            *numpy.array(
-                [
-                    r0 * one
-                    for r0 in _reference(*limits, "long-axis" in self._torus._class)
-                ]
-            )[:, :, None]
+        model._delta1, model._delta2 = xp.sqrt(d1), xp.sqrt(Dy)
+        limits = [xp.stack(list(lims)) for lims in limits]
+        long_axis = "long-axis" in self._torus._class
+        reference = _reference(
+            *limits, long_axis if xp is numpy else one > 1.5 - long_axis
         )
+        model._set_reference(*((r0 * one)[:, None] for r0 in reference))
         F = lambda k, t: model._F((k,), (t,), deriv=False)[0][0]
         # (E,I2,I3) from that the momenta vanish at the turning points
-        t = numpy.concatenate(tau).T
-        rows = numpy.stack(((t - Dx) * (t - Dy), t - Dy, numpy.ones_like(t)), axis=-1)
-        rhs = numpy.concatenate(
-            [F(k, tau[k].T).T for k in range(3) if len(tau[k]) > 0]
-        ).T
-        E, I2, I3 = numpy.linalg.solve(rows, rhs[:, :, None])[:, :, 0].T[:, :, None]
+        t = xp.stack([tj for tk in tau for tj in tk], axis=1)
+        rows = xp.stack([(t - Dx) * (t - Dy), t - Dy, xp.ones_like(t)], axis=-1)
+        rhs = [F(k, xp.stack(tau[k], axis=1)) for k in range(3) if len(tau[k]) > 0]
+        E, I2, I3 = (
+            _solve(
+                rows, xp.concat(rhs, axis=1) if xp is not numpy else numpy.hstack(rhs)
+            )
+        ).T[:, :, None]
         nodes = numpy.cos(numpy.pi * (numpy.arange(_NTAU) + 0.5) / _NTAU)
-        out, missing = [E], numpy.zeros(v.shape[1], dtype=bool)
+        vander = chebyshev.chebvander(nodes, _NTAU - 1)
+        nodes = nodes if xp is numpy else like(t, nodes)
+        out, missing = [E], xp.any(t != t, axis=1)
         for k in range(3):
             scale = self._scale(k, v)[0][:, None] * 0.5 * (1.0 + nodes)
             tk = [Dx + scale, Dy + scale, scale][k]
@@ -1201,20 +1226,20 @@ class _Family:
                 tk = Dx - scale
             diff = tk[:, :, None] - t[:, None, :]
             # (a node at a turning point)
-            close = numpy.any(numpy.fabs(diff) < 1e-9 * Dx[:, :, None], axis=2)
+            close = xp.any(xp.abs(diff) < 1e-9 * Dx[:, :, None], axis=2)
             tk = tk + 1e-8 * Dx * close
             diff = tk[:, :, None] - t[:, None, :]
-            G = (
-                F(k, tk) - E * (tk - Dx) * (tk - Dy) - I2 * (tk - Dy) - I3
-            ) / numpy.prod(diff, axis=2)
-            missing |= ~numpy.all(G > 0.0, axis=1)
-            G = numpy.where(G > 0.0, G, 1.0)
-            out.append(
-                numpy.linalg.solve(
-                    chebyshev.chebvander(nodes, _NTAU - 1), numpy.log(G).T
-                ).T
+            G = (F(k, tk) - E * (tk - Dx) * (tk - Dy) - I2 * (tk - Dy) - I3) / xp.prod(
+                diff, axis=2
             )
-        return numpy.concatenate(out, axis=1), missing
+            missing = missing | ~xp.all(G > 0.0, axis=1)
+            logG = xp.log(xp.where(G > 0.0, G, 1.0))
+            out.append(
+                numpy.linalg.solve(vander, logG.T).T
+                if xp is numpy
+                else logG @ like(t, numpy.linalg.inv(vander).T)
+            )
+        return (numpy.concatenate if xp is numpy else xp.concat)(out, axis=1), missing
 
     def _basis(self, x, n):
         """The polynomials of n orders in the labels of which the tables are sums, and
@@ -1230,7 +1255,12 @@ class _Family:
             a, da = polys((2.0 * x[1] - lo[1] - hi[1]) / (hi[1] - lo[1]), n[1])
             y, dy = self._stretch(x[2])
             h = self._height
-            ends = [v[2] if h is None else numpy.log1p(v[2] / h) for v in (lo, hi)]
+            ends = [
+                v[2]
+                if h is None
+                else (xp if is_backend_array(h) else numpy).log1p(v[2] / h)
+                for v in (lo, hi)
+            ]
             b, db = polys(
                 (2.0 * y - ends[0] - ends[1]) / (ends[1] - ends[0]),
                 n[2],
@@ -2115,6 +2145,7 @@ class _Family:
         with labels x and the energy of their Staeckel models"""
         tori = self._tori(x, integrals=True)
         energy = numpy.empty(x.shape[1])
+        self._nphases = numpy.empty((x.shape[1], 3), dtype=int)
         for i in range(len(energy)):
             # double the number of points in each phase until the mean converges,
             # with few points in the other two phases: in a disk, some phases need many
@@ -2136,7 +2167,7 @@ class _Family:
                     change, last = numpy.fabs(mean - last), mean
                 # (the number before the last doubling was sufficient)
                 n[k] = trial[k] // 2 if change <= 1e-6 * kinetic else trial[k]
-            energy[i] = mean_energy(n)[0]
+            energy[i], self._nphases[i] = mean_energy(n)[0], n
         return energy - tori["E"]
 
     def _torus_energy(self, pot, tori, i, n):
@@ -2180,12 +2211,14 @@ class _Family:
         return numpy.sum(weight * H), numpy.sum(weight * K)
 
     @staticmethod
-    def _height_scale(aA, r2):
+    def _height_scale(aA, r2, ref=None):
         """The scale in the shape a = nu/Dy of the variation of the potential with
         height at a distance squared r2, from where its difference with that in the
         plane divided by a is half of that close to the plane"""
         Dx, Dy, d1 = _foci(aA)
         a = numpy.append(0.0, numpy.geomspace(1e-5, 1.0 - 1e-5, 200))
+        if ref is not None:
+            return _bk_family.height_scale(aA, r2, (Dx, Dy, d1), like(ref, a))
         one = numpy.ones_like(a)
         pot = aA._potential_ellipsoidal(
             numpy.arcsinh(numpy.sqrt(r2 / d1)) * one,
@@ -2290,7 +2323,8 @@ class _Families:
             except RuntimeError as err:
                 missing.append((orbit_class, err))
             else:
-                family.set_outline()
+                if family._outline is None and not is_backend_array(family._coeffs):
+                    family.set_outline()
                 self._families.append(family)
         if len(self._families) == 0:
             raise missing[0][1]
@@ -2638,6 +2672,13 @@ class _Periodic:
             deriv = deriv * dx + out
             out = out * dx + c
         return out, deriv
+
+
+def _solve(matrix, rhs):
+    """The solutions [n,i] for matrices [n,i,j] and rhs [n,j]"""
+    if get_namespace(matrix) is numpy:
+        return numpy.linalg.solve(matrix, rhs[:, :, None])[:, :, 0]
+    return _bk_family.solve_precise(matrix, rhs)
 
 
 def _inverse(matrix):
