@@ -69,7 +69,7 @@ def _coerce_delta_arraylike(delta):
 
 class _PointwisePotential(Potential):
     """A potential with a component whose methods take scalar coordinates only
-    (e.g., DoubleExponentialDiskPotential), evaluated point by point for the
+    (e.g., AnyAxisymmetricRazorThinDiskPotential), evaluated point by point for the
     vectorized core"""
 
     def __init__(self, pot):

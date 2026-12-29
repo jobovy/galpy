@@ -185,7 +185,7 @@ void parse_leapFuncArgs(int npot,struct potentialArg * potentialArgs,
       potentialArgs->planarphi2deriv= &ZeroPlanarForce;
       potentialArgs->planarRphideriv= &ZeroPlanarForce;
       //Look at pot_args to figure out the number of arguments
-      potentialArgs->nargs= (int) (5 + 4 * *(*pot_args+4) );
+      potentialArgs->nargs= (int) (10 + 9 * *(*pot_args+4) );
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;

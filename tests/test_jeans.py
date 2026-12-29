@@ -362,30 +362,86 @@ def test_sigmar_on_grid_matches_the_loop_for_an_expensive_integrand():
         )
 
 
-def test_sigmar_on_grid_declines_when_it_cannot_converge():
-    # The interpolated integrand is refined until the answer stops moving. A
-    # DoubleExponentialDiskPotential has vertical structure along the r=(R,z)
-    # ray that a log-spaced spline cannot resolve, so it never converges and
-    # must decline rather than return a plausible-looking wrong answer. (It is
-    # also not really an application of the SPHERICAL Jeans equation.)
+def test_sigmar_on_grid_exponential_density():
+    # Where the density falls exponentially, the integral beyond r is many orders
+    # of magnitude below its value at small r, so it has to be accumulated from
+    # the outer edge inwards: as a difference of integrals from small r it is
+    # roundoff, or even exactly zero, at large r
     import numpy
 
     from galpy import potential
     from galpy.df import jeans
 
+    for Pot, rs in (
+        (
+            potential.DoubleExponentialDiskPotential(normalize=0.2, hr=3.0, hz=0.6),
+            numpy.geomspace(0.01, 60.0, 101),
+        ),
+        (
+            potential.PowerSphericalPotentialwCutoff(
+                normalize=1.0, alpha=1.8, rc=1.9 / 8.0
+            ),
+            numpy.linspace(1e-4, 1.4, 101),
+        ),
+    ):
+        fast = jeans._sigmar_on_grid(Pot, rs, beta=0.0)
+        assert fast is not None, "fast path unexpectedly declined"
+        for ii in range(0, len(rs), 25):
+            ref = jeans.sigmar(Pot, rs[ii], beta=0.0, use_physical=False)
+            assert numpy.fabs(fast[ii] / ref - 1.0) < 2e-6, (
+                f"sigma_r disagrees with the per-radius quadrature at r={rs[ii]}"
+            )
+
+
+def test_sigmar_on_grid_scalar_only_potential():
+    # A potential that takes scalar coordinates only is evaluated point by point
+    import numpy
+
+    from galpy import potential
+    from galpy.df import jeans
+    from galpy.potential.Potential import check_potential_inputs_not_arrays
+
+    class ScalarOnlyHernquist(potential.HernquistPotential):
+        _Rforce = check_potential_inputs_not_arrays(
+            potential.HernquistPotential._Rforce
+        )
+        _dens = check_potential_inputs_not_arrays(potential.HernquistPotential._dens)
+
     rs = numpy.linspace(1e-4, 25.0, 101)
+    scalar = jeans._sigmar_on_grid(ScalarOnlyHernquist(normalize=1.0, a=2.0), rs)
+    array = jeans._sigmar_on_grid(
+        potential.HernquistPotential(normalize=1.0, a=2.0), rs
+    )
+    assert numpy.all(numpy.fabs(scalar / array - 1.0) < 1e-10), (
+        "sigma_r for a scalar-only potential differs from that for the same potential with array input"
+    )
+
+
+def test_sigmar_on_grid_declines_when_it_cannot_converge():
+    # The interpolated integrand is refined until the answer stops moving. When
+    # it does not, the fast path must decline rather than return a
+    # plausible-looking wrong answer
+    import numpy
+
+    from galpy import potential
+    from galpy.df import jeans
+
+    hp = potential.HernquistPotential(normalize=1.0, a=2.0)
+    rs = numpy.linspace(1e-4, 25.0, 101)
+    # Oscillates between the samples: far from converged, given up at once
     assert (
         jeans._sigmar_on_grid(
-            potential.DoubleExponentialDiskPotential(normalize=0.2, hr=3.0, hz=0.6), rs
+            hp, rs, dens=lambda r: (1.0 + 0.5 * numpy.sin(30.0 * r)) / (1.0 + r) ** 4.0
         )
         is None
     ), "must decline when the interpolated integrand does not converge"
-    # ...while an expensive-but-smooth integrand is accepted: SCFPotential costs
-    # spherical harmonics per point, which ruled it out under an approach that
-    # needed a fine grid, but it converges fine on ~1000 samples.
+    # Discontinuous: converges too slowly for the allowed number of refinements
     assert (
-        jeans._sigmar_on_grid(potential.SCFPotential(normalize=1.0), rs) is not None
-    ), "an expensive but well-resolved integrand should still use the fast path"
+        jeans._sigmar_on_grid(
+            hp, rs, dens=lambda r: numpy.where(r < 3.0, 1.0, 0.5) / (1.0 + r) ** 4.0
+        )
+        is None
+    ), "must decline when the interpolated integrand converges too slowly"
 
 
 def test_sigmar_on_grid_declines_outside_its_assumptions():
