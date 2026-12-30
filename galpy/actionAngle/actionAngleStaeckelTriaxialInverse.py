@@ -1191,6 +1191,11 @@ class _Family:
         sn, cn, dn = _jacobi(K * phase, m1, K)
         den = cn**2.0 + s0 * sn**2.0
         from1, to2 = width * s0 * sn**2.0 / den, width * cn**2.0 / den
+        # (the roots of these)
+        roots = {
+            i: sn * numpy.sqrt(width * s0 / den),
+            i + 1: cn * numpy.sqrt(width / den),
+        }
         points = t["points"]
         # tau - branch points, accurate close to both e1 and e2
         diff = [
@@ -1207,7 +1212,8 @@ class _Family:
         ]
         tau, ty, tx = (diff[j] for j in t["foci"])
         # (in the order lambda, mu, nu)
-        r = [diff[j] for j in (5, 4, 3, 2, 1) if j not in t["foci"]]
+        turning = [j for j in (5, 4, 3, 2, 1) if j not in t["foci"]]
+        r = [diff[j] for j in turning]
         logG, dlogG = self._logG(
             k,
             t["variables"],
@@ -1216,11 +1222,14 @@ class _Family:
             t["table"][k],
             t["dtable"][k] if deriv else None,
         )
-        QG = numpy.fabs(r[0] * r[1] * r[2]) * numpy.exp(logG)
         if not deriv:
-            p = numpy.sqrt(2.0 * QG / numpy.fabs(tau if k < 2 else tx))
-            sin, cos = ((tx, ty), (ty, tx), (tau, ty))[k]
-            return p, numpy.sqrt(numpy.fabs(sin)), numpy.sqrt(numpy.fabs(cos))
+            root = lambda j: roots[j] if j in roots else numpy.sqrt(numpy.fabs(diff[j]))
+            p = root(turning[0]) * root(turning[1]) * root(turning[2])
+            p = p * numpy.sqrt(2.0 * numpy.exp(logG) / numpy.fabs(tau if k < 2 else tx))
+            # (indices of (tau,ty,tx) in foci)
+            sin, cos = ((2, 1), (1, 2), (0, 1))[k]
+            return p, root(t["foci"][sin]), root(t["foci"][cos])
+        QG = numpy.fabs(r[0] * r[1] * r[2]) * numpy.exp(logG)
         dtau = 2.0 * width * s0 * sn * cn * dn / den**2.0 * K
         f = numpy.sqrt(QG / (2.0 * numpy.fabs(tau * tx * ty))) * dtau
         dlogs = sum(dq / q for q, dq in self._factors(k, t, r, tx, ty))
