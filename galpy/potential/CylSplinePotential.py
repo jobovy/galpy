@@ -133,10 +133,13 @@ def _spline_matrix(n, h, left, skip_first=False):
     return out
 
 
-def _azimuths(M, phi_order, phisym):
+def _azimuths(M, phi_order, phisym, nonaxi):
     """Azimuths at which to evaluate a function to obtain its first M harmonics, their weights in averages over azimuth, and the matrix that gives the cosine and sine parts of the harmonics, shape (M,2,number of azimuths)"""
-    n = 1 if M == 1 else 4 * M if phi_order is None else phi_order
-    if phisym and M > 1:
+    if phi_order is None:
+        n = max(4 * M, 32) if nonaxi or M > 1 else 1
+    else:
+        n = phi_order
+    if phisym and n > 1:
         n = -(-n // 4)  # intervals between 0 and pi/2
         phi, weights = numpy.pi / 2.0 * numpy.arange(n + 1) / n, numpy.ones(n + 1) / n
         weights[[0, -1]] /= 2.0
@@ -428,7 +431,7 @@ class CylSplinePotential(Potential):
         phisym : bool, optional
             Whether the potential is symmetric around both x=0 and y=0, like that of a bar that is aligned with these axes. It is then only evaluated in a quarter of all azimuths and only even harmonics are computed.
         phi_order : int, optional
-            Number of azimuths at which the potential is evaluated to compute the harmonics. Default: 4M.
+            Number of azimuths at which the potential is evaluated to compute the harmonics. Default: 4M, but at least 32; 1 for an axisymmetric function if M=1.
         t : float or Quantity, optional
             Time at which to evaluate the potential.
         amp : float, optional
@@ -456,10 +459,11 @@ class CylSplinePotential(Potential):
             for x in (Rmax, zmax, Rscale, zscale)
         )
         t = conversion.parse_time(t, ro=units["ro"], vo=units["vo"])
+        nonaxi = _isNonAxi(pot)
         if M is None:
-            M = 13 if _isNonAxi(pot) else 1
+            M = 13 if nonaxi else 1
         R, z = cls.grid(nR, nz, Rmax, zmax, Rscale, zscale, zsym=zsym)
-        phi, _, transform = _azimuths(M, phi_order, phisym)
+        phi, _, transform = _azimuths(M, phi_order, phisym, nonaxi)
         coords = [x.ravel() for x in numpy.meshgrid(R, z, phi, indexing="ij")]
         func = lambda R, z, phi: evaluatePotentials(
             pot, R, z, phi=phi, t=t, use_physical=False
@@ -563,7 +567,7 @@ class CylSplinePotential(Potential):
         phisym : bool, optional
             Whether the density is symmetric around both x=0 and y=0, like that of a bar that is aligned with these axes. It is then only evaluated in a quarter of all azimuths and only even harmonics are computed.
         phi_order : int, optional
-            Number of azimuths at which the density is evaluated to compute the harmonics. Default: 4M.
+            Number of azimuths at which the density is evaluated to compute the harmonics. Default: 4M, but at least 32; 1 for an axisymmetric function if M=1.
         t : float or Quantity, optional
             Time at which to evaluate the density.
         amp : float, optional
@@ -629,7 +633,7 @@ class CylSplinePotential(Potential):
             func,
             ref,
             M,
-            _azimuths(M, phi_order, phisym),
+            _azimuths(M, phi_order, phisym, nonaxi),
             (nR, Rmax, Rscale),
             (nz, zmax, zscale),
             zsym,

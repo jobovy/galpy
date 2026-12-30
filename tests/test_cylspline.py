@@ -136,7 +136,7 @@ def test_phisym(zsym):
             diff = as_numpy(getattr(sym, method)(R, z, phi=phi)) - ref
             assert numpy.amax(numpy.fabs(diff)) < 1e-11 * numpy.amax(numpy.fabs(ref))
         # and by default
-        sym = func(bar, phisym=True, **kwargs)
+        full, sym = func(bar, **kwargs), func(bar, phisym=True, **kwargs)
         assert abs(sym(1.0, 0.1, phi=0.3) - full(1.0, 0.1, phi=0.3)) < 1e-11
     return None
 
@@ -615,5 +615,40 @@ def test_from_density_units():
     assert withunits._roSet and withunits._voSet
     assert numpy.allclose(
         withunits(R, z, use_physical=False), ref(R, z), rtol=1e-8, atol=0.0
+    )
+    return None
+
+
+def test_few_harmonics_of_a_bar():
+    # The first harmonics do not depend on how many are computed; with M=1, the potential
+    # is that of the density averaged over azimuth
+    def dens(R, z, phi):
+        y2 = 4.0 * numpy.sin(phi) ** 2
+        return numpy.exp(
+            -3.0 * numpy.sqrt(R**2 * (numpy.cos(phi) ** 2 + y2) + z**2 + 0.01)
+        )
+
+    bar = potential.SoftenedNeedleBarPotential(a=1.0, b=0.3, c=0.2, pa=0.0)
+    R, z = numpy.array([0.1, 0.5, 1.0, 3.0]), numpy.array([0.0, 0.2, 0.1, 1.0])
+    phis = numpy.arange(8) * numpy.pi / 4.0
+    for func, arg in (
+        (CylSplinePotential.from_density, dens),
+        (CylSplinePotential.from_potential, bar),
+    ):
+        full = func(arg, M=13, phi_order=64)
+        mean = numpy.mean([full.Rforce(R, z, phi=p) for p in phis], axis=0)
+        for kwargs in ({}, {"phi_order": 64}, {"phisym": True}):
+            one = func(arg, M=1, **kwargs)
+            assert numpy.allclose(one.Rforce(R, z), mean, rtol=2e-3)
+        two = func(arg, M=3).Rforce(R, z, phi=0.3)
+        assert numpy.allclose(
+            two, func(arg, M=3, phi_order=64).Rforce(R, z, phi=0.3), rtol=1e-3
+        )
+    # phi_order is not needed for an axisymmetric function
+    mn = potential.MiyamotoNagaiPotential(a=0.5, b=0.1)
+    assert numpy.allclose(
+        CylSplinePotential.from_potential(mn, M=1, phi_order=8).Rforce(R, z),
+        CylSplinePotential.from_potential(mn).Rforce(R, z),
+        rtol=1e-12,
     )
     return None
