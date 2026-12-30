@@ -537,6 +537,9 @@ at release.]
   finds its axes. Implemented in Python, in C, and on jax and torch, with derivatives with respect to the phase-space
   point, the focal lengths, and the parameters of the potential, and
   available in ``Orbit`` methods with ``type='staeckelTriaxial'``.
+  ``TriaxialStaeckelWrapperPotential`` turns a triaxial potential into a
+  potential of Staeckel form, like ``OblateStaeckelWrapperPotential``, with
+  second derivatives in Python and C.
 
 - Ellipsoidal potentials (``PowerTriaxialPotential``,
   ``TwoPowerTriaxialPotential``, ``TriaxialNFWPotential``, etc.) use better

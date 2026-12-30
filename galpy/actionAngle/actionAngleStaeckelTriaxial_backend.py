@@ -7,7 +7,7 @@ import functools
 import numpy
 
 from ..backend import bucket_size, concretely_true, get_namespace, name_of_namespace
-from ..backend._coerce import cotangent_cut, lazy_cond, map_row_chunks
+from ..backend._coerce import cotangent_cut, lazy_cond, map_row_chunks, positive_sqrt
 from ..backend._namespaces import (
     as_numpy_constant,
     has_concrete_truth_value,
@@ -37,12 +37,6 @@ def _held(rows):
 def _wide(arr, x):
     """arr, with a trailing axis if x has one"""
     return arr if x.ndim == 1 else arr[:, None]
-
-
-def root(xp, a):
-    """sqrt(max(a,0)) with derivative zero where a <= 0"""
-    positive = a > 0.0
-    return xp.where(positive, xp.sqrt(xp.where(positive, a, 1.0)), 0.0)
 
 
 def floor(xp, a, lowest):
@@ -333,7 +327,7 @@ def phase(xp, p2, y, mom, motion):
     # cos(psi) = mom / (p/|cos(psi)|), with the latter as in quadrature
     maxsin = xp.sqrt(1.0 - motion["mincos"] ** 2.0)
     near = xp.where(xp.abs(held) < maxsin, sin, xp.where(held < 0.0, -maxsin, maxsin))
-    slope = root(xp, p2(center + ampl * near) / (1.0 - near**2.0))
+    slope = positive_sqrt(xp, p2(center + ampl * near) / (1.0 - near**2.0))
     cos = mom / xp.where(slope > 0.0, slope, 1.0)
     psi = (
         psi
@@ -369,7 +363,7 @@ def quadrature(p2, legendre, psi1, psi2, action, order, motion, rows, tail_tol, 
     x = xp.where(wide(motion["mirror"]), numpy.pi / 2.0 - y, y)
     mom2 = p2(x, rows)
     if action:
-        integrand = xp.stack([root(xp, mom2) * cos * dy])
+        integrand = xp.stack([positive_sqrt(xp, mom2) * cos * dy])
     else:
         tau, Dx, Dy = _tau(xp, x, rows), wide(rows["Dx"]), wide(rows["Dy"])
         # p/cos(psi)

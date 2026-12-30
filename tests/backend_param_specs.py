@@ -519,6 +519,48 @@ add_pot(
     ),
     {"amp": 1.0, "delta": 0.5, "u0": 1.0, **W},
 )
+
+
+def _out_shared(p, C):
+    # the derivatives from one evaluation: each public method compiles all of them
+    from galpy.backend import is_backend_array
+    from galpy.backend._namespaces import like
+    from galpy.potential.Potential import _evaluate_quantities
+
+    R, z, phi = (
+        C[k] if is_backend_array(C[k]) else like(p._delta1, np.float64(C[k]))
+        for k in ("R", "z", "phi")
+    )
+    which = (
+        *("Rforce", "phitorque", "zforce", "R2deriv", "z2deriv"),
+        *("Rzderiv", "phi2deriv", "Rphideriv", "phizderiv"),
+    )
+    out = dict(zip(which, _evaluate_quantities(p, R, z, phi=phi, which=which)))
+    return {**out3(("Phi",))(p, C), **out}
+
+
+add_pot(
+    "TriaxialStaeckelWrapperPotential",
+    lambda P: gp.TriaxialStaeckelWrapperPotential(
+        amp=P["amp"],
+        pot=MN(P),
+        delta1=P["delta1"],
+        delta2=P["delta2"],
+        u0=P["u0"],
+        p0=P["p0"],
+        q0=P["q0"],
+    ),
+    {
+        "amp": 1.0,
+        "delta1": 0.33,
+        "delta2": 0.46,
+        "u0": 1.3,
+        "p0": 0.6,
+        "q0": 0.3,
+        **W,
+    },
+    outputs=_out_shared,
+)
 add_pot(
     "CylindricallySeparablePotentialWrapper",
     lambda P: gp.CylindricallySeparablePotentialWrapper(

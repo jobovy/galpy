@@ -1322,6 +1322,27 @@ double MultipoleExpansionPotentialRphideriv(double,double,double,double,
 					    struct potentialArg *);
 double MultipoleExpansionPotentialzphideriv(double,double,double,double,
 					    struct potentialArg *);
+//TriaxialStaeckelWrapperPotential
+double TriaxialStaeckelWrapperPotentialEval(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialRforce(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialzforce(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialphitorque(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialR2deriv(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialz2deriv(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialRzderiv(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialphi2deriv(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialRphideriv(double,double,double,double,
+					      struct potentialArg *);
+double TriaxialStaeckelWrapperPotentialzphideriv(double,double,double,double,
+					      struct potentialArg *);
 
 #ifdef __cplusplus
 }

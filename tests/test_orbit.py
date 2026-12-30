@@ -1957,6 +1957,184 @@ def test_kuzminlike_dxdv_3d_c_vs_miyamotonagai():
     return None
 
 
+# Test the C implementation of TriaxialStaeckelWrapperPotential
+def test_triaxialstaeckelwrapper_c():
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        MiyamotoNagaiPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    setup = {"delta1": 0.33, "delta2": 0.46}
+    ts = numpy.linspace(0.0, 1.0, 6)
+    for pot in (halo, MiyamotoNagaiPotential(a=0.4, b=0.1, normalize=0.6) + halo):
+        wrap = TriaxialStaeckelWrapperPotential(amp=1.1, pot=pot, q0=0.3, **setup)
+        # a tube, a box, and an orbit in the plane
+        for vxvv in (
+            [1.0, 0.2, 0.9, 0.1, 0.2, 0.3],
+            [0.8, 0.05, 0.05, 0.3, 0.6, 1.4],
+            [1.0, 0.1, 0.7, 0.3],
+        ):
+            o, op = Orbit(vxvv), Orbit(vxvv)
+            o.integrate(ts, wrap, method="dop853_c")
+            op.integrate(ts, wrap, method="dop853")
+            assert numpy.all(numpy.fabs(as_numpy(o.x(ts) - op.x(ts))) < 1e-8), (
+                "Orbits in C and Python differ for TriaxialStaeckelWrapperPotential"
+            )
+            assert numpy.all(numpy.fabs(as_numpy(o.y(ts) - op.y(ts))) < 1e-8), (
+                "Orbits in C and Python differ for TriaxialStaeckelWrapperPotential"
+            )
+            assert numpy.all(numpy.fabs(as_numpy(o.vR(ts) - op.vR(ts))) < 1e-8), (
+                "Orbits in C and Python differ for TriaxialStaeckelWrapperPotential"
+            )
+        # the actions are conserved over many periods
+        tl = numpy.linspace(0.0, 100.0, 101)
+        o = Orbit([1.0, 0.2, 0.9, 0.1, 0.2, 0.3])
+        o.integrate(tl, wrap, method="dop853_c")
+        args = (o.R(tl), o.vR(tl), o.vT(tl), o.z(tl), o.vz(tl), o.phi(tl))
+        js = [
+            numpy.array(
+                [
+                    as_numpy(j)
+                    for j in actionAngleStaeckelTriaxial(pot=wrap, c=c, **setup)(*args)
+                ]
+            )
+            for c in (True, False)
+        ]
+        assert numpy.all(numpy.std(js[0], axis=1) < 1e-8), (
+            "Actions are not conserved in a TriaxialStaeckelWrapperPotential in C"
+        )
+        assert numpy.all(numpy.fabs(js[0] - js[1]) < 1e-10), (
+            "Actions in C and Python differ for TriaxialStaeckelWrapperPotential"
+        )
+    return None
+
+
+# Test integrate_dxdv in C for TriaxialStaeckelWrapperPotential
+def test_TriaxialStaeckelWrapperPotential_dxdv_c():
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+    from galpy.potential.Potential import _check_c
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    wrap = TriaxialStaeckelWrapperPotential(pot=pot, delta1=0.33, delta2=0.46)
+    assert _check_c(wrap, dxdv3d=True) and _check_c(wrap.toPlanar(), dxdv=True)
+
+    def matrix(potential, vxvv, time, method):
+        out = []
+        for dxdv in numpy.eye(len(vxvv)):
+            o = Orbit(vxvv)
+            o.integrate_dxdv(
+                dxdv,
+                numpy.linspace(0.0, time, 11),
+                potential,
+                method=method,
+                rectIn=True,
+                rectOut=True,
+                rtol=1e-10,
+                atol=1e-10,
+            )
+            out.append(as_numpy(o.getOrbit_dxdv()[-1]))
+        return numpy.array(out).T
+
+    for potential, vxvv in (
+        (wrap, [1.0, 0.1, 0.9, 0.1, 0.1, 0.3]),
+        (wrap, [0.3, 0.1, 0.05, 0.8, 0.9, 1.5]),
+        (wrap.toPlanar(), [1.0, 0.1, 0.9, 0.3]),
+    ):
+        short = [matrix(potential, vxvv, 0.3, m) for m in ("dop853_c", "dop853")]
+        assert numpy.all(numpy.fabs(short[0] - short[1]) < 1e-7), (
+            "integrate_dxdv in C and Python differ for TriaxialStaeckelWrapperPotential"
+        )
+        # over a long time, the matrix of the flow is symplectic
+        flow, n = matrix(potential, vxvv, 10.0, "dop853_c"), len(vxvv) // 2
+        form = numpy.kron([[0.0, 1.0], [-1.0, 0.0]], numpy.eye(n))
+        assert numpy.all(numpy.fabs(flow.T @ form @ flow - form) < 1e-5), (
+            "The flow in TriaxialStaeckelWrapperPotential in C is not symplectic"
+        )
+    # From a point on a focal curve, against displaced orbits: Python takes too long
+    x, y, z, vx, vy, vz = (
+        numpy.array([0.0, 0.264, 0.6 * numpy.hypot(0.33, 0.46), -0.05, 0.1, 0.1])
+        + 1e-5 * numpy.vstack((numpy.zeros(6), numpy.eye(6), -numpy.eye(6)))
+    ).T
+    R = numpy.hypot(x, y)
+    vxvv = numpy.array(
+        [R, (x * vx + y * vy) / R, (x * vy - y * vx) / R, z, vz, numpy.arctan2(y, x)]
+    ).T
+    flow = matrix(wrap, vxvv[0], 0.3, "dop853_c")
+    o = Orbit(vxvv)
+    ts = numpy.linspace(0.0, 0.3, 11)
+    o.integrate(ts, wrap, method="dop853_c")
+    end = numpy.array(
+        [as_numpy(getattr(o, c)(ts[-1])) for c in ("x", "y", "z", "vx", "vy", "vz")]
+    )
+    assert numpy.all(numpy.fabs(flow - (end[:, 1:7] - end[:, 7:]) / 2e-5) < 1e-3), (
+        "integrate_dxdv in C is wrong from a focal curve of TriaxialStaeckelWrapperPotential"
+    )
+    return None
+
+
+# Test TriaxialStaeckelWrapperPotential in C for a small delta1, close to the z axis
+def test_triaxialstaeckelwrapper_smalldelta1_c():
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        PerfectEllipsoidPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=numpy.sqrt(1.0 - 1e-6), c=0.6)
+    wrap = TriaxialStaeckelWrapperPotential(
+        pot=pot, delta1=1e-3, delta2=numpy.sqrt(0.64 - 1e-6)
+    )
+    ts = numpy.linspace(0.0, 10.0, 101)
+    for vxvv in ([0.01, 0.0, 0.002, 0.1, 0.1, 0.4], [0.3, 0.1, 0.01, 0.2, 0.4, 0.3]):
+        o, ow = Orbit(vxvv), Orbit(vxvv)
+        o.integrate(ts, pot, method="dop853_c")
+        ow.integrate(ts, wrap, method="dop853_c")
+        for coord in ("x", "y", "z", "vz"):
+            assert numpy.all(
+                numpy.fabs(as_numpy(getattr(o, coord)(ts) - getattr(ow, coord)(ts)))
+                < 1e-6
+            ), (
+                "TriaxialStaeckelWrapperPotential in C changes orbits close to the z axis"
+            )
+    return None
+
+
+# Test that TriaxialStaeckelWrapperPotential is not used in C if only the forces of the
+# wrapped potential are implemented in C, not its value
+def test_triaxialstaeckelwrapper_valuenotinc():
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        PerfectEllipsoidPotential,
+        SolidBodyRotationWrapperPotential,
+        TriaxialStaeckelWrapperPotential,
+    )
+    from galpy.potential.Potential import _check_c
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    setup = {"delta1": 0.6, "delta2": numpy.sqrt(0.28)}
+    wrap = TriaxialStaeckelWrapperPotential(
+        pot=SolidBodyRotationWrapperPotential(pot=pot, omega=0.0), **setup
+    )
+    assert _check_c(TriaxialStaeckelWrapperPotential(pot=pot, **setup))
+    assert not _check_c(wrap)
+    assert not _check_c(TriaxialStaeckelWrapperPotential(pot=wrap, **setup))
+    ts = numpy.linspace(0.0, 1.0, 5)
+    o, ow = Orbit([1.0, 0.1, 0.5, 0.1, 0.1, 0.2]), Orbit([1.0, 0.1, 0.5, 0.1, 0.1, 0.2])
+    o.integrate(ts, pot, method="dop853")
+    with pytest.warns(galpyWarning, match="Cannot use C integration"):
+        ow.integrate(ts, wrap, method="dop853_c")
+    assert numpy.all(numpy.fabs(as_numpy(o.R(ts) - ow.R(ts))) < 1e-6)
+    return None
+
+
 # ---- "Staeckel-approximation" wrappers (OblateStaeckelWrapperPotential and
 # CylindricallySeparablePotentialWrapper): dedicated C-vs-Python parity tests
 # for the newly enabled planar (hasC_dxdv) and 3D (hasC_dxdv3d) C variational
