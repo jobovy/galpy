@@ -198,72 +198,69 @@ static void harmonics_outside(const struct cylspline_data *d,double R,double Z,
   int m, ii, kk, n= 2 * d->M;
   double r2= R * R + Z * Z;
   double r= sqrt(r2);
-  double x= Z / r;
-  // not exactly on the axis, where derivatives of P_l^m diverge
-  if ( x > 1. - 1e-14 ) x= 1. - 1e-14;
-  if ( x < -1. + 1e-14 ) x= -1. + 1e-14;
-  double s2= 1. - x * x;
-  double s= sqrt(s2);
+  double x= Z / r, s= R / r, c2= 1. - x * x;
   double q= sqrt( d->Rmax * d->Rmax + d->zmax * d->zmax ) / r;
   double fpow= pow(q,d->slope-2.);
   double qm= q; // q^(m+1)
-  double Pmm= 1.;
+  double Qmm= 1.; // (2m-1)!!
+  double s1= 0., s2= 0., s0= 1.; // s^(m-1), s^(m-2), s^m; only used times m, m(m-1)
   int step= d->zsym ? 2 : 1;
+  // P_l^m= s^m Q(x), so that each term is R^m r^a Q(x) with a= p-m, for which
+  // d(r^a Q)/dz= r^(a-1) T and d(r^a Q)/dR= R r^(a-2) W
   for (m=0; m < d->M; m++) {
     const double *c= d->outside + 2 * CSP_NTERMS * m;
-    double S[6][2]; // derivatives in (r,theta): 0,r,t,rr,tt,rt
-    double Pprev= 0., P= Pmm, ql= qm;
+    double S[6][2];
+    double Q[3]= {Qmm,0.,0.}, Qprev[3]= {0.,0.,0.}, ql= qm; // Q, dQ/dx, d2Q/dx2
     int l= m;
     for (kk=0; kk < 6; kk++) S[kk][0]= S[kk][1]= 0.;
     for (ii=0; ii < CSP_NL; ii++) {
-      double dP= ( l * x * P - ( l + m ) * Pprev ) / s; // d/dtheta
-      double d2P= -x / s * dP - ( l * ( l + 1. ) - m * m / s2 ) * P;
       double pows[2]= {-l-1.,2.-d->slope};
       double fs[2]= {ql,fpow};
       int jj, cs;
       for (jj=0; jj < 2; jj++) {
-	double f= fs[jj], p= pows[jj];
-	double dfdr= p * f / r;
-	double d2fdr2= ( p - 1. ) * dfdr / r;
+	double a= pows[jj] - m;
+	double W= a * Q[0] - x * Q[1];
+	double T= a * x * Q[0] + c2 * Q[1];
+	double dW= ( a - 1. ) * Q[1] - x * Q[2];
+	double dT= a * Q[0] + ( a - 2. ) * x * Q[1] + c2 * Q[2];
+	double terms[6]= {Q[0],W,T,(a-2.)*W-x*dW,(a-1.)*x*T+c2*dT,(a-1.)*T-x*dT};
 	for (cs=0; cs < 2; cs++) {
-	  double a= c[2*(jj*CSP_NL+ii)+cs];
-	  S[0][cs]+= a * f * P;
-	  S[1][cs]+= a * dfdr * P;
-	  S[2][cs]+= a * f * dP;
-	  S[3][cs]+= a * d2fdr2 * P;
-	  S[4][cs]+= a * f * d2P;
-	  S[5][cs]+= a * dfdr * dP;
+	  double fac= c[2*(jj*CSP_NL+ii)+cs] * fs[jj];
+	  for (kk=0; kk < 6; kk++) S[kk][cs]+= fac * terms[kk];
 	}
       }
       for (jj=0; jj < step; jj++) {
-	double Pnext= ( ( 2. * l + 1. ) * x * P - ( l + m ) * Pprev )
-	  / ( l - m + 1. );
-	Pprev= P;
-	P= Pnext;
+	double Qnext[3];
+	for (kk=0; kk < 3; kk++)
+	  Qnext[kk]= ( ( 2. * l + 1. )
+		       * ( x * Q[kk] + ( kk ? kk * Q[kk-1] : 0. ) )
+		       - ( l + m ) * Qprev[kk] ) / ( l - m + 1. );
+	for (kk=0; kk < 3; kk++) {
+	  Qprev[kk]= Q[kk];
+	  Q[kk]= Qnext[kk];
+	}
 	ql*= q;
 	l++;
       }
     }
     for (kk=0; kk < 2; kk++) {
       double *h= g + 2 * m + kk;
-      h[0]= S[0][kk] + ( m == 0 ? c[2*(CSP_NTERMS-1)+kk] : 0. );
+      h[0]= s0 * S[0][kk] + ( m == 0 ? c[2*(CSP_NTERMS-1)+kk] : 0. );
       if ( order == 0 ) continue;
-      h[n]= S[1][kk] * R / r + S[2][kk] * Z / r2;
-      h[2*n]= S[1][kk] * Z / r - S[2][kk] * R / r2;
+      h[n]= ( m * s1 * S[0][kk] + s0 * s * S[1][kk] ) / r;
+      h[2*n]= s0 * S[2][kk] / r;
       if ( order == 1 ) continue;
-      double r3= r * r2, r4= r2 * r2;
-      h[3*n]= S[3][kk] * R * R / r2 + S[1][kk] * Z * Z / r3
-	+ 2. * S[5][kk] * R * Z / r3 + S[4][kk] * Z * Z / r4
-	- 2. * S[2][kk] * R * Z / r4;
-      h[4*n]= S[3][kk] * Z * Z / r2 + S[1][kk] * R * R / r3
-	- 2. * S[5][kk] * R * Z / r3 + S[4][kk] * R * R / r4
-	+ 2. * S[2][kk] * R * Z / r4;
-      h[5*n]= ( S[3][kk] - S[1][kk] / r ) * R * Z / r2
-	+ S[5][kk] * ( Z * Z - R * R ) / r3
-	+ ( S[2][kk] * ( R * R - Z * Z ) - S[4][kk] * R * Z ) / r4;
+      h[3*n]= ( m * ( m - 1. ) * s2 * S[0][kk]
+		+ ( 2. * m + 1. ) * s0 * S[1][kk]
+		+ s0 * s * s * S[3][kk] ) / r2;
+      h[4*n]= s0 * S[4][kk] / r2;
+      h[5*n]= ( m * s1 * S[2][kk] + s0 * s * S[5][kk] ) / r2;
     }
+    s2= s1;
+    s1= s0;
+    s0*= s;
     qm*= q;
-    Pmm*= ( 2. * m + 1. ) * s;
+    Qmm*= 2. * m + 1.;
   }
 }
 static inline void harmonics(const struct cylspline_data *d,double R,double Z,

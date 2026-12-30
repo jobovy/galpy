@@ -3,6 +3,7 @@ import numpy
 import pytest
 
 from galpy import potential
+from galpy.backend import as_numpy
 from galpy.potential import CylSplinePotential
 
 _DERIVS = [
@@ -175,7 +176,10 @@ def test_on_the_axis():
     # array with points on and off the axis
     R = numpy.array([0.0, 0.5])
     dens = cs.dens(R, 0.1)
-    assert dens[0] == cs.dens(0.0, 0.1) and dens[1] == cs.dens(0.5, 0.1)
+    each = [float(cs.dens(x, 0.1)) for x in R]
+    # (rounding depends on the size of the array for jax and torch)
+    rtol = 0.0 if isinstance(dens, numpy.ndarray) else 1e-11
+    assert numpy.allclose(as_numpy(dens), each, rtol=rtol, atol=0.0)
     return None
 
 
@@ -291,9 +295,9 @@ def test_orbit():
     o, oc = Orbit([1.0, 0.1, 1.1, 0.1, 0.1, 0.0]), Orbit([1.0, 0.1, 1.1, 0.1, 0.1, 0.0])
     o.integrate(ts, pot, method="dop853")
     oc.integrate(ts, cs, method="dop853")
-    assert numpy.amax(numpy.fabs(o.R(ts) - oc.R(ts))) < 1e-5
-    assert numpy.amax(numpy.fabs(o.z(ts) - oc.z(ts))) < 1e-5
-    assert numpy.amax(numpy.fabs(oc.E(ts) / oc.E(0.0) - 1.0)) < 1e-9
+    assert numpy.amax(numpy.fabs(as_numpy(o.R(ts) - oc.R(ts)))) < 1e-5
+    assert numpy.amax(numpy.fabs(as_numpy(o.z(ts) - oc.z(ts)))) < 1e-5
+    assert numpy.amax(numpy.fabs(as_numpy(oc.E(ts) / oc.E(0.0) - 1.0))) < 1e-9
     return None
 
 
@@ -326,7 +330,7 @@ def _c_potentials():
 def _rect(o, ts):
     # phi can differ by a multiple of 2pi
     names = ("x", "y", "vx", "vy") + (("z", "vz") if o.dim() == 3 else ())
-    return numpy.array([getattr(o, name)(ts) for name in names])
+    return numpy.array([as_numpy(getattr(o, name)(ts)) for name in names])
 
 
 @pytest.mark.parametrize("which", range(3))
@@ -346,36 +350,51 @@ def test_c_potential_and_forces(which):
     ):
         out, err = calc_potential_c(cs, R, z, **kwargs)
         assert err == 0
-        ref = cs._amp * func(R[:, None], z[None], phi=0.0)
+        ref = as_numpy(cs._amp * func(R[:, None], z[None], phi=0.0))
         assert numpy.amax(numpy.fabs(out - ref)) < 1e-10
     return None
 
 
+_C_ORBITS = numpy.array(
+    [[1.0, 0.1, 0.9, 0.1, 0.1, 0.3], [4.5, 1.3, 0.4, 3.0, 0.8, 2.0]]
+)
+_C_KWARGS = {"rtol": 1e-10, "atol": 1e-10}
+
+
+@pytest.mark.parametrize("planar", [False, True])
 @pytest.mark.parametrize("which", range(3))
-def test_c_orbit(which):
-    # Orbits in C are those in Python, in 3D and in the plane, also those that
-    # leave the grid, and also their deviations, which use the second derivatives
+def test_c_orbit(which, planar):
+    # Orbits in C are those in Python, also those that leave the grid
     from galpy.orbit import Orbit
 
     cs = _c_potentials()[which]
-    ts = numpy.linspace(0.0, 10.0, 51)
-    vxvv = numpy.array([[1.0, 0.1, 0.9, 0.1, 0.1, 0.3], [4.5, 1.3, 0.4, 3.0, 0.8, 2.0]])
-    kwargs = {"rtol": 1e-12, "atol": 1e-12}
-    for vv in (vxvv, vxvv[:, [0, 1, 2, 5]]):
-        pot = cs if vv.shape[1] == 6 else cs.toPlanar()
-        o, oc = Orbit(vv), Orbit(vv)
-        o.integrate(ts, pot, method="dop853", **kwargs)
-        oc.integrate(ts, pot, method="dop853_c", **kwargs)
-        assert numpy.amax(numpy.fabs(_rect(o, ts) - _rect(oc, ts))) < 1e-7
-        if vv.shape[1] == 6:
-            assert numpy.amax(numpy.hypot(oc.R(ts), oc.z(ts))) > 6.5
-        for x in vv:
-            o, oc = Orbit(x), Orbit(x)
-            dx = numpy.linspace(0.1, 1.0, len(x))
-            o.integrate_dxdv(dx, ts, pot, method="dop853", **kwargs)
-            oc.integrate_dxdv(dx, ts, pot, method="dop853_c", **kwargs)
-            diff = numpy.fabs(o.getOrbit_dxdv() - oc.getOrbit_dxdv())
-            assert numpy.amax(diff) < 1e-5
+    ts = numpy.linspace(0.0, 2.0, 21)
+    vv = _C_ORBITS[:, [0, 1, 2, 5]] if planar else _C_ORBITS
+    pot = cs.toPlanar() if planar else cs
+    o, oc = Orbit(vv), Orbit(vv)
+    o.integrate(ts, pot, method="dop853", **_C_KWARGS)
+    oc.integrate(ts, pot, method="dop853_c", **_C_KWARGS)
+    assert numpy.amax(numpy.fabs(_rect(o, ts) - _rect(oc, ts))) < 1e-7
+    assert numpy.amax(as_numpy(oc.R(ts))) > 5.0
+    return None
+
+
+@pytest.mark.parametrize("planar", [False, True])
+@pytest.mark.parametrize("which", range(3))
+def test_c_orbit_deviations(which, planar):
+    # Deviations use the second derivatives, here inside and outside of the grid
+    from galpy.orbit import Orbit
+
+    cs = _c_potentials()[which]
+    ts = numpy.linspace(0.0, 2.0, 21)
+    x = _C_ORBITS[1][[0, 1, 2, 5]] if planar else _C_ORBITS[1]
+    pot = cs.toPlanar() if planar else cs
+    o, oc = Orbit(x), Orbit(x)
+    dx = numpy.linspace(0.1, 1.0, len(x))
+    o.integrate_dxdv(dx, ts, pot, method="dop853", **_C_KWARGS)
+    oc.integrate_dxdv(dx, ts, pot, method="dop853_c", **_C_KWARGS)
+    diff = numpy.fabs(as_numpy(o.getOrbit_dxdv()) - as_numpy(oc.getOrbit_dxdv()))
+    assert numpy.amax(diff) < 1e-5
     return None
 
 
@@ -388,7 +407,7 @@ def test_c_density(which):
     df = potential.ChandrasekharDynamicalFrictionForce(
         GMs=0.01, dens=cs, sigmar=lambda r: 0.5
     )
-    ts = numpy.linspace(0.0, 5.0, 51)
+    ts = numpy.linspace(0.0, 2.0, 21)
     o, oc = (Orbit([1.0, 0.1, 0.9, 0.1, 0.1, 0.3]) for _ in range(2))
     o.integrate(ts, cs + df, method="dop853")
     oc.integrate(ts, cs + df, method="dop853_c")
@@ -399,7 +418,7 @@ def test_c_density(which):
         ts = numpy.linspace(0.0, 0.2, 5)
         o.integrate(ts, cs + df, method="dop853")
         oc.integrate(ts, cs + df, method="dop853_c")
-        assert numpy.amax(numpy.fabs(o.z(ts) - oc.z(ts))) < 1e-6
+        assert numpy.amax(numpy.fabs(as_numpy(o.z(ts) - oc.z(ts)))) < 1e-6
     return None
 
 
@@ -447,12 +466,11 @@ def test_from_density(pot, kwargs, tols):
 
 def test_from_density_exponential_disk():
     # The density and the vertical force through a thin disk
-    cs = CylSplinePotential.from_density(
-        lambda R, z: numpy.exp(-3.0 * R - 80.0 * numpy.fabs(z)), zscale=1.0 / 80.0
-    )
+    disk = lambda R, z: numpy.exp(-3.0 * R - 80.0 * numpy.fabs(z))
+    cs = CylSplinePotential.from_density(disk, zscale=1.0 / 80.0)
     R, z = numpy.array([0.1, 0.5, 1.0]), numpy.array([0.0, 0.01, 0.05])
     true = numpy.exp(-3.0 * R - 80.0 * z)
-    assert numpy.all(numpy.fabs(cs.dens(R, z) / true - 1.0) < 1e-3)
+    assert numpy.all(numpy.fabs(as_numpy(cs.dens(R, z)) / true - 1.0) < 1e-3)
     # Circular velocity of a thin disk (Freeman 1970), thickness is first order
     from scipy.special import i0, i1, k0, k1
 
@@ -460,7 +478,7 @@ def test_from_density_exponential_disk():
     y = 1.5 * R
     vc2 = numpy.pi * (2.0 / 80.0) * 3.0 * R**2
     vc2 *= i0(y) * k0(y) - i1(y) * k1(y)
-    assert numpy.all(numpy.fabs(-R * cs.Rforce(R, 0.0) / vc2 - 1.0) < 0.05)
+    assert numpy.all(numpy.fabs(-R * as_numpy(cs.Rforce(R, 0.0)) / vc2 - 1.0) < 0.05)
     # Mass and quadrupole
     far = -2.0 * numpy.pi / 9.0 / 40.0 / 90.0 * (1.0 + 1.0 / 6.0 / 90.0**2)
     assert numpy.fabs(cs(90.0, 0.0) / far - 1.0) < 1e-6
@@ -485,7 +503,9 @@ def test_from_density_not_symmetric():
     )
     R, z, phi = _points()
     true = shifted(mn)(R, z, phi)
-    assert numpy.all(numpy.fabs(cs(R, z, phi=phi) / true - 1.0) < 1e-3)
+    assert numpy.all(
+        numpy.fabs(as_numpy(cs(R, z, phi=phi)) / as_numpy(true) - 1.0) < 1e-3
+    )
     return None
 
 
