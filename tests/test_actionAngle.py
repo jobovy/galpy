@@ -19667,6 +19667,28 @@ def test_actionAngleIslandInverse_loop_of_several_crossings():
     return None
 
 
+def test_actionAngleIslandInverse_default_modes():
+    # Without nmodes= and nloops=, the torus's modes grow until its series
+    # has ended in both angles: the torus converges and follows the orbit
+    from galpy.actionAngle import actionAngleIslandInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    vxvv = [
+        0.5607768775469673,
+        -0.08320506150887116,
+        0.2523851637294636,
+        0.0,
+        0.30585631246253653,
+    ]
+    aA = actionAngleIslandInverse(pot=MWPotential2014, orbit=Orbit(vxvv))
+    assert aA.invariance_error(*aA.actions)[-1] < 1e-10, (
+        "The torus of a trapped orbit does not converge with the default modes"
+    )
+    _check_island_orbit(aA, Orbit([*vxvv, 0.0]), MWPotential2014, 1e-9)
+    return None
+
+
 def test_actionAngleIslandInverse_family(island_orbit):
     # A family of tori of the island in the libration amplitude: the tori
     # at and between those of the family follow orbits, the torus at the
