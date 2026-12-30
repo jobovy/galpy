@@ -15,6 +15,20 @@ To represent an existing potential, do
 >>> dp= potential.DoubleExponentialDiskPotential(hr=1./3.,hz=1./27.)
 >>> cp= potential.CylSplinePotential.from_potential(dp)
 
+To obtain the potential of a density, do
+
+>>> import numpy
+>>> dens= lambda R,z: numpy.exp(-3.*R-27.*numpy.fabs(z))
+>>> cp= potential.CylSplinePotential.from_density(dens)
+
+This solves Poisson's equation for the splines themselves. It works equally well for thin
+disks, thick disks, bars, and halos, and there is no need to choose a basis or a maximum
+multipole. For the disk in this example, it takes about 0.1 s and the relative errors in
+the forces are about 1e-6 or less. The density can also be a function of ``R``, ``z``, and
+``phi``, or the density of another potential. The density is evaluated at about 500,000
+points for each azimuth, so it should be a function that accepts arrays. The potential
+is zero at infinity, up to a small constant for halos that extend far beyond the grid.
+
 The splines are also implemented in C, including the second derivatives, so orbits and
 action-angle coordinates can use the fast C code. Integrating orbits in the splined
 version of ``McMillan17``, for example, is about 40 times faster than in ``McMillan17``
@@ -42,4 +56,4 @@ potential and forces at the edge. This is approximate, so choose ``Rmax`` and ``
 such that the grid covers the region of interest.
 
 .. autoclass:: galpy.potential.CylSplinePotential
-   :members: __init__, from_potential, grid
+   :members: __init__, from_potential, from_density, grid

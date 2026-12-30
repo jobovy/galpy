@@ -416,3 +416,129 @@ def test_c_actions():
     assert numpy.amax(numpy.fabs(js[0] - js[1])) < 1e-6
     assert numpy.amax(numpy.fabs(js[0] - js[2])) < 1e-6
     return None
+
+
+@pytest.mark.parametrize(
+    "pot,kwargs,tols",
+    [
+        # Miyamoto-Nagai disk
+        (potential.MiyamotoNagaiPotential(a=0.5, b=0.05), {}, (1e-6, 1e-5, 1e-3)),
+        # triaxial, with a core
+        (
+            potential.PerfectEllipsoidPotential(a=1.0, b=0.8, c=0.6),
+            {"nR": 50, "nz": 50, "M": 9, "Rscale": 0.3, "zscale": 0.3},
+            (1e-5, 1e-4, 1e-3),
+        ),
+        # steep cusp
+        (
+            potential.DehnenSphericalPotential(a=1.0, alpha=1.5),
+            {"Rscale": 0.01, "zscale": 0.01, "nR": 100, "nz": 100},
+            (1e-6, 1e-5, 1e-3),
+        ),
+    ],
+    ids=["disk", "triaxial", "cusp"],
+)
+def test_from_density(pot, kwargs, tols):
+    cs = CylSplinePotential.from_density(pot, **kwargs)
+    assert cs.isNonAxi == pot.isNonAxi
+    _compare(cs, pot, _points(), tols)
+    return None
+
+
+def test_from_density_exponential_disk():
+    # The density and the vertical force through a thin disk
+    cs = CylSplinePotential.from_density(
+        lambda R, z: numpy.exp(-3.0 * R - 80.0 * numpy.fabs(z)), zscale=1.0 / 80.0
+    )
+    R, z = numpy.array([0.1, 0.5, 1.0]), numpy.array([0.0, 0.01, 0.05])
+    true = numpy.exp(-3.0 * R - 80.0 * z)
+    assert numpy.all(numpy.fabs(cs.dens(R, z) / true - 1.0) < 1e-3)
+    # Circular velocity of a thin disk (Freeman 1970), thickness is first order
+    from scipy.special import i0, i1, k0, k1
+
+    R = numpy.linspace(1.0, 3.0, 5)
+    y = 1.5 * R
+    vc2 = numpy.pi * (2.0 / 80.0) * 3.0 * R**2
+    vc2 *= i0(y) * k0(y) - i1(y) * k1(y)
+    assert numpy.all(numpy.fabs(-R * cs.Rforce(R, 0.0) / vc2 - 1.0) < 0.05)
+    # Mass and quadrupole
+    far = -2.0 * numpy.pi / 9.0 / 40.0 / 90.0 * (1.0 + 1.0 / 6.0 / 90.0**2)
+    assert numpy.fabs(cs(90.0, 0.0) / far - 1.0) < 1e-6
+    return None
+
+
+def test_from_density_not_symmetric():
+    # Miyamoto-Nagai disk that is tilted and not centered at the origin
+    mn = potential.MiyamotoNagaiPotential(a=0.3, b=0.3)
+
+    def shifted(func):
+        def out(R, z, phi):
+            x, y = R * numpy.cos(phi) - 0.1, R * numpy.sin(phi)
+            c, s = numpy.cos(0.4), numpy.sin(0.4)
+            z = z - 0.05
+            return func(numpy.hypot(c * x + s * z, y), c * z - s * x)
+
+        return out
+
+    cs = CylSplinePotential.from_density(
+        shifted(mn.dens), zsym=False, M=9, nR=50, nz=50
+    )
+    R, z, phi = _points()
+    true = shifted(mn)(R, z, phi)
+    assert numpy.all(numpy.fabs(cs(R, z, phi=phi) / true - 1.0) < 1e-3)
+    return None
+
+
+def test_from_density_inputs():
+    # Function of r, only for scalars; time dependence; isothermal halo
+    kwargs = {"nR": 10, "nz": 10, "Rmax": 10.0, "zmax": 10.0}
+    R, z = numpy.array([0.5, 1.0, 5.0]), numpy.array([0.1, 1.0, 0.0])
+    ref = CylSplinePotential.from_density(
+        lambda R, z: 0.3 * (1.0 + R**2 + z**2) ** -2.5, **kwargs
+    )
+    scalar = CylSplinePotential.from_density(
+        lambda r: 0.3 * (1.0 + r**2) ** -2.5 if r > 0.0 else 0.3, **kwargs
+    )
+    timedep = CylSplinePotential.from_density(
+        lambda R, z, t=0.0: 0.1 * t * (1.0 + R**2 + z**2) ** -2.5, t=3.0, **kwargs
+    )
+    for cs in (scalar, timedep):
+        assert not cs.isNonAxi
+        assert numpy.allclose(cs(R, z), ref(R, z), rtol=1e-12, atol=0.0)
+    # The potential of a mass distribution with infinite mass is not zero at infinity
+    lp = potential.LogarithmicHaloPotential(core=0.5)
+    cs = CylSplinePotential.from_density(lp)
+    assert numpy.allclose(cs.Rforce(R, z), lp.Rforce(R, z), rtol=1e-4, atol=0.0)
+    with pytest.raises(ValueError, match="finite"):
+        CylSplinePotential.from_density(lambda R, z: numpy.nan * R, **kwargs)
+    return None
+
+
+def test_from_density_units():
+    units = pytest.importorskip("astropy.units")
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    unit = 0.3 * conversion.dens_in_msolpc3(vo, ro) * units.Msun / units.pc**3
+    withunits = CylSplinePotential.from_density(
+        lambda R, z: unit * (1.0 + R**2 + z**2) ** -2.5,
+        nR=10,
+        nz=10,
+        Rmax=10.0 * ro * units.kpc,
+        zmax=10.0 * ro * units.kpc,
+        ro=ro,
+        vo=vo,
+    )
+    ref = CylSplinePotential.from_density(
+        lambda R, z: 0.3 * (1.0 + R**2 + z**2) ** -2.5,
+        nR=10,
+        nz=10,
+        Rmax=10.0,
+        zmax=10.0,
+    )
+    R, z = numpy.array([0.5, 1.0, 5.0]), numpy.array([0.1, 1.0, 0.0])
+    assert withunits._roSet and withunits._voSet
+    assert numpy.allclose(
+        withunits(R, z, use_physical=False), ref(R, z), rtol=1e-8, atol=0.0
+    )
+    return None
