@@ -147,6 +147,13 @@ def _expand(arr, like):
     return arr if numpy.ndim(like) == 1 else arr[:, None]
 
 
+# reference values of lambda, mu, and nu for the Staeckel potential of a torus of
+# actionAngleStaeckelTriaxialInverse, as fractions of the torus's extent in each
+# from its lower end (for wide ranges, see _reference); for long-axis tubes, which
+# rotate in q, that of nu is at the z axis
+_FLAMBDA, _FMU, _FNU = 0.05, 0.3, 0.5
+
+
 class actionAngleStaeckelTriaxial(actionAngle):
     """Action-angle formalism for triaxial potentials using the Staeckel approximation of Sanders & Binney (2015)
 
@@ -1172,6 +1179,32 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """The orbit classes from the ranges of the coordinates"""
         planes = (limits[0][2], limits[1][2], limits[1][3], limits[2][3])
         return _CLASSES[numpy.dot([8, 4, 2, 1], numpy.array(planes, dtype=int))]
+
+
+def _reference(u, p, q, long_axis):
+    """The reference point (u0,p0,q0) of the Staeckel potential of a torus of
+    actionAngleStaeckelTriaxialInverse, from its ranges in u, p, and q and whether
+    it is a long-axis tube"""
+    xp = get_namespace(u)
+
+    def between(s2, frac):
+        # The middle for a narrow range: its width goes as the square root of the action,
+        # so with another fraction the energy would do so as well and the frequency
+        # would diverge
+        width = s2[1] - s2[0]
+        frac = 0.5 + (frac - 0.5) * width / (s2[1] + s2[0])
+        return xp.sqrt(s2[0] + frac * width)
+
+    return (
+        xp.arcsinh(between(xp.sinh(u) ** 2.0, _FLAMBDA)),
+        xp.arcsin(between(xp.sin(p) ** 2.0, _FMU)),
+        # (not exactly at the z axis, where the line of varying mu is a point)
+        xp.where(
+            long_axis,
+            numpy.pi / 2.0 - 3e-5,
+            xp.arcsin(numpy.sqrt(_FNU) * xp.sin(q[1])),
+        )[()],
+    )
 
 
 def _focal_lengths_of(pot, rotated=False):
