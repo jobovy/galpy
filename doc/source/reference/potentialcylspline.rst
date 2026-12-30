@@ -75,5 +75,8 @@ Outside of the grid, the potential is extrapolated with multipoles that are fit 
 potential and forces at the edge. This is approximate, so choose ``Rmax`` and ``zmax``
 such that the grid covers the region of interest.
 
+The representation, the solution of Poisson's equation, and their accuracy are explained in
+:ref:`notes_cylspline`.
+
 .. autoclass:: galpy.potential.CylSplinePotential
    :members: __init__, from_potential, from_density, grid
