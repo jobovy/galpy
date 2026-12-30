@@ -2,6 +2,7 @@
 #   CylSplinePotential.py: potential represented by quintic splines in (R,z)
 #                          for each azimuthal harmonic
 ###############################################################################
+import functools
 import inspect
 
 import numpy
@@ -20,6 +21,8 @@ from ..backend import (
 from ..backend import use as _use_backend
 from ..backend._coerce import concrete_backend_anchor, map_row_chunks
 from ..backend._namespaces import (
+    _has_torch_tangent,
+    as_numpy_constant,
     at_least_float64,
     has_concrete_truth_value,
     name_of_namespace,
@@ -62,7 +65,17 @@ _FAR = 100.0  # Poisson's equation is solved out to this times the size of the g
 
 def _differentiated(x):
     """Whether x is a backend array through which derivatives may be taken"""
-    return is_backend_array(x) and (under_trace(x) or requires_backend_grad(x))
+    return is_backend_array(x) and (
+        under_trace(x) or requires_backend_grad(x) or _has_torch_tangent(x)
+    )
+
+
+def _powers(xp, x, n):
+    """x^0, ..., x^(n-1) for a 1D array, shape (len(x),n), with derivatives that are finite at x=0"""
+    out = [xp.ones_like(x)]
+    for _ in range(n - 1):
+        out.append(out[-1] * x)
+    return xp.stack(out, axis=1)
 
 
 def _spline_weights(xp, x, h, n, nu):
@@ -70,10 +83,11 @@ def _spline_weights(xp, x, h, n, nu):
     dev = device_of(x)
     y = x / h
     i = stop_gradient(xp.clip(xp.floor(y), 0.0, n - 2.0))
-    powers = (y - i)[:, None] ** asarray_on_device(xp, numpy.arange(_K + 1.0), dev)
     table = _BSPLINES[: nu + 1] / h ** numpy.arange(nu + 1.0)[:, None, None]
     # (not matmul, whose rounding depends on the number of points)
-    out = xp.einsum("nk,pbk->npb", powers, asarray_on_device(xp, table, dev))
+    out = xp.einsum(
+        "nk,pbk->npb", _powers(xp, y - i, _K + 1), asarray_on_device(xp, table, dev)
+    )
     if xp is numpy:
         return i.astype(int), out
     return xp.astype(i, _index_dtype(xp)), out
@@ -116,6 +130,31 @@ def _spline_matrix(n, h, left, skip_first=False):
     out = numpy.zeros((nc, n))
     out[:, int(skip_first) :] = numpy.linalg.inv(M)[:, : n - skip_first]
     return out
+
+
+@functools.cache
+def _outside_polynomials(M, step):
+    """
+    Terms that represent the potential outside of the grid: for harmonic m, term
+    t, and x = z/r, (R/r)^m r^p Q(x) is P_l^m r^-(l+1), P_l^m r^(2-slope), or,
+    for m = 0, a constant.
+
+    Returns the coefficients of Q and of its first two derivatives, shape
+    (order of the derivative, power, m, t), and p for the first and last kind.
+    """
+    ls = numpy.arange(M)[:, None] + step * numpy.arange(_N_OUTSIDE)
+    norm = sph_harm_normalization(ls.max() + 1, M)
+    Q = numpy.zeros((step * (_N_OUTSIDE - 1) + 1, M, 2 * _N_OUTSIDE + 1))
+    for m, t in numpy.ndindex(ls.shape):
+        l = ls[m, t]
+        poly = polynomial.polyder(legendre.leg2poly([0.0] * l + [1.0]), m)
+        Q[: len(poly), m, t] = (-1.0) ** m * norm[l, m] * poly
+    Q[:, :, _N_OUTSIDE:-1] = Q[:, :, :_N_OUTSIDE]
+    Q[0, 0, -1] = norm[0, 0]
+    p = numpy.zeros(Q.shape[1:])
+    p[:, :_N_OUTSIDE] = -ls - 1.0
+    pad = lambda n: numpy.pad(polynomial.polyder(Q, n), ((0, n), (0, 0), (0, 0)))
+    return numpy.stack([pad(n) for n in range(3)]), p
 
 
 class _PoissonAxis:
@@ -262,8 +301,8 @@ class CylSplinePotential(Potential):
         concrete = has_concrete_truth_value(finite)
         if concrete and not finite:
             raise ValueError("The potential should be finite everywhere on the grid")
-        # Drop the harmonics that are negligible
-        if concrete:
+        # Drop the harmonics that are negligible (their derivatives may not be)
+        if concrete and ref is None:
             big = numpy.amax(numpy.fabs(as_numpy(Phi)), axis=(1, 2, 3))
             self._M = 1 + int(numpy.flatnonzero(big > 1e-14 * big[0]).max(initial=0))
         self.isNonAxi = self._M > 1
@@ -406,7 +445,10 @@ class CylSplinePotential(Potential):
             pot, R, z, phi=phi, t=t, use_physical=False
         )
         # Potentials can be undefined (0/0) on the axis or in the plane
-        shift = lambda R, z: (R + 1e-6 * Rscale * (R == 0.0), z + 1e-6 * zscale)
+        shift = lambda R, z: (
+            R + 1e-6 * Rscale * (R == 0.0),
+            z + 1e-6 * zscale * (z == 0.0),
+        )
         ref = param_grad_array(pot)
         if ref is None:
             with _use_backend("numpy", force=True):
@@ -430,7 +472,7 @@ class CylSplinePotential(Potential):
             xp.moveaxis(xp.matmul(Phi, asarray_on_device(xp, x, device_of(Phi))), -1, 0)
             for x in (fac * numpy.cos(arg), fac * numpy.sin(arg))
         )
-        return cls(
+        out = cls(
             amp=amp,
             Phi_cos=cos,
             Phi_sin=sin,
@@ -443,6 +485,17 @@ class CylSplinePotential(Potential):
             ro=ro,
             vo=vo,
         )
+        return cls._anchored(
+            out, param_grad_array(pot, any_backend=True) if ref is None else None
+        )
+
+    @staticmethod
+    def _anchored(out, param):
+        """Make out return arrays of the backend of a parameter that is not differentiated"""
+        anchor = concrete_backend_anchor(param)
+        if anchor is not None:
+            out._backend_anchor = anchor
+        return out
 
     @classmethod
     def from_density(
@@ -541,16 +594,24 @@ class CylSplinePotential(Potential):
             phi_order = 4 * M
         with _use_backend("numpy", force=True):
             probe = func(1.0, 0.0, 0.0)
+        ref = probe if _differentiated(probe) else None
+        if is_backend_array(probe) and ref is None:
+            # Evaluate it with its own backend, but solve the equation in numpy
+            bxp, bdev, bfunc = namespace_from_arrays([probe]), device_of(probe), func
+
+            def func(R, z, phi):
+                return as_numpy(cls._evaluate_func(bfunc, R, z, phi, bxp, bdev))
+
         Phi = cls._solve_poisson(
             func,
-            probe if _differentiated(probe) else None,
+            ref,
             M,
             phi_order if M > 1 else 1,
             (nR, Rmax, Rscale),
             (nz, zmax, zscale),
             zsym,
         )
-        return cls(
+        out = cls(
             amp=amp,
             Phi_cos=Phi[0],
             Phi_sin=Phi[1],
@@ -563,6 +624,7 @@ class CylSplinePotential(Potential):
             ro=ro,
             vo=vo,
         )
+        return cls._anchored(out, probe if ref is None else None)
 
     @classmethod
     def _solve_poisson(cls, dens, ref, M, nphi, Rgrid, zgrid, zsym):
@@ -643,7 +705,7 @@ class CylSplinePotential(Potential):
         concrete = has_concrete_truth_value(finite)
         if concrete and not finite:
             raise ValueError("The density should be finite everywhere except at r=0")
-        if concrete:
+        if ref is None:
             size = numpy.amax(numpy.fabs(as_numpy(F)), axis=(0, 3, 4, 5))
             size = size / size[0, 0]
         # The even part and, when zsym is False, the odd part of the solution
@@ -651,12 +713,8 @@ class CylSplinePotential(Potential):
         for odd in range(len(sides)):
             sol = []
             for m in ms:
-                if concrete and size[m].max() <= 1e-13:
-                    sol.append(
-                        xp.zeros((2, Rgrid[0], zgrid[0]))
-                        if xp is numpy
-                        else xp.zeros_like(sol[0])
-                    )
+                if ref is None and size[m].max() <= 1e-13:
+                    sol.append(numpy.zeros((2, Rgrid[0], zgrid[0])))
                     continue
                 f = F[:, m, :, used.index(powers[m])]
                 if not zsym:
@@ -740,9 +798,9 @@ class CylSplinePotential(Potential):
             for s in (r / 2.0, r)
         )
         # Not for densities that are zero or that decline as r^-2 or more slowly
-        good = (outer > 0.0) & (inner > 4.01 * outer)
+        good = (outer > 1e-100) & (inner > 4.01 * outer)
         inner, outer = xp.where(good, inner, 8.0), xp.where(good, outer, 1.0)
-        slope = xp.log(inner / outer) / numpy.log(2.0)
+        slope = (xp.log(inner) - xp.log(outer)) / numpy.log(2.0)
         out = -4.0 * numpy.pi * outer * r**2 / (slope - 2.0)
         return xp.where(good, out, 0.0)
 
@@ -750,7 +808,10 @@ class CylSplinePotential(Potential):
     def _evaluate_func(func, R, z, phi, xp=numpy, dev=None):
         """Evaluate a function at arrays of points, one by one when it does not accept arrays"""
         if xp is not numpy:
-            phi = phi * xp.ones_like(asarray_on_device(xp, R, dev))
+            if not is_backend_array(phi):
+                phi = numpy.broadcast_to(phi, R.shape)
+            elif phi.ndim == 0:
+                phi = phi * xp.ones_like(asarray_on_device(xp, R, dev))
             with _use_backend(name_of_namespace(xp), force=True):
                 return _dens_on_grid(xp, func, R, z, phi, dev)
         with _use_backend("numpy", force=True), numpy.errstate(all="ignore"):
@@ -841,12 +902,15 @@ class CylSplinePotential(Potential):
         # Derivatives of tanh(u)^p, and those of u and v with respect to R and z
         expand = lambda x: x[:, None, None]
         p = const(self._powers[:, None].astype(float))
-        p1, p2 = (const(numpy.maximum(self._powers[:, None] - k, 0.0)) for k in (1, 2))
         du = 1.0 / xp.sqrt(R**2 + self._Rscale**2)
         dv = expand(1.0 / xp.sqrt(absz**2 + self._zscale**2))
-        th, du, bigR, bigz = (expand(x) for x in (R * du, du, R, z))
-        sech2 = 1.0 - th**2
-        f = th**p
+        th = _powers(xp, R * du, 3)
+        # tanh(u)^(power-k), or 1 when that power is negative
+        thp = lambda k: _take(
+            xp, th, const(numpy.maximum(self._powers - k, 0)), axis=1
+        )[..., None]
+        f, sech2 = thp(0), expand(1.0 - th[:, 2])
+        du, bigR, bigz = (expand(x) for x in (du, R, z))
 
         def derivative(dR, dz):
             # with respect to z of g for each order in u
@@ -859,11 +923,11 @@ class CylSplinePotential(Potential):
             # and with respect to R of tanh(u)^p g
             if dR == 0:
                 return f * gz(0)
-            df = p * th**p1 * sech2
+            df = p * thp(1) * sech2
             first = df * gz(0) + f * gz(1)
             if dR == 1:
                 return first * du
-            d2f = p * sech2 * (p1 * th**p2 * sech2 - 2.0 * f)
+            d2f = p * sech2 * ((p - 1.0) * thp(2) * sech2 - 2.0 * f)
             second = d2f * gz(0) + 2.0 * df * gz(1) + f * gz(2)
             return (second - first * bigR * du) * du**2
 
@@ -891,29 +955,32 @@ class CylSplinePotential(Potential):
                 )
             ]
         )
-        basis = lambda slope, m, xp=numpy, const=numpy.asarray: (
+        # (3 len(R),M,nterms)
+        basis = lambda slope, M, xp=numpy, const=numpy.asarray: (
             numpy.concatenate if xp is numpy else xp.concat
         )(
             [
-                b * const(r[..., 0] ** sum(o))
+                b * const(r ** sum(o))
                 for o, b in zip(
                     orders,
-                    self._outside_basis(xp, const(R), const(z), orders, slope, m),
+                    self._outside_basis(xp, const(R), const(z), orders, slope, M),
                 )
             ]
         )
         # The slope is that for which the axisymmetric part fits best; the steps
-        # avoid slopes of exactly 2 and 3, where two of the terms are the same
+        # avoid slopes of exactly 2 and 3, where two of the terms are the same. It
+        # is constant in derivatives, which are then closer to those of the
+        # potential that the splines represent
         host = not under_trace(target)
         if host:
-            lib, to_lib, values = numpy, numpy.asarray, as_numpy(target)
+            lib, to_lib, values = numpy, numpy.asarray, as_numpy_constant(target)
             pinv = lambda A: numpy.linalg.pinv(A, 1e-13)
         else:
             lib, to_lib, values = xp, const, stop_gradient(target)
             pinv = lambda A: xp.linalg.pinv(A, rtol=1e-13)
 
         def error(slope):
-            A = basis(slope, 0, lib, to_lib)
+            A = basis(slope, 1, lib, to_lib)[:, 0]
             return lib.sum((A @ (pinv(A) @ values[:, 0]) - values[:, 0]) ** 2.0)
 
         slopes = to_lib(numpy.linspace(0.55, 5.95, 28))
@@ -930,69 +997,56 @@ class CylSplinePotential(Potential):
         shift = (lo - hi) / lib.where(ok, curv, lib.ones_like(curv)) / 2.0
         shift = lib.where(ok, lib.clip(shift, -1.0, 1.0), lib.zeros_like(shift))
         self._slope = self._slope + 0.0097 * shift
-        self._outside_coeffs = [
-            xp.matmul(const(pinv(basis(self._slope, m, lib, to_lib))), target[:, m])
-            for m in self._ms
-        ]
+        A = basis(self._slope, self._M, lib, to_lib)
+        # shape (M,nterms,2)
+        self._outside_coeffs = xp.stack(
+            [xp.matmul(const(pinv(A[:, m])), target[:, m]) for m in range(self._M)]
+        )
         return None
 
-    def _outside_basis(self, xp, R, z, orders, slope, m):
+    def _outside_basis(self, xp, R, z, orders, slope, M):
         """
-        Derivatives of the terms that represent harmonic m outside of the grid.
+        Derivatives of the terms that represent the first M harmonics outside of
+        the grid, shape (len(R),M,nterms), for each (dR,dz) in orders.
 
-        These are P_l^m(cos theta) times r^-(l+1), for zero density, and times
-        r^(2-slope), for a density that falls as r^-slope, and a constant.
-        Returns an array with shape (len(R),nterms) for each (dR,dz) in orders.
-
-        P_l^m is (R/r)^m Q(z/r) with Q a polynomial, so each term is
-        R^m r^a Q(x) with x = z/r. Its derivatives have the same form.
+        See _outside_polynomials: each term is R^m r^a Q(x) with x = z/r, and its
+        derivatives have the same form.
         """
         const = lambda x: asarray_on_device(xp, x, device_of(R))
-        step = 1 + self._zsym
-        ls = numpy.arange(m, m + step * _N_OUTSIDE, step)
-        norm = sph_harm_normalization(ls[-1] + 1, m + 1)
-        # (as many coefficients for each l, lowest order first)
-        Q = numpy.zeros((ls[-1] - m + 1, len(ls)))
-        for ii, l in enumerate(ls):
-            poly = legendre.leg2poly([0.0] * l + [1.0])
-            Q[: l - m + 1, ii] = (-1.0) ** m * norm[l, m] * polynomial.polyder(poly, m)
-        Q = numpy.concatenate([Q, Q], axis=1)
-        p = xp.where(
-            const(numpy.arange(2 * len(ls)) < len(ls)),
-            const(numpy.concatenate([-ls - 1.0, -ls - 1.0])),
-            2.0 - slope,
-        )
-        if m == 0:
-            Q = numpy.concatenate([Q, norm[0, 0] * numpy.eye(len(Q), 1)], axis=1)
-            p = (numpy.concatenate if xp is numpy else xp.concat)([p, const([0.0])])
+        Q, p = _outside_polynomials(M, 1 + self._zsym)
+        with_slope = (numpy.arange(p.shape[1]) // _N_OUTSIDE == 1).astype(float)
+        p = const(p) + const(with_slope) * (2.0 - slope)
+        m = const(numpy.arange(float(M))[:, None])
         r = xp.sqrt(R**2 + z**2)
-        x, s = (z / r)[:, None], (R / r)[:, None]
-        f = (r / float(numpy.hypot(self._Rmax, self._zmax)))[:, None] ** p
-        r = r[:, None]
-        deriv = lambda n: sum(
-            const(row) * x**k for k, row in enumerate(polynomial.polyder(Q, n))
-        )
-        lower = lambda n: s ** max(m - n, 0)  # only with factors that are 0 for m < n
+        x, s = z / r, _powers(xp, R / r, M + 2)
+        xpowers = _powers(xp, x, Q.shape[1])
+        x, r = x[:, None, None], r[:, None, None]
+        f = (r / float(numpy.hypot(self._Rmax, self._zmax))) ** p
+        deriv = lambda n: xp.einsum("nk,kmt->nmt", xpowers, const(Q[n]))
+        # s^(m+n), or 1 when that power is negative (in terms that are zero)
+        spow = lambda n: _take(
+            xp, s, const(numpy.maximum(numpy.arange(M) + n, 0)), axis=1
+        )[..., None]
         q, a = deriv(0), p - m
-        out = {(0, 0): f * s**m * q}
+        out = {(0, 0): f * spow(0) * q}
         if max(sum(o) for o in orders) > 0:
             # d(r^a Q)/dz = r^(a-1) Z and d(r^a Q)/dR = R r^(a-2) W
             dq = deriv(1)
             Z = a * x * q + (1.0 - x**2) * dq
             W = a * q - x * dq
-            out[0, 1] = f / r * s**m * Z
-            out[1, 0] = f / r * (m * lower(1) * q + s ** (m + 1) * W)
+            out[0, 1] = f / r * spow(0) * Z
+            out[1, 0] = f / r * (m * spow(-1) * q + spow(1) * W)
         if max(sum(o) for o in orders) > 1:
             d2q = deriv(2)
             dZ = a * q + (a - 2.0) * x * dq + (1.0 - x**2) * d2q
             dW = (a - 1.0) * dq - x * d2q
             f = f / r**2
-            out[0, 2] = f * s**m * ((a - 1.0) * x * Z + (1.0 - x**2) * dZ)
-            out[1, 1] = f * (m * lower(1) * Z + s ** (m + 1) * ((a - 1.0) * Z - x * dZ))
+            out[0, 2] = f * spow(0) * ((a - 1.0) * x * Z + (1.0 - x**2) * dZ)
+            out[1, 1] = f * (m * spow(-1) * Z + spow(1) * ((a - 1.0) * Z - x * dZ))
             out[2, 0] = f * (
-                m * (m - 1) * lower(2) * q
-                + (2 * m + 1) * s**m * W
-                + s ** (m + 2) * ((a - 2.0) * W - x * dW)
+                m * (m - 1.0) * spow(-2) * q
+                + (2.0 * m + 1.0) * spow(0) * W
+                + spow(2) * ((a - 2.0) * W - x * dW)
             )
         return [out[o] for o in orders]
 
@@ -1026,24 +1080,26 @@ class CylSplinePotential(Potential):
         everywhere = xp.all(inside)
         if has_concrete_truth_value(everywhere) and everywhere:
             return self._harmonics_inside(xp, R, z, orders)
-        # Each part at all points, moved to the edge where the other one applies
-        one, zero = xp.ones_like(R), xp.zeros_like(R)
-        Rout = xp.where(inside, self._Rmax * one, R)
-        outs = []
-        for m in self._ms:
-            coeffs = asarray_on_device(xp, self._outside_coeffs[m], device_of(R))
-            basis = self._outside_basis(xp, Rout, z, orders, self._slope, m)
-            outs.append([xp.matmul(b, coeffs) for b in basis])
+        coeffs = asarray_on_device(xp, self._outside_coeffs, device_of(R))
+        outside = lambda R, z: [
+            xp.einsum("nmt,mtk->nmk", b, coeffs)
+            for b in self._outside_basis(xp, R, z, orders, self._slope, self._M)
+        ]
         nowhere = ~xp.any(inside)
         if has_concrete_truth_value(nowhere) and nowhere:
-            return [xp.stack(o, axis=1) for o in zip(*outs)]
+            return outside(R, z)
+        if xp is numpy:
+            out = numpy.empty((len(orders), len(R), self._M, 2))
+            out[:, inside] = self._harmonics_inside(xp, R[inside], z[inside], orders)
+            out[:, ~inside] = outside(R[~inside], z[~inside])
+            return list(out)
+        # Each part at all points, moved to the edge where the other one applies
+        one, zero = xp.ones_like(R), xp.zeros_like(R)
         ins = self._harmonics_inside(
             xp, xp.where(inside, R, zero), xp.where(inside, z, zero), orders
         )
-        return [
-            xp.where(inside[:, None, None], i, xp.stack(o, axis=1))
-            for i, o in zip(ins, zip(*outs))
-        ]
+        outs = outside(xp.where(inside, self._Rmax * one, R), z)
+        return [xp.where(inside[:, None, None], i, o) for i, o in zip(ins, outs)]
 
     def _derivatives(self, R, z, phi, *orders):
         """d^(dR+dz+dphi) Phi / dR^dR dz^dz dphi^dphi for each (dR,dz,dphi) in orders, for scalars or arrays; "axis" for the limit at R=0 of the terms of the Laplacian other than d2Phi/dz2"""
@@ -1068,7 +1124,8 @@ class CylSplinePotential(Potential):
                 out.append(xp.sum(c * cos + s * sin, axis=-1))
             return tuple(out)
 
-        outs = map_row_chunks(xp, rows, (R, z, phi), 1 + _CHUNK // self._M)
+        chunk = _CHUNK if xp is numpy else 10 * _CHUNK
+        outs = map_row_chunks(xp, rows, (R, z, phi), 1 + chunk // self._M)
         outs = [xp.reshape(out, shape) for out in outs]
         if xp is numpy:
             return [out[()] for out in outs]

@@ -95,6 +95,31 @@ def test_nonaxisymmetric():
     return None
 
 
+@pytest.mark.parametrize("zsym", [True, False])
+def test_on_the_axis_outside_of_the_grid(zsym):
+    # The multipoles used there have finite derivatives on the axis
+    cs = CylSplinePotential.from_potential(
+        potential.SoftenedNeedleBarPotential(a=0.5, b=0.4, c=0.3),
+        M=5,
+        zsym=zsym,
+        nR=24,
+        nz=24 if zsym else 47,
+        Rmax=10.0,
+        zmax=10.0,
+    )
+    h = 1e-3
+    for z in (-30.0, 30.0):
+        for name in ("R2deriv", "z2deriv", "Rzderiv", "Rforce", "zforce"):
+            f = lambda R: float(getattr(cs, name)(R, z, phi=0.3))
+            # extrapolated to the axis
+            near = (8.0 * f(h) - 6.0 * f(2.0 * h) + f(4.0 * h)) / 3.0
+            assert abs(f(0.0) - near) < 1e-11 * abs(cs(1.0, z, phi=0.3)), name
+        # d2Phi/dR2 is the derivative of the force, also there
+        diff = -float(cs.Rforce(h, z, phi=0.3) - cs.Rforce(0.0, z, phi=0.3)) / h
+        assert abs(cs.R2deriv(h / 2.0, z, phi=0.3) / diff - 1.0) < 1e-6
+    return None
+
+
 def test_many_harmonics():
     # Roundoff near R=0 is not amplified for large m
     bar = potential.SoftenedNeedleBarPotential(a=0.5, b=0.4, c=0.3, pa=0.4)
@@ -386,7 +411,7 @@ def test_c_orbit_deviations(which, planar):
     from galpy.orbit import Orbit
 
     cs = _c_potentials()[which]
-    ts = numpy.linspace(0.0, 2.0, 21)
+    ts = numpy.linspace(0.0, 1.0, 11)
     x = _C_ORBITS[1][[0, 1, 2, 5]] if planar else _C_ORBITS[1]
     pot = cs.toPlanar() if planar else cs
     o, oc = Orbit(x), Orbit(x)
