@@ -377,6 +377,8 @@ class CylSplinePotential(Potential):
         func = lambda R, z, phi: evaluatePotentials(
             pot, R, z, phi=phi, t=t, use_physical=False
         )
+        if phisym:
+            cls._check_phisym(func, Rmax)
         Phi = cls._evaluate_func(func, *coords)
         # Potentials that are undefined (0/0) on the axis or in the plane
         bad = ~numpy.isfinite(Phi)
@@ -496,6 +498,8 @@ class CylSplinePotential(Potential):
             func = (lambda R, z, phi: parsed(R, z, phi, t)) if has_t else parsed
         if M is None:
             M = 13 if nonaxi else 1
+        if phisym:
+            cls._check_phisym(func, Rmax)
         Phi = cls._solve_poisson(
             func,
             M,
@@ -639,6 +643,20 @@ class CylSplinePotential(Potential):
         if not (outer > 0.0 and inner > 4.01 * outer):
             return 0.0
         return -4.0 * numpy.pi * outer * r**2 / (numpy.log2(inner / outer) - 2.0)
+
+    @classmethod
+    def _check_phisym(cls, func, Rmax):
+        """Raise an error if a function is not symmetric around x=0 and y=0"""
+        R = Rmax * numpy.geomspace(1e-3, 0.5, 16)
+        phi = numpy.linspace(0.1, 1.4, 16)
+        ref, *mirrored = (
+            cls._evaluate_func(func, R, 0.1 * R, p)
+            for p in (phi, -phi, numpy.pi - phi, numpy.pi + phi)
+        )
+        if not numpy.allclose(mirrored, ref, rtol=1e-6, atol=0.0):
+            raise ValueError(
+                "phisym=True requires a function that is symmetric around x=0 and y=0"
+            )
 
     @staticmethod
     def _evaluate_func(func, R, z, phi):

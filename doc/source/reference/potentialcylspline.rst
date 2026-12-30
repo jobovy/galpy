@@ -44,8 +44,13 @@ work well.
 For a non-axisymmetric potential, ``M`` sets the number of azimuthal harmonics, and a
 potential that is not symmetric around the plane needs ``zsym=False``:
 
->>> bp= potential.SoftenedNeedleBarPotential(a=0.5,b=0.4,c=0.3)
->>> cbp= potential.CylSplinePotential.from_potential(bp,M=17)
+>>> bp= potential.SoftenedNeedleBarPotential(a=0.5,b=0.4,c=0.3,pa=0.)
+>>> cbp= potential.CylSplinePotential.from_potential(bp,M=17,phisym=True)
+
+With ``phisym=True``, the potential (or density) is assumed to be symmetric around both
+``x=0`` and ``y=0``, like that of a bar that is aligned with these axes. This makes the
+set-up up to about four times faster. Rotate the result with
+``SolidBodyRotationWrapperPotential`` to have a bar at another angle.
 
 A potential that is only known on a grid can be given as the values of its harmonics at
 the points returned by ``CylSplinePotential.grid``:

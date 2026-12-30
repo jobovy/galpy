@@ -140,6 +140,15 @@ def test_phisym(zsym):
     return None
 
 
+def test_phisym_error():
+    # A bar that is not aligned with the axes
+    bar = potential.SoftenedNeedleBarPotential(a=0.5, b=0.4, c=0.3, pa=0.4)
+    for name in ("from_potential", "from_density"):
+        with pytest.raises(ValueError, match="phisym=True requires"):
+            getattr(CylSplinePotential, name)(bar, M=5, phisym=True)
+    return None
+
+
 def test_many_harmonics():
     # Roundoff near R=0 is not amplified for large m
     bar = potential.SoftenedNeedleBarPotential(a=0.5, b=0.4, c=0.3, pa=0.4)
