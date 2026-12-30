@@ -4338,13 +4338,14 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential to use for the calculation (DissipativeForce instances are ignored). Default is the gravitational field used to integrate the orbit.
-        type : {'staeckel', 'adiabatic', 'spherical', 'isochroneApprox'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'spherical', 'isochroneApprox'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
             Options are:
                 1) 'adiabatic'
                 2) 'staeckel'
                 3) 'isochroneApprox'
                 4) 'spherical'
+                5) 'staeckelTriaxial', which requires delta1= and delta2= (see actionAngleStaeckelTriaxial)
 
         Returns
         -------
@@ -4367,6 +4368,15 @@ class Orbit:
             raise RuntimeError(
                 "Orbit action-angle methods are not supported for 1D orbits"
             )
+        if type.lower() == "staeckeltriaxial" and (
+            self.dim() != 3 or self.phasedim() != 6
+        ):
+            raise RuntimeError(
+                "type='staeckelTriaxial' is only supported for 3D orbits that track the azimuth"
+            )
+        for name in ("delta1", "delta2"):
+            if name in kwargs:
+                kwargs[name] = conversion.parse_length(kwargs[name], ro=self._ro)
         delta = kwargs.pop("delta", None)
         if not delta is None:
             delta = conversion.parse_length(delta, ro=self._ro)
@@ -4400,6 +4410,12 @@ class Orbit:
                     not b is None
                     and hasattr(self._aA, "_aAI")
                     and _maybe_differs(b, self._aA._aAI.b)
+                )
+                or any(
+                    name in kwargs
+                    and hasattr(self._aA, f"_{name}")
+                    and numpy.any(kwargs[name] != getattr(self._aA, f"_{name}"))
+                    for name in ("delta1", "delta2")
                 )
                 or (
                     "ip" in kwargs
@@ -4501,6 +4517,10 @@ class Orbit:
             self._aA = actionAngleIsochroneApprox(pot=self._aAPot, b=b, **kwargs)
         elif self._aAType.lower() == "spherical":
             self._aA = actionAngle.actionAngleSpherical(pot=self._aAPot, **kwargs)
+        elif self._aAType.lower() == "staeckeltriaxial":
+            self._aA = actionAngle.actionAngleStaeckelTriaxial(
+                pot=self._aAPot, **kwargs
+            )
         return None
 
     def _unbound_indx_and_aAkwargs(self):
@@ -4510,7 +4530,9 @@ class Orbit:
                 toPlanarPotential(self._aAPot), _INF, use_physical=False
             )
         elif self.dim() == 3:
-            Einf = evaluatePotentials(self._aAPot, _INF, 0.0, use_physical=False)
+            Einf = evaluatePotentials(
+                self._aAPot, _INF, 0.0, phi=0.0, use_physical=False
+            )
         E = self.E(pot=self._aAPot, use_physical=False, dontreshape=True)
         # The unbound mask is a discrete selection that carries no gradient and
         # cannot be concretized from a differentiated energy (w.r.t. the
@@ -4518,9 +4540,11 @@ class Orbit:
         # the callers to evaluate every orbit (an unbound one raises there,
         # loudly, rather than being silently dropped).
         if under_trace(Einf, E) or requires_backend_grad(Einf, E):
-            return None, (
-                {"delta": self._aA._delta} if hasattr(self._aA, "_delta") else {}
-            )
+            return None, {
+                name: getattr(self._aA, f"_{name}")
+                for name in ("delta", "delta1", "delta2")
+                if hasattr(self._aA, f"_{name}")
+            }
         # Otherwise a concrete numpy mask (no-op for numpy -> byte-identical).
         if is_backend_array(Einf):
             Einf = as_numpy(Einf)
@@ -4534,7 +4558,18 @@ class Orbit:
             else:
                 aAkwargs = {"delta": self._aA._delta}
         else:
-            aAkwargs = {}
+            aAkwargs = {
+                name: getattr(self._aA, f"_{name}")
+                for name in ("delta1", "delta2")
+                if hasattr(self._aA, f"_{name}")
+            }
+            for name, delta in aAkwargs.items():
+                if numpy.ndim(delta) > 0:
+                    aAkwargs[name] = (
+                        delta.reshape(-1)
+                        if is_backend_array(delta)
+                        else numpy.ravel(delta)
+                    )[indx]
         return indx, aAkwargs
 
     def _setup_EccZmaxRperiRap(self, pot=None, **kwargs):
@@ -4565,6 +4600,16 @@ class Orbit:
         R, vR, vT, tz, tvz = coerce_coords(xp, R, vR, vT, tz, tvz)
         # Exclude unbound orbits (aAkwargs deals with delta processing)
         indx, aAkwargs = self._unbound_indx_and_aAkwargs()
+        # only non-axisymmetric methods need the azimuth
+        phi = (
+            coerce_coords(
+                xp,
+                self.phi(use_physical=False, dontreshape=True),
+                device=device_of(R),
+            )
+            if "delta1" in aAkwargs
+            else ()
+        )
         if indx is None or (xp is not numpy and indx.all()):
             # differentiated (no mask) or all bound on a backend: every orbit
             (
@@ -4573,7 +4618,7 @@ class Orbit:
                 self._aA_rperi,
                 self._aA_rap,
             ) = self._aA.EccZmaxRperiRap(
-                R, vR, vT, tz, tvz, use_physical=False, **aAkwargs
+                R, vR, vT, tz, tvz, *phi, use_physical=False, **aAkwargs
             )
             return None
         # masked path: nan for the unbound orbits
@@ -4585,6 +4630,7 @@ class Orbit:
                 vT[indx],
                 tz[indx],
                 tvz[indx],
+                *(p[indx] for p in phi),
                 use_physical=False,
                 **aAkwargs,
             )
@@ -4705,7 +4751,7 @@ class Orbit:
             If True, compute this analytically. Default is False.
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential to use for analytical calculation. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'spherical'}, optional
             Type of actionAngle module to use when analytic=True. Default is 'staeckel'.
 
         Returns
@@ -4722,6 +4768,7 @@ class Orbit:
         --------
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleSpherical
 
         """
@@ -4751,7 +4798,7 @@ class Orbit:
             If True, compute this analytically. Default is False.
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravity potential to use for analytical calculation. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'spherical'}, optional
             Type of actionAngle module to use when analytic=True. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -4773,6 +4820,7 @@ class Orbit:
         --------
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleSpherical
 
         """
@@ -4800,7 +4848,7 @@ class Orbit:
             If True, compute this analytically. Default is False.
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravity potential to use for analytical calculation. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'spherical'}, optional
             Type of actionAngle module to use when analytic=True. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -4822,6 +4870,7 @@ class Orbit:
         --------
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleSpherical
 
         """
@@ -5052,7 +5101,7 @@ class Orbit:
             Compute this analytically. Default is False.
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential for the analytical calculation. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'spherical'}, optional
             Type of actionAngle module to use for 3D orbits when analytic=True. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5074,6 +5123,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleSpherical
         """
@@ -5099,7 +5149,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5123,6 +5173,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5140,7 +5191,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5164,6 +5215,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5181,7 +5233,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5205,6 +5257,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5222,7 +5275,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5246,6 +5299,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5263,7 +5317,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5287,6 +5341,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5304,7 +5359,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5328,6 +5383,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5345,7 +5401,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5369,6 +5425,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5386,7 +5443,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5410,6 +5467,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5426,7 +5484,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         +actionAngle module setup kwargs
 
@@ -5442,6 +5500,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5459,7 +5518,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5483,6 +5542,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5500,7 +5560,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5524,6 +5584,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5541,7 +5602,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5565,6 +5626,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical
@@ -5582,7 +5644,7 @@ class Orbit:
         ----------
         pot : Potential or a combined potential formed using addition (pot1+pot2+…), optional
             Gravitational potential. Default is the gravitational field used for the orbit integration.
-        type : {'staeckel', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
+        type : {'staeckel', 'staeckelTriaxial', 'adiabatic', 'isochroneApprox', 'spherical'}, optional
             Type of actionAngle module to use. Default is 'staeckel'.
         ro : float or Quantity, optional
             Physical scale in kpc for distances to use to convert. Default is object-wide default.
@@ -5606,6 +5668,7 @@ class Orbit:
         See Also
         --------
         galpy.actionAngle.actionAngleStaeckel
+        galpy.actionAngle.actionAngleStaeckelTriaxial
         galpy.actionAngle.actionAngleAdiabatic
         galpy.actionAngle.actionAngleIsochroneApprox
         galpy.actionAngle.actionAngleSpherical

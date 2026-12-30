@@ -1072,8 +1072,8 @@ void parse_leapFuncArgs_Full(int npot,
     if ( *(*pot_type-1) < 0 ) { // Parse wrapped potential for wrappers
       potentialArgs->nwrapped= (int) *(*pot_args)++;
       potentialArgs->wrappedPotentialArg= \
-	(struct potentialArg *) malloc ( potentialArgs->nwrapped	\
-					 * sizeof (struct potentialArg) );
+	(struct potentialArg *) calloc ( potentialArgs->nwrapped , \
+				      sizeof (struct potentialArg) );
       parse_leapFuncArgs_Full(potentialArgs->nwrapped,
 			      potentialArgs->wrappedPotentialArg,
 			      pot_type,pot_args,pot_tfuncs);
