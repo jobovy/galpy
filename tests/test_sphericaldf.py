@@ -553,10 +553,10 @@ def test_anisotropic_hernquist_dMdE_betap05():
     def dMdE_betap05_analytic(E, dfh):
         if not hasattr(dfh, "_rphi"):
             dfh._rphi = dfh._setup_rphi_interpolator()
-        rE = dfh._rphi(E)
-        return 4.0 * numpy.pi**3.0 * rE**2.0 * dfh.fE(E)
+        rE = as_numpy(dfh._rphi(E))
+        return 4.0 * numpy.pi**3.0 * rE**2.0 * as_numpy(dfh.fE(E))
 
-    E = numpy.linspace(0.99 * pot(0, 0), pot(numpy.inf, 0) + 1e-6, 1001)
+    E = numpy.linspace(0.99 * float(pot(0, 0)), float(pot(numpy.inf, 0)) + 1e-6, 1001)
     assert numpy.all(
         numpy.fabs(as_numpy(dMdE_betap05_analytic(E, dfh)) - as_numpy(dfh.dMdE(E)))
         < tol
@@ -1704,7 +1704,7 @@ def test_eddington_hernquist_dMdE():
     dfi = isotropicHernquistdf(pot)
     Emin = pot(0.0, 0.0)
     Emax = pot(numpy.inf, 0.0)
-    E = numpy.linspace(0.99 * Emin, Emax - 0.001, 1001)
+    E = numpy.linspace(0.99 * float(Emin), float(Emax) - 0.001, 1001)
     assert numpy.all(
         numpy.fabs(as_numpy(dfe.dMdE(E)) / as_numpy(dfi.dMdE(E)) - 1.0) < 1e-4
     ), "dMdE for isotropic Hernquist DF does not agree with exact solution"
@@ -4509,7 +4509,7 @@ def check_beta(samp, pot, tol, beta=0.0, rmin=None, rmax=None, bins=31):
 def check_dens_directint(dfi, pot, tol, dens, rmin=None, rmax=None, bins=31):
     """Check that the density obtained from integrating over the DF agrees
     with the expected density"""
-    rs = numpy.linspace(rmin, rmax, bins)
+    rs = numpy.linspace(float(rmin), float(rmax), bins)
     intdens = numpy.array([dfi.vmomentdensity(r, 0, 0) for r in rs])
     expdens = numpy.array([dens(r) for r in rs])
     assert numpy.all(numpy.fabs(intdens / expdens - 1.0) < tol), (

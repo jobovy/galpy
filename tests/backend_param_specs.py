@@ -377,6 +377,36 @@ add_pot(
     outputs=out3(("Phi", "Rforce", "zforce", "dens")),
 )
 add_pot(
+    "CylSplinePotential",
+    lambda P: gp.CylSplinePotential.from_density(
+        lambda R, z, phi: 1.0 / (1 + (R**2 + (z / P["q"]) ** 2) / P["a"] ** 2) ** 2,
+        amp=P["amp"],
+        M=1,
+        nR=20,
+        nz=20,
+        Rmax=20.0,
+        zmax=20.0,
+        Rscale=1.0,
+        zscale=1.0,
+    ),
+    {"amp": 1.1, "a": 1.0, "q": 0.8},
+    outputs=out3(("Phi", "Rforce", "zforce", "dens")),
+)
+add_pot(
+    "CylSplinePotential[from_potential]",
+    lambda P: gp.CylSplinePotential.from_potential(
+        gp.MiyamotoNagaiPotential(a=P["a"], b=P["b"]),
+        nR=20,
+        nz=20,
+        Rmax=20.0,
+        zmax=20.0,
+        Rscale=1.0,
+        zscale=1.0,
+    ),
+    {"a": 0.5, "b": 0.2},
+    outputs=out3(("Phi", "Rforce", "zforce", "dens")),
+)
+add_pot(
     "DiskMultipoleExpansionPotential",
     lambda P: gp.DiskMultipoleExpansionPotential(
         amp=P["amp"],

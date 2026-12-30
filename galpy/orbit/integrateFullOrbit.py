@@ -328,6 +328,9 @@ def _parse_pot(pot, potforactions=False, potfortorus=False, t=None):
                 pot_args.append(_mep_args)
             else:
                 pot_args.extend(_mep_args)
+        elif isinstance(p, potential.CylSplinePotential):
+            pot_type.append(49)
+            pot_args.append(p._serialize_for_c())
         elif isinstance(p, potential.SCFPotential):
             # Type 24, see stand-alone parser below
             pt, pa, ptf = _parse_scf_pot(p)

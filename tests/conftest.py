@@ -1958,6 +1958,7 @@ def pytest_generate_tests(metafunc):
         # tolerances in log10
         tol = {}
         tol["default"] = -10.0
+        tol["CylSplinePotential"] = -9.0  # these are more difficult
         tol["NFWPotential"] = -9.0  # these are more difficult
         tol["ExpTruncNFWPotential"] = -8.0  # these are more difficult, like NFW
         tol["PlummerPotential"] = -9.0  # these are more difficult
@@ -2053,6 +2054,7 @@ def pytest_generate_tests(metafunc):
         tol["TriaxialJaffePotential"] = -8.0  # these are more difficult
         tol["TriaxialNFWPotential"] = -8.0  # these are more difficult
         tol["MiyamotoNagaiPotential"] = -7.0  # these are more difficult
+        tol["CylSplinePotential"] = -7.0  # represents a Miyamoto-Nagai disk
         tol["MN3ExponentialDiskPotential"] = -6.0  # these are more difficult
         tol["LogarithmicHaloPotential"] = -7.0  # these are more difficult
         tol["KeplerPotential"] = -7.0  # these are more difficult

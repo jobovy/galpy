@@ -70,9 +70,12 @@ if _types.ModuleType not in _copy._deepcopy_dispatch:  # pragma: no branch
 def _dens_on_grid(xp, dens_func, R, z, phi, dev):
     """The density on a numpy (R, z, phi) grid as ONE backend array: a single
     vectorized call, or point by point (stacked) for a density that cannot take
-    arrays."""
+    arrays. phi can be a backend array."""
     Rb, zb, pb = (
-        asarray_on_device(xp, numpy.asarray(v, dtype=float), dev) for v in (R, z, phi)
+        asarray_on_device(
+            xp, v if is_backend_array(v) else numpy.asarray(v, float), dev
+        )
+        for v in (R, z, phi)
     )
     try:
         out = dens_func(Rb, zb, pb)
@@ -80,9 +83,13 @@ def _dens_on_grid(xp, dens_func, R, z, phi, dev):
             return out
     except (TypeError, ValueError):
         pass
+    if is_backend_array(phi):
+        phis = [pb[i] for i in numpy.ndindex(numpy.shape(R))]
+    else:
+        phis = [float(p) for p in numpy.ravel(phi)]
     vals = [
-        dens_func(float(r), float(zz), float(p))
-        for r, zz, p in zip(numpy.ravel(R), numpy.ravel(z), numpy.ravel(phi))
+        dens_func(float(r), float(zz), p)
+        for r, zz, p in zip(numpy.ravel(R), numpy.ravel(z), phis)
     ]
     out = xp.stack([asarray_on_device(xp, v, dev) * 1.0 for v in vals])
     return xp.reshape(out, numpy.shape(R))

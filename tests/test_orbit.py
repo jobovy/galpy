@@ -4941,11 +4941,13 @@ def test_liouville_planar(p, ttol, firstTest):
             and not p == "MultipoleExpansionPotential"
             and not p == "DoubleExponentialDiskPotential"
             and not p == "mockFlatSteadyLogSpiralPotential"
+            and not p == "CylSplinePotential"
         ):
             ttol = -4.0
-        elif (
-            integrator == "odeint" or not thasC
-        ) and p == "MultipoleExpansionPotential":
+        elif (integrator == "odeint" or not thasC) and p in (
+            "MultipoleExpansionPotential",
+            "CylSplinePotential",
+        ):
             ttol = -3.0
         elif (
             integrator == "odeint" or not thasC

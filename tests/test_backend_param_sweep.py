@@ -72,6 +72,8 @@ COMBOS = (  # (backend, mode, eager|jit); alternating backends
 ROTATED = {
     "AnyAxisymmetricRazorThinDiskPotential",
     "ChandrasekharDynamicalFrictionForce[sigmar]",
+    "CylSplinePotential",
+    "CylSplinePotential[from_potential]",
     "DiskMultipoleExpansionPotential",
     "DiskSCFPotential",
     "EinastoPotential[rs]",
