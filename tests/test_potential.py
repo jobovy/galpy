@@ -19325,3 +19325,33 @@ def test_RotateAndTiltWrapperPotential_evaluate_arrays():
         with pytest.raises(TypeError, match="arrays of times"):
             pot(1.0, 0.1, phi=0.2, t=numpy.array([0.0, 1.0]))
     return None
+
+
+def test_calc_potential_c_threads():
+    # Threads that share a potential overwrote each other's forces when the
+    # potential keeps its last force. The number of threads is set when galpy's
+    # library is loaded, so run this in a new process
+    import os
+    import subprocess
+
+    code = """
+import numpy
+from galpy import potential
+from galpy.potential.interpRZPotential import calc_potential_c
+mp = potential.MultipoleExpansionPotential.from_density(
+    potential.MiyamotoNagaiPotential(a=0.5, b=0.2), L=4
+)
+R, z = numpy.linspace(0.1, 3.0, 101), numpy.linspace(-1.0, 1.0, 101)
+for kw, func in (({}, mp), ({"rforce": True}, mp.Rforce), ({"zforce": True}, mp.zforce)):
+    out, err = calc_potential_c(mp, R, z, **kw)
+    ref = numpy.array([func(R, zz) for zz in z]).T
+    assert err == 0 and numpy.amax(numpy.fabs(out - ref)) < 1e-10, str(kw)
+"""
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "OMP_NUM_THREADS": "4"},
+        capture_output=True,
+        text=True,
+    )
+    assert out.returncode == 0, out.stderr
+    return None

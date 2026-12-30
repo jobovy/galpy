@@ -17455,3 +17455,67 @@ def test_integrateFullOrbit_c_indiv_pot():
         < 1e-12
     ), "integrateFullOrbit_c with the same potential for each orbit fails"
     return None
+
+
+@pytest.mark.parametrize("vxvv", [[1.0, 0.1, 0.0], [1.0, 0.1, 0.0, 0.3]])
+@pytest.mark.parametrize("threed", [False, True])
+def test_radial_orbit_through_center_python_integrators(vxvv, threed):
+    # Orbits without angular momentum go through R=0: the integrators that use
+    # cylindrical coordinates have to give the same R, vR, and phi as those that
+    # use rectangular coordinates
+    from galpy.orbit import Orbit
+
+    pot = potential.MiyamotoNagaiPotential(a=0.5, b=0.1, normalize=1.0)
+    if threed:
+        vxvv = vxvv[:3] + [0.1, 0.1] + vxvv[3:]
+    else:
+        pot = pot.toPlanar()
+    ts = numpy.linspace(0.0, 3.0, 31)
+    names = ["R", "vR", "vT"] + ["z", "vz"] * threed
+    if len(vxvv) in (4, 6):
+        names += ["x", "y", "vx", "vy"]
+    ref = Orbit(vxvv)
+    ref.integrate(ts, pot, method="dop853_c")
+    vR = as_numpy(ref.vR(ts))
+    assert numpy.amin(vR) < -1.0 and numpy.amax(vR) > 1.0
+    for method in ("dop853", "odeint"):
+        o = Orbit(vxvv)
+        o.integrate(ts, pot, method=method)
+        for name in names:
+            diff = numpy.fabs(as_numpy(getattr(o, name)(ts) - getattr(ref, name)(ts)))
+            assert numpy.amax(diff) < 1e-5, f"{name} is wrong for {method}"
+    return None
+
+
+@pytest.mark.parametrize("threed", [False, True])
+def test_start_on_the_axis_c(threed):
+    # Orbits that start at R=0 did not finish or gave NaN in C
+    from galpy.orbit import Orbit
+
+    pot = potential.MiyamotoNagaiPotential(a=0.5, b=0.1, normalize=1.0)
+    pot += potential.SoftenedNeedleBarPotential(amp=0.3, a=0.5, c=0.2, pa=0.4)
+    vxvv = [0.0, 0.2, 0.0] + [0.1, 0.1] * threed + [0.3]
+    if not threed:
+        pot = pot.toPlanar()
+    ts = numpy.linspace(0.0, 2.0, 9)
+    for method in ("rk4_c", "rk6_c", "dopr54_c", "dop853_c"):
+        o, near = Orbit(vxvv), Orbit([1e-9] + vxvv[1:])
+        o.integrate(ts, pot, method=method)
+        near.integrate(ts, pot, method=method)
+        for name in ("x", "y", "vx", "vy"):
+            diff = numpy.fabs(as_numpy(getattr(o, name)(ts) - getattr(near, name)(ts)))
+            assert numpy.amax(diff) < 1e-7, f"{name} is wrong for {method}"
+    return None
+
+
+def test_orbit_along_the_axis_c():
+    from galpy.orbit import Orbit
+
+    pot = potential.MiyamotoNagaiPotential(a=0.5, b=0.1, normalize=1.0)
+    ts = numpy.linspace(0.0, 2.0, 21)
+    o = Orbit([0.0, 0.0, 0.0, 0.1, 0.1, 0.0])
+    o.integrate(ts, pot, method="dop853_c")
+    assert numpy.amax(as_numpy(o.R(ts))) < 1e-10
+    E = as_numpy(o.vz(ts) ** 2.0 / 2.0 + pot(0.0, o.z(ts)))
+    assert numpy.amax(numpy.fabs(E - E[0])) < 1e-9
+    return None
