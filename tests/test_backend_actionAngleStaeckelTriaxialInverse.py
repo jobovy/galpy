@@ -23,6 +23,7 @@ from galpy.actionAngle import (
 from galpy.backend import as_numpy
 from galpy.potential import (
     LogarithmicHaloPotential,
+    MiyamotoNagaiPotential,
     PerfectEllipsoidPotential,
     RotateAndTiltWrapperPotential,
 )
@@ -692,6 +693,75 @@ def test_family_parameters_all_classes(backend):
         forward, reverse = _forward_and_reverse(lambda q: torch.stack(f(q)), x)
         assert numpy.all(numpy.fabs(forward - reverse) < 1e-9)
         assert numpy.all(numpy.amax(numpy.fabs(forward), axis=0) > 1e-3)
+
+
+@pytest.mark.skipif("jax" not in BACKENDS, reason="needs jax")
+def test_family_parameters_thin_disk():
+    # under a trace, the numbers of points for the energies of the tori are fixed, but
+    # frequencies are as accurate as NumPy's, also in a thin disk
+    def frequencies(q):
+        pot = MiyamotoNagaiPotential(amp=0.6, a=0.4, b=0.03)
+        pot += LogarithmicHaloPotential(amp=0.6, b=0.9, q=q, core=0.2)
+        aAI = actionAngleStaeckelTriaxialInverse(
+            pot=pot,
+            delta1=0.33,
+            delta2=0.46,
+            orbit_class="short-axis tube",
+            setup_interp=True,
+            nR=4,
+            nshape=5,
+        )
+        return aAI.xvFreqs(*js, *angles)[6:]
+
+    js = numpy.array([[0.01, 0.05, 0.1], [0.9, 0.8, 0.7], [0.002, 0.005, 0.02]])
+    angles = numpy.ones((3, 3))
+    ref = _array(frequencies(0.85))
+    out = as_numpy(jax.jit(lambda q: jnp.stack(frequencies(q)))(0.85))
+    assert numpy.all(numpy.fabs(out / ref - 1.0) < 3e-5)
+
+
+@pytest.mark.skipif("jax" not in BACKENDS, reason="needs jax")
+@pytest.mark.parametrize(
+    "orbit_class,js",
+    [
+        (
+            "box",
+            [[1.9963, 1.7454, 1.8469], [0.07, 0.114, 0.109], [0.302, 0.165, 0.081]],
+        ),
+        (
+            "inner long-axis tube",
+            [[2.0057, 1.983, 1.6985], [0.01, 0.004, 0.014], [0.389, 0.42, 0.331]],
+        ),
+    ],
+)
+def test_family_parameters_small_core(orbit_class, js, monkeypatch):
+    # the numbers of points are also enough for tori that are large compared to the core
+    # and the focal lengths
+    module = importlib.import_module(
+        "galpy.actionAngle.actionAngleStaeckelTriaxialFamily_backend"
+    )
+
+    def frequencies():
+        def f(q):
+            aAI = actionAngleStaeckelTriaxialInverse(
+                pot=LogarithmicHaloPotential(amp=1.0, b=0.9, q=q, core=0.03),
+                delta1=0.1,
+                delta2=0.14,
+                orbit_class=orbit_class,
+                setup_interp=True,
+                Rmin=0.4,
+                Rmax=3.0,
+                nR=4,
+                nshape=5,
+            )
+            return jnp.stack(aAI.xvFreqs(*jnp.array(js), *jnp.ones((3, 3)))[6:])
+
+        return as_numpy(jax.jit(f)(0.75))
+
+    out = frequencies()
+    monkeypatch.setitem(module._NPHASES, orbit_class, (192, 48, 160))
+    monkeypatch.setattr(module, "_CROWDING", (-0.6, 0.0, 0.5))
+    assert numpy.all(numpy.fabs(out / frequencies() - 1.0) < 3e-4)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
