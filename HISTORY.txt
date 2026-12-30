@@ -622,7 +622,15 @@ at release.]
 - Fixed the forces of ``MultipoleExpansionPotential`` in ``interpRZPotential`` with
   ``enable_c=True`` when it uses more than one thread.
 
-- [slot 78]
+- The derivatives of the angles of ``actionAngleStaeckel``,
+  ``actionAngleSpherical``, ``actionAngleVertical``, and
+  ``actionAngleAdiabatic`` on jax and torch are now also right for points at
+  a turning point of the orbit (such as ``vR=0`` with ``vz=0``) and in the
+  plane, where they were zero, incomplete, or NaN (for
+  ``actionAngleStaeckel`` with C, all angle derivatives were zero at
+  ``z=0``). ``actionAngleSpherical`` works for small orbits on a GPU with
+  torch, and ``actionAngleStaeckelTriaxial`` can be set up under ``jax.jit``
+  with traced focal lengths.
 
 - [slot 79]
 

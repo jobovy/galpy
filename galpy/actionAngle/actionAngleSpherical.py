@@ -29,6 +29,7 @@ from ..backend._coerce import fill_where
 from ..backend._namespaces import (
     eager_memo_applies,
     has_concrete_truth_value,
+    like,
     stop_gradient,
     with_derivative_of,
 )
@@ -824,8 +825,8 @@ class actionAngleSpherical(actionAngle):
 
         def _gl():
             dn = xp.where(near, d, xp.zeros_like(d))
-            gx = xp.asarray(_RelativeEffectivePotential._x)
-            gw = xp.asarray(_RelativeEffectivePotential._w)
+            gx = like(d, _RelativeEffectivePotential._x)
+            gw = like(d, _RelativeEffectivePotential._w)
             sn = r0b[..., None] + dn[..., None] * (gx + 1.0) / 2.0
             return -0.5 * dn * xp.sum(force(sn) * gw, axis=-1)
 
