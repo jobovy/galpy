@@ -542,7 +542,9 @@ at release.]
   lengths, and the parameters of the potential on jax and torch; the class of each
   torus is found from its actions if it is not given.
   ``actionAngleStaeckelTriaxial.from_inverse`` sets up the forward transformation
-  that it exactly inverts.
+  that it exactly inverts. The inverse can also interpolate a family of tori,
+  of one orbit class or of all classes, and the focal lengths of a family of one
+  class can be fitted to each torus with ``delta1='fit'`` and ``delta2='fit'``.
   ``TriaxialStaeckelWrapperPotential`` turns a triaxial potential into a
   potential of Staeckel form, like ``OblateStaeckelWrapperPotential``, with
   second derivatives in Python and C.

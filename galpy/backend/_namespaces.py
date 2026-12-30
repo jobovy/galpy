@@ -559,16 +559,17 @@ def host_copy(obj, _depth=0):
     derivative, e.g. an optimizer's iterations. Sub-objects are copied too."""
     import copy
 
+    if is_backend_array(obj):
+        return as_numpy(stop_gradient(obj))
     if isinstance(obj, (list, tuple)):
         return type(obj)(host_copy(o, _depth) for o in obj)
     if not (type(obj).__module__.startswith("galpy.") and hasattr(obj, "__dict__")):
         return obj
     out = copy.copy(obj)
     for name, attr in list(vars(obj).items()):
-        if is_backend_array(attr):
-            setattr(out, name, as_numpy(stop_gradient(attr)))
-        elif _depth < 8 and (
-            isinstance(attr, (list, tuple))
+        if _depth < 8 and (
+            is_backend_array(attr)
+            or isinstance(attr, (list, tuple))
             or (
                 type(attr).__module__.startswith("galpy.") and hasattr(attr, "__dict__")
             )

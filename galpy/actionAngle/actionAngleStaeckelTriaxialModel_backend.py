@@ -199,12 +199,14 @@ class Models:
         new = xp.stack(
             self._reference(*(ends[:, k] for k in range(3)), is_long), axis=1
         )
-        # (mu0 has to be between the foci, also with rounding)
-        Dx, Dy, _ = self.model._foci
-        mu0 = Dy + (Dx - Dy) * xp.sin(new[:, 1]) ** 2.0
-        fine = (new[:, 0] > 0.0) & (mu0 > Dy) & (mu0 < Dx)
-        none = none | ~fine
+        none = none | ~((new[:, 0] > 0.0) & self._between_foci(new))
         return xp.where(none[:, None], 0.5, new), none
+
+    def _between_foci(self, ref):
+        """Whether mu0 is between the foci, also with rounding"""
+        Dx, Dy, _ = self.model._foci
+        mu0 = Dy + (Dx - Dy) * self.xp.sin(ref[:, 1]) ** 2.0
+        return (mu0 > Dy) & (mu0 < Dx)
 
     def _next(self, ref, points, own, is_long):
         """The reference points that follow from the tori in the potentials with those
@@ -267,7 +269,9 @@ class Models:
             q = xp.maximum(q, ref[:, 2] / 2.0)
             q = xp.where(q < numpy.pi / 4.0, q, numpy.pi / 4.0)
             q = xp.where(fixed, new[:, 2], q)
-            after = xp.where(none[:, None], 0.5, xp.stack([u, p, q], axis=1))
+            after = xp.stack([u, p, q], axis=1)
+            none = none | ~self._between_foci(after)
+            after = xp.where(none[:, None], 0.5, after)
             done = (change <= tol) | none
             # not a torus, or one that is not of a class with this q0
             niter = niter + 1.0

@@ -307,6 +307,8 @@ def test_host_copy_of_a_backend_potential(backend):
     assert isinstance(hpots, list) and len(hpots) == 2
     # anything but a galpy object passes through
     assert host_copy((1.5, "x")) == (1.5, "x")
+    assert not any(is_backend_array(v) for v in host_copy((b, [b]))[1])
+    assert not is_backend_array(host_copy((b, [b]))[0])
     for hp, p, r in zip(hpots, pots, ref):
         assert hp is not p
         assert not any(is_backend_array(v) for v in vars(hp).values())

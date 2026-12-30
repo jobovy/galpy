@@ -14,7 +14,10 @@ import warnings
 import numpy
 import pytest
 
-from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+from galpy.actionAngle import (
+    actionAngleStaeckelTriaxial,
+    actionAngleStaeckelTriaxialInverse,
+)
 from galpy.backend import as_numpy
 from galpy.potential import (
     LogarithmicHaloPotential,
@@ -328,3 +331,55 @@ def test_rotation(backend):
     ref = _array(aAI.xvFreqs(*js, *_ANGLES))
     out = aAI.xvFreqs(*_arr(backend, js), *_arr(backend, _ANGLES))
     assert _close(out, ref, 1e-10)
+
+
+def test_lists():
+    js = _TORI["box"]
+    aAI = _inverse(js, orbit_class="box")
+    ref = _array(aAI.xvFreqs(*js, *_ANGLES))
+    assert numpy.all(_array(aAI.xvFreqs(*js, *_ANGLES.tolist())) == ref)
+    Om = aAI.Freqs(*([j] for j in js))
+    assert numpy.all(numpy.fabs(_array(Om)[:, 0] - ref[6:, 0]) < 1e-12)
+
+
+@functools.lru_cache(maxsize=None)
+def _family():
+    return actionAngleStaeckelTriaxialInverse(
+        pot=_pot(),
+        delta1=_PARAMS[0],
+        delta2=_PARAMS[1],
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        nR=5,
+        nshape=5,
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_family(backend):
+    # evaluated with numpy: values only
+    js, aAI = (0.06, -0.8, 0.1), _family()
+    aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+    ref = _array(aAI.xvFreqs(*js, *_ANGLES))
+    x = _arr(backend, [*js, *_ANGLES[:, 0]])
+    out = aAI.xvFreqs(*x)
+    assert all(type(o) is type(x) for o in out)
+    assert _close([o[None] if o.ndim == 0 else o for o in out], ref[:, :1], 1e-12)
+    jfa = as_numpy(aA.actionsFreqsAngles(*_arr(backend, ref[:6]))[0])
+    assert numpy.all(numpy.fabs(jfa - js[0]) < 1e-9)
+    message = "do not support derivatives"
+    param = lambda q: actionAngleStaeckelTriaxialInverse(
+        pot=_pot(q), delta1=0.23, delta2=0.3, orbit_class="box", setup_interp=True
+    )
+    if backend == "jax":
+        for f, a in (
+            (lambda j: aAI(j, *js[1:], *_ANGLES[:, 0])[0][0], js[0]),
+            (lambda q: param(q)._family.Dx, 0.75),
+        ):
+            with pytest.raises(NotImplementedError, match=message):
+                jax.jacfwd(f)(a)
+    else:
+        with pytest.raises(NotImplementedError, match=message):
+            aAI(*x.requires_grad_(True))
+        with pytest.raises(NotImplementedError, match=message):
+            param(torch.tensor(0.75, requires_grad=True))
