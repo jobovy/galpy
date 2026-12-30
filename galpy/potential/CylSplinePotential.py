@@ -2,17 +2,21 @@
 #   CylSplinePotential.py: potential represented by quintic splines in (R,z)
 #                          for each azimuthal harmonic
 ###############################################################################
+import inspect
+
 import numpy
-from scipy import optimize
+from scipy import linalg, optimize
 from scipy.interpolate import BSpline, NdBSpline
 
 from ..util import conversion
 from ..util.special import compute_legendre, sph_harm_normalization
-from .Potential import Potential, _isNonAxi, evaluatePotentials
+from .MultipoleExpansionPotential import MultipoleExpansionPotential
+from .Potential import Potential, _isNonAxi, evaluateDensities, evaluatePotentials
 from .SphericalHarmonicPotentialMixin import SphericalHarmonicPotentialMixin
 
 _K = 5  # spline degree
 _N_OUTSIDE = 5  # multipoles in the fit outside of the grid, per harmonic
+_FAR = 100.0  # Poisson's equation is solved out to this times the size of the grid
 
 
 def _spline_matrix(n, h, left, skip_first=False):
@@ -54,6 +58,41 @@ def _spline_matrix(n, h, left, skip_first=False):
     return t, out
 
 
+class _PoissonAxis:
+    """One coordinate, x = scale sinh(u), of the splines used to solve Poisson's equation: a B-spline basis on the grid extended to _FAR times its size, at Gauss-Legendre points and at the grid"""
+
+    def __init__(self, n, xmax, scale):
+        h = numpy.arcsinh(xmax / scale) / (n - 1)
+        ntot = n + int(numpy.ceil(numpy.log(_FAR) / h))
+        self.max = scale * numpy.sinh(h * (ntot - 1))
+        t = h * numpy.pad(numpy.arange(ntot, dtype=float), _K, mode="edge")
+        basis = BSpline(t, numpy.eye(ntot + _K - 1), _K)
+        s, w = numpy.polynomial.legendre.leggauss(_K)
+        # The first cell is divided further, for densities with a cusp
+        edges = h * numpy.concatenate(
+            [[0.0], 2.0 ** numpy.arange(-8.0, 0.0), numpy.arange(1.0, ntot)]
+        )
+        half = numpy.diff(edges)[:, None] / 2.0
+        u = (edges[:-1, None] + half * (s + 1.0)).ravel()
+        self.w = (half * w).ravel()
+        self.x = scale * numpy.sinh(u)
+        self.jac = scale * numpy.cosh(u)
+        self.tanh, self.cosh2 = numpy.tanh(u), numpy.cosh(u) ** 2
+        self.B, self.dB = basis(u).T, basis(u, nu=1).T
+        self.grid_B = basis(h * numpy.arange(n)).T
+        self.grid_tanh = numpy.tanh(h * numpy.arange(n))
+        # Averages of the knots of each basis function: good points to fit at
+        u = numpy.array(
+            [numpy.mean(t[i + 1 : i + _K + 1]) for i in range(len(t) - _K - 1)]
+        )
+        self.nodes = scale * numpy.sinh(u)
+        self._collocation = basis(u)
+
+    def fit(self, values):
+        """Coefficients of the spline with these values at the nodes"""
+        return numpy.linalg.solve(self._collocation, values)
+
+
 class CylSplinePotential(Potential):
     r"""Class that represents any potential by splines in cylindrical coordinates.
 
@@ -83,7 +122,7 @@ class CylSplinePotential(Potential):
         vo=None,
     ):
         r"""
-        Initialize a CylSplinePotential from the values of its harmonics on a grid (use ``CylSplinePotential.from_potential`` to initialize from a potential).
+        Initialize a CylSplinePotential from the values of its harmonics on a grid (use ``CylSplinePotential.from_potential`` to initialize from a potential and ``CylSplinePotential.from_density`` to initialize from a density).
 
         Parameters
         ----------
@@ -290,13 +329,16 @@ class CylSplinePotential(Potential):
         R, z = cls.grid(nR, nz, Rmax, zmax, Rscale, zscale, zsym=zsym)
         phi = 2.0 * numpy.pi * numpy.arange(phi_order) / phi_order if M > 1 else [0.0]
         coords = [x.ravel() for x in numpy.meshgrid(R, z, phi, indexing="ij")]
-        Phi = cls._evaluate_pot(pot, *coords, t)
+        func = lambda R, z, phi: evaluatePotentials(
+            pot, R, z, phi=phi, t=t, use_physical=False
+        )
+        Phi = cls._evaluate_func(func, *coords)
         # Potentials that are undefined (0/0) on the axis or in the plane
         bad = ~numpy.isfinite(Phi)
         if numpy.any(bad):
             coords[0][bad] += 1e-6 * Rscale
             coords[1][bad] += 1e-6 * zscale
-            Phi[bad] = cls._evaluate_pot(pot, *(x[bad] for x in coords), t)
+            Phi[bad] = cls._evaluate_func(func, *(x[bad] for x in coords))
         harm = numpy.fft.rfft(Phi.reshape(len(R), len(z), len(phi)), axis=-1)
         harm = numpy.moveaxis(harm[:, :, :M], -1, 0) * 2.0 / len(phi)
         harm[0] /= 2.0
@@ -314,17 +356,254 @@ class CylSplinePotential(Potential):
             vo=vo,
         )
 
-    @staticmethod
-    def _evaluate_pot(pot, R, z, phi, t):
-        """Evaluate a potential at arrays of points, one by one when it does not accept arrays"""
-        func = lambda R, z, phi: evaluatePotentials(
-            pot, R, z, phi=phi, t=t, use_physical=False
+    @classmethod
+    def from_density(
+        cls,
+        dens,
+        M=None,
+        nR=80,
+        nz=80,
+        Rmax=100.0,
+        zmax=100.0,
+        Rscale=0.1,
+        zscale=0.05,
+        zsym=True,
+        phi_order=None,
+        t=0.0,
+        amp=1.0,
+        normalize=False,
+        ro=None,
+        vo=None,
+    ):
+        r"""
+        Initialize a CylSplinePotential from a density by solving Poisson's equation.
+
+        Parameters
+        ----------
+        dens : callable or Potential
+            Density function. Can take 1 arg (r), 2 args (R, z), or 3 args (R, z, phi), and a time ``t`` as a keyword argument. Can also be a galpy Potential instance or a combined potential formed using addition (pot1+pot2+…), whose density is used. Evaluated at about 500,000 points for each azimuth, so it should accept arrays.
+        M : int, optional
+            Number of azimuthal harmonics (m=0,...,M-1). Default: 1 for a density that does not depend on phi, 13 otherwise.
+        nR : int, optional
+            Number of grid points in R.
+        nz : int, optional
+            Number of grid points in z >= 0.
+        Rmax : float or Quantity, optional
+            Largest R of the grid.
+        zmax : float or Quantity, optional
+            Largest \|z\| of the grid.
+        Rscale : float or Quantity, optional
+            The grid is linear in R below this scale and logarithmic above it; about a third of the smallest scale length works well.
+        zscale : float or Quantity, optional
+            The grid is linear in z below this scale and logarithmic above it; about the smallest scale height works well.
+        zsym : bool, optional
+            Set to False for a density that is not symmetric around z=0.
+        phi_order : int, optional
+            Number of azimuths at which the density is evaluated to compute the harmonics. Default: 4M.
+        t : float or Quantity, optional
+            Time at which to evaluate the density.
+        amp : float, optional
+            Amplitude to be applied to the potential (default: 1).
+        normalize : bool or float, optional
+            If True, normalize such that vc(1.,0.)=1., or, if given as a number, such that the force is this fraction of the force necessary to make vc(1.,0.)=1.
+        ro : float or Quantity, optional
+            Distance scale for translation into internal units (default: that of ``dens`` if it is a potential, otherwise from configuration file).
+        vo : float or Quantity, optional
+            Velocity scale for translation into internal units (default: that of ``dens`` if it is a potential, otherwise from configuration file).
+
+        Returns
+        -------
+        CylSplinePotential
+
+        Notes
+        -----
+        - The potential is the combination of splines that satisfies the weak form of Poisson's equation (the Galerkin method). Because the grid is logarithmic, it is cheap to do this out to 100 times Rmax and zmax, where the potential is that of a point mass.
+        - The potential is zero at infinity, except for densities that decline as r^-2 or more slowly. For densities that decline as a power law, such as that of an NFW halo, the mass far outside of the grid is only included approximately, which adds a small constant to the potential.
+        - 2026-12-30 - Written - Bovy (UofT)
+        """
+        if isinstance(dens, Potential):
+            units = conversion.get_physical(dens, include_set=True)
+            ro = units["ro"] if ro is None and units["roSet"] else ro
+            vo = units["vo"] if vo is None and units["voSet"] else vo
+            nonaxi = _isNonAxi(dens)
+        else:
+            dumm = Potential(ro=ro, vo=vo)
+            units = {"ro": dumm._ro, "vo": dumm._vo}
+            if MultipoleExpansionPotential._density_has_units(dens):
+                ro, vo = units["ro"], units["vo"]
+            nonaxi = len([p for p in inspect.signature(dens).parameters if p != "t"])
+            nonaxi = nonaxi > 2
+        Rmax, zmax, Rscale, zscale = (
+            conversion.parse_length(x, ro=units["ro"])
+            for x in (Rmax, zmax, Rscale, zscale)
         )
+        t = conversion.parse_time(t, ro=units["ro"], vo=units["vo"])
+        if isinstance(dens, Potential):
+            func = lambda R, z, phi: evaluateDensities(
+                dens, R, z, phi=phi, t=t, use_physical=False
+            )
+        else:
+            parsed, has_t = MultipoleExpansionPotential._parse_density(
+                dens, units["ro"], units["vo"]
+            )
+            func = (lambda R, z, phi: parsed(R, z, phi, t)) if has_t else parsed
+        if M is None:
+            M = 13 if nonaxi else 1
+        if phi_order is None:
+            phi_order = 4 * M
+        Phi = cls._solve_poisson(
+            func,
+            M,
+            phi_order if M > 1 else 1,
+            (nR, Rmax, Rscale),
+            (nz, zmax, zscale),
+            zsym,
+        )
+        return cls(
+            amp=amp,
+            Phi_cos=Phi[..., 0],
+            Phi_sin=Phi[..., 1],
+            Rmax=Rmax,
+            zmax=zmax,
+            Rscale=Rscale,
+            zscale=zscale,
+            zsym=zsym,
+            normalize=normalize,
+            ro=ro,
+            vo=vo,
+        )
+
+    @classmethod
+    def _solve_poisson(cls, dens, M, nphi, Rgrid, zgrid, zsym):
+        """
+        Solve Poisson's equation for the harmonics of the potential.
+
+        Parameters
+        ----------
+        dens : callable
+            Density as a function of (R,z,phi).
+        M : int
+            Number of azimuthal harmonics.
+        nphi : int
+            Number of azimuths at which to evaluate the density.
+        Rgrid : tuple
+            Number of points, largest value, and scale of the grid in R.
+        zgrid : tuple
+            Same for the grid in z >= 0.
+        zsym : bool
+            Whether the density is symmetric around z=0.
+
+        Returns
+        -------
+        numpy.ndarray
+            Harmonics on the grid, shape (M,nR,nz,2), with the cosine and sine parts along the last axis.
+
+        Notes
+        -----
+        - With R and z functions of u and v only, the weak form for each harmonic is Ku c Mv + Mu c Kv = F for the coefficients c. The generalized eigenvectors of (Ku,Mu) and (Kv,Mv) solve this directly.
+        - The symmetry around z=0 of the part of the potential that is even in z is the natural boundary condition; the odd part is zero there.
+        - 2026-12-30 - Written - Bovy (UofT)
+        """
+        u, v = _PoissonAxis(*Rgrid), _PoissonAxis(*zgrid)
+        ms = numpy.arange(M)
+        source = numpy.zeros((2 - zsym, M, 2, len(u.x), len(v.x)))
+        coords = [x.ravel() for x in numpy.meshgrid(u.x, v.x, indexing="ij")]
+        shape = (len(u.x), len(v.x))
+        for phi in 2.0 * numpy.pi * numpy.arange(nphi) / nphi:
+            rho = cls._evaluate_func(dens, *coords, phi).reshape(shape)
+            parts = [rho]
+            if not zsym:
+                down = cls._evaluate_func(dens, coords[0], -coords[1], phi)
+                down = down.reshape(shape)
+                parts = [(rho + down) / 2.0, (rho - down) / 2.0]
+            for m in ms:
+                fac = (1.0 + (m > 0)) / nphi
+                for part, tot in zip(parts, source):
+                    tot[m, 0] += fac * numpy.cos(m * phi) * part
+                    tot[m, 1] += fac * numpy.sin(m * phi) * part
+        if not numpy.all(numpy.isfinite(source)):
+            raise ValueError("The density should be finite everywhere except at r=0")
+        source *= -4.0 * numpy.pi * (u.w * u.x * u.jac)[:, None] * v.w * v.jac
+        big = numpy.amax(numpy.fabs(source[0, 0]))
+        out = numpy.zeros((len(source), M, Rgrid[0], zgrid[0], 2))
+        for odd, m in numpy.ndindex(len(source), M):
+            if numpy.amax(numpy.fabs(source[odd, m])) <= 1e-14 * big:
+                continue
+            power = 2 - m % 2 if m > 0 else 0
+            f, df = u.tanh**power, power * u.tanh ** max(power - 1, 0) / u.cosh2
+            B, dB = f * u.B, df * u.B + f * u.dB
+            # Square roots of Mu, Ku, Mv, and Kv, which are At A for these A
+            sMu = (B * numpy.sqrt(u.w * u.x * u.jac)).T
+            sKu = numpy.concatenate(
+                [
+                    (dB * numpy.sqrt(u.w * u.x / u.jac)).T,
+                    m * (B * numpy.sqrt(u.w * u.jac / u.x)).T,
+                ]
+            )
+            sMv = (v.B * numpy.sqrt(v.w * v.jac)).T
+            sKv = (v.dB * numpy.sqrt(v.w / v.jac)).T
+            F = B @ source[odd, m] @ v.B.T
+            c = numpy.zeros_like(F)
+            if m == 0 and not odd:
+                # Point mass at the far edge
+                mass = -numpy.sum(source[0, 0, 0])
+                c[0, -1] = v.fit(-mass / numpy.hypot(u.max, v.nodes))
+                c[0, :, -1] = u.fit(-mass / numpy.hypot(u.nodes, v.max))
+                F -= sKu.T @ (sKu @ c @ sMv.T) @ sMv + sMu.T @ (sMu @ c @ sKv.T) @ sKv
+            iu, iv = slice(0, -1), slice(odd, -1)
+            lu, Eu = cls._modes(sKu[:, iu], sMu[:, iu])
+            lv, Ev = cls._modes(sKv[:, iv], sMv[:, iv])
+            F = Eu.T @ F[:, iu, iv] @ Ev / (lu[:, None] + lv)
+            c[:, iu, iv] = Eu @ F @ Ev.T
+            out[odd, m] = numpy.moveaxis(
+                u.grid_tanh[:, None] ** power * (u.grid_B.T @ c @ v.grid_B), 0, -1
+            )
+        out[0, 0, ..., 0] += cls._outer_potential(dens, nphi, min(u.max, v.max))
+        if zsym:
+            return out[0]
+        return numpy.concatenate(
+            [(out[0] - out[1])[:, :, :0:-1], out[0] + out[1]], axis=2
+        )
+
+    @staticmethod
+    def _modes(sK, sM):
+        """Generalized eigenvalues and eigenvectors of (sKt sK, sMt sM), without forming these products, which would make the small eigenvalues inaccurate"""
+        r = numpy.linalg.qr(sM, mode="r")
+        right = linalg.solve_triangular(r, sK.T, trans="T").T
+        _, sigma, Vt = numpy.linalg.svd(right, full_matrices=False)
+        return sigma**2, linalg.solve_triangular(r, Vt.T)
+
+    @classmethod
+    def _outer_potential(cls, dens, nphi, r):
+        """Potential near the center of the mass outside of r, for a density that declines as a power law"""
+        x, w = numpy.polynomial.legendre.leggauss(20)
+        phi, x = numpy.meshgrid(2.0 * numpy.pi * numpy.arange(nphi) / nphi, x)
+        inner, outer = (
+            w
+            @ cls._evaluate_func(
+                dens,
+                s * numpy.sqrt(1.0 - x.ravel() ** 2),
+                s * x.ravel(),
+                phi.ravel(),
+            )
+            .reshape(x.shape)
+            .mean(axis=1)
+            / 2.0
+            for s in (r / 2.0, r)
+        )
+        if not (outer > 0.0 and inner > 4.01 * outer):
+            return 0.0
+        return -4.0 * numpy.pi * outer * r**2 / (numpy.log2(inner / outer) - 2.0)
+
+    @staticmethod
+    def _evaluate_func(func, R, z, phi):
+        """Evaluate a function at arrays of points, one by one when it does not accept arrays"""
         with numpy.errstate(all="ignore"):
             try:
                 out = numpy.array(func(R, z, phi), dtype=float)
             except (TypeError, ValueError):
-                out = numpy.array([func(*x) for x in zip(R, z, phi)], dtype=float)
+                points = numpy.broadcast(R, z, phi)
+                out = numpy.array([func(*x) for x in points], dtype=float)
         return numpy.array(numpy.broadcast_to(out, R.shape))
 
     def _setup_splines(self, Phi):
