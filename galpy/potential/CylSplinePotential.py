@@ -132,6 +132,24 @@ def _spline_matrix(n, h, left, skip_first=False):
     return out
 
 
+def _azimuths(M, phi_order, phisym):
+    """Azimuths at which to evaluate a function to obtain its first M harmonics, their weights in averages over azimuth, and the matrix that gives the cosine and sine parts of the harmonics, shape (M,2,number of azimuths)"""
+    n = 1 if M == 1 else 4 * M if phi_order is None else phi_order
+    if phisym and M > 1:
+        n = -(-n // 4)  # intervals between 0 and pi/2
+        phi, weights = numpy.pi / 2.0 * numpy.arange(n + 1) / n, numpy.ones(n + 1) / n
+        weights[[0, -1]] /= 2.0
+    else:
+        phi, weights = 2.0 * numpy.pi * numpy.arange(n) / n, numpy.ones(n) / n
+    arg = numpy.arange(M)[:, None] * phi
+    transform = numpy.stack([numpy.cos(arg), numpy.sin(arg)], axis=1) * weights
+    transform[1:] *= 2.0
+    if phisym:
+        transform[1::2] = 0.0
+        transform[:, 1] = 0.0
+    return phi, weights, transform
+
+
 @functools.cache
 def _outside_polynomials(M, step):
     """
@@ -375,6 +393,7 @@ class CylSplinePotential(Potential):
         Rscale=0.1,
         zscale=0.05,
         zsym=True,
+        phisym=False,
         phi_order=None,
         t=0.0,
         amp=1.0,
@@ -405,6 +424,8 @@ class CylSplinePotential(Potential):
             The grid is linear in z below this scale and logarithmic above it; about the smallest scale height works well.
         zsym : bool, optional
             Set to False for a potential that is not symmetric around z=0.
+        phisym : bool, optional
+            Whether the potential is symmetric around both x=0 and y=0, like that of a bar that is aligned with these axes. It is then only evaluated in a quarter of all azimuths and only even harmonics are computed.
         phi_order : int, optional
             Number of azimuths at which the potential is evaluated to compute the harmonics. Default: 4M.
         t : float or Quantity, optional
@@ -436,10 +457,8 @@ class CylSplinePotential(Potential):
         t = conversion.parse_time(t, ro=units["ro"], vo=units["vo"])
         if M is None:
             M = 13 if _isNonAxi(pot) else 1
-        if phi_order is None:
-            phi_order = 4 * M
         R, z = cls.grid(nR, nz, Rmax, zmax, Rscale, zscale, zsym=zsym)
-        phi = 2.0 * numpy.pi * numpy.arange(phi_order if M > 1 else 1) / phi_order
+        phi, _, transform = _azimuths(M, phi_order, phisym)
         coords = [x.ravel() for x in numpy.meshgrid(R, z, phi, indexing="ij")]
         func = lambda R, z, phi: evaluatePotentials(
             pot, R, z, phi=phi, t=t, use_physical=False
@@ -450,6 +469,8 @@ class CylSplinePotential(Potential):
             z + 1e-6 * zscale * (z == 0.0),
         )
         ref = param_grad_array(pot)
+        if phisym:
+            cls._check_phisym(func, ref, Rmax)
         if ref is None:
             with _use_backend("numpy", force=True):
                 Phi = cls._evaluate_func(func, *coords)
@@ -465,12 +486,10 @@ class CylSplinePotential(Potential):
                 func, *shift(*coords[:2]), coords[2], xp, device_of(ref)
             )
         # Fourier transform in azimuth
-        arg = phi[:, None] * numpy.arange(M)
-        fac = numpy.where(numpy.arange(M) > 0, 2.0, 1.0) / len(phi)
         Phi = xp.reshape(Phi, (len(R), len(z), len(phi)))
+        transform = asarray_on_device(xp, transform, device_of(Phi))
         cos, sin = (
-            xp.moveaxis(xp.matmul(Phi, asarray_on_device(xp, x, device_of(Phi))), -1, 0)
-            for x in (fac * numpy.cos(arg), fac * numpy.sin(arg))
+            xp.moveaxis(xp.matmul(Phi, transform[:, cs].T), -1, 0) for cs in (0, 1)
         )
         out = cls(
             amp=amp,
@@ -509,6 +528,7 @@ class CylSplinePotential(Potential):
         Rscale=0.1,
         zscale=0.05,
         zsym=True,
+        phisym=False,
         phi_order=None,
         t=0.0,
         amp=1.0,
@@ -539,6 +559,8 @@ class CylSplinePotential(Potential):
             The grid is linear in z below this scale and logarithmic above it; about the smallest scale height works well.
         zsym : bool, optional
             Set to False for a density that is not symmetric around z=0.
+        phisym : bool, optional
+            Whether the density is symmetric around both x=0 and y=0, like that of a bar that is aligned with these axes. It is then only evaluated in a quarter of all azimuths and only even harmonics are computed.
         phi_order : int, optional
             Number of azimuths at which the density is evaluated to compute the harmonics. Default: 4M.
         t : float or Quantity, optional
@@ -590,8 +612,6 @@ class CylSplinePotential(Potential):
             func = (lambda R, z, phi: parsed(R, z, phi, t)) if has_t else parsed
         if M is None:
             M = 13 if nonaxi else 1
-        if phi_order is None:
-            phi_order = 4 * M
         with _use_backend("numpy", force=True):
             probe = func(1.0, 0.0, 0.0)
         ref = probe if _differentiated(probe) else None
@@ -602,11 +622,13 @@ class CylSplinePotential(Potential):
             def func(R, z, phi):
                 return as_numpy(cls._evaluate_func(bfunc, R, z, phi, bxp, bdev))
 
+        if phisym:
+            cls._check_phisym(func, ref, Rmax)
         Phi = cls._solve_poisson(
             func,
             ref,
             M,
-            phi_order if M > 1 else 1,
+            _azimuths(M, phi_order, phisym),
             (nR, Rmax, Rscale),
             (nz, zmax, zscale),
             zsym,
@@ -627,7 +649,7 @@ class CylSplinePotential(Potential):
         return cls._anchored(out, probe if ref is None else None)
 
     @classmethod
-    def _solve_poisson(cls, dens, ref, M, nphi, Rgrid, zgrid, zsym):
+    def _solve_poisson(cls, dens, ref, M, azimuths, Rgrid, zgrid, zsym):
         """
         Solve Poisson's equation for the harmonics of the potential.
 
@@ -639,8 +661,8 @@ class CylSplinePotential(Potential):
             Value of the density, to differentiate the result with respect to its parameters. None to use numpy.
         M : int
             Number of azimuthal harmonics.
-        nphi : int
-            Number of azimuths at which to evaluate the density.
+        azimuths : tuple
+            Azimuths at which to evaluate the density, their weights, and the transform to harmonics, see _azimuths.
         Rgrid : tuple
             Number of points, largest value, and scale of the grid in R.
         zgrid : tuple
@@ -693,14 +715,12 @@ class CylSplinePotential(Potential):
                 out.append(xp.matmul(xp.matmul(left, rho), right))
             return (xp.stack(out)[None],)
 
-        phis = const(2.0 * numpy.pi * numpy.arange(nphi) / nphi)
+        azimuths, weights, transform = azimuths
+        phis = const(azimuths)
         if ref is not None:  # (a trace of the parameters also has to roll the loop)
             phis = phis + 0.0 * stop_gradient(ref)
         (F,) = map_row_chunks(xp, integrals, (phis,), 1, recompute=True)
-        arg = 2.0 * numpy.pi * numpy.arange(nphi)[:, None] / nphi * ms
-        fac = numpy.where(ms > 0, 2.0, 1.0) / nphi
-        transform = numpy.stack([fac * numpy.cos(arg), fac * numpy.sin(arg)])
-        F = xp.einsum("cpm,pskij->cmskij", const(transform), F)
+        F = xp.einsum("mcp,pskij->cmskij", const(transform), F)
         finite = xp.all(xp.isfinite(F))
         concrete = has_concrete_truth_value(finite)
         if concrete and not finite:
@@ -713,8 +733,10 @@ class CylSplinePotential(Potential):
         for odd in range(len(sides)):
             sol = []
             for m in ms:
-                if ref is None and size[m].max() <= 1e-13:
-                    sol.append(numpy.zeros((2, Rgrid[0], zgrid[0])))
+                if not numpy.any(transform[m]) or (
+                    ref is None and size[m].max() <= 1e-13
+                ):
+                    sol.append(const(numpy.zeros((2, Rgrid[0], zgrid[0]))))
                     continue
                 f = F[:, m, :, used.index(powers[m])]
                 if not zsym:
@@ -751,7 +773,9 @@ class CylSplinePotential(Potential):
                     edge -= Tu @ (Eu.T @ Kc[iu, iv] @ Ev * green) @ Tv.T
                     # (the splines add up to 1)
                     mass = -xp.sum(f[0])
-                    outer = cls._outer_potential(dens, xp, dev, nphi, min(u.max, v.max))
+                    outer = cls._outer_potential(
+                        dens, xp, dev, azimuths, weights, min(u.max, v.max)
+                    )
                     first = mass * const(edge) + outer + res[0]
                     res = xp.stack([first, res[1]])
                 sol.append(res)
@@ -774,15 +798,15 @@ class CylSplinePotential(Potential):
         return sigma**2, linalg.solve_triangular(r, Vt.T)
 
     @classmethod
-    def _outer_potential(cls, dens, xp, dev, nphi, r):
+    def _outer_potential(cls, dens, xp, dev, phi, weights, r):
         """Potential near the center of the mass outside of r, for a density that declines as a power law"""
         x, w = numpy.polynomial.legendre.leggauss(20)
-        phi, x = numpy.meshgrid(2.0 * numpy.pi * numpy.arange(nphi) / nphi, x)
-        w = asarray_on_device(xp, w / 2.0 / nphi, dev)
+        w = asarray_on_device(xp, w[:, None] / 2.0 * weights, dev)
+        phi, x = numpy.meshgrid(phi, x)
         # Mean density at r/2 and r
         inner, outer = (
             xp.sum(
-                w[:, None]
+                w
                 * xp.reshape(
                     cls._evaluate_func(
                         dens,
@@ -803,6 +827,26 @@ class CylSplinePotential(Potential):
         slope = (xp.log(inner) - xp.log(outer)) / numpy.log(2.0)
         out = -4.0 * numpy.pi * outer * r**2 / (slope - 2.0)
         return xp.where(good, out, 0.0)
+
+    @classmethod
+    def _check_phisym(cls, func, ref, Rmax):
+        """Raise an error if a function is not symmetric around x=0 and y=0"""
+        xp, dev = (
+            (numpy, None)
+            if ref is None
+            else (namespace_from_arrays([ref]), device_of(ref))
+        )
+        R = Rmax * numpy.geomspace(1e-3, 0.5, 16)
+        phi = numpy.linspace(0.1, 1.4, 16)
+        first, *mirrored = (
+            cls._evaluate_func(func, R, 0.1 * R, p, xp, dev)
+            for p in (phi, -phi, numpy.pi - phi, numpy.pi + phi)
+        )
+        same = xp.all(xp.abs(xp.stack(mirrored) - first) <= 1e-6 * xp.abs(first))
+        if has_concrete_truth_value(same) and not same:
+            raise ValueError(
+                "phisym=True requires a function that is symmetric around x=0 and y=0"
+            )
 
     @staticmethod
     def _evaluate_func(func, R, z, phi, xp=numpy, dev=None):
