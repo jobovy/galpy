@@ -364,9 +364,10 @@ class Family:
 
     # the tori with given actions
 
-    def labels(self, active, js):
+    def labels(self, active, js, later=None):
         """The labels x of the tori with (positive) actions js [n,3], dx/dJ, and 1 or 0 for
-        whether these exist, in one array [n,13]; only for the active rows"""
+        whether these exist, in one array [n,13]; only for the active rows. From the first
+        start for rows for which later is 0, from the others if it is 1"""
         xp, family = self.xp, self._fixed
         nstart, maxiter = 8, 25
         nodes, J, inverse = self._nodes
@@ -389,7 +390,7 @@ class Family:
         # whether it is finished and found
         def step(state, data):
             x, start, niter, *_ = state
-            js, starts = data
+            js, starts, ends = data
             t = family._tori(x.T)
             diff, size = t["J"].T - js, xp.sum(js, axis=1)
             change = _multiply(xp, t["dxdJ"], diff)
@@ -403,7 +404,7 @@ class Family:
             over = solved | still | (niter > maxiter - 1.5)
             found = over & (dev < 1e-10 * size)
             again = over & ~found
-            last = start > nstart - 1.5
+            last = start > ends - 1.5
             following = self._start(starts, start + 1.0)
             one = 0.0 * start + 1.0
             return (
@@ -418,11 +419,15 @@ class Family:
         zero = 0.0 * target[:, 0]
         done = _flag(xp, ~active, zero)
         matrix = 0.0 * target[:, :, None] * target[:, None, :]
+        start, x, ends = zero, starts[:, 0], zero + nstart
+        if later is not None:
+            start, x = later, self._start(starts, later)
+            ends = xp.where(later > 0.5, ends, zero + 1.0)
         x, _, _, _, found, dxdJ = _iterate(
             xp,
             step,
-            (starts[:, 0], zero, zero, done, zero, matrix),
-            (target, starts),
+            (x, start, zero, done, zero, matrix),
+            (target, starts, ends),
             nstart * maxiter,
             lambda state: state[3] > 0.5,
         )
@@ -977,12 +982,32 @@ class Families:
                 xp.where(clear, order[:, 0] == k, dist[:, k] > -self._outtol)
                 for k in range(len(self._families))
             ]
-        labels, has = [], []
-        for k, (family, mask) in enumerate(zip(self._families, masks)):
-            x = self._part(("labels", k), mask, family.labels, size)
-            x = xp.tile(0.0 * size[:, :1], (1, 13)) if x is None else x
-            labels.append(x)
-            has.append(x[:, 12] > 0.5)
+        labels = [xp.tile(0.0 * size[:, :1], (1, 13)) for _ in masks]
+
+        def search(labels, todo, *later):
+            out = []
+            for k, (family, mask, x) in enumerate(zip(self._families, masks, labels)):
+                this = mask & todo
+                new = self._part(("labels", k), this, family.labels, size, *later)
+                out.append(x if new is None else _pick(xp, this, new, x))
+            return out
+
+        if len(masks) > 1 and all(f._outline is None for f in self._all):
+            # Every torus is looked for in all families: from other starts only if no
+            # family has it from the first, because that is slow if there is no torus
+            def step(state):
+                labels = [state[:, 13 * k : 13 * (k + 1)] for k in range(len(masks))]
+                labels = search(labels, ~found(state), state[:, -1])
+                return xp.concat([*labels, state[:, -1:] + 1.0], axis=1)
+
+            found = lambda state: xp.any(state[:, 12:-1:13] > 0.5, axis=1)
+            done = lambda state: xp.all(found(state))
+            state = xp.concat([*labels, 0.0 * size[:, :1]], axis=1)
+            state = iterate_to_fixed_point(step, state, 2, done)
+            labels = [state[:, 13 * k : 13 * (k + 1)] for k in range(len(masks))]
+        else:
+            labels = search(labels, masks[0] | True)
+        has = [x[:, 12] > 0.5 for x in labels]
         if len(has) > 1:
             # the closest of the families that have the torus
             dist = xp.where(xp.stack(has, axis=1), dist, -numpy.inf)

@@ -194,3 +194,40 @@ def test_backend_input_anchors_all_coords_on_one_device():
     assert {R.device.type, z.device.type, phi.device.type} == {"meta"}, (
         f"split anchor: R={R.device}, z={z.device}, phi={phi.device}"
     )
+
+
+@pytest.mark.skipif(torch is None, reason="needs torch")
+def test_staeckel_triaxial_parameter_on_device():
+    # A parameter of the potential on a GPU, also without a gradient, takes the points
+    # at which the symmetry is checked, and actions that are numbers, to its device
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    tensor = lambda x, grad=False: torch.tensor(x, device=device, requires_grad=grad)
+    kwargs = dict(delta1=0.33, delta2=0.46)
+    js, angles = (0.06, 0.8, 0.1), (0.3, 1.0, 2.0)
+    torus = dict(jrs=js[0], jphis=js[1], jzs=js[2], orbit_class="short-axis tube")
+    pot = lambda q: LogarithmicHaloPotential(amp=1.0, b=0.9, q=q, core=0.2)
+    ref = [
+        actionAngleStaeckelTriaxialInverse(pot=pot(0.75), **torus, **kwargs)(
+            *js, *angles
+        )
+    ]
+    ref.append(actionAngleStaeckelTriaxial(pot=pot(0.75), **kwargs)(*ref[0]))
+    for grad in (False, True):
+        halo = pot(tensor(0.75, grad))
+        aAI = actionAngleStaeckelTriaxialInverse(pot=halo, **torus, **kwargs)
+        xv = aAI(*js, *(tensor([a]) for a in angles))
+        out = actionAngleStaeckelTriaxial(pot=halo, **kwargs)(*xv)
+        for values, expected in zip((xv, out), ref):
+            assert all(v.device.type == device for v in values)
+            assert numpy.allclose(
+                [as_numpy(v)[0] for v in values],
+                numpy.ravel(expected),
+                rtol=0.0,
+                atol=1e-9,
+            )

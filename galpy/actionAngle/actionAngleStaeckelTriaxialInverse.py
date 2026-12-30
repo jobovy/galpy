@@ -57,6 +57,7 @@ from ..backend import (
     special,
     use,
 )
+from ..backend._input import _grad_param
 from ..backend._namespaces import (
     as_numpy,
     as_numpy_constant,
@@ -356,7 +357,8 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
 
     def _setup_backend(self, xp, js):
         """Set up the tori with actions js on jax/torch"""
-        js = coerce_coords(xp, *js, device=device_of(*js, *self._params))
+        device = device_of(*js, *self._params, _grad_param(self._pot))
+        js = coerce_coords(xp, *js, device=device)
         js = at_least_float64(*js)
         js = xp.stack([xp.reshape(j, (-1,)) for j in xp.broadcast_arrays(*js)], axis=1)
         which = None if self._class is None else list(_MOTIONS).index(self._class)
