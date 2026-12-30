@@ -14059,7 +14059,8 @@ def test_Hunter24():
 
     def mean(func, R):
         phis = numpy.arange(16) * numpy.pi / 16.0
-        return numpy.mean([func(Hunter24, R / ro, 0.0, phi=p, **k) for p in phis])
+        R = numpy.full(16, R / ro)
+        return numpy.mean(func(Hunter24, R, 0.0 * R, phi=phis, **k))
 
     # Circular velocity at the Sun, and the paper's table of the resonances of the
     # bar and the spiral arms in kpc (without the inner Lindblad resonance of the
