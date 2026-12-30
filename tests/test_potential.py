@@ -14133,6 +14133,65 @@ def test_Hunter24():
     return None
 
 
+def test_BanikBovy19():
+    from galpy.potential.mwpotentials import MWPotential2014, bar
+    from galpy.potential.mwpotentials.bar import BanikBovy19, define_banikbovy19_model
+    from galpy.util import conversion
+
+    ro, vo, k = 8.0, 220.0, {"use_physical": False}
+    to_msun = conversion.mass_in_msol(vo, ro)
+    assert conversion.get_physical(BanikBovy19) == {"ro": ro, "vo": vo}
+    assert not conversion.get_physical(MWPotential2014, include_set=True)["roSet"]
+
+    def mean(func, pot, *args, **kwargs):
+        phis = numpy.arange(16) * numpy.pi / 16.0
+        return numpy.mean([func(pot, *args, phi=p, **k, **kwargs) for p in phis])
+
+    for mass in (6e9, 1e10, 1.4e10):
+        pot = define_banikbovy19_model(mass=mass)
+        # Mass of the bar, and the same total mass of the baryons
+        bar_mass = -(20.0**2) * mean(
+            potential.evaluateRforces, pot[0] + pot[1], 20.0, 0
+        )
+        assert numpy.fabs(bar_mass * to_msun / mass - 1.0) < 1e-3
+        baryons = pot[2].mass(1e4, **k) * to_msun + mass
+        assert numpy.fabs(baryons / 1e10 - 7.32) < 0.01
+        # Observed values that the paper gives: vc = 218 +/- 6 km/s at the Sun,
+        # Fz = 67 +/- 6 at 1.1 kpc
+        vc = vo * numpy.sqrt(-mean(potential.evaluateRforces, pot, 1.0, 0.0))
+        assert numpy.fabs(vc - 218.0) < 6.0
+        Fz = mean(potential.evaluatezforces, pot, 1.0, 1.1 / ro)
+        Fz *= conversion.force_in_2piGmsolpc2(vo, ro)
+        assert numpy.fabs(Fz + 67.0) < 6.0
+    # The potentials have the densities that they should have, in a constant ratio
+    R, z = numpy.array([0.1, 0.5, 1.0, 2.0]), numpy.array([0.05, 0.3, 0.1, 0.4])
+    p = numpy.array([0.1, 0.7, 0.0, 1.0])
+    dens = [
+        BanikBovy19[1].dens(R / ro, z / ro, **k) / bar._banikbovy19_spheroid(R, z),
+        BanikBovy19[0]._pot.dens(R / ro, z / ro, phi=p, **k)
+        / bar._banikbovy19_bar(R, z, p),
+    ]
+    assert numpy.allclose(dens, dens[0][0], rtol=1e-3)
+    # A bar that grows: axisymmetric at first, with the same mass, the same as the
+    # constant one after two rotation periods
+    age = 2.0
+    pot = define_banikbovy19_model(age=age)
+    start = -age / conversion.time_in_Gyr(vo, ro)
+    period = 2.0 * numpy.pi / (39.0 * ro / vo)
+
+    def force(pot, phi, t):
+        return potential.evaluateRforces(pot, 0.2, 0.02, phi=phi, t=t, **k)
+
+    before = [force(pot, phi, start - 0.1) for phi in (0.0, 0.5, 1.0, 2.0)]
+    assert numpy.ptp(before) < 1e-12
+    average = mean(potential.evaluateRforces, BanikBovy19, 0.2, 0.02)
+    assert numpy.fabs(before[0] / average - 1.0) < 1e-6
+    during, after = start + 1.9 * period, start + 2.01 * period
+    assert numpy.fabs(force(pot, 0.7, during) - force(BanikBovy19, 0.7, during)) > 1e-5
+    assert numpy.fabs(force(pot, 0.7, after) - force(BanikBovy19, 0.7, after)) < 1e-12
+    return None
+
+
 def test_diskscf_overflow():
     from galpy.actionAngle import estimateDeltaStaeckel
     from galpy.orbit import Orbit

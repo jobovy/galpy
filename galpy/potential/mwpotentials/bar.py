@@ -7,18 +7,22 @@ from scipy import special
 from ...util import conversion
 from .. import (
     CylSplinePotential,
+    DehnenSmoothWrapperPotential,
     EinastoPotential,
     MultipoleExpansionPotential,
     PlummerPotential,
     SolidBodyRotationWrapperPotential,
     mwpot_helpers,
 )
+from . import MWPotential2014
 
 __all__ = [
     "Sormani22",
     "Hunter24",
+    "BanikBovy19",
     "define_sormani22_model",
     "define_hunter24_model",
+    "define_banikbovy19_model",
 ]
 
 
@@ -336,8 +340,113 @@ def define_hunter24_model(omega=37.5, pa=28.0, spiral=False, omega_spiral=22.5):
     return out
 
 
+################################ Banik & Bovy (2019) ###########################
+# The bar of Wang et al. (2012): lengths in kpc and density in units of its rho_0
+def _banikbovy19_bar(R, z, phi):
+    s2 = R**2 * ((numpy.cos(phi) / 1.49) ** 2 + (numpy.sin(phi) / 0.58) ** 2)
+    return numpy.exp(-numpy.sqrt(s2**2 + (z / 0.4) ** 4) / 2.0)
+
+
+def _banikbovy19_spheroid(R, z):
+    r2 = numpy.hypot(0.6 * R, z) / 0.4
+    return r2**-1.85 * numpy.exp(-r2)
+
+
+@lru_cache(maxsize=None)
+def _banikbovy19_components():
+    """Bar (at rest, along the x axis), its azimuthal average, and the spheroid for a total mass of 1e10 Msun"""
+    ro, vo = 8.0, 220.0  # those of MWPotential2014
+    units = {"ro": ro, "vo": vo}
+    c, w = numpy.polynomial.legendre.leggauss(50)
+    c = (c + 1.0) / 2.0
+    volume = 4.0 * numpy.pi * numpy.sqrt(numpy.pi / 2.0) * 1.49 * 0.58 * 0.4 * (
+        numpy.sum(w / 2.0 * ((1.0 - c**2) ** 2 + c**4) ** -0.75)
+    ) + 4.0 * numpy.pi * 0.4**3 / 0.6**2 * special.gamma(1.15)
+    amp = 10.0 / conversion.dens_in_msolpc3(vo, ro) / volume
+    bar, average = (
+        CylSplinePotential.from_density(
+            lambda R, z, phi: amp * _banikbovy19_bar(ro * R, ro * z, phi),
+            M=M,
+            phisym=True,
+            nR=60,
+            nz=60,
+            Rscale=0.2 / ro,
+            zscale=0.1 / ro,
+            Rmax=20.0,
+            zmax=20.0,
+            **units,
+        )
+        for M in (21, 1)
+    )
+    spheroid = MultipoleExpansionPotential.from_density(
+        lambda R, z: amp * _banikbovy19_spheroid(ro * R, ro * z),
+        L=17,
+        symmetry="axisymmetric",
+        rgrid=numpy.geomspace(1e-5, 10.0, 401),
+        **units,
+    )
+    return bar, average, spheroid
+
+
+def define_banikbovy19_model(mass=1e10, omega=39.0, pa=27.0, age=None):
+    """
+    Set up the barred version of MWPotential2014 of Banik & Bovy (2019).
+
+    The bulge of MWPotential2014 is replaced by the bar of Wang et al. (2012). When the bar is more massive than the bulge (5e9 Msun), the mass of the disk is reduced by the difference.
+
+    Parameters
+    ----------
+    mass : float, optional
+        Mass of the bar in Msun, including its axisymmetric central part.
+    omega : float, optional
+        Pattern speed of the bar in km/s/kpc.
+    pa : float, optional
+        Angle in degrees between the bar and the line from the Galactic center to the Sun at t=0. For positive values, the near end of the bar is at positive Galactic longitude, as in the Milky Way.
+    age : float, optional
+        Age of the bar at t=0 in Gyr. The bar then grows from its azimuthal average over two rotation periods, as in Dehnen (2000). Default: the bar does not change.
+
+    Returns
+    -------
+    CompositePotential
+        Bar (SolidBodyRotationWrapperPotential), axisymmetric central part of the bar (MultipoleExpansionPotential), and the disk and halo of MWPotential2014. If ``age`` is set, the bar is a DehnenSmoothWrapperPotential, and its azimuthal average, which it replaces, is added at the end.
+
+    Notes
+    -----
+    - 2026-12-30 - Written - Bovy (UofT)
+
+    References
+    ----------
+    .. [1] Banik & Bovy (2019), MNRAS, 484, 2009. ADS: https://ui.adsabs.harvard.edu/abs/2019MNRAS.484.2009B.
+    .. [2] Wang et al. (2012), MNRAS, 427, 1429. ADS: https://ui.adsabs.harvard.edu/abs/2012MNRAS.427.1429W.
+
+    """
+    bar, average, spheroid = _banikbovy19_components()
+    ro, vo = bar._ro, bar._vo
+    _, disk, halo = MWPotential2014
+    disk_mass = disk._amp * conversion.mass_in_1010msol(vo, ro)
+    disk = (1.0 - (mass / 1e10 - 0.5) / disk_mass) * disk
+    bar = _rotating(mass / 1e10 * bar, omega, pa)
+    out = (mass / 1e10 * spheroid) + disk + 1.0 * halo  # (copy)
+    if age is not None:
+        times = {
+            "tform": -age / conversion.time_in_Gyr(vo, ro),
+            "tsteady": 4.0 * numpy.pi / bar._omega,
+        }
+        bar = DehnenSmoothWrapperPotential(pot=bar, **times)
+        out = out + DehnenSmoothWrapperPotential(
+            pot=mass / 1e10 * average, decay=True, **times
+        )
+    out = bar + out
+    out.turn_physical_on(ro=ro, vo=vo)
+    return out
+
+
 # Set up when they are first used
-_MODELS = {"Sormani22": define_sormani22_model, "Hunter24": define_hunter24_model}
+_MODELS = {
+    "Sormani22": define_sormani22_model,
+    "Hunter24": define_hunter24_model,
+    "BanikBovy19": define_banikbovy19_model,
+}
 
 
 def __getattr__(name):
