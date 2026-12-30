@@ -5,6 +5,8 @@
 # inputs); traced or differentiated inputs, differentiated parameters of the
 # potentials, and in-backend integrators run in the backend
 ###############################################################################
+import sys
+
 import numpy
 import pytest
 
@@ -226,6 +228,54 @@ def test_actionAngleAdiabaticApprox_calibrate_unbound_in_auxiliary_backend(
     two = numpy.hstack([fast, [[1.0], [0.05], [0.5], [0.02], [0.05], [0.5]]])
     with pytest.warns(galpyWarning, match=f"{1 if c else 2} of the 2 points"):
         aAA.actionsFreqsAngles(*(xp.asarray(x) for x in two))
+
+
+@pytest.mark.parametrize("backend_name", BACKENDS)
+def test_actionAngleAdiabaticApprox_calibrate_turning_points_backend(
+    backend_name, monkeypatch
+):
+    # the half turn of the calibrated radial angle close to the turning points
+    # of an eccentric orbit: numpy's with the points followed along their
+    # orbits in the backend (as for traced points or parameters), also for a
+    # point that cannot be integrated
+    from galpy.actionAngle import actionAngleAdiabaticApprox as cls
+
+    module = sys.modules[cls.__module__]
+    pot = NFWPotential(a=1.0, normalize=1.0)
+    aAA = _setup(pot=pot, npoints=0, calibrate_angles=True)
+    x = numpy.array(
+        [
+            [1.0, 0.3, 0.05, 0.1, 0.02, 0.3],
+            [1.0, 0.01, 0.1, 0.1, 0.0, 0.3],
+            [0.05, 0.01, 1.4, 0.01, 0.1, 1.0],
+            [0.05, -0.01, 1.4, 0.01, 0.1, 1.0],
+        ]
+    ).T
+    r = numpy.sqrt(x[0] ** 2.0 + x[3] ** 2.0)
+    vr = (x[0] * x[1] + x[3] * x[4]) / r
+    # (angles half a turn off for the second and the fourth)
+    angler = numpy.array([1.5, 0.1, 0.1, numpy.pi - 0.1])
+    ref = aAA._radial_halfturns(angler, r, vr, x.T)
+    assert numpy.all(ref == [False, True, False, True])
+    xp = namespace_for_name(backend_name)
+    # (concrete: in C)
+    got = aAA._radial_halfturns_backend(
+        xp, *(xp.asarray(t) for t in (angler, r, vr, x.T))
+    )
+    assert numpy.all(as_numpy(got) == ref)
+    monkeypatch.setattr(module, "param_grad_array", lambda *args: xp.ones(1))
+    bad = numpy.vstack([x.T, numpy.nan * x.T[:1]])
+
+    def halfturns(*args):
+        return aAA._radial_halfturns_backend(xp, *args)
+
+    if backend_name == "jax":
+        halfturns = jax.jit(halfturns)
+    got = halfturns(
+        *(xp.asarray(numpy.append(t, numpy.nan)) for t in (angler, r, vr)),
+        xp.asarray(bad),
+    )
+    assert numpy.all(as_numpy(got)[:4] == ref)
 
 
 @pytest.mark.parametrize("backend_name", BACKENDS)

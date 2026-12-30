@@ -40,7 +40,11 @@ from ..backend._namespaces import (
     under_jax_trace,
     under_trace,
 )
-from ..backend.optimize import columnwise_jvp, iterate_bracket
+from ..backend.optimize import (
+    columnwise_jvp,
+    iterate_bracket,
+    iterate_to_fixed_point,
+)
 from ..potential import (
     DehnenSmoothWrapperPotential,
     MWPotential,
@@ -940,13 +944,55 @@ class actionAngleAdiabaticApprox(actionAngle):
         )
         return numpy.where(numpy.isfinite(mean), mean, off)
 
+    def _radial_halfturns(self, angler, r, vr, xv):
+        """_halfturns for the radial angles of the points xv [M,6] at the
+        spherical radii r with the radial velocities vr"""
+        from ..orbit import Orbit
+
+        R, z = xv[:, 0], xv[:, 3]
+        off = vr * numpy.sin(angler) < 0.0
+        turn = numpy.flatnonzero(numpy.fabs(numpy.sin(angler)) <= 0.3)
+        rforce = (
+            R * evaluateRforces(self._pot, R, z, phi=xv[:, 5], use_physical=False)
+            + z * evaluatezforces(self._pot, R, z, phi=xv[:, 5], use_physical=False)
+        ) / r
+        # (the time starts well below the free-fall time of every point and
+        # stops well above it, where only a circular orbit is undecided)
+        tff = numpy.sqrt(r / numpy.fabs(rforce))
+        dt = 0.005 * numpy.amin(tff, initial=numpy.inf)
+        while len(turn) and dt < 100.0 * numpy.amax(tff[turn]):
+            dt *= 2.0
+            later = []
+            for sign in (1.0, numpy.array([1.0, -1.0, -1.0, 1.0, -1.0, 1.0])):
+                orb = Orbit(sign * xv[turn])
+                orb.integrate(
+                    numpy.array([0.0, dt]),
+                    self._pot,
+                    method=self._integrate_method,
+                    progressbar=False,
+                )
+                later.append(numpy.ravel(orb.r(dt, use_physical=False)))
+            # (a change of the radius below the precision of the integration
+            # decides nothing: the time is doubled further)
+            peri = numpy.amin(later, axis=0) > (1.0 + 1e-10) * r[turn]
+            done = peri | (numpy.amax(later, axis=0) < (1.0 - 1e-10) * r[turn])
+            off[turn[done]] = peri[done] == (numpy.cos(angler[turn[done]]) < 0.0)
+            turn = turn[~done]
+        return off
+
     def _halfturns(self, angles, actions, R, vR, vT, z, vz, phi):
         """Whether each of the angles (jr,lz,jz order), known modulo pi,
         of the points (R,vR,vT,z,vz,phi) of pot with the given actions is
         half a turn off. The radial angle is in (0,pi) when the point moves
-        outward and, close to a turning point (where its sine is small and
-        its error could decide), zero when the radial acceleration is
-        outward. The azimuthal and vertical angles are those for which
+        outward. Close to a turning point (where its sine is small and its
+        error could decide), it is near zero when the turning point is the
+        pericenter: the point is followed along its orbit in pot forward
+        and backward over a time that is doubled until its radius at both
+        times is on the same side of its radius now, larger for a
+        pericenter and smaller for an apocenter (the outward acceleration
+        cannot decide: on an eccentric orbit it is outward very close to
+        pericenter only). The azimuthal and
+        vertical angles are those for which
         the point of the torus of aA= with the same actions and angles lies
         in the direction of the point and moves in its direction; without
         an inverse of aA= (or where it has no such torus), those nearest
@@ -954,19 +1000,9 @@ class actionAngleAdiabaticApprox(actionAngle):
         angles = numpy.array(angles)
         r = numpy.sqrt(R**2.0 + z**2.0)
         vr = (R * vR + z * vz) / r
-        v2 = vR**2.0 + vT**2.0 + vz**2.0
-        racc = (v2 - vr**2.0) / r + (
-            R * evaluateRforces(self._pot, R, z, phi=phi, use_physical=False)
-            + z * evaluatezforces(self._pot, R, z, phi=phi, use_physical=False)
-        ) / r
         off = numpy.zeros((3, len(R)), dtype="int")
-        off[0] = (
-            numpy.where(
-                numpy.fabs(numpy.sin(angles[0])) > 0.3,
-                vr * numpy.sin(angles[0]),
-                racc * numpy.cos(angles[0]),
-            )
-            < 0.0
+        off[0] = self._radial_halfturns(
+            angles[0], r, vr, numpy.array([R, vR, vT, z, vz, phi]).T
         )
         todo = numpy.ones(len(R), dtype="bool")
         if self._aAI is not None:
@@ -1788,6 +1824,65 @@ class actionAngleAdiabaticApprox(actionAngle):
             models,
         )
 
+    def _radial_halfturns_backend(self, xp, angler, r, vr, xv):
+        """_radial_halfturns in the backend xp, as 0 or 1"""
+        if param_grad_array(self._pot) is None and has_concrete_truth_value(
+            xp.all(r == r)
+        ):
+            # (a decision without a derivative: concrete points in C, as numpy)
+            h = [numpy.asarray(as_numpy(x), dtype="float") for x in (angler, r, vr, xv)]
+            with use("numpy", force=True):
+                return like(r, 1.0 * self._radial_halfturns(*h))
+        from ..orbit import Orbit
+
+        sg = stop_gradient
+        # traced: each point follows its orbit from one doubling of its own time
+        # to the next (state: time, forward and backward points, off, undecided)
+        R, z = sg(xv[:, 0]), sg(xv[:, 3])
+        rforce = (
+            R * evaluateRforces(self._pot, R, z, phi=xv[:, 5], use_physical=False)
+            + z * evaluatezforces(self._pot, R, z, phi=xv[:, 5], use_physical=False)
+        ) / r
+        t0 = sg(0.01 * xp.sqrt(r / xp.abs(rforce)))
+        ok = xp.isfinite(t0) & (t0 > 0.0) & xp.all(xp.isfinite(xv), axis=1)
+        # (a stand-in for the points that cannot be integrated)
+        t0 = xp.where(ok, t0, 0.01)
+        xv = xp.where(ok[:, None], xv, like(xv, numpy.array([1.0, 0, 1.0, 0, 0, 0])))
+        flip = like(xv, numpy.array([1.0, -1.0, -1.0, 1.0, -1.0, 1.0]))
+        method = inbackend_ode_method(xp)
+
+        def step(st):
+            time, off, todo = st[:, 0], st[:, 13], st[:, 14] > 0.0
+            # (the decided points take short steps)
+            dt = xp.where(todo & (time > 0.0), time, t0)
+            orb = Orbit(xp.concat([st[:, 1:7], st[:, 7:13]]))
+            orb.integrate(
+                xp.stack([0.0 * xp.concat([dt, dt]), xp.concat([dt, dt])], axis=1),
+                self._pot,
+                method=method,
+                progressbar=False,
+            )
+            end = xp.reshape(orb.getOrbit()[:, -1], (2, -1, 6))
+            rs = xp.sqrt(end[:, :, 0] ** 2.0 + end[:, :, 3] ** 2.0)
+            peri = xp.all(rs > (1.0 + 1e-10) * r, axis=0)
+            done = peri | xp.all(rs < (1.0 - 1e-10) * r, axis=0)
+            new = xp.where(peri == (xp.cos(angler) < 0.0), 1.0, 0.0)
+            off = xp.where(todo & done, new, off)
+            todo = xp.where(todo & ~done, 1.0, 0.0)
+            cols = [(time + dt)[:, None], end[0], end[1], off[:, None], todo[:, None]]
+            return sg(xp.concat(cols, axis=1))
+
+        off = xp.where(vr * xp.sin(angler) < 0.0, 1.0, 0.0)
+        turn = xp.where(ok & (xp.abs(xp.sin(angler)) <= 0.3), 1.0, 0.0)
+        cols = [0.0 * t0[:, None], xv, xv * flip, off[:, None], turn[:, None]]
+        return iterate_to_fixed_point(
+            step,
+            sg(xp.concat(cols, axis=1)),
+            14,
+            done=lambda st: xp.all(st[:, 14] == 0.0),
+            done_first=True,
+        )[:, 13]
+
     def _halfturns_backend(self, xp, angles, actions, xv, npts=None):
         """_halfturns in the backend xp: whether each of the angles [3,M],
         known modulo pi, of the points xv [M,6] with the given actions is
@@ -1800,21 +1895,7 @@ class actionAngleAdiabaticApprox(actionAngle):
         R, vR, vT, z, vz, phi = (sg(xv[:, ii]) for ii in range(6))
         r = xp.sqrt(R**2.0 + z**2.0)
         vr = (R * vR + z * vz) / r
-        v2 = vR**2.0 + vT**2.0 + vz**2.0
-        racc = (v2 - vr**2.0) / r + (
-            R * evaluateRforces(self._pot, R, z, phi=phi, use_physical=False)
-            + z * evaluatezforces(self._pot, R, z, phi=phi, use_physical=False)
-        ) / r
-        off0 = xp.where(
-            xp.where(
-                xp.abs(xp.sin(angles[0])) > 0.3,
-                vr * xp.sin(angles[0]),
-                racc * xp.cos(angles[0]),
-            )
-            < 0.0,
-            1.0,
-            0.0,
-        )
+        off0 = self._radial_halfturns_backend(xp, angles[0], r, vr, sg(xv))
         off1 = off2 = 0.0 * off0
         todo = off0 == off0
         if self._aAI is not None:
