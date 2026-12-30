@@ -2,13 +2,7 @@
 # Mackereth & Bovy (2018)
 import numpy
 
-from ..potential import (
-    DiskSCFPotential,
-    NFWPotential,
-    SCFPotential,
-    mwpot_helpers,
-    scf_compute_coeffs_axi,
-)
+from ..potential import CylSplinePotential, NFWPotential, mwpot_helpers
 from ..util import conversion
 
 # Suppress the numpy floating-point warnings that this code generates...
@@ -62,34 +56,11 @@ def bulge_dens(R, z):
     )
 
 
-# dicts used in DiskSCFPotential
-sigmadict = [
-    {"type": "exp", "h": Rd_HI, "amp": Sigma0_HI, "Rhole": Rm_HI},
-    {"type": "exp", "h": Rd_H2, "amp": Sigma0_H2, "Rhole": Rm_H2},
-    {"type": "exp", "h": Rd_thin, "amp": Sigma0_thin},
-    {"type": "exp", "h": Rd_thick, "amp": Sigma0_thick},
-]
-
-hzdict = [
-    {"type": "sech2", "h": zd_HI},
-    {"type": "sech2", "h": zd_H2},
-    {"type": "exp", "h": zd_thin},
-    {"type": "exp", "h": zd_thick},
-]
-
-# generate separate disk and halo potential - and combined potential
-McMillan_bulge = SCFPotential(
-    Acos=scf_compute_coeffs_axi(bulge_dens, 20, 10, a=0.1)[0], a=0.1, ro=ro, vo=vo
-)
-McMillan_disk = DiskSCFPotential(
-    dens=lambda R, z: gas_dens(R, z) + stellar_dens(R, z),
-    Sigma=sigmadict,
-    hz=hzdict,
-    a=2.5,
-    N=30,
-    L=30,
-    ro=ro,
-    vo=vo,
+# generate separate disk, bulge, and halo potentials - and combined potential
+_GRID = {"nR": 120, "nz": 120, "Rscale": 0.01, "zscale": 0.005}
+McMillan_bulge = CylSplinePotential.from_density(bulge_dens, ro=ro, vo=vo, **_GRID)
+McMillan_disk = CylSplinePotential.from_density(
+    lambda R, z: gas_dens(R, z) + stellar_dens(R, z), ro=ro, vo=vo, **_GRID
 )
 McMillan_halo = NFWPotential(amp=rho0_halo * (4 * numpy.pi * rh**3), a=rh, ro=ro, vo=vo)
 # Go back to old floating-point warnings settings

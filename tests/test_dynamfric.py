@@ -323,7 +323,7 @@ def test_dynamfric_c():
             rgrid=numpy.geomspace(6.0045, 43.3, 201),
         ),
         MWPotential3021,
-        McMillan17,  # SCF + DiskSCF
+        McMillan17,  # CylSplinePotential
     ]
     # tolerances in log10
     tol = {}
