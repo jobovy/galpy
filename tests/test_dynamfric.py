@@ -414,6 +414,51 @@ def test_dynamfric_c():
 
 
 # Test that r < minr in ChandrasekharDynamFric works properly
+def test_dynamfric_c_disk_with_hole():
+    # The density of an exponential disk with a central hole in C
+    from galpy.orbit import Orbit
+
+    Rhole, h, hz = 1.0, 2.0, 0.5
+
+    def dens(R, z):
+        with numpy.errstate(divide="ignore"):
+            return (
+                numpy.exp(-numpy.divide(Rhole, R) - R / h - numpy.fabs(z) / hz)
+                / 2.0
+                / hz
+            )
+
+    pot = potential.HernquistPotential(
+        normalize=0.7, a=3.5
+    ) + potential.DiskSCFPotential(
+        dens=dens,
+        Sigma={"type": "expwhole", "h": h, "amp": 1.0, "Rhole": Rhole},
+        hz={"type": "exp", "h": hz},
+        a=2.0,
+        N=5,
+        L=5,
+        normalize=0.3,
+    )
+    cdf = potential.ChandrasekharDynamicalFrictionForce(
+        GMs=0.5, rhm=5.0 / 8.0, dens=pot, maxr=20.0, nr=101
+    )
+    ts = numpy.linspace(0.0, 2.0, 21)
+    o = Orbit([2.0, 0.1, 0.9, 0.3, 0.2, 0.0])
+    o.integrate(ts, pot + cdf, method="dop853_c")
+    op = o()
+    op.integrate(ts, pot + cdf, method="dop853")
+    nofric = o()
+    nofric.integrate(ts, pot, method="dop853_c")
+    assert abs(nofric.r(ts[-1]) - op.r(ts[-1])) > 1e-3, (
+        "Dynamical friction has no effect on the orbit"
+    )
+    for c in ["R", "z", "vR", "vz", "vT"]:
+        assert abs(getattr(o, c)(ts) - getattr(op, c)(ts)).max() < 1e-7, (
+            f"Dynamical friction in C does not agree with Python for a disk with a hole for {c}"
+        )
+    return None
+
+
 def test_dynamfric_c_minr():
     from galpy.orbit import Orbit
 
