@@ -576,8 +576,7 @@ def _family_module():
 )
 def test_family_parameters(backend, orbit_class, monkeypatch):
     # derivatives with respect to the parameters of the potential and the focal lengths,
-    # for the same scale of the grid in height and numbers of phases for the energy as for
-    # these parameters
+    # for the same scale of the grid in height as for these parameters
     k = {"box": 0, "short-axis tube": 2, "inner long-axis tube": 4}[orbit_class]
     js, angles = _FAMILYTORI[:, k : k + 2], _FAMILYANGLES[:, k : k + 2]
     setup = lambda q, delta1, delta2: actionAngleStaeckelTriaxialInverse(
@@ -591,16 +590,8 @@ def test_family_parameters(backend, orbit_class, monkeypatch):
     )
     x, change = numpy.array([0.75, 0.33, 0.46]), numpy.array([0.3, 0.2, -0.2])
     aAI = setup(*x)
-    height, nphases = aAI._family._height, aAI._family._nphases
-    xv = _array(aAI.xvFreqs(*js, *angles))
-
-    def energy_differences(self, pot, x):
-        self._nphases, tori = nphases, self._tori(x, integrals=True)
-        means = [self._torus_energy(pot, tori, i, n)[0] for i, n in enumerate(nphases)]
-        return numpy.array(means) - tori["E"]
-
+    height, xv = aAI._family._height, _array(aAI.xvFreqs(*js, *angles))
     family = _family_module()._Family
-    monkeypatch.setattr(family, "_energy_differences", energy_differences)
     monkeypatch.setattr(family, "_height_scale", staticmethod(lambda *args: height))
 
     def f(*x):
@@ -616,21 +607,23 @@ def test_family_parameters(backend, orbit_class, monkeypatch):
     val = _array(f(*x))
     weights = numpy.random.RandomState(8).normal(size=val.shape)
     out, deriv = _weighted_derivative(backend, f, x, change, weights)
-    # (under a trace, the numbers of phases are those of any torus)
-    traced = backend == "jax"
-    assert numpy.all(numpy.fabs(wrap(out - val)) < (1e-4 if traced else 1e-9))
+    assert numpy.all(numpy.fabs(wrap(out - val)) < 1e-9)
     d = lambda h: wrap(_array(f(*(x + h * change))) - _array(f(*(x - h * change))))
     num = numpy.sum((8.0 * d(1e-3) - d(2e-3)) * weights) / 0.012
-    assert numpy.fabs(deriv - num) < (1e-2 if traced else 1e-6)
+    assert numpy.fabs(deriv - num) < 1e-6
 
 
 def _forward_and_reverse(f, x):
-    """The Jacobian of f at a tensor x with torch.func.jacfwd and backpropagation"""
+    """The derivatives of f at a tensor x with torch.func.jacfwd, and the difference of
+    their sum with random weights with that from backpropagation"""
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
         forward = torch.func.jacfwd(f)(x)
+    forward = as_numpy(forward)
+    weights = numpy.random.RandomState(8).normal(size=forward.shape)
     x = x.clone().requires_grad_(True)
-    return as_numpy(forward), as_numpy(torch.autograd.functional.jacobian(f, x))
+    torch.sum(torch.as_tensor(weights) * f(x)).backward()
+    return forward, float(x.grad) - numpy.sum(weights * forward)
 
 
 @pytest.mark.skipif("torch" not in BACKENDS, reason="needs torch")
@@ -651,26 +644,18 @@ def test_family_parameters_fit(monkeypatch):
     f = lambda q: torch.cat(
         [torch.as_tensor(o) for o in setup(q).xvFreqs(*js, *angles)]
     )
-    forward, reverse = _forward_and_reverse(f, torch.tensor(0.75, dtype=torch.float64))
-    assert numpy.all(numpy.fabs(forward - reverse) < 1e-10)
-    rule, nphases = setup(0.75)._family._foci_rule, setup(0.75)._family._nphases
+    forward, diff = _forward_and_reverse(f, torch.tensor(0.75, dtype=torch.float64))
+    assert numpy.fabs(diff) < 1e-10
+    rule = setup(0.75)._family._foci_rule
 
     def fixed_fit(family, pot):
         out = copy.copy(rule)
         out._family, out.blend = family, lambda frac: None
         return out
 
-    def energy_differences(self, pot, x):
-        self._nphases, tori = nphases, self._tori(x, integrals=True)
-        means = [self._torus_energy(pot, tori, i, n)[0] for i, n in enumerate(nphases)]
-        return numpy.array(means) - tori["E"]
-
     monkeypatch.setattr(_family_module(), "_FociFit", fixed_fit)
-    monkeypatch.setattr(
-        _family_module()._Family, "_energy_differences", energy_differences
-    )
     d = lambda h: as_numpy(f(0.75 + h)) - as_numpy(f(0.75 - h))
-    assert numpy.all(numpy.fabs(d(1e-3) / 2e-3 - reverse) < 1e-3)
+    assert numpy.all(numpy.fabs(d(1e-3) / 2e-3 - forward) < 1e-3)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -690,15 +675,14 @@ def test_family_parameters_all_classes(backend):
         assert numpy.all(numpy.fabs(out - ref) < 1e-4)
     else:
         x = torch.tensor(0.75, dtype=torch.float64)
-        forward, reverse = _forward_and_reverse(lambda q: torch.stack(f(q)), x)
-        assert numpy.all(numpy.fabs(forward - reverse) < 1e-9)
+        forward, diff = _forward_and_reverse(lambda q: torch.stack(f(q)), x)
+        assert numpy.fabs(diff) < 1e-9
         assert numpy.all(numpy.amax(numpy.fabs(forward), axis=0) > 1e-3)
 
 
 @pytest.mark.skipif("jax" not in BACKENDS, reason="needs jax")
 def test_family_parameters_thin_disk():
-    # under a trace, the numbers of points for the energies of the tori are fixed, but
-    # frequencies are as accurate as NumPy's, also in a thin disk
+    # frequencies under a trace are those of NumPy, also in a thin disk
     def frequencies(q):
         pot = MiyamotoNagaiPotential(amp=0.6, a=0.4, b=0.03)
         pot += LogarithmicHaloPotential(amp=0.6, b=0.9, q=q, core=0.2)
@@ -717,7 +701,7 @@ def test_family_parameters_thin_disk():
     angles = numpy.ones((3, 3))
     ref = _array(frequencies(0.85))
     out = as_numpy(jax.jit(lambda q: jnp.stack(frequencies(q)))(0.85))
-    assert numpy.all(numpy.fabs(out / ref - 1.0) < 3e-5)
+    assert numpy.all(numpy.fabs(out / ref - 1.0) < 1e-9)
 
 
 @pytest.mark.skipif("jax" not in BACKENDS, reason="needs jax")
@@ -737,9 +721,7 @@ def test_family_parameters_thin_disk():
 def test_family_parameters_small_core(orbit_class, js, monkeypatch):
     # the numbers of points are also enough for tori that are large compared to the core
     # and the focal lengths
-    module = importlib.import_module(
-        "galpy.actionAngle.actionAngleStaeckelTriaxialFamily_backend"
-    )
+    module = _family_module()
 
     def frequencies():
         def f(q):
