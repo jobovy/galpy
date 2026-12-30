@@ -21221,6 +21221,108 @@ def test_actionAngleStaeckelTriaxialInverse_interp_fit_errors():
     return None
 
 
+# Test actionAngleStaeckelTriaxial with focal lengths that are fitted for each torus: the
+# same as from_inverse of the family of each class, and with constant focal lengths for
+# points that are not on one of these tori
+def test_actionAngleStaeckelTriaxial_fit():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    kw = {
+        "pot": pot,
+        "delta1": "fit",
+        "delta2": "fit",
+        "Rmin": 0.8,
+        "Rmax": 1.2,
+        "nR": 3,
+        "nshape": 3,
+    }
+    aA = actionAngleStaeckelTriaxial(**kw)
+    angles = numpy.random.RandomState(8).uniform(0.0, 2.0 * numpy.pi, size=(3, 10))
+    points = []
+    for orbit_class, j in (
+        ("box", (0.4, 0.15, 0.2)),
+        ("short-axis tube", (0.1, 0.65, 0.2)),
+    ):
+        with warnings.catch_warnings():
+            # (this grid is too coarse for accurate frequencies)
+            warnings.filterwarnings("ignore", message="The frequencies of the family")
+            aAI = actionAngleStaeckelTriaxialInverse(
+                orbit_class=orbit_class, setup_interp=True, **kw
+            )
+        points.append(aAI(*j, *angles))
+        jfa = numpy.array(aA.actionsFreqsAngles(*points[-1]))
+        ref = actionAngleStaeckelTriaxial.from_inverse(aAI)
+        assert numpy.all(
+            numpy.fabs(jfa - ref.actionsFreqsAngles(*points[-1])) < 1e-10
+        ), f"delta1='fit' is not the same as from_inverse for a {orbit_class}"
+        assert numpy.all(numpy.fabs(jfa[:3].T - j) < 1e-8), (
+            f"The actions for delta1='fit' are not those of a torus of a {orbit_class}"
+        )
+        for name in ("__call__", "actionsFreqs"):
+            out = numpy.array(getattr(aA, name)(*points[-1]))
+            assert numpy.all(numpy.fabs(out - jfa[: len(out)]) < 1e-10)
+        assert numpy.all(
+            numpy.array(aA.EccZmaxRperiRap(*points[-1]))
+            == numpy.array(ref.EccZmaxRperiRap(*points[-1]))
+        )
+        assert numpy.all(aA.orbit_class(*points[-1]) == orbit_class)
+    # an Orbit, and all classes at the same time
+    x = numpy.hstack(points)
+    assert numpy.all(
+        numpy.fabs(numpy.array(aA(Orbit(x.T))) - numpy.array(aA(*x))) < 1e-10
+    )
+    # constant focal lengths for a point outside the range of sizes
+    constant = actionAngleStaeckelTriaxial(
+        pot=pot, delta1=aA._delta1, delta2=aA._delta2
+    )
+    x[:, 0] *= numpy.array([4.0, 1.0, 1.0, 4.0, 1.0, 1.0])
+    for name in ("__call__", "actionsFreqs", "actionsFreqsAngles"):
+        with pytest.warns(galpyWarning, match="1 of the 20 points are not on a torus"):
+            out = numpy.array(getattr(aA, name)(*x))
+        assert numpy.all(out[:, 0] == numpy.ravel(getattr(constant, name)(*x[:, 0]))), (
+            "A point that is not on a torus is not transformed with constant deltas"
+        )
+    # and points that are not finite are NaN, without a warning
+    x[0, 0] = numpy.nan
+    assert numpy.all(numpy.isnan(numpy.array(aA(*x))[:, 0]))
+    # the focal lengths cannot be given for each call
+    with pytest.raises(TypeError, match="set up with delta1='fit'"):
+        aA(*x, delta1=0.3)
+    for deltas in (("fit", 0.5), ("fit", None), ("other", "other")):
+        with pytest.raises(ValueError, match="if both are 'fit'"):
+            actionAngleStaeckelTriaxial(pot=pot, delta1=deltas[0], delta2=deltas[1])
+    return None
+
+
+# Test that points of a class for which the focal lengths cannot be fitted are transformed
+# with constant ones
+def test_actionAngleStaeckelTriaxial_fit_missing():
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.6, q=0.4, core=0.05)
+    aA = actionAngleStaeckelTriaxial(
+        pot=pot, delta1="fit", delta2="fit", Rmin=0.8, Rmax=1.2, nR=3, nshape=3
+    )
+    x = (0.8, 0.0, 0.0, 0.2, 0.0, 0.4)
+    assert aA.orbit_class(*x) == "box"
+    with pytest.warns(galpyWarning) as record:
+        out = numpy.array(aA(*x))
+    for message in ("The fit for the box class failed", "1 of the 1 points are not on"):
+        assert any(message in str(r.message) for r in record), f"No '{message}'"
+    constant = actionAngleStaeckelTriaxial(
+        pot=pot, delta1=aA._delta1, delta2=aA._delta2
+    )
+    assert numpy.all(out == numpy.array(constant(*x)))
+    return None
+
+
 # Test that there is a warning for families with a grid that is too coarse for accurate
 # frequencies, but not for one that is not
 def test_actionAngleStaeckelTriaxialInverse_interp_accuracy():

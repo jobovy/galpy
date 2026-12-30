@@ -1045,7 +1045,8 @@ at release.]
   ``setup_interp=True``. This replaces ``actionAngleStaeckelGrid``, which is
   deprecated.
 
-- [slot 90]
+- ``actionAngleStaeckelTriaxial``: fit the focal lengths for each orbital torus
+  with ``delta1='fit', delta2='fit'``.
 
 - [slot 91]
 
