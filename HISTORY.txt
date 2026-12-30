@@ -546,8 +546,8 @@ at release.]
   that it exactly inverts. The inverse can also interpolate a family of tori,
   of one orbit class or of all classes, and the focal lengths of a family of one
   class can be fitted to each torus with ``delta1='fit'`` and ``delta2='fit'``;
-  a family can be evaluated on jax and torch, with derivatives with respect to the
-  actions and angles, and the phase-space point for its forward transformation.
+  families are also available on jax and torch, with the same derivatives as single
+  tori.
   ``TriaxialStaeckelWrapperPotential`` turns a triaxial potential into a
   potential of Staeckel form, like ``OblateStaeckelWrapperPotential``, with
   second derivatives in Python and C.

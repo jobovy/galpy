@@ -14,6 +14,8 @@
 #
 # Backends that are not installed self-skip, so this is green on numpy alone.
 ###############################################################################
+import warnings
+
 import numpy
 import pytest
 
@@ -554,6 +556,32 @@ def test_forced_backend_caches_are_not_parameters(backend_name):
     b = torch.tensor(0.7, requires_grad=True) if backend_name == "torch" else None
     if b is not None:
         assert param_grad_array([PlummerPotential(amp=1.0, b=b)]) is b
+
+
+def test_param_grad_array_torch_forward_mode():
+    # a parameter with a forward-mode tangent counts (in torch.func, others can too:
+    # what is computed inside of a transform is wrapped by it)
+    torch = pytest.importorskip("torch")
+    from torch.autograd import forward_ad
+
+    from galpy.backend import param_grad_array
+    from galpy.potential import PlummerPotential
+
+    other = PlummerPotential(amp=numpy.float64(1.0), b=torch.tensor(0.7))
+    found = []
+
+    def f(b):
+        found.append(param_grad_array(PlummerPotential(amp=1.0, b=b)) is b)
+        found.append(param_grad_array(other) is None)
+        return b**2.0
+
+    with warnings.catch_warnings():
+        # (from torch, for the first forward-mode derivative)
+        warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+        torch.func.jvp(f, (torch.tensor(0.5),), (torch.tensor(1.0),))
+        with forward_ad.dual_level():
+            f(forward_ad.make_dual(torch.tensor(0.5), torch.tensor(1.0)))
+    assert len(found) == 4 and all(found)
 
 
 @pytest.mark.skipif(torch is None, reason="needs torch")

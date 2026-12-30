@@ -9,6 +9,7 @@
 ###############################################################################
 import copy
 import functools
+import importlib
 import pickle
 import warnings
 
@@ -447,25 +448,36 @@ def test_family_derivatives(backend, fit, inverse):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_family_planar(backend):
-    # orbits in the plane z=0 are at the edge of the range of the labels
+def test_family_search(backend):
+    # orbits in the plane z=0, which are at the edge of the range of the labels, and two
+    # whose torus is only found from those of the grid
     aA = actionAngleStaeckelTriaxial.from_inverse(_family()[0])
     rng = numpy.random.RandomState(9)
     x = numpy.zeros((6, 12))
     x[0], x[1] = rng.uniform(0.7, 1.2, size=12), rng.normal(0.0, 0.2, size=12)
     x[2], x[5] = rng.uniform(0.5, 1.0, size=12), rng.uniform(0.0, 6.0, size=12)
     x[2, ::2] *= -1.0
+    grid = [
+        [0.8440536730314602, -0.17175001280017008, 0.005204104562514855],
+        [1.2159977374463444, -0.008498168640643925, 0.09159181933786531],
+    ]
+    rest = [
+        [-0.9151596300399113, -0.42262831894087666, 4.503326828274535],
+        [0.5550821321101942, 0.6107338688609378, 1.9944878400431898],
+    ]
+    x = numpy.hstack((x, numpy.hstack((grid, rest)).T))
     f = aA.actionsFreqsAngles
-    val, weights = _array(f(*x)), rng.normal(size=(9, 12))
+    val, weights = _array(f(*x)), rng.normal(size=(9, 14))
 
     def wrap(diff):
         diff[6:] = _wrap_angles(diff[6:])
         return diff
 
-    # half of the changes are in the plane, and half out of it, where the vertical angle is
-    # not differentiable
+    # for those in the plane, half of the changes are also, and half out of it, where the
+    # vertical angle is not differentiable; the other two are close to another class
     change = rng.normal(size=x.shape)
-    change[3:5, :6], weights[6:, 6:] = 0.0, 0.0
+    change[3:5, :6], weights[6:, 6:12] = 0.0, 0.0
+    change[:, 12:] *= 0.1
     out, deriv = _weighted_derivative(backend, f, x, change, weights)
     assert numpy.all(numpy.fabs(wrap(out - val)) < 1e-9)
     d = lambda h: wrap(_array(f(*(x + h * change))) - _array(f(*(x - h * change))))
@@ -553,13 +565,167 @@ def test_family_missing(backend):
     assert numpy.any(numpy.isnan(out))
 
 
+def _family_module():
+    return importlib.import_module(actionAngleStaeckelTriaxialInverse.__module__)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_family_parameters(backend):
-    param = lambda q: actionAngleStaeckelTriaxialInverse(
-        pot=_pot(q), delta1=0.23, delta2=0.3, orbit_class="box", setup_interp=True
+@pytest.mark.parametrize(
+    "orbit_class", ["box", "short-axis tube", "inner long-axis tube"]
+)
+def test_family_parameters(backend, orbit_class, monkeypatch):
+    # derivatives with respect to the parameters of the potential and the focal lengths,
+    # for the same scale of the grid in height and numbers of phases for the energy as for
+    # these parameters
+    k = {"box": 0, "short-axis tube": 2, "inner long-axis tube": 4}[orbit_class]
+    js, angles = _FAMILYTORI[:, k : k + 2], _FAMILYANGLES[:, k : k + 2]
+    setup = lambda q, delta1, delta2: actionAngleStaeckelTriaxialInverse(
+        pot=_pot(q),
+        delta1=delta1,
+        delta2=delta2,
+        orbit_class=orbit_class,
+        setup_interp=True,
+        nR=3,
+        nshape=4,
     )
-    with pytest.raises(NotImplementedError, match="do not support derivatives"):
-        if backend == "jax":
-            jax.jacfwd(lambda q: param(q)._family.Dx)(0.75)
-        else:
-            param(torch.tensor(0.75, requires_grad=True))
+    x, change = numpy.array([0.75, 0.33, 0.46]), numpy.array([0.3, 0.2, -0.2])
+    aAI = setup(*x)
+    height, nphases = aAI._family._height, aAI._family._nphases
+    xv = _array(aAI.xvFreqs(*js, *angles))
+
+    def energy_differences(self, pot, x):
+        self._nphases, tori = nphases, self._tori(x, integrals=True)
+        means = [self._torus_energy(pot, tori, i, n)[0] for i, n in enumerate(nphases)]
+        return numpy.array(means) - tori["E"]
+
+    family = _family_module()._Family
+    monkeypatch.setattr(family, "_energy_differences", energy_differences)
+    monkeypatch.setattr(family, "_height_scale", staticmethod(lambda *args: height))
+
+    def f(*x):
+        aAI = setup(*x)
+        aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+        return [*aAI.xvFreqs(*js, *angles), *aA.actionsFreqsAngles(*xv[:6])]
+
+    def wrap(diff):
+        for angle in (slice(5, 6), slice(15, 18)):
+            diff[angle] = _wrap_angles(diff[angle])
+        return diff
+
+    val = _array(f(*x))
+    weights = numpy.random.RandomState(8).normal(size=val.shape)
+    out, deriv = _weighted_derivative(backend, f, x, change, weights)
+    # (under a trace, the numbers of phases are those of any torus)
+    traced = backend == "jax"
+    assert numpy.all(numpy.fabs(wrap(out - val)) < (1e-4 if traced else 1e-9))
+    d = lambda h: wrap(_array(f(*(x + h * change))) - _array(f(*(x - h * change))))
+    num = numpy.sum((8.0 * d(1e-3) - d(2e-3)) * weights) / 0.012
+    assert numpy.fabs(deriv - num) < (1e-2 if traced else 1e-6)
+
+
+def _forward_and_reverse(f, x):
+    """The Jacobian of f at a tensor x with torch.func.jacfwd and backpropagation"""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+        forward = torch.func.jacfwd(f)(x)
+    x = x.clone().requires_grad_(True)
+    return as_numpy(forward), as_numpy(torch.autograd.functional.jacobian(f, x))
+
+
+@pytest.mark.skipif("torch" not in BACKENDS, reason="needs torch")
+def test_family_parameters_fit(monkeypatch):
+    # for fitted focal lengths, derivatives are those for the fit that was done
+    def setup(q):
+        return actionAngleStaeckelTriaxialInverse(
+            pot=_pot(q),
+            delta1="fit",
+            delta2="fit",
+            orbit_class="short-axis tube",
+            setup_interp=True,
+            nR=3,
+            nshape=4,
+        )
+
+    js, angles = _FAMILYTORI[:, 2:4], _FAMILYANGLES[:, 2:4]
+    f = lambda q: torch.cat(
+        [torch.as_tensor(o) for o in setup(q).xvFreqs(*js, *angles)]
+    )
+    forward, reverse = _forward_and_reverse(f, torch.tensor(0.75, dtype=torch.float64))
+    assert numpy.all(numpy.fabs(forward - reverse) < 1e-10)
+    rule, nphases = setup(0.75)._family._foci_rule, setup(0.75)._family._nphases
+
+    def fixed_fit(family, pot):
+        out = copy.copy(rule)
+        out._family, out.blend = family, lambda frac: None
+        return out
+
+    def energy_differences(self, pot, x):
+        self._nphases, tori = nphases, self._tori(x, integrals=True)
+        means = [self._torus_energy(pot, tori, i, n)[0] for i, n in enumerate(nphases)]
+        return numpy.array(means) - tori["E"]
+
+    monkeypatch.setattr(_family_module(), "_FociFit", fixed_fit)
+    monkeypatch.setattr(
+        _family_module()._Family, "_energy_differences", energy_differences
+    )
+    d = lambda h: as_numpy(f(0.75 + h)) - as_numpy(f(0.75 - h))
+    assert numpy.all(numpy.fabs(d(1e-3) / 2e-3 - reverse) < 1e-3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_family_parameters_all_classes(backend):
+    js, angles = _FAMILYTORI[:, ::2], _FAMILYANGLES[:, ::2]
+
+    def f(q):
+        aAI = actionAngleStaeckelTriaxialInverse(
+            pot=_pot(q), delta1=0.33, delta2=0.46, setup_interp=True, nR=3, nshape=4
+        )
+        return aAI.xvFreqs(*js, *angles)
+
+    ref = _array(f(0.75))
+    if backend == "jax":
+        # under a trace, the class of each torus is found without the outlines
+        out = as_numpy(jax.jit(lambda q: jnp.stack(f(q)))(0.75))
+        assert numpy.all(numpy.fabs(out - ref) < 1e-4)
+    else:
+        x = torch.tensor(0.75, dtype=torch.float64)
+        forward, reverse = _forward_and_reverse(lambda q: torch.stack(f(q)), x)
+        assert numpy.all(numpy.fabs(forward - reverse) < 1e-9)
+        assert numpy.all(numpy.amax(numpy.fabs(forward), axis=0) > 1e-3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_family_parameters_missing(backend):
+    # no tori of a class for focal lengths that are too large
+    kw = {"setup_interp": True, "Rmin": 1.0, "Rmax": 1.5, "nR": 3, "nshape": 3}
+    setup = lambda q, **kwargs: actionAngleStaeckelTriaxialInverse(
+        pot=_pot(q), delta1=1.5, delta2=1.5, **kw, **kwargs
+    )
+    if backend == "jax":
+        # NaN under a trace
+        js = jnp.array([0.05, -0.9, 0.1])
+        f = lambda q: jnp.stack(setup(q, orbit_class="short-axis tube").Freqs(*js))
+        assert numpy.all(numpy.isnan(as_numpy(jax.jit(f)(0.75))))
+    else:
+        with pytest.raises(RuntimeError, match="There is no short-axis tube"):
+            setup(torch.tensor(0.75, requires_grad=True), orbit_class="short-axis tube")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_family_parameters_notimplemented(backend):
+    def setup(q, **kwargs):
+        kw = {"delta1": 0.33, "delta2": 0.46, "orbit_class": "box", **kwargs}
+        return actionAngleStaeckelTriaxialInverse(
+            pot=_pot(q), setup_interp=True, nR=3, nshape=3, **kw
+        )
+
+    if backend == "jax":
+        derivative = lambda f: jax.jacfwd(f)(0.75)
+    else:
+        derivative = lambda f: f(torch.tensor(0.75, requires_grad=True))
+    # the range of sizes
+    with pytest.raises(NotImplementedError, match="with respect to Rmin and Rmax"):
+        derivative(lambda x: setup(0.75, Rmin=0.2 * x)._family.Dx)
+    if backend == "jax":
+        with pytest.raises(NotImplementedError, match="delta1='fit' and delta2='fit'"):
+            derivative(lambda q: setup(q, delta1="fit", delta2="fit")._family.Dx)
