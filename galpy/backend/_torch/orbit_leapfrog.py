@@ -23,44 +23,14 @@ def integrate(pot, y0, ts, *, dim, nsteps, nblock, nint):
 
     ``nblock`` (a divisor of ``nsteps`` commensurate with the ``nint`` output
     intervals, checked by the caller) is the number of checkpointed blocks."""
-    import contextlib
-
     import torch
-    from torch.utils.checkpoint import checkpoint
 
     from .._reference.inbackend_ode import _eom_rhs
+    from .chunks import recomputed
 
     ts = torch.as_tensor(ts, dtype=y0.dtype, device=y0.device)
     t0 = ts[0]
     dt = (ts[-1] - ts[0]) / nsteps
-    # torch.func transforms reject checkpoint's saved-tensor hooks: there every
-    # step's intermediates are stored
-    record = (
-        torch.is_grad_enabled() and torch._C._functorch.peek_interpreter_stack() is None
-    )
-
-    # backward recomputes outside the caller's scope, but must see the same
-    # default dtype (galpy's public methods set float64 for their internals)
-    default = torch.get_default_dtype()
-
-    @contextlib.contextmanager
-    def forward_default_dtype():
-        prev = torch.get_default_dtype()
-        torch.set_default_dtype(default)
-        try:
-            yield
-        finally:
-            torch.set_default_dtype(prev)
-
-    def remat(f, *args):  # recomputed in backward instead of stored
-        if not record:
-            return f(*args)
-        return checkpoint(
-            f,
-            *args,
-            use_reentrant=False,
-            context_fn=lambda: (contextlib.nullcontext(), forward_default_dtype()),
-        )
 
     def join(q, p):  # positions, velocities -> interleaved EOM state
         return torch.reshape(torch.stack([q, p], dim=-1), q.shape[:-1] + (dim,))
@@ -69,8 +39,10 @@ def integrate(pot, y0, ts, *, dim, nsteps, nblock, nint):
         a = torch.stack(_eom_rhs(join(q, p), pot, t, torch, dim)[1::2], dim=-1)
         return a.to(q.dtype)  # a float64 parameter must not promote the state
 
+    force = recomputed(force)
+
     def accel(q, p, k):
-        return remat(force, q, p, t0 + k * dt)
+        return force(q, p, t0 + k * dt)
 
     def block(q, p, a, k0):  # nper steps from step k0, and the output states
         out = []
@@ -89,6 +61,6 @@ def integrate(pot, y0, ts, *, dim, nsteps, nblock, nint):
     nout = nsteps // nint  # steps per output interval
     ys = [y0]
     for k0 in range(0, nsteps, nper):
-        q, p, a, *out = remat(block, q, p, a, k0)
+        q, p, a, *out = recomputed(block)(q, p, a, k0)
         ys.extend(out)
     return torch.stack(ys, dim=0)

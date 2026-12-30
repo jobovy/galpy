@@ -115,6 +115,18 @@ _MAXKEEP = 5000
 # of the energy, and of points in the elliptic phase, doubled until the series converge
 _NTAU, _NENERGY = 16, 5
 _NPHASE, _NPHASEMAX = 32, 256
+# numbers of points per period of each phase for the mean energy of a torus, and how much
+# closer than on average they are to each other where the phase is zero (when positive) or
+# half a period of the motion later (when negative): the time spent close to apocenter by
+# orbits that are large compared to the focal lengths, and the potential of a thin disk
+# close to the plane, change over a small part of the period
+_NPHASES = {
+    "box": (128, 48, 64),
+    "short-axis tube": (64, 48, 96),
+    "inner long-axis tube": (144, 24, 144),
+    "outer long-axis tube": (48, 48, 96),
+}
+_CROWDING = (-0.7, 0.0, 0.85)
 # number of orders of the polynomials for the focal lengths of a family in each label,
 # number of fits, and strength of the preference for the polynomials of the previous fit
 _NFOCI, _NFIT, _FITPRIOR = 3, 2, 0.3
@@ -144,10 +156,12 @@ _SIGNERROR = (
 )
 
 
-# changes of the starting phases when Newton's method fails from the angles
-_STARTS = [
+# differences between the starting phases of Newton's method and the angles, and number of
+# iterations after which the next one is tried first
+_STARTS = [(0.0, 0.0, 0.0)] + [
     (0.5 * a, 0.5 * b, 0.5 * c) for a in (1, -1) for b in (1, -1) for c in (1, -1)
 ]
+_NTRY = 10
 
 
 class _NoTorus(Exception):
@@ -213,7 +227,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         - delta1 has to suit the potential: if it is too large, orbits that start on a torus of boxes can be short-axis tubes (see actionAngleStaeckelTriaxial).
         - delta1 and delta2 smaller than 1e-4 (in internal units) are set to 1e-4.
         - For tori with given actions, jax and torch actions, angles, focal lengths, and parameters of the potential are supported: the output has first derivatives with respect to all of these, for actions both those that the tori are set up for and those at which they are evaluated. The class of a torus found from its actions does not have derivatives. Under jax.jit, the Fourier series have a fixed length that is only enough for tori that are not very close to a boundary between classes (relative distances larger than about 1e-3), and actions without a torus give NaN instead of an error.
-        - A family of tori can also be set up for jax and torch focal lengths and parameters of the potential, and evaluated at jax and torch actions and angles, with first derivatives with respect to all of these, but not with respect to Rmin and Rmax. For fitted focal lengths, these are the derivatives for the fit that was done, and jax transformations of the parameters are not supported. Under jax.jit, a family without tori gives NaN instead of an error, and the accuracy of a family is not checked. For jax, the first call for inputs of a given shape compiles the evaluation, which takes much longer than the evaluation itself; use jax.jit for derivatives, because without it, these are compiled for every call.
+        - A family of tori can also be set up for jax and torch focal lengths and parameters of the potential, and evaluated at jax and torch actions and angles, with first derivatives with respect to all of these, but not with respect to Rmin and Rmax. For fitted focal lengths, these are the derivatives for the fit that was done, and jax transformations of the parameters are not supported. Under jax.jit, a family without tori gives NaN instead of an error, and the accuracy of a family is not checked. For jax, the first call for inputs of a given shape compiles the evaluation, which takes much longer than the evaluation itself; use jax.jit for derivatives, because without it, these are compiled for every call. With torch, use backpropagation (``backward`` or ``torch.autograd.grad``) or forward mode (``torch.func.jvp`` or ``jacfwd``) for derivatives through the set-up of a family: ``torch.func.grad`` and derivatives of a backward pass (such as ``torch.autograd.functional.jvp``) need tens of GB of memory for the default grid.
         - 2026-12-22 - Started - Bovy (UofT).
         """
         actionAngleInverse.__init__(self, *args, **kwargs)
@@ -1116,7 +1130,8 @@ class _Family:
     def _set_tables(self, x):
         """Set up the polynomials of the tables from the tori with labels x, and return
         which of these do not exist"""
-        tables, missing = self._model_tables(self._variables(x)[0])
+        tables = self._model_tables if self._foci_rule is None else self._fitted_tables
+        tables, missing = tables(self._variables(x)[0])
         tables = numpy.where(missing[:, None], 0.0, tables)
         self._coeffs = numpy.linalg.lstsq(
             self._basis(x, self._n)[0], tables, rcond=1e-14
@@ -1166,6 +1181,18 @@ class _Family:
         return xp.stack([x[0] - logs[0], x[1], x[2], foci[0], foci[1]]), chain
 
     # the tables: ln G_k at Chebyshev nodes in tau and the energy of the model
+
+    def _fitted_tables(self, v):
+        """_model_tables, without tori for focal lengths from a fit that are extreme
+        compared to the size or each other"""
+        with numpy.errstate(divide="ignore", invalid="ignore"):
+            size = numpy.fabs([v[0], numpy.log(v[3] / v[4])])
+        extreme = ~(numpy.max(size, axis=0) < 9.0) | ~numpy.all(
+            numpy.isfinite(v), axis=0
+        )
+        v = numpy.where(extreme, numpy.array([0.0, 0.5, 0.5, 1.0, 1.0])[:, None], v)
+        tables, missing = self._model_tables(v)
+        return tables, missing | extreme
 
     def _model_tables(self, v):
         """The energy and the coefficients of ln G_k of the tori of the Staeckel
@@ -1720,19 +1747,21 @@ class _Family:
     def _evaluate(self, t, which, sign, theta, maxiter):
         """Output of __call__ for tori t[which] and the signs of the actions"""
         theta = sign * theta
-        phi, bad = self._phases(t, which, theta, theta, maxiter)
-        # (the first of some other starting points that works)
-        for start in _STARTS:
-            todo = numpy.flatnonzero(bad)
-            if len(todo) == 0:
-                break
-            phi[:, todo], bad[todo] = self._phases(
-                t,
-                which[todo],
-                theta[:, todo],
-                theta[:, todo] + numpy.array(start)[:, None],
-                maxiter,
-            )
+        phi, bad = theta.copy(), numpy.ones(theta.shape[1], dtype=bool)
+        # The first of the starting points that works, with few iterations at first:
+        # most points need fewer, and this is much faster for a point that gets stuck
+        for niter in sorted({min(_NTRY, maxiter), maxiter}):
+            for start in _STARTS:
+                todo = numpy.flatnonzero(bad)
+                if len(todo) == 0:
+                    break
+                phi[:, todo], bad[todo] = self._phases(
+                    t,
+                    which[todo],
+                    theta[:, todo],
+                    theta[:, todo] + numpy.array(start)[:, None],
+                    niter,
+                )
         sub = _take_tori(t, which)
         xv = _phase_space(*self._coordinates(sub, phi), *sub["variables"][3:])
         xv = _mask_unconverged(xv, bad)
@@ -2146,41 +2175,25 @@ class _Family:
         """The differences between the mean of the Hamiltonian over the angles of tori
         with labels x and the energy of their Staeckel models"""
         tori = self._tori(x, integrals=True)
-        energy = numpy.empty(x.shape[1])
-        self._nphases = numpy.empty((x.shape[1], 3), dtype=int)
-        for i in range(len(energy)):
-            # double the number of points in each phase until the mean converges,
-            # with few points in the other two phases: in a disk, some phases need many
-            few, means = numpy.array([12, 12, 12]), {}
-
-            def mean_energy(n):
-                """_torus_energy, kept for numbers of points that are used again"""
-                if tuple(n) not in means:
-                    means[tuple(n)] = self._torus_energy(pot, tori, i, n)
-                return means[tuple(n)]
-
-            first, n = mean_energy(few)[0], few.copy()
-            for k in range(3):
-                trial, last = few.copy(), first
-                change, kinetic = numpy.inf, 0.0
-                while change > 1e-6 * kinetic and trial[k] < 192:
-                    trial[k] *= 2
-                    mean, kinetic = mean_energy(trial)
-                    change, last = numpy.fabs(mean - last), mean
-                # (the number before the last doubling was sufficient)
-                n[k] = trial[k] // 2 if change <= 1e-6 * kinetic else trial[k]
-            energy[i], self._nphases[i] = mean_energy(n)[0], n
-        return energy - tori["E"]
+        n = numpy.array(_NPHASES[self._torus._class])
+        energy = [self._torus_energy(pot, tori, i, n) for i in range(x.shape[1])]
+        return numpy.array(energy) - tori["E"]
 
     def _torus_energy(self, pot, tori, i, n):
-        """The means of the Hamiltonian and of the kinetic energy over the angles
-        of torus i, with n[k] points per period of phase k"""
+        """The mean of the Hamiltonian over the angles of torus i, with n[k] points per
+        period of phase k. The points are regular in t, with phase k equal to
+        t - _CROWDING[k] sin(mt)/m, with m = 1 for radial librations and 2 otherwise"""
         # (all but the radial librations repeat after half a period by symmetry)
         size = [
             nk if motion == "radial" else nk // 2
             for nk, motion in zip(n, self._motions)
         ]
         phi = 2.0 * numpy.pi * (numpy.arange(max(size)) + 0.5) / n[:, None]
+        order = numpy.array([[1.0 if m == "radial" else 2.0] for m in self._motions])
+        crowding = numpy.array(_CROWDING)[:, None]
+        # d(phase) / dt
+        dphi = 1.0 - crowding * numpy.cos(order * phi)
+        phi -= crowding * numpy.sin(order * phi) / order
         # each coordinate and its derivatives only depend on its own phase
         which = numpy.full(max(size), i)
         # (without the part for focal lengths that depend on the labels)
@@ -2191,6 +2204,7 @@ class _Family:
         y, p = ([v[k][grid[k]] for k in range(3)] for v in (y, p))
         # matrix[k,j]: the derivative of angle j with respect to phase k
         matrix = numpy.array([matrix[:, k, grid[k]] for k in range(3)])
+        dphi = numpy.array([dphi[k][grid[k]] for k in range(3)])
         foci = tori["variables"][3:, i]
         if tori["chain"] is not None:
             # (periodic on the grid, so that its derivatives follow from its Fourier
@@ -2203,14 +2217,14 @@ class _Family:
                 order *= 1.0 if motion == "radial" else 2.0
                 order = order.reshape([-1 if m == k else 1 for m in range(3)])
                 deriv = numpy.fft.ifftn(1j * order * shift, axes=(1, 2, 3)).real
-                matrix[k] += tori["dxdJ"][i].T @ deriv.reshape((3, -1))
+                matrix[k] += tori["dxdJ"][i].T @ (deriv.reshape((3, -1)) / dphi[k])
         R, vR, vT, z, vz, phi = _phase_space(y, p, *foci)
         K = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
         # d(angles) = det(matrix) d(phases)
         weight = numpy.sum(matrix[0] * numpy.cross(*matrix[1:], axis=0), axis=0)
-        weight /= numpy.sum(weight)
+        weight *= numpy.prod(dphi, axis=0)
         H = K + _evaluatePotentials(pot, R, z, phi=phi)
-        return numpy.sum(weight * H), numpy.sum(weight * K)
+        return numpy.sum(weight * H) / numpy.sum(weight)
 
     @staticmethod
     def _height_scale(aA, r2, ref=None):
@@ -2509,14 +2523,7 @@ class _FociFit:
         n, m = z.shape[1], self._phi.shape[1]
         out, lnJ = numpy.full((n, m), numpy.inf), numpy.full((3, n), numpy.inf)
         v = numpy.array([z[0] - z[3], *z[1:3], *numpy.exp(z[3:])])
-        # (nor for focal lengths that are extreme compared to the size or each other)
-        with numpy.errstate(invalid="ignore"):
-            extreme = ~(
-                numpy.max(numpy.fabs([z[0] - z[3], z[3] - z[4]]), axis=0) < 9.0
-            ) | ~numpy.all(numpy.isfinite(z), axis=0)
-        v[:, extreme] = numpy.array([0.0, 0.5, 0.5, 1.0, 1.0])[:, None]
-        tables, missing = self._family._model_tables(v)
-        missing |= extreme
+        tables, missing = self._family._fitted_tables(v)
         ok = numpy.flatnonzero(~missing & numpy.all(numpy.isfinite(tables), axis=1))
         if len(ok) > 0:
             t = self._family._set_tori(
@@ -2580,7 +2587,8 @@ class _FociFit:
             A = dlnJ[:, :3].transpose((2, 0, 1))
             inverse = -numpy.linalg.pinv(A, rcond=1e-10)
             # the change of the labels: that to the actions, and with the foci
-            back = (inverse @ (lnJ - target)[:, todo].T[:, :, None])[:, :, 0]
+            back = lnJ[:, todo] - target[:, todo]
+            back = (inverse @ back.T[:, :, None])[:, :, 0]
             along = inverse @ dlnJ[:, 3:].transpose((2, 0, 1))
             grad = numpy.einsum("mpi,pml->pil", ddiff[:3], along)
             grad += ddiff[3:].transpose((1, 2, 0))
