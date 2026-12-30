@@ -331,6 +331,15 @@ Action-Angle Coordinates
       approximation of any axisymmetric potential, through an exactly
       symplectic map.
 
+   .. grid-item-card:: Staeckel Approximation (triaxial)
+      :img-top: images/tutorials/action_angle_staeckel_triaxial.png
+      :link: tutorials/action_angle/staeckel_triaxial
+      :link-type: doc
+
+      Actions, frequencies, angles, and orbit classes (boxes and tubes)
+      in static triaxial potentials, and the inverse transformation from
+      actions and angles to phase space.
+
    .. grid-item-card:: Adiabatic Deformation Method and its Inverse
       :img-top: images/tutorials/action_angle_adiabatic_approx.png
       :link: tutorials/action_angle/adiabatic_approx
@@ -353,9 +362,9 @@ Action-Angle Coordinates
       :link: tutorials/action_angle/backends
       :link-type: doc
 
-      Derivatives of Staeckel, adiabatic, spherical, and
-      isochrone-approximation actions, and of the inverse transformation
-      of actionAngleVerticalInverse.
+      Derivatives of actions and of the inverse transformations from
+      actions and angles to phase space, also with respect to the
+      parameters of the potential.
 
 
 Distribution Functions
