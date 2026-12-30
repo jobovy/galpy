@@ -609,6 +609,18 @@ void parse_leapFuncArgs(int npot,struct potentialArg * potentialArgs,
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;
+    case 49: //CylSplinePotential
+      initCylSplinePotentialArgs(potentialArgs,pot_args);
+      potentialArgs->potentialEval= &CylSplinePotentialEval;
+      potentialArgs->planarRforce= &CylSplinePotentialPlanarRforce;
+      potentialArgs->planarphitorque= &CylSplinePotentialPlanarphitorque;
+      potentialArgs->planarR2deriv= &CylSplinePotentialPlanarR2deriv;
+      potentialArgs->planarphi2deriv= &CylSplinePotentialPlanarphi2deriv;
+      potentialArgs->planarRphideriv= &CylSplinePotentialPlanarRphideriv;
+      potentialArgs->nargs= 0;
+      potentialArgs->ntfuncs= 0;
+      potentialArgs->requiresVelocity= false;
+      break;
     case 47: //OblateStaeckelWrapperPotential, tabulated (no wrapped pot in C)
       // Six natural cubic splines (house GSL style): stream is
       // [ntab, ugrid, Uy, dUy, d2Uy, vgrid, Vy, dVy, d2Vy] then the 5 scalars

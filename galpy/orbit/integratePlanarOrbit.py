@@ -346,6 +346,12 @@ def _parse_pot(pot, t=None):
         elif (
             isinstance(p, planarPotentialFromFullPotential)
             or isinstance(p, planarPotentialFromRZPotential)
+        ) and isinstance(p._Pot, potential.CylSplinePotential):
+            pot_type.append(49)
+            pot_args.append(p._Pot._serialize_for_c())
+        elif (
+            isinstance(p, planarPotentialFromFullPotential)
+            or isinstance(p, planarPotentialFromRZPotential)
         ) and isinstance(p._Pot, potential.MultipoleExpansionPotential):
             pot_type.append(44)
             pp = p._Pot

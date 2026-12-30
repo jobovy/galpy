@@ -1284,6 +1284,40 @@ double CylindricallySeparablePotentialWrapperPotentialz2deriv(double,double,doub
 						  struct potentialArg *);
 double CylindricallySeparablePotentialWrapperPotentialPlanarR2deriv(double,double,double,
 						  struct potentialArg *);
+//CylSplinePotential
+void initCylSplinePotentialArgs(struct potentialArg *,double **);
+double CylSplinePotentialEval(double,double,double,double,
+			struct potentialArg *);
+double CylSplinePotentialRforce(double,double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialzforce(double,double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialphitorque(double,double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialR2deriv(double,double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialz2deriv(double,double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialRzderiv(double,double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialphi2deriv(double,double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialRphideriv(double,double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialzphideriv(double,double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialDens(double,double,double,double,
+			struct potentialArg *);
+double CylSplinePotentialPlanarRforce(double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialPlanarphitorque(double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialPlanarR2deriv(double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialPlanarphi2deriv(double,double,double,
+				struct potentialArg *);
+double CylSplinePotentialPlanarRphideriv(double,double,double,
+				struct potentialArg *);
 //MultipoleExpansionPotential
 void initMultipoleExpansionPotentialArgs(struct potentialArg *,
 					 double **);
