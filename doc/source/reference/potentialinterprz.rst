@@ -34,5 +34,8 @@ whole relevant part of the ``(R,z)`` plane is covered. One more time:
 .. WARNING::
    When an interpolated potential is used purely in ``C``, like during orbit integration in ``C`` or during action--angle evaluations in ``C``, there is no way for the potential to fall back onto the original potential and nonsense or NaNs will be returned. Therefore, when using ``interpRZPotential`` in ``C``, one must make sure that the whole relevant part of the ``(R,z)`` plane is covered.
 
+.. TIP::
+   :ref:`CylSplinePotential <cylspline_potential>` represents a potential by a single spline of which all forces, second derivatives, and the density are exact derivatives. It also works for non-axisymmetric potentials and outside of its grid, in Python and in C.
+
 .. autoclass:: galpy.potential.interpRZPotential
    :members: __init__
