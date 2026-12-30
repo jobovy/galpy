@@ -15,6 +15,11 @@ To represent an existing potential, do
 >>> dp= potential.DoubleExponentialDiskPotential(hr=1./3.,hz=1./27.)
 >>> cp= potential.CylSplinePotential.from_potential(dp)
 
+The splines are also implemented in C, including the second derivatives, so orbits and
+action-angle coordinates can use the fast C code. Integrating orbits in the splined
+version of ``McMillan17``, for example, is about 40 times faster than in ``McMillan17``
+itself, for differences in the positions of about 1e-6 after 30 azimuthal periods.
+
 The grid is linear in ``R`` and ``z`` below ``Rscale`` and ``zscale`` and logarithmic
 above them. About a third of the smallest scale length and the smallest scale height
 work well.

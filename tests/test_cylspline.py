@@ -303,3 +303,116 @@ def test_default():
     _compare(cs, mn, _points(), (1e-6, 1e-4, 1e-2))
     assert cs.OmegaP() == 0
     return None
+
+
+def _c_potentials():
+    kwargs = {"Rmax": 5.0, "zmax": 4.0, "nR": 30, "nz": 30}
+    bar = potential.SoftenedNeedleBarPotential(a=0.5, b=0.4, c=0.3, pa=0.4)
+    tilted = potential.RotateAndTiltWrapperPotential(
+        pot=potential.MiyamotoNagaiPotential(a=0.5, b=0.4),
+        inclination=0.3,
+        galaxy_pa=0.5,
+        offset=[0.05, 0.02, 0.1],
+    )
+    return [
+        CylSplinePotential.from_potential(
+            potential.MiyamotoNagaiPotential(a=0.5, b=0.1), amp=1.3, **kwargs
+        ),
+        CylSplinePotential.from_potential(bar, M=5, normalize=1.0, **kwargs),
+        CylSplinePotential.from_potential(tilted, M=4, zsym=False, **kwargs),
+    ]
+
+
+def _rect(o, ts):
+    # phi can differ by a multiple of 2pi
+    names = ("x", "y", "vx", "vy") + (("z", "vz") if o.dim() == 3 else ())
+    return numpy.array([getattr(o, name)(ts) for name in names])
+
+
+@pytest.mark.parametrize("which", range(3))
+def test_c_potential_and_forces(which):
+    # C evaluates the same function as Python, inside and outside of the grid
+    # (at phi=0, see below for other azimuths)
+    from galpy.potential.interpRZPotential import calc_potential_c
+
+    cs = _c_potentials()[which]
+    assert cs.hasC and cs.hasC_dxdv and cs.hasC_dxdv3d and cs.hasC_dens
+    R = numpy.array([0.0, 0.01, 0.3, 1.0, 4.9, 5.0, 5.1, 30.0])
+    z = numpy.array([-20.0, -3.9, -0.1, 0.0, 0.03, 1.0, 4.0, 4.1, 50.0])
+    for func, kwargs in (
+        (cs._evaluate, {}),
+        (cs._Rforce, {"rforce": True}),
+        (cs._zforce, {"zforce": True}),
+    ):
+        out, err = calc_potential_c(cs, R, z, **kwargs)
+        assert err == 0
+        ref = cs._amp * func(R[:, None], z[None], phi=0.0)
+        assert numpy.amax(numpy.fabs(out - ref)) < 1e-10
+    return None
+
+
+@pytest.mark.parametrize("which", range(3))
+def test_c_orbit(which):
+    # Orbits in C are those in Python, in 3D and in the plane, also those that
+    # leave the grid, and also their deviations, which use the second derivatives
+    from galpy.orbit import Orbit
+
+    cs = _c_potentials()[which]
+    ts = numpy.linspace(0.0, 10.0, 51)
+    vxvv = numpy.array([[1.0, 0.1, 0.9, 0.1, 0.1, 0.3], [4.5, 1.3, 0.4, 3.0, 0.8, 2.0]])
+    kwargs = {"rtol": 1e-12, "atol": 1e-12}
+    for vv in (vxvv, vxvv[:, [0, 1, 2, 5]]):
+        pot = cs if vv.shape[1] == 6 else cs.toPlanar()
+        o, oc = Orbit(vv), Orbit(vv)
+        o.integrate(ts, pot, method="dop853", **kwargs)
+        oc.integrate(ts, pot, method="dop853_c", **kwargs)
+        assert numpy.amax(numpy.fabs(_rect(o, ts) - _rect(oc, ts))) < 1e-7
+        if vv.shape[1] == 6:
+            assert numpy.amax(numpy.hypot(oc.R(ts), oc.z(ts))) > 6.5
+        for x in vv:
+            o, oc = Orbit(x), Orbit(x)
+            dx = numpy.linspace(0.1, 1.0, len(x))
+            o.integrate_dxdv(dx, ts, pot, method="dop853", **kwargs)
+            oc.integrate_dxdv(dx, ts, pot, method="dop853_c", **kwargs)
+            diff = numpy.fabs(o.getOrbit_dxdv() - oc.getOrbit_dxdv())
+            assert numpy.amax(diff) < 1e-5
+    return None
+
+
+@pytest.mark.parametrize("which", range(3))
+def test_c_density(which):
+    # The density in C is used for dynamical friction
+    from galpy.orbit import Orbit
+
+    cs = _c_potentials()[which]
+    df = potential.ChandrasekharDynamicalFrictionForce(
+        GMs=0.01, dens=cs, sigmar=lambda r: 0.5
+    )
+    ts = numpy.linspace(0.0, 5.0, 51)
+    o, oc = (Orbit([1.0, 0.1, 0.9, 0.1, 0.1, 0.3]) for _ in range(2))
+    o.integrate(ts, cs + df, method="dop853")
+    oc.integrate(ts, cs + df, method="dop853_c")
+    assert numpy.amax(numpy.fabs(_rect(o, ts) - _rect(oc, ts))) < 1e-6
+    if which == 0:
+        # and almost along the axis
+        o, oc = (Orbit([1e-7, 0.0, 0.0, 0.1, 0.1, 0.0]) for _ in range(2))
+        ts = numpy.linspace(0.0, 0.2, 5)
+        o.integrate(ts, cs + df, method="dop853")
+        oc.integrate(ts, cs + df, method="dop853_c")
+        assert numpy.amax(numpy.fabs(o.z(ts) - oc.z(ts))) < 1e-6
+    return None
+
+
+def test_c_actions():
+    from galpy.actionAngle import actionAngleStaeckel
+
+    mn = potential.MiyamotoNagaiPotential(a=0.5, b=0.1)
+    cs = CylSplinePotential.from_potential(mn)
+    x = (1.0, 0.1, 0.8, 0.1, 0.05)
+    js = [
+        numpy.array(actionAngleStaeckel(pot=p, delta=0.4, c=c)(*x)).ravel()
+        for p, c in ((cs, True), (cs, False), (mn, True))
+    ]
+    assert numpy.amax(numpy.fabs(js[0] - js[1])) < 1e-6
+    assert numpy.amax(numpy.fabs(js[0] - js[2])) < 1e-6
+    return None
