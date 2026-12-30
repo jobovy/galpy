@@ -89,15 +89,17 @@ _MAXKEEP = 5000
 _NTAU, _NENERGY = 16, 5
 _NPHASE, _NPHASEMAX = 32, 256
 # numbers of points per period of each phase for the mean energy of a torus, and how much
-# closer than on average those of the vertical phase are to each other in the plane, where
-# the potential of a thin disk changes over a small part of the period
+# closer than on average they are to each other where the phase is zero (when positive) or
+# half a period of the motion later (when negative): the time spent close to apocenter by
+# orbits that are large compared to the focal lengths, and the potential of a thin disk
+# close to the plane, change over a small part of the period
 _NPHASES = {
     "box": (128, 48, 64),
-    "short-axis tube": (48, 48, 96),
+    "short-axis tube": (64, 48, 96),
     "inner long-axis tube": (144, 24, 144),
     "outer long-axis tube": (48, 48, 96),
 }
-_CROWDING = 0.85
+_CROWDING = (-0.7, 0.0, 0.85)
 # number of orders of the polynomials for the focal lengths of a family in each label,
 # number of fits, and strength of the preference for the polynomials of the previous fit
 _NFOCI, _NFIT, _FITPRIOR = 3, 2, 0.3
@@ -1869,17 +1871,19 @@ class _Family:
 
     def _torus_energy(self, pot, tori, i, n):
         """The mean of the Hamiltonian over the angles of torus i, with n[k] points per
-        period of phase k. The points are regular in t, with the vertical phase
-        t - _CROWDING sin(2t)/2, which is in the plane at 0 and pi"""
+        period of phase k. The points are regular in t, with phase k equal to
+        t - _CROWDING[k] sin(mt)/m, with m = 1 for radial librations and 2 otherwise"""
         # (all but the radial librations repeat after half a period by symmetry)
         size = [
             nk if motion == "radial" else nk // 2
             for nk, motion in zip(n, self._motions)
         ]
         phi = 2.0 * numpy.pi * (numpy.arange(max(size)) + 0.5) / n[:, None]
-        # d(vertical phase) / dt
-        dphi = 1.0 - _CROWDING * numpy.cos(2.0 * phi[2])
-        phi[2] -= _CROWDING * numpy.sin(2.0 * phi[2]) / 2.0
+        order = numpy.array([[1.0 if m == "radial" else 2.0] for m in self._motions])
+        crowding = numpy.array(_CROWDING)[:, None]
+        # d(phase) / dt
+        dphi = 1.0 - crowding * numpy.cos(order * phi)
+        phi -= crowding * numpy.sin(order * phi) / order
         # each coordinate and its derivatives only depend on its own phase
         which = numpy.full(max(size), i)
         # (without the part for focal lengths that depend on the labels)
@@ -1890,7 +1894,7 @@ class _Family:
         y, p = ([v[k][grid[k]] for k in range(3)] for v in (y, p))
         # matrix[k,j]: the derivative of angle j with respect to phase k
         matrix = numpy.array([matrix[:, k, grid[k]] for k in range(3)])
-        dphi = dphi[grid[2]]
+        dphi = numpy.array([dphi[k][grid[k]] for k in range(3)])
         foci = tori["variables"][3:, i]
         if tori["chain"] is not None:
             # (periodic on the grid, so that its derivatives follow from its Fourier
@@ -1903,12 +1907,12 @@ class _Family:
                 order *= 1.0 if motion == "radial" else 2.0
                 order = order.reshape([-1 if m == k else 1 for m in range(3)])
                 deriv = numpy.fft.ifftn(1j * order * shift, axes=(1, 2, 3)).real
-                deriv = deriv.reshape((3, -1)) / (dphi if k == 2 else 1.0)
-                matrix[k] += tori["dxdJ"][i].T @ deriv
+                matrix[k] += tori["dxdJ"][i].T @ (deriv.reshape((3, -1)) / dphi[k])
         R, vR, vT, z, vz, phi = _phase_space(y, p, *foci)
         K = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
         # d(angles) = det(matrix) d(phases)
-        weight = numpy.sum(matrix[0] * numpy.cross(*matrix[1:], axis=0), axis=0) * dphi
+        weight = numpy.sum(matrix[0] * numpy.cross(*matrix[1:], axis=0), axis=0)
+        weight *= numpy.prod(dphi, axis=0)
         H = K + _evaluatePotentials(pot, R, z, phi=phi)
         return numpy.sum(weight * H) / numpy.sum(weight)
 
