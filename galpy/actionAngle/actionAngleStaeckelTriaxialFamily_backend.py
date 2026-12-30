@@ -45,9 +45,12 @@ _NPHASES = {
     "inner long-axis tube": (144, 24, 96),
     "outer long-axis tube": (48, 48, 96),
 }
-# how much closer than on average the points of the vertical phase are to each other in the
-# plane then, where the potential of a thin disk changes over a small part of the period
-_CROWDING = 0.85
+# how much closer than on average the points of each phase are to each other then, where
+# the phase is zero (when positive) or half a period of the motion later (when negative):
+# the time spent close to apocenter by orbits that are large compared to the focal lengths,
+# and the potential of a thin disk close to the plane, change over a small part of the
+# period
+_CROWDING = (-0.7, 0.0, 0.85)
 # number of points that are evaluated at once for it
 _NENERGYPOINTS = 2**20
 
@@ -222,7 +225,7 @@ def set_up(family, aA, ref):
     out._exists = ~xp.any(missing)
     out._coeffs = matrix @ _pick(xp, ~missing, tables, 0.0)
     z, matrix = _grid(family, family._nenergy, ref)
-    nphases, crowding = getattr(family, "_nphases", None), 0.0
+    nphases, crowding = getattr(family, "_nphases", None), (0.0, 0.0, 0.0)
     if nphases is None:
         nphases = numpy.tile(_NPHASES[family._torus._class], (z.shape[1], 1))
         crowding = _CROWDING
@@ -254,8 +257,8 @@ def _energy_differences(family, pot, x, nphases, crowding):
 
 def _mean_energy(family, pot, tori, which, n, size, crowding):
     """The mean of the Hamiltonian over the angles of the tori which, see
-    _Family._torus_energy. The points are regular in t, with the vertical phase
-    t - crowding sin(2t)/2, which is in the plane at 0 and pi"""
+    _Family._torus_energy. The points are regular in t, with phase k equal to
+    t - crowding[k] sin(mt)/m, with m = 1 for radial librations and 2 otherwise"""
     from ..potential.Potential import _evaluatePotentials
     from .actionAngleStaeckelTriaxialInverse import (
         _foci_shift,
@@ -265,9 +268,12 @@ def _mean_energy(family, pot, tori, which, n, size, crowding):
 
     xp, m, longest = get_namespace(tori["x"]), len(which), max(size)
     phi = 2.0 * numpy.pi * (numpy.arange(longest) + 0.5) / n[:, None]
-    # d(vertical phase) / dt at the points of the grid of the three phases
-    dphi = 1.0 - crowding * numpy.cos(2.0 * phi[2])[numpy.indices(size)[2].ravel()]
-    phi[2] -= crowding * numpy.sin(2.0 * phi[2]) / 2.0
+    order = numpy.array([[1.0 if v == "radial" else 2.0] for v in family._motions])
+    crowding = numpy.array(crowding)[:, None]
+    # d(phase) / dt at the points of the grid of the three phases
+    dphi = 1.0 - crowding * numpy.cos(order * phi)
+    dphi = [dphi[k][index.ravel()] for k, index in enumerate(numpy.indices(size))]
+    phi -= crowding * numpy.sin(order * phi) / order
     phi = xp.tile(like(tori["x"], phi), (1, m))
     row = xp.reshape(xp.broadcast_to(which[:, None], (m, longest)), (-1,))
     fixed = dict(tori, chain=None)
@@ -304,8 +310,7 @@ def _mean_energy(family, pot, tori, which, n, size, crowding):
             deriv = xp.real(
                 xp.fft.ifftn(1j * like(y[0], order) * shift, axes=(2, 3, 4))
             )
-            if k == 2:
-                deriv = xp.reshape(deriv, (3, m, -1)) / like(y[0], dphi)
+            deriv = xp.reshape(deriv, (3, m, -1)) / like(y[0], dphi[k])
             change = xp.einsum("plj,lp->jp", dxdJ, xp.reshape(deriv, (3, -1)))
             matrix[k] = [a + change[j] for j, a in enumerate(matrix[k])]
     R, vR, vT, z, vz, phi = _phase_space(y, p, *foci)
@@ -313,7 +318,7 @@ def _mean_energy(family, pot, tori, which, n, size, crowding):
     a, b, c = matrix
     weight = sum(a[i] * (b[i - 2] * c[i - 1] - b[i - 1] * c[i - 2]) for i in range(3))
     weight, H = (xp.reshape(v, (m, -1)) for v in (weight, H))
-    weight = weight * like(weight, dphi)
+    weight = weight * like(weight, dphi[0] * dphi[1] * dphi[2])
     return xp.sum(weight * H, axis=1) / xp.sum(weight, axis=1)
 
 
