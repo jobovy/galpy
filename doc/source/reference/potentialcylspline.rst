@@ -54,6 +54,17 @@ the points returned by ``CylSplinePotential.grid``:
 >>> Phi= potential.MiyamotoNagaiPotential(a=0.5,b=0.1)(R[:,None],z)
 >>> cp= potential.CylSplinePotential(Phi_cos=[Phi],Rmax=20.,zmax=20.)
 
+The potential can be evaluated with ``jax`` and ``torch`` arrays, on a CPU or GPU, and all
+of its derivatives with respect to the coordinates are exact. It can also be differentiated
+with respect to the parameters of the potential or density that it represents, for example,
+
+>>> import jax
+>>> jax.config.update("jax_enable_x64",True)
+>>> def Rforce(a):
+...     mp= potential.MiyamotoNagaiPotential(a=a,b=0.1)
+...     return potential.CylSplinePotential.from_potential(mp).Rforce(1.,0.1)
+>>> jax.grad(Rforce)(0.5)
+
 Outside of the grid, the potential is extrapolated with multipoles that are fit to the
 potential and forces at the edge. This is approximate, so choose ``Rmax`` and ``zmax``
 such that the grid covers the region of interest.
