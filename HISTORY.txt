@@ -1038,7 +1038,8 @@ at release.]
   wrong focal length for families with ``delta='fit'`` (radii wrong by up to tens
   of percent) and returned finite values for points that are not on a torus.
 
-- [slot 88]
+- ``actionAngleStaeckelInverse.from_forward``: set up the inverse of an
+  ``actionAngleStaeckel`` instance.
 
 - [slot 89]
 

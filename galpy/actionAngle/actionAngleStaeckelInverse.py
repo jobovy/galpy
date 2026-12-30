@@ -63,7 +63,7 @@ from .actionAngleInverseUtil import (
     _spec_eval,
 )
 from .actionAngleIsochroneInverse import actionAngleIsochroneInverse
-from .actionAngleStaeckel import _focal_length_of
+from .actionAngleStaeckel import _focal_length_of, actionAngleStaeckel
 
 # The points of an array evaluation on a family are grouped by the numbers of
 # harmonics of their cells, and every group is one vectorized pass with a
@@ -393,6 +393,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     # the coefficients of the fitted focal length (delta='fit')
     _delta_fit = None
     _delta_callable = None
+    # the range of tori for which it was fitted
+    _fit_range = None
     _MODEL_STATE = "_delta _ush_cache _reach_cache _u_turning_memo _reach_v".split()
 
     def __getstate__(self):
@@ -864,6 +866,74 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         if self._interp:
             self._check_folds()
         return None
+
+    @classmethod
+    def from_forward(cls, aA, **kwargs):
+        """
+        Set up the transformation (J,theta) -> (x,v) that inverts that of an actionAngleStaeckel instance.
+
+        Parameters
+        ----------
+        aA : actionAngleStaeckel instance
+            The transformation (x,v) -> (J,theta), which supplies the potential, the focal length, and the reference curve. All points along a torus have to be transformed in the same Staeckel model: the potential has to be of Staeckel form with the focal length of the instance, or the instance has to be set up with a rule for the reference curve (u0=) or with a focal length that follows the tori (delta='fit' or a callable). Without these, the reference curve of actionAngleStaeckel passes through each point itself, such that there are no tori to invert.
+        **kwargs
+            Other keywords of actionAngleStaeckelInverse: the tori (Es=, Lzs=, I3s= or jrs=, Lzs=, jzs=) or setup_interp=True and the grid of a family, for which Rmin=, Rmax=, and Rinf= are by default those of the fit for delta='fit'; pot=, delta=, and u0= cannot be given.
+
+        Returns
+        -------
+        actionAngleStaeckelInverse instance
+            Such that aA(x,v) returns (J,theta) for its (x,v) at (J,theta), for a family up to the error of its interpolation.
+
+        Notes
+        -----
+        - 2026-12-30 - Written - Bovy (UofT)
+        """
+        if not isinstance(aA, actionAngleStaeckel):
+            raise TypeError("from_forward requires an actionAngleStaeckel instance")
+        for key in ("pot", "delta", "u0"):
+            if key in kwargs:
+                raise TypeError(
+                    f"{key}= cannot be given to from_forward: the forward "
+                    "transformation supplies it"
+                )
+        rules = aA._inverse
+        if rules is not None:
+            setup = {"pot": rules._pot}
+            if rules._delta_rule is not None:
+                fam = rules._rule_family
+                # (the fit is not done again)
+                setup["delta"] = (
+                    fam.delta if fam._delta_fit is not None else rules._delta_callable
+                )
+                if setup["delta"] is None:
+                    raise RuntimeError(
+                        "The callable delta= of the tori was not pickled with them"
+                    )
+                if kwargs.get("setup_interp", False) and "target" not in kwargs:
+                    for key, val in (fam._fit_range or {}).items():
+                        kwargs.setdefault(key, val)
+            elif _focal_length_of(rules._pot) is None:
+                setup["delta"] = rules._delta
+            if rules._adaptive:
+                setup["u0"] = rules._u0_rule
+            elif "delta" in setup and rules._delta_rule is None:
+                setup["u0"] = rules._staeckelwrap._u0
+        elif _focal_length_of(aA._pot) is not None and numpy.all(
+            numpy.fabs(aA._delta / _focal_length_of(aA._pot) - 1.0) <= 1e-14
+        ):
+            setup = {"pot": aA._pot}
+        else:
+            raise ValueError(
+                "This actionAngleStaeckel instance uses a different Staeckel model for "
+                "each point along an orbit, such that it has no inverse; set it up with "
+                "a rule for the reference curve (for example, u0='torus') or with "
+                "delta='fit'"
+            )
+        if aA._roSet:
+            kwargs.setdefault("ro", aA._ro)
+        if aA._voSet:
+            kwargs.setdefault("vo", aA._vo)
+        return cls(**setup, **kwargs)
 
     def _setup_staeckel(self, pot, delta, u0):
         """The Staeckel model the tori live in: the potential itself when it
@@ -3564,6 +3634,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         """The box in (L_z, w_E, w_I) of the grid of a family (_setup_grid)
         and the grid's angular momenta: the tori for which a focal length is
         fitted (_setup_delta_fit)"""
+        self._box_radii = {"Rmin": Rmin, "Rmax": Rmax, "Rinf": Rinf}
         if Rinf <= Rmax:
             raise ValueError(
                 "Rinf has to exceed Rmax: it is the apocentre in the plane of "
@@ -4032,6 +4103,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         to about the range of their optima (_delta_fitted). The fit is then
         held fixed: the family's nodes and derivative tables are those of
         the limited polynomial (_setup_delta_tab)"""
+        if self._target is None:
+            self._fit_range = self._box_radii
         deg, box = self._delta_deg, self._box
         w, f, L = (
             t.ravel()

@@ -18303,6 +18303,105 @@ def test_actionAngleStaeckel_u0_rules(delta, u0):
     return None
 
 
+def test_actionAngleStaeckelInverse_from_forward():
+    # the inverse of a forward transformation: explicit tori for all rules
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import (
+        KuzminKutuzovStaeckelPotential,
+        MWPotential2014,
+        OblateStaeckelWrapperPotential,
+    )
+
+    J = numpy.array([[0.05, 0.02], [1.0, -0.9], [0.02, 0.05]])
+    angs = numpy.array([[1.0, 4.0], [2.0, 5.0], [3.0, 0.5]])
+    tori = {"jrs": J[0], "Lzs": J[1], "jzs": J[2], "mm_npt": 64, "progressbar": False}
+    fit = {"Rmin": 0.85, "Rmax": 1.15, "Rinf": 2.5, "delta_deg": (1, 1, 1)}
+    kks = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=3.0, Delta=0.6)
+    wrap = OblateStaeckelWrapperPotential(pot=MWPotential2014, delta=0.45, u0=1.2)
+    mw = {"pot": MWPotential2014}
+    for setup in (
+        {"delta": "fit", **fit, **mw},
+        {"delta": lambda E, Lz, f: 0.45 + 0.03 * Lz + 0.02 * f, **mw},
+        {"delta": 0.45, "u0": "torus", **mw},
+        {"delta": 0.45, "u0": "shell", **mw},
+        {"delta": 0.45, "u0": 1.2, **mw},
+        {"pot": kks},
+        {"pot": kks, "u0": "torus"},
+        {"pot": wrap},
+    ):
+        aA = actionAngleStaeckel(order=30, **setup)
+        aAI = actionAngleStaeckelInverse.from_forward(aA, **tori)
+        # and from the forward transformation that is set up from that inverse
+        again = actionAngleStaeckelInverse.from_forward(
+            actionAngleStaeckel.from_inverse(aAI), **tori
+        )
+        x = aAI(*J, *angs)
+        assert numpy.allclose(x, again(*J, *angs), rtol=0.0, atol=1e-9)
+        out = numpy.array(aA.actionsFreqsAngles(*x))
+        dang = (out[6:] - angs + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.amax(numpy.fabs(out[:3] - J)) < 1e-6
+        assert numpy.amax(numpy.fabs(out[3:6] - aAI.Freqs(*J))) < 1e-5
+        assert numpy.amax(numpy.fabs(dang)) < 1e-5
+    return None
+
+
+def test_actionAngleStaeckelInverse_from_forward_family():
+    # a family for delta='fit' has the range of the fit, and the same units
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014
+
+    fit = {"Rmin": 0.85, "Rmax": 1.15, "Rinf": 2.5, "delta_deg": (1, 1, 1)}
+    grid = {"setup_interp": True, "nE": 4, "nLz": 4, "nI3": 4, "progressbar": False}
+    aA = actionAngleStaeckel(pot=MWPotential2014, delta="fit", ro=8.0, vo=220.0, **fit)
+    aAI = actionAngleStaeckelInverse.from_forward(aA, **grid)
+    ref = actionAngleStaeckelInverse(
+        pot=MWPotential2014, delta="fit", ro=8.0, vo=220.0, **grid, **fit
+    )
+    args = (0.02, 1.0, 0.01, 1.0, 2.0, 3.0)
+    x = aAI(*args, use_physical=False)
+    assert numpy.allclose(x, ref(*args, use_physical=False), rtol=0.0, atol=1e-6)
+    assert numpy.allclose(aAI(*args)[0], 8.0 * x[0], rtol=1e-10)
+    return None
+
+
+def test_actionAngleStaeckelInverse_from_forward_errors():
+    import pickle
+
+    from galpy.actionAngle import (
+        actionAngleSpherical,
+        actionAngleStaeckel,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential, MWPotential2014
+
+    from_forward = actionAngleStaeckelInverse.from_forward
+    with pytest.raises(TypeError, match="requires an actionAngleStaeckel instance"):
+        from_forward(actionAngleSpherical(pot=LogarithmicHaloPotential()))
+    plain = actionAngleStaeckel(pot=MWPotential2014, delta=0.45)
+    with pytest.raises(ValueError, match="it has no inverse"):
+        from_forward(plain)
+    torus = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, u0="torus")
+    with pytest.raises(TypeError, match="delta= cannot be given to from_forward"):
+        from_forward(torus, delta=0.5)
+    # a family with a callable that was pickled does not have its callable anymore
+    aAI = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta=lambda E, Lz, f: 0.45 + 0.0 * E,
+        setup_interp=True,
+        Rmin=0.85,
+        Rmax=1.15,
+        Rinf=2.5,
+        nE=4,
+        nLz=4,
+        nI3=4,
+        progressbar=False,
+    )
+    aA = actionAngleStaeckel.from_inverse(pickle.loads(pickle.dumps(aAI)))
+    with pytest.raises(RuntimeError, match="was not pickled"):
+        from_forward(aA)
+    return None
+
+
 def test_actionAngleStaeckel_rules_nearaxis():
     # points close to the axis that are on no torus of the rule are transformed
     # as without a rule, with a warning; unbound points are as without a rule
