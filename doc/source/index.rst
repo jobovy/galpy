@@ -154,6 +154,15 @@ Potentials
       (SCF) or multipole expansions, including time-dependent and
       disky potentials.
 
+   .. grid-item-card:: Spline Potentials
+      :img-top: images/tutorials/potentials_cylspline.png
+      :link: tutorials/potentials/cylspline
+      :link-type: doc
+
+      Speed up slow potentials and obtain the potential of any
+      density, including thin disks and bars, using splines in
+      cylindrical coordinates.
+
    .. grid-item-card:: Dissipative Forces
       :img-top: images/tutorials/potentials_dissipative.png
       :link: tutorials/potentials/dissipative
