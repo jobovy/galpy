@@ -88,6 +88,16 @@ _MAXKEEP = 5000
 # of the energy, and of points in the elliptic phase, doubled until the series converge
 _NTAU, _NENERGY = 16, 5
 _NPHASE, _NPHASEMAX = 32, 256
+# numbers of points per period of each phase for the mean energy of a torus, and how much
+# closer than on average those of the vertical phase are to each other in the plane, where
+# the potential of a thin disk changes over a small part of the period
+_NPHASES = {
+    "box": (128, 48, 64),
+    "short-axis tube": (48, 48, 96),
+    "inner long-axis tube": (144, 24, 144),
+    "outer long-axis tube": (48, 48, 96),
+}
+_CROWDING = 0.85
 # number of orders of the polynomials for the focal lengths of a family in each label,
 # number of fits, and strength of the preference for the polynomials of the previous fit
 _NFOCI, _NFIT, _FITPRIOR = 3, 2, 0.3
@@ -1853,40 +1863,23 @@ class _Family:
         """The differences between the mean of the Hamiltonian over the angles of tori
         with labels x and the energy of their Staeckel models"""
         tori = self._tori(x, integrals=True)
-        energy = numpy.empty(x.shape[1])
-        for i in range(len(energy)):
-            # double the number of points in each phase until the mean converges,
-            # with few points in the other two phases: in a disk, some phases need many
-            few, means = numpy.array([12, 12, 12]), {}
-
-            def mean_energy(n):
-                """_torus_energy, kept for numbers of points that are used again"""
-                if tuple(n) not in means:
-                    means[tuple(n)] = self._torus_energy(pot, tori, i, n)
-                return means[tuple(n)]
-
-            first, n = mean_energy(few)[0], few.copy()
-            for k in range(3):
-                trial, last = few.copy(), first
-                change, kinetic = numpy.inf, 0.0
-                while change > 1e-6 * kinetic and trial[k] < 192:
-                    trial[k] *= 2
-                    mean, kinetic = mean_energy(trial)
-                    change, last = numpy.fabs(mean - last), mean
-                # (the number before the last doubling was sufficient)
-                n[k] = trial[k] // 2 if change <= 1e-6 * kinetic else trial[k]
-            energy[i] = mean_energy(n)[0]
-        return energy - tori["E"]
+        n = numpy.array(_NPHASES[self._torus._class])
+        energy = [self._torus_energy(pot, tori, i, n) for i in range(x.shape[1])]
+        return numpy.array(energy) - tori["E"]
 
     def _torus_energy(self, pot, tori, i, n):
-        """The means of the Hamiltonian and of the kinetic energy over the angles
-        of torus i, with n[k] points per period of phase k"""
+        """The mean of the Hamiltonian over the angles of torus i, with n[k] points per
+        period of phase k. The points are regular in t, with the vertical phase
+        t - _CROWDING sin(2t)/2, which is in the plane at 0 and pi"""
         # (all but the radial librations repeat after half a period by symmetry)
         size = [
             nk if motion == "radial" else nk // 2
             for nk, motion in zip(n, self._motions)
         ]
         phi = 2.0 * numpy.pi * (numpy.arange(max(size)) + 0.5) / n[:, None]
+        # d(vertical phase) / dt
+        dphi = 1.0 - _CROWDING * numpy.cos(2.0 * phi[2])
+        phi[2] -= _CROWDING * numpy.sin(2.0 * phi[2]) / 2.0
         # each coordinate and its derivatives only depend on its own phase
         which = numpy.full(max(size), i)
         # (without the part for focal lengths that depend on the labels)
@@ -1897,6 +1890,7 @@ class _Family:
         y, p = ([v[k][grid[k]] for k in range(3)] for v in (y, p))
         # matrix[k,j]: the derivative of angle j with respect to phase k
         matrix = numpy.array([matrix[:, k, grid[k]] for k in range(3)])
+        dphi = dphi[grid[2]]
         foci = tori["variables"][3:, i]
         if tori["chain"] is not None:
             # (periodic on the grid, so that its derivatives follow from its Fourier
@@ -1909,14 +1903,14 @@ class _Family:
                 order *= 1.0 if motion == "radial" else 2.0
                 order = order.reshape([-1 if m == k else 1 for m in range(3)])
                 deriv = numpy.fft.ifftn(1j * order * shift, axes=(1, 2, 3)).real
-                matrix[k] += tori["dxdJ"][i].T @ deriv.reshape((3, -1))
+                deriv = deriv.reshape((3, -1)) / (dphi if k == 2 else 1.0)
+                matrix[k] += tori["dxdJ"][i].T @ deriv
         R, vR, vT, z, vz, phi = _phase_space(y, p, *foci)
         K = (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
         # d(angles) = det(matrix) d(phases)
-        weight = numpy.sum(matrix[0] * numpy.cross(*matrix[1:], axis=0), axis=0)
-        weight /= numpy.sum(weight)
+        weight = numpy.sum(matrix[0] * numpy.cross(*matrix[1:], axis=0), axis=0) * dphi
         H = K + _evaluatePotentials(pot, R, z, phi=phi)
-        return numpy.sum(weight * H), numpy.sum(weight * K)
+        return numpy.sum(weight * H) / numpy.sum(weight)
 
     @staticmethod
     def _height_scale(aA, r2):

@@ -21139,6 +21139,45 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_unbound():
     return None
 
 
+@pytest.mark.parametrize("orbit_class", ["short-axis tube", "inner long-axis tube"])
+def test_actionAngleStaeckelTriaxialInverse_family_energy(orbit_class, monkeypatch):
+    # the frequencies of a family do not change for more and differently spaced
+    # points for the mean energies of its tori, also for tubes in a thin disk
+    import importlib
+
+    from galpy.potential import LogarithmicHaloPotential, MiyamotoNagaiPotential
+
+    module = importlib.import_module(
+        "galpy.actionAngle.actionAngleStaeckelTriaxialInverse"
+    )
+    if orbit_class == "short-axis tube":
+        pot = LogarithmicHaloPotential(amp=0.6, b=0.9, q=0.85, core=0.2)
+        pot += MiyamotoNagaiPotential(amp=0.6, a=0.4, b=0.03)
+        # (regular points converge slowly in the disk)
+        many, crowding = (64, 64, 192), 0.7
+    else:
+        pot = LogarithmicHaloPotential(amp=1.0, b=0.9, q=0.75, core=0.2)
+        many, crowding = (192, 48, 192), 0.0
+    setup = lambda: module.actionAngleStaeckelTriaxialInverse(
+        pot=pot,
+        delta1=0.33,
+        delta2=0.46,
+        orbit_class=orbit_class,
+        setup_interp=True,
+        nR=3,
+        nshape=5,
+    )
+    aAI = setup()
+    # actions of tori between those of the grid
+    js = aAI._family._tori(aAI._family._between())["J"]
+    freqs = numpy.array(aAI.Freqs(*js))
+    monkeypatch.setitem(module._NPHASES, orbit_class, many)
+    monkeypatch.setattr(module, "_CROWDING", crowding)
+    ref = numpy.array(setup().Freqs(*js))
+    assert numpy.all(numpy.fabs(freqs / ref - 1.0) < 1e-4)
+    return None
+
+
 def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
     from galpy.actionAngle import (
         actionAngleStaeckelTriaxial,
