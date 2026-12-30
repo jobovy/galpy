@@ -6,7 +6,8 @@
 # the potential against finite differences of the numpy path, and at the
 # turning points against those of nearby points; the increase of the order,
 # unbound orbits, vmap, float32, and the estimate of the focal lengths; orbits
-# with small amplitudes, and potentials with other axes or their own focal lengths
+# with small amplitudes, and potentials with other axes or their own focal lengths;
+# from_inverse
 ###############################################################################
 import functools
 import sys
@@ -18,6 +19,7 @@ import pytest
 from galpy.actionAngle import (
     UnboundError,
     actionAngleStaeckelTriaxial,
+    actionAngleStaeckelTriaxialInverse,
     estimateDeltaStaeckelTriaxial,
     estimateRotationStaeckelTriaxial,
 )
@@ -33,6 +35,7 @@ from galpy.potential import (
     RotateAndTiltWrapperPotential,
     TriaxialNFWPotential,
 )
+from galpy.util import galpyWarning
 
 pytestmark = pytest.mark.backend_managed
 
@@ -584,3 +587,138 @@ def test_numpy_after_backend(backend):
         aA(*_arr(backend, _ORBITS.T, requires_grad=True))
     for method in (aA, aA.actionsFreqsAngles, aA.EccZmaxRperiRap):
         assert all(isinstance(o, numpy.ndarray) for o in method(*_ORBITS.T))
+
+
+# actionAngleStaeckelTriaxial.from_inverse: each point has the Staeckel potential of
+# its torus. In a potential that is not of Staeckel form, points on tori of each class
+_TORI = numpy.array(
+    [[0.4, 0.1, 0.15], [0.06, -0.8, 0.1], [0.486, 0.0094, 0.385], [0.05, 0.1, -0.9]]
+)
+# (delta1, delta2, core)
+_FROMPARAMS = numpy.array([0.23, 0.3, 0.2])
+
+
+@functools.lru_cache(maxsize=None)
+def _inverse(orbit_class=None):
+    js = _TORI if orbit_class is None else _TORI[[_CLASSES.index(orbit_class)]]
+    return actionAngleStaeckelTriaxialInverse(
+        pot=LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2),
+        delta1=0.23,
+        delta2=0.3,
+        orbit_class=orbit_class,
+        **dict(zip(("jrs", "jphis", "jzs"), js.T)),
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def _torus_points():
+    """A point on each of the tori and all outputs there"""
+    angles = numpy.random.RandomState(1).uniform(0.0, 2.0 * numpy.pi, size=(3, 4))
+    xv = numpy.array(_inverse()(*_TORI.T, *angles))
+    aA = actionAngleStaeckelTriaxial.from_inverse(_inverse())
+    return xv, numpy.array(aA.actionsFreqsAngles(*xv) + aA.EccZmaxRperiRap(*xv))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_from_inverse(backend):
+    xv, expected = _torus_points()
+    aA = actionAngleStaeckelTriaxial.from_inverse(_inverse())
+    x = _arr(backend, xv)
+    out = tuple(aA.actionsFreqsAngles(*x)) + tuple(aA.EccZmaxRperiRap(*x))
+    assert all(type(o) is type(x) for o in out)
+    diff = _wrap([as_numpy(o) - e for o, e in zip(out, expected)])
+    assert numpy.all(numpy.fabs(diff) < 1e-9)
+    assert list(aA.orbit_class(*x)) == _CLASSES
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_from_inverse_other_class(backend):
+    # for the inverse of a single class: points on tori of all classes (which are
+    # found in a second attempt) and at rest at the center, where there is no torus
+    xv, expected = _torus_points()
+    xv = numpy.column_stack((xv, numpy.zeros(6)))
+    aA = actionAngleStaeckelTriaxial.from_inverse(_inverse("outer long-axis tube"))
+    with pytest.warns(galpyWarning) as record:
+        out = numpy.array([as_numpy(o) for o in aA(*_arr(backend, xv))])
+    messages = " ".join(str(w.message) for w in record)
+    assert "No torus of the inverse was found through 1 of the 5 points" in messages
+    assert "The tori found through 3 of the 5 points" in messages
+    assert numpy.all(numpy.isnan(out[:, 4]))
+    assert numpy.all(numpy.fabs(out[:, :4] - expected[:3]) < 1e-9)
+
+
+@functools.lru_cache(maxsize=None)
+def _from_inverse_jacobian():
+    """The derivatives [output,coordinate,point] of all outputs, from differences"""
+    xv = _torus_points()[0]
+    aA = actionAngleStaeckelTriaxial.from_inverse(_inverse())
+    f = lambda x: numpy.array(aA.actionsFreqsAngles(*x) + aA.EccZmaxRperiRap(*x))
+    jac = []
+    for unit in numpy.eye(6)[:, :, None]:
+        d = lambda h, unit=unit: _wrap(f(xv + h * unit) - f(xv - h * unit))
+        jac.append((8.0 * d(1e-4) - d(2e-4)) / 1.2e-3)
+    return numpy.array(jac).transpose((1, 0, 2))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_from_inverse_derivatives(backend):
+    xv, expected = _torus_points()
+    ref = _from_inverse_jacobian()
+    aA = actionAngleStaeckelTriaxial.from_inverse(_inverse())
+    if backend == "jax":
+        # (forward mode over all points, for the time to compile it)
+        f = lambda x: jnp.stack(aA.actionsFreqsAngles(*x))
+        push = lambda t: jax.jvp(f, (jnp.asarray(xv),), (t * jnp.ones((6, 4)),))
+        val, jac = jax.jit(jax.vmap(push, out_axes=(None, 1)))(jnp.eye(6)[:, :, None])
+        assert numpy.all(numpy.fabs(_wrap(as_numpy(val) - expected[:9])) < 1e-9)
+        dev = numpy.fabs(as_numpy(jac) - ref[:9])
+    else:
+        x = _arr("torch", xv, requires_grad=True)
+        out = tuple(aA.actionsFreqsAngles(*x)) + tuple(aA.EccZmaxRperiRap(*x))
+        jac = [torch.autograd.grad(o.sum(), x, retain_graph=True)[0] for o in out]
+        dev = numpy.fabs(as_numpy(torch.stack(jac)) - ref)
+        # also in forward mode
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+            _, dual = torch.func.jvp(
+                lambda x: torch.stack(aA(*x)), (x.detach(),), (torch.ones(6, 4),)
+            )
+        both = numpy.sum(as_numpy(torch.stack(jac[:3])), axis=1)
+        assert numpy.all(numpy.fabs(as_numpy(dual) - both) < 1e-9)
+    size = 1.0 + numpy.max(numpy.fabs(ref), axis=(0, 1))
+    assert numpy.all(dev < 1e-5 * size)
+
+
+def _from_parameters(p, j):
+    """The actions at a point, for an inverse with parameters p"""
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=LogarithmicHaloPotential(amp=1.0, b=0.9, q=0.75, core=p[2]),
+        delta1=p[0],
+        delta2=p[1],
+        orbit_class="short-axis tube",
+        jrs=j[0],
+        jphis=j[1],
+        jzs=j[2],
+    )
+    return actionAngleStaeckelTriaxial.from_inverse(aAI)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_from_inverse_parameter_derivatives(backend):
+    # in the focal lengths and a parameter of the potential, for numpy points
+    j, x = _TORI[1], _torus_points()[0][:, 1]
+    if backend == "jax":
+        jac = jax.jit(jax.jacfwd(lambda p: jnp.stack(_from_parameters(p, j)(*x))))
+        jac = as_numpy(jac(jnp.asarray(_FROMPARAMS)))
+    else:
+        p = _arr("torch", _FROMPARAMS, requires_grad=True)
+        jac = [
+            torch.autograd.grad(o.sum(), p, retain_graph=True)[0]
+            for o in _from_parameters(p, j)(*x)
+        ]
+        jac = as_numpy(torch.stack(jac))
+    f = lambda p: numpy.ravel(_from_parameters(p, j)(*x))
+    for ii, unit in enumerate(numpy.eye(3)):
+        d = lambda h, unit=unit: f(_FROMPARAMS + h * unit) - f(_FROMPARAMS - h * unit)
+        num = (8.0 * d(1e-4) - d(2e-4)) / 1.2e-3
+        assert numpy.all(numpy.fabs(numpy.reshape(jac, (3, 3))[:, ii] - num) < 1e-6)

@@ -166,10 +166,10 @@ def _first(xp, mask, pts):
     )
 
 
-def limits(xp, p2, rows, scan_step, nscan, nout):
+def limits(xp, p2, rows, scan_step, nscan, nout, strict=True):
     """The range of each coordinate in the octant, whether it reaches the symmetry
     planes, and whether the points are bound; p2(x,rows) is the squared momentum.
-    Each scan is one evaluation"""
+    Each scan is one evaluation. For strict, unbound points raise an error"""
     held_rows = _held(rows)
     x0 = held_rows["x0"]
     n = len(x0) // 3
@@ -198,7 +198,7 @@ def limits(xp, p2, rows, scan_step, nscan, nout):
         done=lambda state: xp.all(state[1] > 0.0),
     )
     bound = outside > 0.0
-    if has_concrete_truth_value(xp.all(bound)) and not xp.all(bound):
+    if strict and concretely_true(~xp.all(bound)):
         raise UnboundError("Orbit seems to be unbound")
     # both ends at once: from the point to 0, and to pi/2 or the last step in u
     twice = lambda r: {key: xp.concat([val, val]) for key, val in r.items()}

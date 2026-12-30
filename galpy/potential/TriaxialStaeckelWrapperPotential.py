@@ -459,6 +459,16 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         out.__dict__.update(self.__dict__)
         return out
 
+    def _select(self, indx):
+        """The potential with the rows indx of its arrays of reference points"""
+        rows = lambda a: a[indx] if numpy.ndim(a) > 0 else a
+        out = copy.copy(self)
+        for name in ("_ref", "_line_mu", "_curv_mu"):
+            setattr(out, name, tuple(map(rows, getattr(self, name))))
+        out._F0, out._corr_mu = rows(self._F0), rows(self._corr_mu)
+        out._corr = [tuple(map(rows, c)) for c in self._corr]
+        return out
+
     def _check_symmetry(self, xp):
         """Check that the wrapped potential is static and has the symmetry"""
         R, z = numpy.array([0.7, 1.3]), numpy.array([0.4, 0.2])
@@ -514,11 +524,16 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
                     else xp.stack(self._ref)
                 )
                 others = [xp.take(ref, like(ref, i), axis=-1) for i in index.T]
+        return others, self._slopes_of_squares(others)
+
+    def _slopes_of_squares(self, others):
+        """The slopes in tau of the squares of (x,y,z) where the two other coordinates
+        are others"""
         slopes = []
         for i, e in enumerate(self._foci):
             e1, e2 = (self._foci[j] for j in range(3) if j != i)
             slopes.append((others[0] - e) * (others[1] - e) / (e1 - e) / (e2 - e))
-        return others, slopes
+        return slopes
 
     @_cut_params
     def _line(self, k, tau, deriv=True):
@@ -527,10 +542,6 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
         deriv=False"""
         xp = get_namespace(tau)
         others, slope = self._others(k, tau)
-        x = [positive_sqrt(xp, sl * (tau - e)) for sl, e in zip(slope, self._foci)]
-        R, phi = _polar(xp, x)
-        Phi = _call(_evaluatePotentials, self._pot, R, x[2], phi)
-        a, b = tau - others[0], tau - others[1]
         # (for k > 0, others[0] is lambda0)
         if numpy.ndim(k) == 0:
             fac = self._F0 / (others[0] - others[1]) if k > 0 else 0.0
@@ -540,6 +551,16 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
                 * self._F0
                 / (others[0] - others[1])
             )
+        return self._on_line(tau, others, slope, fac, deriv)
+
+    def _on_line(self, tau, others, slope, fac, deriv):
+        """_line, where the two other coordinates are others, the squares of (x,y,z)
+        have slopes slope, and F(lambda0) contributes the slope fac"""
+        xp = get_namespace(tau)
+        x = [positive_sqrt(xp, sl * (tau - e)) for sl, e in zip(slope, self._foci)]
+        R, phi = _polar(xp, x)
+        Phi = _call(_evaluatePotentials, self._pot, R, x[2], phi)
+        a, b = tau - others[0], tau - others[1]
         F = a * b * Phi + b * fac
         if not deriv:
             return F, None
@@ -637,32 +658,40 @@ class TriaxialStaeckelWrapperPotential(parentWrapperPotential):
     def _correct(self, k, tau, F, dF):
         """F_k and its derivative, unless that is None, from those without the
         corrections"""
-        xp, deriv = get_namespace(tau), dF is not None
         if k == 1:
-            d1 = self._foci[0] - self._foci[1]
-            x = (tau - self._foci[1]) / d1
-            c0, c1 = self._curv_mu
-            L = _smaller(get_namespace(d1), d1, self._foci[1])
-            # x^2 (1-x)^3 / 2 has a second derivative of 1 at x=0
-            x0, x1 = (_smaller(xp, y * d1 / L, 1.0) for y in (x, 1.0 - x))
-            h = lambda x: x**2.0 * (1.0 - x) ** 3.0 / 2.0
-            dh = lambda x: x * (1.0 - x) ** 2.0 * (2.0 - 5.0 * x) / 2.0
-            F = F + L**2.0 * (c0 * h(x0) + c1 * h(x1))
-            if deriv:
-                dF = dF + L * (c0 * dh(x0) - c1 * dh(x1))
-            y = x * (1.0 - x)
-            F = F + self._corr_mu * d1 * y * (1.0 - 2.0 * x) * (1.0 + 3.0 * y)
-            F = F + self._line_mu[0] * (1.0 - x) + self._line_mu[1] * x
-            if deriv:
-                dF = dF + self._corr_mu * (1.0 - 30.0 * y**2.0)
-                dF = dF + (self._line_mu[1] - self._line_mu[0]) / d1
-        else:
-            focus, sign, L, a, b = self._corr[k // 2]
-            x = sign * (tau - focus)
-            y = _larger(xp, 1.0 - x / L, 0.0)
-            F = F + (a + b * x) * y**4.0
-            if deriv:
-                dF = dF + sign * (b * y - 4.0 / L * (a + b * x)) * y**3.0
+            return self._correct_mu(
+                tau, F, dF, *self._curv_mu, self._corr_mu, *self._line_mu
+            )
+        return self._correct_end(tau, F, dF, *self._corr[k // 2])
+
+    def _correct_mu(self, tau, F, dF, c0, c1, corr, line0, line1):
+        """_correct for mu"""
+        xp, deriv = get_namespace(tau), dF is not None
+        d1 = self._foci[0] - self._foci[1]
+        x = (tau - self._foci[1]) / d1
+        L = _smaller(get_namespace(d1), d1, self._foci[1])
+        # x^2 (1-x)^3 / 2 has a second derivative of 1 at x=0
+        x0, x1 = (_smaller(xp, y * d1 / L, 1.0) for y in (x, 1.0 - x))
+        h = lambda x: x**2.0 * (1.0 - x) ** 3.0 / 2.0
+        dh = lambda x: x * (1.0 - x) ** 2.0 * (2.0 - 5.0 * x) / 2.0
+        F = F + L**2.0 * (c0 * h(x0) + c1 * h(x1))
+        if deriv:
+            dF = dF + L * (c0 * dh(x0) - c1 * dh(x1))
+        y = x * (1.0 - x)
+        F = F + corr * d1 * y * (1.0 - 2.0 * x) * (1.0 + 3.0 * y)
+        F = F + line0 * (1.0 - x) + line1 * x
+        if deriv:
+            dF = dF + corr * (1.0 - 30.0 * y**2.0)
+            dF = dF + (line1 - line0) / d1
+        return F, dF
+
+    def _correct_end(self, tau, F, dF, focus, sign, L, a, b):
+        """_correct for lambda or nu, which end at focus"""
+        x = sign * (tau - focus)
+        y = _larger(get_namespace(tau), 1.0 - x / L, 0.0)
+        F = F + (a + b * x) * y**4.0
+        if dF is not None:
+            dF = dF + sign * (b * y - 4.0 / L * (a + b * x)) * y**3.0
         return F, dF
 
     def _F(self, ks, taus, deriv=True):
