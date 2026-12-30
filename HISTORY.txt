@@ -1032,7 +1032,11 @@ at release.]
 
 - [slot 87]
 
-- [slot 88]
+- Allow combinations of potentials (pot1+pot2+…) and spherical
+  TriaxialGaussianPotential instances (so also sums of Gaussians) as the
+  pot= and denspot= of constantbetadf: added the radial-force and
+  density-derivative hooks that it needs to CompositePotential (forwarded
+  to its potentials) and to TriaxialGaussianPotential with b = c = 1.
 
 - [slot 89]
 

@@ -4607,3 +4607,129 @@ def test_eddington_fE_at_Emin_with_different_tracer():
     # potential has a harmonic center and dnu/dr does not vanish there.
     dfc = eddingtondf(pot=tracer)
     assert dfc.fE(numpy.array([dfc._Emin]))[0] == numpy.inf
+
+
+def test_gaussian_ddenstwobetadr_and_rforce_jax():
+    # The hooks that constantbetadf asks of a potential, for a spherical
+    # Gaussian: the force (closed form with a series at small radii) against
+    # the potential's own radial force and second derivative, the density
+    # derivative against finite differences of the density
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    import jax
+    import jax.numpy as jnp
+
+    pot = potential.TriaxialGaussianPotential(amp=2.3, sigma=0.7)
+    # includes both sides of the switch to the series at r = sigma / sqrt(2)
+    rs = numpy.geomspace(1e-8, 30.0, 201)
+    F = numpy.asarray(pot._rforce_jax(jnp.asarray(rs)))
+    assert numpy.all(
+        numpy.fabs(F / numpy.array([pot.rforce(r, 0.0) for r in rs]) - 1.0) < 1e-12
+    ), "_rforce_jax of a spherical TriaxialGaussianPotential is not its radial force"
+    rs = numpy.geomspace(1e-3, 6.0, 51)
+    dF = numpy.asarray(jax.vmap(jax.grad(pot._rforce_jax))(jnp.asarray(rs)))
+    assert numpy.all(
+        numpy.fabs(dF / numpy.array([-pot.R2deriv(r, 0.0) for r in rs]) - 1.0) < 1e-9
+    ), "d _rforce_jax / dr of a spherical TriaxialGaussianPotential is not -R2deriv"
+    # finite at the origin, where the closed form is 0 / 0
+    assert numpy.isfinite(float(jax.grad(jax.grad(pot._rforce_jax))(0.0))), (
+        "Second derivative of _rforce_jax of a spherical TriaxialGaussianPotential is not finite at the origin"
+    )
+    for beta in [0.3, -0.5, 0.0]:
+        hook = numpy.asarray(pot._ddenstwobetadr(jnp.asarray(rs), beta=beta))
+        eps = 1e-6
+        fd = numpy.array(
+            [
+                (
+                    pot.dens(r * (1.0 + eps), 0.0) * (r * (1.0 + eps)) ** (2.0 * beta)
+                    - pot.dens(r * (1.0 - eps), 0.0) * (r * (1.0 - eps)) ** (2.0 * beta)
+                )
+                / (2.0 * eps * r)
+                for r in rs
+            ]
+        )
+        # for beta = 0 the derivative goes as r at small r, where the finite
+        # difference of the nearly constant density is rounding noise
+        good = rs > (0.03 if beta == 0.0 else 0.0)
+        assert numpy.all(numpy.fabs(hook / fd - 1.0)[good] < 1e-6), (
+            f"_ddenstwobetadr of a spherical TriaxialGaussianPotential is not the derivative of dens x r^(2 beta) for beta = {beta}"
+        )
+    # Only for a spherical Gaussian
+    for kwargs in [{"b": 0.9}, {"c": 0.8}]:
+        flat = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, **kwargs)
+        with pytest.raises(NotImplementedError):
+            flat._rforce_jax(1.0)
+        with pytest.raises(NotImplementedError):
+            flat._ddenstwobetadr(1.0, beta=0.2)
+    return None
+
+
+def test_composite_ddenstwobetadr_and_rforce_jax():
+    # A combination of potentials sums the hooks of its potentials, each with
+    # its own amplitude, and says which potential lacks one
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    import jax.numpy as jnp
+
+    pots = [
+        potential.TriaxialGaussianPotential(amp=2.3, sigma=0.7),
+        potential.TriaxialGaussianPotential(amp=1.1, sigma=2.0),
+        potential.PlummerPotential(amp=0.6, b=1.2),
+    ]
+    comb = pots[0] + pots[1] + pots[2]
+    rs = jnp.asarray(numpy.geomspace(1e-3, 6.0, 51))
+    for beta in [0.3, -0.5]:
+        assert numpy.all(
+            numpy.fabs(
+                numpy.asarray(comb._ddenstwobetadr(rs, beta=beta))
+                - sum(numpy.asarray(p._ddenstwobetadr(rs, beta=beta)) for p in pots)
+            )
+            < 1e-12
+        ), "_ddenstwobetadr of a combination is not the sum of those of its potentials"
+    assert numpy.all(
+        numpy.fabs(
+            numpy.asarray(comb._rforce_jax(rs))
+            / numpy.array([comb.rforce(float(r), 0.0) for r in rs])
+            - 1.0
+        )
+        < 1e-12
+    ), "_rforce_jax of a combination is not its radial force"
+    comb = pots[0] + potential.MiyamotoNagaiPotential(amp=1.0, a=1.0, b=0.2)
+    with pytest.raises(NotImplementedError, match="MiyamotoNagaiPotential"):
+        comb._rforce_jax(1.0)
+    with pytest.raises(NotImplementedError, match="MiyamotoNagaiPotential"):
+        comb._ddenstwobetadr(1.0, beta=0.2)
+    return None
+
+
+def test_constantbeta_gaussians_in_combination_directint():
+    # End to end with the hooks of combinations and of spherical Gaussians: a
+    # tracer that is a sum of two Gaussians in a Plummer + Gaussian potential;
+    # the distribution function integrates to the tracer's density and to the
+    # radial dispersion of the Jeans equation
+    if WIN32:
+        return None  # skip on Windows, because no JAX
+    pot = potential.PlummerPotential(
+        amp=2.0, b=1.5
+    ) + potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0)
+    denspot = potential.TriaxialGaussianPotential(
+        amp=0.7, sigma=0.8
+    ) + potential.TriaxialGaussianPotential(amp=0.3, sigma=1.6)
+    dens = lambda r: denspot.dens(r, 0.0, use_physical=False)
+    dfg = constantbetadf(pot=pot, denspot=denspot, twobeta=-1, rmax=numpy.inf)
+    for r in [1.0, 2.5]:
+        d = dfg.vmomentdensity(r, 0, 0)
+        assert numpy.fabs(d / dens(r) - 1.0) < 1e-8, (
+            "constantbetadf of a sum of Gaussians in a combination of potentials does not integrate to the density"
+        )
+        sr = numpy.sqrt(dfg.vmomentdensity(r, 2, 0) / d)
+        assert (
+            numpy.fabs(
+                sr / jeans.sigmar(pot, r, dens=dens, beta=-0.5, use_physical=False)
+                - 1.0
+            )
+            < 1e-8
+        ), (
+            "constantbetadf of a sum of Gaussians in a combination of potentials does not give the radial dispersion of the Jeans equation"
+        )
+    return None
