@@ -13998,8 +13998,8 @@ def test_Sormani22():
         *(mass(bar._sormani22_longbar(*xyz, *b)) for b in bar._SORMANI22_LONGBARS),
     ]
     assert numpy.allclose(masses, [1.28, 0.33, 0.22], rtol=0.05)
-    total = mass(bar._sormani22_bar(R, z, p))
-    assert numpy.fabs(total - sum(masses) - 0.2) < 1e-3
+    assert numpy.fabs(mass(bar._sormani22_bar(R, z, p)) - sum(masses)) < 1e-10
+    assert numpy.fabs(mass(bar._portail17_center(R, z, p)) - 0.2) < 1e-3
     assert numpy.fabs(mass(bar._sormani22_disk(R, z)) - 3.19) < 0.01
     # The potentials have the densities that they should have
     bar_pot, disk, halo = Sormani22
@@ -14010,7 +14010,8 @@ def test_Sormani22():
     )
     p = numpy.array([0.0, 0.4, 1.0, 2.0, 5.0])
     k = {"use_physical": False}
-    bar_dens, disk_dens = bar._sormani22_bar(R, z, p), bar._sormani22_disk(R, z)
+    bar_dens = bar._sormani22_bar(R, z, p) + bar._portail17_center(R, z, p)
+    disk_dens = bar._sormani22_disk(R, z)
     for pot, dens, tol in (
         (bar_pot._pot, bar_dens, 1e-3 * (bar_dens + disk_dens)),
         (disk, disk_dens, 1e-4 * (bar_dens + disk_dens)),
@@ -14045,6 +14046,89 @@ def test_Sormani22():
     o.integrate(ts, Sormani22, method="dop853_c")
     J = o.Jacobi(ts, OmegaP=39.0 * ro / vo, pot=Sormani22)
     assert numpy.all(numpy.fabs(J / J[0] - 1.0) < 1e-7)
+    return None
+
+
+def test_Hunter24():
+    from galpy.potential.mwpotentials import bar
+    from galpy.potential.mwpotentials.bar import Hunter24, define_hunter24_model
+    from galpy.util import conversion
+
+    ro, vo, k = 8.179, 229.0, {"use_physical": False}
+    assert conversion.get_physical(Hunter24) == {"ro": ro, "vo": vo}
+
+    def mean(func, R):
+        phis = numpy.arange(16) * numpy.pi / 16.0
+        return numpy.mean([func(Hunter24, R / ro, 0.0, phi=p, **k) for p in phis])
+
+    # Circular velocity at the Sun, and the paper's table of the resonances of the
+    # bar and the spiral arms in kpc (without the inner Lindblad resonance of the
+    # latter, where the axisymmetric curve depends on small details)
+    assert numpy.fabs(vo * numpy.sqrt(-mean(potential.evaluateRforces, ro)) - vo) < 0.5
+    for pattern, ms, radii in (
+        (37.5, (-2, -4, 0, 4, 2), (1.02, 3.45, 6.08, 8.24, 10.14)),
+        (22.5, (-4, 0, 4, 2), (6.50, 10.07, 13.06, 15.89)),
+    ):
+        for m, R in zip(ms, radii):
+
+            def resonance(R):
+                Omega2 = -mean(potential.evaluateRforces, R) / (R / ro)
+                kappa2 = mean(potential.evaluateR2derivs, R) + 3.0 * Omega2
+                freq = numpy.sqrt(Omega2) + (numpy.sqrt(kappa2) / m if m else 0.0)
+                return freq * conversion.freq_in_kmskpc(vo, ro) - pattern
+
+            assert resonance(R - 0.02) * resonance(R + 0.02) < 0.0, (pattern, m)
+    # The potentials have the densities that they should have
+    spiral = define_hunter24_model(spiral=True)
+    assert len(spiral) == len(Hunter24) + 1
+    amp = 10.0 / conversion.dens_in_msolpc3(vo, ro)
+    R = numpy.array([2.0, 6.0, 8.179, 10.0, 15.0])
+    z = numpy.array([0.05, 0.1, 0.3, 0.5, 0.2])
+    p = numpy.array([0.2, 0.3, 1.0, 4.0, 2.0])
+    disk = bar._hunter24_stellar_disk(R, z)
+    for pot, dens, tol in (
+        (Hunter24[1], disk, 1e-4),
+        (Hunter24[2], bar._hunter24_gas_disk(R, z), 1e-3),
+        (spiral[-1]._pot, bar._hunter24_spiral(R, z, p), 3e-3),
+    ):
+        diff = pot.dens(R / ro, z / ro, phi=p, **k) / amp - dens
+        assert numpy.all(numpy.fabs(diff) < tol * disk)
+    # at the Sun, the spiral arms are 17% of the disk; they do not change the mean
+    # density and never make the density negative
+    phis = 2.0 * numpy.pi * numpy.arange(400) / 400.0
+    for r in (4.0, 8.179, 16.0, 20.0, 30.0):
+        contrast = bar._hunter24_spiral(r, 0.0, phis) / bar._hunter24_stellar_disk(
+            r, 0.0
+        )
+        assert numpy.fabs(numpy.mean(contrast)) < 1e-10
+        assert numpy.amin(contrast) > -1.0
+        if r == 8.179:
+            assert numpy.fabs(numpy.amax(numpy.fabs(contrast)) - 0.17) < 0.01
+    # trailing arms: their azimuth decreases with R (rotation is towards positive phi)
+    step = numpy.log(9.0 / 8.0) / numpy.tan(numpy.radians(12.5))
+    inner, outer, wrong = (
+        bar._hunter24_spiral(r, 0.0, phis + dphi) / bar._hunter24_stellar_disk(r, 0.0)
+        for r, dphi in ((8.0, 0.0), (9.0, -step), (9.0, step))
+    )
+    assert numpy.corrcoef(inner, outer)[0, 1] > 0.99
+    assert numpy.corrcoef(inner, wrong)[0, 1] < 0.5
+    # and they rotate with 22.5 km/s/kpc
+    angle = 0.3 * 22.5 / conversion.freq_in_kmskpc(vo, ro)
+    pots = spiral[-1], define_hunter24_model(spiral=True, omega_spiral=0.0, pa=0.0)[-1]
+    dens = [
+        pot.dens(1.0, 0.0, phi=phi, t=0.3, **k)
+        for pot, phi in zip(pots, (1.0 + numpy.radians(28.0) + angle, 1.0))
+    ]
+    assert numpy.fabs(dens[0] - dens[1]) < 1e-10
+    # Masses of the black hole, and of all of the center [1e10 Msun]
+    center = Hunter24[3] + Hunter24[4]
+    for pot, r, mass in ((Hunter24[3], 0.01, 4.154e-4), (center, 1.0, 0.0712)):
+        enclosed = -((r / ro) ** 2) * potential.evaluateRforces(pot, r / ro, 0.0, **k)
+        enclosed *= conversion.mass_in_1010msol(vo, ro)
+        assert numpy.fabs(enclosed / mass - 1.0) < 0.01
+    # Halo of 1.1e12 Msun of which half is within 96 kpc
+    half = Hunter24[5].mass(96.0 / ro, **k) * conversion.mass_in_1010msol(vo, ro)
+    assert numpy.fabs(half / 55.0 - 1.0) < 1e-3
     return None
 
 

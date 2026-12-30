@@ -5,7 +5,7 @@ Milky Way potentials (``galpy.potential.mwpotentials``)
 
 ``galpy.potential.mwpotentials`` contains models of the Milky Way from the literature. A
 model is set up when it is first used, which takes up to about ten seconds for some of
-them. See the `Milky Way-like Potentials tutorial
+them (half a minute for spiral arms). See the `Milky Way-like Potentials tutorial
 <../tutorials/potentials/milky_way_potentials.html>`__ for examples.
 
 Axisymmetric models
@@ -31,13 +31,24 @@ Models with a bar
 
 Models with a rotating bar are in ``galpy.potential.mwpotentials.bar``:
 
+=============  =========================================================================
+Name           Reference
+=============  =========================================================================
+``Sormani22``  `Sormani et al. (2022) <https://ui.adsabs.harvard.edu/abs/2022MNRAS.514L...5S>`__: the bar region
+``Hunter24``   `Hunter et al. (2024) <https://ui.adsabs.harvard.edu/abs/2024A%26A...692A.216H>`__: the entire Galaxy, optionally with spiral arms
+=============  =========================================================================
+
+For example,
+
 >>> from galpy.potential.mwpotentials.bar import Sormani22
 
 The Sun is at azimuth zero. The near end of the bar is at positive azimuth, which is at
 positive Galactic longitude, and the bar rotates in the direction of the disk, so its
 pattern speed is positive. At ``t=0``, the bar is where it is today.
 
-``Sormani22`` uses the default parameters of the following function, which sets up the model
-with another pattern speed or angle of the bar. Only the first model takes time to set up.
+These models use the default parameters of the following functions, which set up a model with
+another pattern speed or angle of the bar. Only the first use of a model takes time.
 
 .. autofunction:: galpy.potential.mwpotentials.bar.define_sormani22_model
+
+.. autofunction:: galpy.potential.mwpotentials.bar.define_hunter24_model
