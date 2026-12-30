@@ -21194,6 +21194,37 @@ def test_actionAngleStaeckelTriaxialInverse_family_energy(
     return None
 
 
+def test_actionAngleStaeckelTriaxialInverse_interp_fit_smallcore():
+    # the fit of the focal lengths of boxes in a potential with a small core can give
+    # extreme values for some tori, and is then only used in part
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=LogarithmicHaloPotential(amp=1.0, b=0.9, q=0.75, core=0.1),
+        delta1="fit",
+        delta2="fit",
+        orbit_class="box",
+        setup_interp=True,
+        nR=3,
+        nshape=4,
+        Rmin=0.5,
+        Rmax=2.0,
+    )
+    js = numpy.array([[0.3, 0.8], [0.1, 0.2], [0.05, 0.3]])
+    angles = numpy.array([[0.3, 5.0], [1.0, 2.0], [4.0, 0.7]])
+    out = actionAngleStaeckelTriaxial.from_inverse(aAI).actionsFreqsAngles(
+        *aAI(*js, *angles)
+    )
+    assert numpy.all(numpy.fabs(numpy.array(out[:3]) - js) < 1e-8)
+    diff = (numpy.array(out[6:]) - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(diff) < 1e-7)
+    return None
+
+
 def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_convergence():
     from galpy.actionAngle import (
         actionAngleStaeckelTriaxial,

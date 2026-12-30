@@ -127,10 +127,12 @@ _SIGNERROR = (
     "The actions have to be positive, except for that of the rotation of a tube, which "
     "has to be non-zero"
 )
-# changes of the starting phases when Newton's method fails from the angles
-_STARTS = [
+# differences between the starting phases of Newton's method and the angles, and number of
+# iterations after which the next one is tried first
+_STARTS = [(0.0, 0.0, 0.0)] + [
     (0.5 * a, 0.5 * b, 0.5 * c) for a in (1, -1) for b in (1, -1) for c in (1, -1)
 ]
+_NTRY = 10
 
 
 class _NoTorus(Exception):
@@ -868,7 +870,8 @@ class _Family:
     def _set_tables(self, x):
         """Set up the polynomials of the tables from the tori with labels x, and return
         which of these do not exist"""
-        tables, missing = self._model_tables(self._variables(x)[0])
+        tables = self._model_tables if self._foci_rule is None else self._fitted_tables
+        tables, missing = tables(self._variables(x)[0])
         tables = numpy.where(missing[:, None], 0.0, tables)
         self._coeffs = numpy.linalg.lstsq(
             self._basis(x, self._n)[0], tables, rcond=1e-14
@@ -920,6 +923,18 @@ class _Family:
         return numpy.array([x[0] - logs[0], *x[1:], *numpy.exp(logs)]), chain
 
     # the tables: ln G_k at Chebyshev nodes in tau and the energy of the model
+
+    def _fitted_tables(self, v):
+        """_model_tables, without tori for focal lengths from a fit that are extreme
+        compared to the size or each other"""
+        with numpy.errstate(divide="ignore", invalid="ignore"):
+            size = numpy.fabs([v[0], numpy.log(v[3] / v[4])])
+        extreme = ~(numpy.max(size, axis=0) < 9.0) | ~numpy.all(
+            numpy.isfinite(v), axis=0
+        )
+        v = numpy.where(extreme, numpy.array([0.0, 0.5, 0.5, 1.0, 1.0])[:, None], v)
+        tables, missing = self._model_tables(v)
+        return tables, missing | extreme
 
     def _model_tables(self, v):
         """The energy and the coefficients of ln G_k of the tori of the Staeckel
@@ -1448,19 +1463,21 @@ class _Family:
     def _evaluate(self, t, which, sign, theta, maxiter):
         """Output of __call__ for tori t[which] and the signs of the actions"""
         theta = sign * theta
-        phi, bad = self._phases(t, which, theta, theta, maxiter)
-        # (the first of some other starting points that works)
-        for start in _STARTS:
-            todo = numpy.flatnonzero(bad)
-            if len(todo) == 0:
-                break
-            phi[:, todo], bad[todo] = self._phases(
-                t,
-                which[todo],
-                theta[:, todo],
-                theta[:, todo] + numpy.array(start)[:, None],
-                maxiter,
-            )
+        phi, bad = theta.copy(), numpy.ones(theta.shape[1], dtype=bool)
+        # The first of the starting points that works, with few iterations at first:
+        # most points need fewer, and this is much faster for a point that gets stuck
+        for niter in sorted({min(_NTRY, maxiter), maxiter}):
+            for start in _STARTS:
+                todo = numpy.flatnonzero(bad)
+                if len(todo) == 0:
+                    break
+                phi[:, todo], bad[todo] = self._phases(
+                    t,
+                    which[todo],
+                    theta[:, todo],
+                    theta[:, todo] + numpy.array(start)[:, None],
+                    niter,
+                )
         sub = _take_tori(t, which)
         xv = _phase_space(*self._coordinates(sub, phi), *sub["variables"][3:])
         xv = _mask_unconverged(xv, bad)
@@ -2205,14 +2222,7 @@ class _FociFit:
         n, m = z.shape[1], self._phi.shape[1]
         out, lnJ = numpy.full((n, m), numpy.inf), numpy.full((3, n), numpy.inf)
         v = numpy.array([z[0] - z[3], *z[1:3], *numpy.exp(z[3:])])
-        # (nor for focal lengths that are extreme compared to the size or each other)
-        with numpy.errstate(invalid="ignore"):
-            extreme = ~(
-                numpy.max(numpy.fabs([z[0] - z[3], z[3] - z[4]]), axis=0) < 9.0
-            ) | ~numpy.all(numpy.isfinite(z), axis=0)
-        v[:, extreme] = numpy.array([0.0, 0.5, 0.5, 1.0, 1.0])[:, None]
-        tables, missing = self._family._model_tables(v)
-        missing |= extreme
+        tables, missing = self._family._fitted_tables(v)
         ok = numpy.flatnonzero(~missing & numpy.all(numpy.isfinite(tables), axis=1))
         if len(ok) > 0:
             t = self._family._set_tori(
@@ -2276,7 +2286,8 @@ class _FociFit:
             A = dlnJ[:, :3].transpose((2, 0, 1))
             inverse = -numpy.linalg.pinv(A, rcond=1e-10)
             # the change of the labels: that to the actions, and with the foci
-            back = (inverse @ (lnJ - target)[:, todo].T[:, :, None])[:, :, 0]
+            back = lnJ[:, todo] - target[:, todo]
+            back = (inverse @ back.T[:, :, None])[:, :, 0]
             along = inverse @ dlnJ[:, 3:].transpose((2, 0, 1))
             grad = numpy.einsum("mpi,pml->pil", ddiff[:3], along)
             grad += ddiff[3:].transpose((1, 2, 0))
