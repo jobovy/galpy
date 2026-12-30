@@ -254,6 +254,11 @@ def _richardson(f, x0, s, hs=(2e-3, 1e-3)):
     return {k: (r2[k], abs(r2[k] - r1[k])) for k in r2}
 
 
+def _fdscale(spec, key):
+    """The scale of the FD steps of a parameter or coordinate"""
+    return spec.get("fdscales", {}).get(key, spec.get("fdscale", 1.0))
+
+
 def _numpy_fd(spec, key, isparam):
     P0, C0 = dict(spec["params"]), dict(spec["coords"])
 
@@ -264,7 +269,7 @@ def _numpy_fd(spec, key, isparam):
         return {k: _flt(v) for k, v in out.items()}
 
     x0 = (P0 if isparam else C0)[key]
-    return _richardson(f, x0, max(abs(x0), 0.1) * spec.get("fdscale", 1.0))
+    return _richardson(f, x0, max(abs(x0), 0.1) * _fdscale(spec, key))
 
 
 def _to_backend(bk, v):
@@ -305,7 +310,7 @@ def _self_fd(spec, key, isparam, bk, mode):
         return {k: _flt(v) for k, v in _evaluate(spec, P, C, bk, mode).items()}
 
     x0 = (P0 if isparam else C0)[key]
-    s = max(abs(x0), 0.1) * spec.get("fdscale", 1.0)
+    s = max(abs(x0), 0.1) * _fdscale(spec, key)
     return _richardson(f, x0, s, spec.get("self_fd_h", (2e-3, 1e-3)))
 
 
