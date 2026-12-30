@@ -1105,11 +1105,32 @@ class actionAngleStaeckel(actionAngle):
         ----------
         pot : potential or a combined potential formed using addition (pot1+pot2+…) (3D)
             The potential or a combined potential formed using addition (pot1+pot2+…).
-        delta : float or Quantity
+        delta : float, Quantity, 'fit', or callable
             The focal length of the prolate spheroidal coordinate system; may
             be left out for a potential that supplies its own (an exact
             Staeckel potential such as KuzminKutuzovStaeckelPotential, or an
             OblateStaeckelWrapperPotential), whose focal length is then used.
+            With 'fit', the focal length follows the tori: it is a smooth
+            function of their energy, angular momentum, and third integral that
+            is fitted to those that minimize the scatter of the energy along
+            tori between Rmin and Rmax. A callable delta(E, Lz, f) is such a
+            function itself (see actionAngleStaeckelInverse).
+        u0 : 'torus', 'planar', 'shell', float, or callable, optional
+            Rule for the reference curve u=u0 of the Staeckel approximation
+            of the potential, as in actionAngleStaeckelInverse. With a rule, all
+            points along a torus are transformed in the same Staeckel model.
+            Default is the u of each point itself or, for a delta that follows
+            the tori, 'torus'.
+        Rmin, Rmax : float or Quantity, optional
+            For delta='fit': radii of the circular orbits with the smallest and
+            largest angular momentum for which the focal length is fitted.
+            Default is 0.5 and 2.
+        Rinf : float or Quantity, optional
+            For delta='fit': largest apocenter in the plane for which the focal
+            length is fitted. Default is 10.
+        delta_deg : tuple of int, optional
+            For delta='fit': degrees of the fitted polynomial in the energy, the
+            third integral, and the angular momentum. Default is (3,3,3).
         useu0 : bool, optional
             Use u0 to calculate dV (not recommended). Default is False.
         c : bool, optional
@@ -1132,6 +1153,11 @@ class actionAngleStaeckel(actionAngle):
         self._polish = kwargs.get("polish", False)
         if self._polish and not (self._inverse is not None and self._inverse._interp):
             raise ValueError("polish= requires a family (setup_interp=True)")
+        # whether the rules for the Staeckel models are those of delta= and u0=
+        # themselves (else those of the instance given to from_inverse)
+        self._own_rules = self._inverse is None and self._has_rules(kwargs)
+        if self._own_rules:
+            self._inverse = self._setup_rules(kwargs)
         if self._inverse is not None:
             kwargs = self._setup_inverse(kwargs)
         actionAngle.__init__(self, ro=kwargs.get("ro", None), vo=kwargs.get("vo", None))
@@ -1171,6 +1197,39 @@ class actionAngleStaeckel(actionAngle):
         # Check the units
         self._check_consistent_units()
         return None
+
+    @staticmethod
+    def _has_rules(kwargs):
+        """Whether the focal length or the reference curve follows a rule"""
+        delta = kwargs.get("delta", None)
+        return isinstance(delta, str) or callable(delta) or kwargs.get("u0") is not None
+
+    @staticmethod
+    def _setup_rules(kwargs):
+        """The rules for the focal length and the reference curve of the
+        Staeckel models of the tori, which are those of
+        actionAngleStaeckelInverse; removes their keywords from kwargs"""
+        from .actionAngleStaeckelInverse import _StaeckelRules
+
+        if "pot" not in kwargs:
+            raise OSError("Must specify pot= for actionAngleStaeckel")
+        defaults = {
+            "delta": None,
+            "u0": None,
+            "Rmin": 0.5,
+            "Rmax": 2.0,
+            "Rinf": 10.0,
+            "delta_deg": (3, 3, 3),
+        }
+        if numpy.ndim(kwargs.get("delta", None)) != 0:
+            raise TypeError("u0= requires a single focal length or a rule for it")
+        if kwargs.get("useu0", False):
+            raise TypeError("useu0=True cannot be combined with a rule for delta or u0")
+        pot = _check_potential_list_and_deprecate(kwargs.pop("pot"))
+        rules = {key: kwargs.pop(key, val) for key, val in defaults.items()}
+        return _StaeckelRules(
+            pot, **rules, ro=kwargs.get("ro", None), vo=kwargs.get("vo", None)
+        )
 
     @classmethod
     def from_inverse(cls, aAI, polish=False, **kwargs):
@@ -1220,7 +1279,7 @@ class actionAngleStaeckel(actionAngle):
         kwargs["delta"] = aAI._delta
         if aAI._delta_rule is not None:
             # (a placeholder: every point gets the focal length of its torus)
-            if not aAI._interp and aAI._delta_callable is None:
+            if not (self._own_rules or aAI._interp) and aAI._delta_callable is None:
                 raise RuntimeError(
                     "The callable delta= of the explicit tori was not "
                     "pickled with them: they can only be inverted by the "
@@ -1360,7 +1419,8 @@ class actionAngleStaeckel(actionAngle):
         """out with nan for the points without a model: those that no torus
         of the inverse passes through"""
         missing = ~numpy.isfinite(delta + u0)
-        if numpy.any(missing):
+        # (_evaluate_rules transforms these in another way)
+        if numpy.any(missing) and not self._own_rules:
             warnings.warn(
                 f"{numpy.sum(missing)} of the {len(missing)} points are not on "
                 "a torus of the inverse (a reference curve or focal length that "
@@ -1493,6 +1553,10 @@ class actionAngleStaeckel(actionAngle):
 
         idx = numpy.arange(len(R))
         delta = numpy.full(len(R), self._delta * 1.0)
+        if self._own_rules:
+            # (the rule's for the energy in the potential itself)
+            E = calcELStaeckel(R, vR, vT, z, vz, pypot)[0]
+            delta = aAI._delta_of(E, Lz, 0.5 + 0.0 * R, edges)
         ddelta = numpy.full((len(R), 3), numpy.nan)
         turn = None
         if c and self._model != 4 and aAI._delta_fit is not None:
@@ -1575,9 +1639,15 @@ class actionAngleStaeckel(actionAngle):
             if numpy.any(off):
                 warnings.warn(
                     f"{numpy.sum(off)} of the {len(R)} points lie outside the "
-                    "range of energy or angular momentum of the grid of "
-                    "the inverse: their focal lengths are those of the family's "
-                    "rule at the edge of that range",
+                    "range of energy or angular momentum "
+                    + (
+                        "that the focal length was fitted for: their focal lengths "
+                        "are those "
+                        if self._own_rules
+                        else "of the grid of the inverse: their focal lengths are "
+                        "those of the family's rule "
+                    )
+                    + "at the edge of that range",
                     galpyWarning,
                 )
         if direct:
@@ -1587,6 +1657,83 @@ class actionAngleStaeckel(actionAngle):
             return delta, u0, ddelta
         # (the family's table is in (J_R, J_z, J_phi))
         return delta, u0, ddelta[:, [0, 2, 1]].T
+
+    def _evaluate_rules(self, method, *args, **kwargs):
+        """Output of the method for a focal length or reference curve that
+        follows a rule. Close to the symmetry axis, some points are on none of
+        the tori of the rule's models: for these, the output is that without a
+        rule for the reference curve, for the focal length of the rule at the
+        point's energy and angular momentum and the middle of the range of the
+        third integral"""
+        if "delta" in kwargs:
+            raise TypeError(
+                "delta= cannot be given for a transformation with delta='fit', a "
+                "callable delta=, or u0="
+            )
+        if len(args) < 5:
+            self._parse_eval_args(*args)
+            args = [getattr(self, f"_eval_{c}") for c in ("R", "vR", "vT", "z", "vz")]
+            args += [self._eval_phi] * (method == "_actionsFreqsAngles")
+        args = [
+            a.copy()
+            for a in numpy.broadcast_arrays(
+                *(numpy.atleast_1d(a).astype("float64") for a in args)
+            )
+        ]
+
+        def direct(points):
+            # (without the C code, a single unbound point raises an error)
+            try:
+                return numpy.array(
+                    getattr(self, method)(*points, _direct=True, **kwargs)
+                )
+            except UnboundError:
+                n = len(points[0])
+                if n == 1:
+                    return None
+                out = [
+                    direct([p[half] for p in points])
+                    for half in (slice(None, n // 2), slice(n // 2, None))
+                ]
+                size = next((len(o) for o in out if o is not None), None)
+                if size is None:
+                    return None
+                return numpy.concatenate(
+                    [
+                        numpy.full((size, m), numpy.nan) if o is None else o
+                        for o, m in zip(out, (n // 2, n - n // 2))
+                    ],
+                    axis=1,
+                )
+
+        out = direct(args)
+        missing = (
+            numpy.ones(len(args[0]), dtype=bool)
+            if out is None
+            # (the C code returns +-9999.99 for unbound orbits)
+            else numpy.any(numpy.isnan(out) | (numpy.fabs(out) == 9999.99), axis=0)
+        ) & numpy.all(numpy.isfinite(args), axis=0)
+        if not numpy.any(missing):
+            return tuple(out)
+        points = [a[missing] for a in args]
+        rules, delta = self._inverse._rule_family, self._delta
+        if self._inverse._delta_rule is not None:
+            E, Lz = calcELStaeckel(*points[:5], _staeckel_pot(self._pot))
+            delta = rules._delta_of(E, Lz, 0.5 + 0.0 * E, rules._delta_edges(Lz))
+        plain = actionAngleStaeckel(
+            pot=self._pot, delta=self._delta, c=self._c, order=self._order
+        )
+        new = numpy.array(getattr(plain, method)(*points, delta=delta, **kwargs))
+        if out is None:
+            out = numpy.empty((len(new), len(missing)))
+        out[:, missing] = new
+        warnings.warn(
+            f"{numpy.sum(missing)} of the {len(missing)} points are not on a torus "
+            "of the rule for delta or u0 (this happens close to the symmetry axis): "
+            "they are transformed without a rule for u0",
+            galpyWarning,
+        )
+        return tuple(out)
 
     def _evaluate(self, *args, **kwargs):
         """
@@ -1619,6 +1766,8 @@ class actionAngleStaeckel(actionAngle):
         - 2012-11-27 - Written - Bovy (IAS)
         - 2017-12-27 - Allowed individual delta for each point - Bovy (UofT)
         """
+        if self._own_rules and not kwargs.pop("_direct", False):
+            return self._evaluate_rules("_evaluate", *args, **kwargs)
         if self._polish and not kwargs.pop("_direct", False):
             return self._polished(*args, **kwargs)[:3]
         loop_c = bool(self._c and kwargs.get("c", True))
@@ -1737,6 +1886,8 @@ class actionAngleStaeckel(actionAngle):
         -----
         - 2013-08-28 - Written - Bovy (IAS)
         """
+        if self._own_rules and not kwargs.pop("_direct", False):
+            return self._evaluate_rules("_actionsFreqs", *args, **kwargs)
         if self._polish and not kwargs.pop("_direct", False):
             return self._polished(*args, **kwargs)[:6]
         loop_c = bool(self._c and kwargs.get("c", True))
@@ -1914,6 +2065,8 @@ class actionAngleStaeckel(actionAngle):
         -----
         - 2013-08-28 - Written - Bovy (IAS)
         """
+        if self._own_rules and not kwargs.pop("_direct", False):
+            return self._evaluate_rules("_actionsFreqsAngles", *args, **kwargs)
         if self._polish and not kwargs.pop("_direct", False):
             return self._polished(*args, **kwargs)
         loop_c = bool(self._c and kwargs.get("c", True))
@@ -2128,8 +2281,10 @@ class actionAngleStaeckel(actionAngle):
         -----
         - 2017-12-12 - Written - Bovy (UofT)
         """
-        delta = kwargs.get("delta", self._delta)
-        umin, umax, vmin = self._uminumaxvmin(*args, **kwargs)
+        if self._own_rules and not kwargs.pop("_direct", False):
+            return self._evaluate_rules("_EccZmaxRperiRap", *args, **kwargs)
+        # (with the focal length of each point's own model)
+        umin, umax, vmin, delta = self._uminumaxvmin(*args, **kwargs)
         rperi = coords.uv_to_Rz(umin, numpy.pi / 2.0, delta=delta)[0]
         rap_tmp, zmax = coords.uv_to_Rz(umax, vmin, delta=delta)
         rap = numpy.sqrt(rap_tmp**2.0 + zmax**2.0)
@@ -2210,8 +2365,10 @@ class actionAngleStaeckel(actionAngle):
             ) = actionAngleStaeckel_c.actionAngleUminUmaxVminStaeckel_c(
                 self._pot, delta, R, vR, vT, z, vz, u0=u0, model=self._model
             )
+            if self._inverse is not None:
+                umin, umax, vmin = self._inverse_missing(delta, u0, umin, umax, vmin)
             if err == 0:
-                return (umin, umax, vmin)
+                return (umin, umax, vmin, delta)
             else:  # pragma: no cover
                 raise RuntimeError(
                     "C-code for calculation actions failed; try with c=False"
@@ -2231,7 +2388,9 @@ class actionAngleStaeckel(actionAngle):
             _, umin, umax, vmin = _staeckel_prep(
                 R, vR, vT, z, vz, _staeckel_pot(self._pot), delta, u0=u0
             )
-            return (umin, umax, vmin)
+            if self._inverse is not None:
+                umin, umax, vmin = self._inverse_missing(delta, u0, umin, umax, vmin)
+            return (umin, umax, vmin, delta)
 
 
 def calcELStaeckel(R, vR, vT, z, vz, pot, vc=1.0, ro=1.0):
