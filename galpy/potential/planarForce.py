@@ -3,7 +3,6 @@
 #                   (planarPotential) or not (planarDissipativeForce)
 #
 ###############################################################################
-import copy
 
 import numpy
 
@@ -16,7 +15,7 @@ from ..util.conversion import (
     potential_physical_input,
 )
 from ._repr_utils import _build_repr
-from .Force import Force
+from .Force import Force, _multiply_amp
 
 if _APY_LOADED:
     from astropy import units
@@ -88,7 +87,7 @@ class planarForce:
 
         Parameters
         ----------
-        b : number
+        b : number or scalar jax or torch array
             The number to multiply the amplitude by.
 
         Returns
@@ -101,13 +100,7 @@ class planarForce:
         - 2019-01-27: Written - Bovy (UofT)
 
         """
-        if not isinstance(b, (int, float)):
-            raise TypeError(
-                "Can only multiply a planarPotential instance with a number"
-            )
-        out = copy.deepcopy(self)
-        out._amp *= b
-        return out
+        return _multiply_amp(self, b, "a planarPotential")
 
     # Similar functions
     __rmul__ = __mul__

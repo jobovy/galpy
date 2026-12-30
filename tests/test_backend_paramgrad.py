@@ -657,3 +657,86 @@ def test_param_grad_combined_potential_at_float_coordinates(backend_name, method
         out.backward()
         g = a.grad
     numpy.testing.assert_allclose(float(g), fd, rtol=1e-9, atol=1e-11)
+
+
+def _multiplied(kind, t):
+    """Combinations that are 2 t^2 times a function of position"""
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        MiyamotoNagaiPotential,
+        toPlanarPotential,
+        toVerticalPotential,
+    )
+
+    lp, mn = LogarithmicHaloPotential(), MiyamotoNagaiPotential(a=0.5, b=0.05)
+    if kind == "number first":
+        return 2.0 * t * t * lp
+    elif kind == "again and divided":  # (torch: of a tensor that is not a leaf)
+        return t * (2.0 * (lp * t) / t) * t
+    elif kind == "combined":
+        return (t * (lp + 0.5 * mn)) * (2.0 * t)
+    elif kind == "planar":
+        return 2.0 * t * (t * toPlanarPotential(lp))
+    elif kind == "vertical":
+        return 2.0 * t * (toVerticalPotential(lp, 1.0) * t)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["number first", "again and divided", "combined", "planar", "vertical"],
+)
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+def test_multiply_potential_by_array(backend_name, kind):
+    # a number times a potential, when the number is an array that is differentiated
+    def force(t):
+        pot = _multiplied(kind, t)
+        if kind == "vertical":
+            return pot.force(0.1)
+        return pot.Rforce(0.9) if kind == "planar" else pot.Rforce(0.9, 0.1)
+
+    t, ref = 1.3, float(force(1.3))
+    if backend_name == "jax":
+        vals = [jax.value_and_grad(force)(t), jax.jit(jax.value_and_grad(force))(t)]
+        vals.append((force(jnp.array(t)), jax.jacfwd(force)(t)))
+    else:
+        x = torch.tensor(t, requires_grad=True)
+        out = force(x)
+        vals = [(out.detach(), torch.autograd.grad(out, x)[0])]
+        vals.append((out.detach(), torch.func.grad(force)(torch.tensor(t))))
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+            vals.append((out.detach(), torch.func.jacfwd(force)(torch.tensor(t))))
+    for val, grad in vals:
+        numpy.testing.assert_allclose(float(val), ref, rtol=1e-14)
+        numpy.testing.assert_allclose(float(grad), 2.0 * ref / t, rtol=1e-13)
+
+
+@pytest.mark.skipif("torch" not in BACKENDS, reason="needs torch")
+def test_multiply_keeps_the_other_parameters_gradient():
+    # torch: a copy of a tensor would be a new parameter
+    from galpy.potential import DehnenSmoothWrapperPotential, MiyamotoNagaiPotential
+
+    a = torch.tensor(0.5, requires_grad=True)
+    pot = MiyamotoNagaiPotential(a=a, b=0.05)
+    (ref,) = torch.autograd.grad(pot.Rforce(0.9, 0.1), a)
+    for new in (2.0 * pot, 2.0 * (pot + pot) / 2.0, 2.0 * (1.0 * pot)):
+        (grad,) = torch.autograd.grad(new.Rforce(0.9, 0.1), a)
+        numpy.testing.assert_allclose(float(grad), 2.0 * float(ref), rtol=1e-14)
+    wrapped = 2.0 * DehnenSmoothWrapperPotential(pot=pot, tform=-5.0, tsteady=1.0)
+    (grad,) = torch.autograd.grad(wrapped.Rforce(0.9, 0.1), a)
+    numpy.testing.assert_allclose(float(grad), 2.0 * float(ref), rtol=1e-14)
+
+
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+def test_multiply_potential_by_nonscalar_array(backend_name):
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        toPlanarPotential,
+        toVerticalPotential,
+    )
+
+    lp = LogarithmicHaloPotential()
+    b = jnp.ones(2) if backend_name == "jax" else torch.ones(2)
+    for pot in (lp, lp + lp, toPlanarPotential(lp), toVerticalPotential(lp, 1.0)):
+        with pytest.raises(TypeError, match="with a number"):
+            pot * b

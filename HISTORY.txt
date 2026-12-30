@@ -632,7 +632,10 @@ at release.]
   torch, and ``actionAngleStaeckelTriaxial`` can be set up under ``jax.jit``
   with traced focal lengths.
 
-- [slot 79]
+- Potentials and forces can be multiplied and divided by a scalar jax or torch
+  array (``amp * pot``), also when it is traced or differentiated. On torch,
+  the derivatives with respect to the parameters of a potential are no longer
+  lost, or an error, when it is multiplied by a number.
 
 - ``DoubleExponentialDiskPotential`` is accurate at any (R,z), in Python, C,
   and on jax and torch, where it used to be wrong near R=0 (within about 0.1
