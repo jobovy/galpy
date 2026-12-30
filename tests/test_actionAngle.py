@@ -19525,6 +19525,102 @@ def test_actionAngleStaeckelTriaxial_EccZmaxRperiRap_axisymmetric_limit():
     return None
 
 
+@pytest.mark.parametrize("c", [False])
+def test_actionAngleStaeckelTriaxial_planar_separatrix(c):
+    # Orbits in the plane y=0 that cross a focal curve are on the boundary
+    # between two orbit classes: the results are finite and those of an orbit
+    # just off the plane, with the same class in Python and in C
+    _, aA = _setup_actionAngleStaeckelTriaxial(c=c)
+    _, aAc = _setup_actionAngleStaeckelTriaxial()
+    R = numpy.array([2.2, 0.02849, 1.914, 0.8984, 5.965])
+    vR = numpy.array([0.368, -0.336, 0.1402, 0.02, 0.0])
+    z = numpy.array([1.1, 0.01425, 0.9571, 0.4492, 5.077])
+    vz = numpy.array([0.368, -0.5688, -0.1451, 0.4713, 0.0])
+    out = numpy.array(aA.actionsFreqsAngles(R, vR, 0.0, z, vz, 0.0))
+    off = numpy.array(aA.actionsFreqsAngles(R, vR, 1e-6, z, vz, 0.0))
+    assert numpy.all(numpy.isfinite(out))
+    assert numpy.all(numpy.fabs(out[:3] - off[:3]) < 1e-6)
+    assert numpy.all(numpy.fabs(out[3:6] / off[3:6] - 1.0) < 0.05)
+    assert numpy.all(
+        aA.orbit_class(R, vR, 0.0, z, vz, 0.0)
+        == aAc.orbit_class(R, vR, 0.0, z, vz, 0.0)
+    )
+    # The same for the plane x=0 and along the z axis
+    for args in (
+        (1.5, 0.1, 0.0, 0.5, 0.2, numpy.pi / 2.0),
+        (0.0, 0.0, 0.0, 1.5, 0.1, 0.0),
+    ):
+        assert numpy.all(numpy.isfinite(numpy.array(aA.actionsFreqsAngles(*args))))
+    return None
+
+
+@pytest.mark.parametrize("c", [False])
+def test_actionAngleStaeckelTriaxial_convergence(c):
+    # The order is increased automatically where necessary: close to the
+    # boundary between classes, for eccentric orbits, and for nearly prolate
+    # models
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import PerfectEllipsoidPotential
+
+    rng = numpy.random.default_rng(1)
+    n = 300
+    r = 10.0 ** rng.uniform(-2.0, 1.0, n)
+    cost, phi = rng.uniform(-1.0, 1.0, n), rng.uniform(0.0, 2.0 * numpy.pi, n)
+    v = rng.normal(size=(3, n))
+    v /= numpy.linalg.norm(v, axis=0)
+    for b_axis, c_axis in ((0.8, 0.6), (0.6, 0.5999), (0.9999, 0.6), (0.02, 0.01)):
+        pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=b_axis, c=c_axis)
+        aA = actionAngleStaeckelTriaxial(
+            pot=pot,
+            delta1=numpy.sqrt(1.0 - b_axis**2.0),
+            delta2=numpy.sqrt(b_axis**2.0 - c_axis**2.0),
+            c=c,
+        )
+        R, z = r * numpy.sqrt(1.0 - cost**2.0), r * cost
+        vesc = numpy.sqrt(
+            [-2.0 * as_numpy(pot(tR, tz, phi=tphi)) for tR, tz, tphi in zip(R, z, phi)]
+        )
+        args = (R, *(v[:2] * 0.8 * vesc), z, v[2] * 0.8 * vesc, phi)
+        low = numpy.array(aA.actionsFreqsAngles(*args, order=10))
+        high = numpy.array(aA.actionsFreqsAngles(*args, order=200))
+        norm = numpy.sum(numpy.fabs(high[:3]), axis=0)
+        assert numpy.all(numpy.fabs(low[:3] - high[:3]) < 1e-5 * norm)
+        assert numpy.all(numpy.fabs(low[3:6] / high[3:6] - 1.0) < 1e-4)
+        diff = (low[6:] - high[6:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.all(numpy.fabs(diff) < 1e-4)
+    return None
+
+
+@pytest.mark.parametrize("c", [False])
+def test_actionAngleStaeckelTriaxial_small_oscillations(c):
+    # Close to the center, the frequencies are those of the harmonic core also
+    # when the momenta are close to the rounding error (nearly oblate model)
+    from galpy.actionAngle import actionAngleStaeckelTriaxial
+    from galpy.potential import PerfectEllipsoidPotential, evaluatez2derivs
+
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.9999, c=0.6)
+    aA = actionAngleStaeckelTriaxial(
+        pot=pot,
+        delta1=numpy.sqrt(1.0 - 0.9999**2.0),
+        delta2=numpy.sqrt(0.9999**2 - 0.36),
+    )
+    freqs = numpy.array(
+        aA.actionsFreqs(
+            numpy.array([0.00952, 0.03171, 0.006614, 0.0006445, 0.007812]),
+            numpy.array([0.0, 0.0, 0.0, 2.199e-05, -0.0002504]),
+            numpy.array([0.0, 0.0, 0.0, 3.383e-06, 0.0003274]),
+            numpy.array([0.005128, 0.007642, -0.01281, -0.01659, -0.01805]),
+            numpy.array([0.0, 0.0, 0.0, -2.226e-05, -5.378e-05]),
+            numpy.array([4.672, 0.01738, 4.68, 5.495, 1.657]),
+            c=c,
+        )
+    )[3:]
+    Omegaz = numpy.sqrt(as_numpy(evaluatez2derivs(pot, 1e-3, 1e-3, phi=0.0)))
+    assert numpy.all(numpy.fabs(freqs[2] / Omegaz - 1.0) < 1e-2)
+    assert numpy.all(numpy.fabs(freqs[0] / freqs[1] - 1.0) < 1e-2)
+    return None
+
+
 def test_actionAngleStaeckelTriaxial_rotation_sign():
     # Reversing the velocity changes the sign of the action of the rotation of
     # tubes and nothing else
@@ -19566,6 +19662,201 @@ def test_actionAngleStaeckelTriaxial_axisymmetric_limit():
             "actionAngleStaeckelTriaxial does not have actionAngleStaeckel as its axisymmetric limit"
         )
     assert numpy.all(tri.orbit_class(R, vR, vT, z, vz, phi) == "short-axis tube")
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_nonStaeckel():
+    # Scatter of the actions along tubes in a triaxial potential that is not a
+    # Staeckel potential
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        estimateDeltaStaeckelTriaxial,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.95, q=0.85, core=0.1)
+    ts = numpy.linspace(0.0, 60.0, 101)
+    for vxvv, large in (
+        ([1.0, 0.1, 0.9, 0.0, 0.2, 0.0], 1),
+        ([1.0, 0.1, -0.2, 0.0, 0.9, numpy.pi / 2], 2),
+    ):
+        o = Orbit(vxvv)
+        o.integrate(ts, pot)
+        delta1, delta2 = estimateDeltaStaeckelTriaxial(
+            pot, o.R(ts), o.z(ts), phi=o.phi(ts)
+        )
+        aA = actionAngleStaeckelTriaxial(pot=pot, delta1=delta1, delta2=delta2)
+        js = numpy.array(
+            aA(*(getattr(o, c)(ts) for c in ("R", "vR", "vT", "z", "vz", "phi")))
+        )
+        assert numpy.std(js[large]) / numpy.fabs(numpy.mean(js[large])) < 0.02
+        for ii in {0, 1, 2} - {large}:
+            assert numpy.std(js[ii]) < 0.01
+    return None
+
+
+def test_estimateDeltaStaeckelTriaxial():
+    from galpy.actionAngle import (
+        estimateDeltaStaeckel,
+        estimateDeltaStaeckelTriaxial,
+    )
+    from galpy.potential import MWPotential2014, PerfectEllipsoidPotential
+
+    # Exact at every position in a Staeckel potential, also on symmetry planes
+    pot, _ = _setup_actionAngleStaeckelTriaxial()
+    R = numpy.array([[0.5, 0.9, 1.4], [0.3, 2.0, 1.0]])
+    z = numpy.array([[0.2, -0.4, 0.0], [0.8, 0.3, -0.1]])
+    phi = numpy.array([[0.4, 2.0, 0.7], [-1.0, 4.0, 0.0]])
+    est = as_numpy(estimateDeltaStaeckelTriaxial(pot, R, z, phi=phi))
+    assert est.shape == (2, 2)
+    assert numpy.all(numpy.fabs(est.T - [0.6, numpy.sqrt(0.28)]) < 1e-5)
+    est = as_numpy(estimateDeltaStaeckelTriaxial(pot, 0.5, 0.2, phi=0.4))
+    assert est.shape == (2,)
+    assert numpy.all(numpy.fabs(est - [0.6, numpy.sqrt(0.28)]) < 1e-5)
+    # Axisymmetric: delta1 = 0 and delta2 that of estimateDeltaStaeckel
+    est = as_numpy(estimateDeltaStaeckelTriaxial(MWPotential2014, 1.1, 0.3, phi=0.7))
+    assert est[0] < 1e-4
+    assert (
+        numpy.fabs(est[1] - as_numpy(estimateDeltaStaeckel(MWPotential2014, 1.1, 0.3)))
+        < 1e-6
+    )
+    # Axes in the wrong order: the smallest value, rather than NaN
+    for b, c, wrong in ((1.2, 0.8, 0), (0.8, 0.9, 1)):
+        pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=b, c=c)
+        est = as_numpy(
+            estimateDeltaStaeckelTriaxial(pot, R[0], z[0], phi=phi[0], delta0=1e-3)
+        )
+        assert est[wrong] == 1e-3 and est[1 - wrong] > 0.1
+    return None
+
+
+def test_estimateDeltaStaeckelTriaxial_weight_power():
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        estimateDeltaStaeckelTriaxial,
+    )
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential
+
+    # Exact in a Staeckel potential for any weights, also for separate orbits
+    pot, _ = _setup_actionAngleStaeckelTriaxial()
+    R = numpy.array([[0.5, 0.9, 1.4], [0.3, 2.0, 1.0]])
+    est = as_numpy(
+        estimateDeltaStaeckelTriaxial(pot, R, 0.3, phi=0.4, weight_power=1.0)
+    )
+    assert numpy.all(numpy.fabs(est.T - [0.6, numpy.sqrt(0.28)]) < 1e-5)
+    # A box that passes close to the center: giving less weight to that part
+    # keeps its class the same along the orbit and its actions better conserved
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.95, q=0.85, core=0.1)
+    ts = numpy.linspace(0.0, 60.0, 101)
+    o = Orbit([1.0, 0.3, 0.05, 0.1, 0.3, 0.2])
+    o.integrate(ts, pot)
+    x = [getattr(o, c)(ts) for c in ("R", "vR", "vT", "z", "vz", "phi")]
+    scatter = []
+    for weight_power in (0.0, 1.0):
+        delta1, delta2 = estimateDeltaStaeckelTriaxial(
+            pot, x[0], x[3], phi=x[5], weight_power=weight_power
+        )
+        aA = actionAngleStaeckelTriaxial(pot=pot, delta1=delta1, delta2=delta2)
+        scatter.append(numpy.std(as_numpy(aA(*x)[0])))
+    assert numpy.all(aA.orbit_class(*x) == "box")
+    assert scatter[1] < scatter[0] / 2.0
+    return None
+
+
+@pytest.mark.parametrize("c", [False])
+def test_actionAngleStaeckelTriaxial_linear_angles(c):
+    # In a Staeckel potential, the angles increase linearly at the rate given
+    # by the frequencies, for orbits of each class in both directions
+    from galpy.orbit import Orbit
+
+    pot, aA = _setup_actionAngleStaeckelTriaxial(c=c, order=50)
+    ts = numpy.linspace(0.0, 60.0, 201)
+    reverse = numpy.array([1.0, 1.0, -1.0, 1.0, -1.0, 1.0])
+    for name, vxvv in _TRIAXIAL_ORBITS.items():
+        for x0 in (numpy.array(vxvv), numpy.array(vxvv) * reverse):
+            o = Orbit(x0)
+            o.integrate(ts, pot, method="dop853_c")
+            args = tuple(getattr(o, c)(ts) for c in ("R", "vR", "vT", "z", "vz", "phi"))
+            out = numpy.array(aA.actionsFreqsAngles(*args))
+            freqs, angles = out[3:6], numpy.unwrap(out[6:], axis=1)
+            assert numpy.all(numpy.ptp(freqs, axis=1) < 1e-8), (
+                f"Frequencies are not constant along a {name}"
+            )
+            offset = angles - angles[:, :1] - freqs[:, :1] * ts
+            assert numpy.all(numpy.fabs(offset) < 1e-6), (
+                f"Angles do not increase linearly along a {name}"
+            )
+            # (sums on jax and torch depend on the number of points at round-off)
+            freqs = aA.actionsFreqs(*args)
+            tol = 1e-10 if is_backend_array(freqs[0]) else 0.0
+            freqs = numpy.array([as_numpy(f) for f in freqs])
+            assert numpy.all(numpy.fabs(freqs - out[:6]) <= tol)
+            # The default order is accurate
+            default = numpy.array(aA.actionsFreqsAngles(*args, order=20))
+            assert numpy.all(numpy.fabs(default[:6] - out[:6]) < 1e-6)
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_freqs_actionDerivative():
+    # Omega = dE/dJ: energy differences between nearby orbits
+    pot, aA = _setup_actionAngleStaeckelTriaxial(order=50)
+    from galpy.potential import evaluatePotentials
+
+    dx = 1e-4 * numpy.array(
+        [[0, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0], [0, 0, 0, 0, 1, 0]]
+    )
+    for name, vxvv in _TRIAXIAL_ORBITS.items():
+        plus, minus = (numpy.array(vxvv) + sgn * dx for sgn in (1.0, -1.0))
+        energy = lambda x: (
+            numpy.sum(x[:, [1, 2, 4]] ** 2.0, axis=1) / 2.0
+            + as_numpy(evaluatePotentials(pot, x[0, 0], x[0, 3], phi=x[0, 5]))
+        )
+        dJ = numpy.array(aA(*plus.T)) - numpy.array(aA(*minus.T))
+        freqs = numpy.array(aA.actionsFreqs(*vxvv))[3:, 0]
+        dE = energy(plus) - energy(minus)
+        assert numpy.all(numpy.fabs(freqs @ dJ - dE) < 1e-5 * 1e-4), (
+            f"Frequencies of a {name} are not the derivatives dE/dJ"
+        )
+    return None
+
+
+@pytest.mark.parametrize("c", [False])
+def test_actionAngleStaeckelTriaxial_planar_freqs(c):
+    # Without vertical motion, the frequencies are the limit of small actions
+    _, aA = _setup_actionAngleStaeckelTriaxial(c=c)
+    for x in ([0.7, 0.2, 0.15, 0.0, 0.0, 0.5], [1.2, 0.05, 0.62, 0.0, 0.0, 0.3]):
+        planar = numpy.array(aA.actionsFreqsAngles(*x))
+        x[4] = 1e-3
+        near = numpy.array(aA.actionsFreqsAngles(*x))
+        assert planar[2, 0] < 1e-12
+        assert numpy.all(numpy.isfinite(planar))
+        assert numpy.all(numpy.fabs(planar[3:6] - near[3:6]) < 1e-5)
+    return None
+
+
+def test_actionAngleStaeckelTriaxial_axisymmetric_limit_freqsAngles():
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelTriaxial
+    from galpy.potential import MWPotential2014
+
+    R = numpy.array([1.0, 0.8, 1.3, 1.1])
+    vR = numpy.array([0.1, -0.2, 0.05, 0.3])
+    vT = numpy.array([1.0, 0.8, -1.1, 0.7])
+    z = numpy.array([0.1, -0.05, 0.2, -0.1])
+    vz = numpy.array([0.05, 0.15, -0.1, 0.2])
+    phi = numpy.array([0.0, 1.0, 3.0, 5.0])
+    axi = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=False, order=50)
+    tri = actionAngleStaeckelTriaxial(
+        pot=MWPotential2014, delta1=0.0, delta2=0.45, order=50
+    )
+    diff = numpy.array(tri.actionsFreqsAngles(R, vR, vT, z, vz, phi)) - numpy.array(
+        axi.actionsFreqsAngles(R, vR, vT, z, vz, phi)
+    )
+    diff[6:] = (diff[6:] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(diff) < 1e-6), (
+        "Frequencies and angles do not have those of actionAngleStaeckel as their axisymmetric limit"
+    )
     return None
 
 

@@ -5,14 +5,18 @@
 # derivatives in the phase-space point, the focal lengths, and a parameter of
 # the potential against finite differences of the numpy path, and at the
 # turning points against those of nearby points; the increase of the order,
-# unbound orbits, vmap, and float32
+# unbound orbits, vmap, float32, and the estimate of the focal lengths
 ###############################################################################
 import functools
 
 import numpy
 import pytest
 
-from galpy.actionAngle import UnboundError, actionAngleStaeckelTriaxial
+from galpy.actionAngle import (
+    UnboundError,
+    actionAngleStaeckelTriaxial,
+    estimateDeltaStaeckelTriaxial,
+)
 from galpy.backend import as_numpy
 from galpy.potential import PerfectEllipsoidPotential
 
@@ -64,9 +68,16 @@ def _aA(p=_PARAMS, **kw):
 
 
 def _all(x, p=_PARAMS, **kw):
-    """Actions and (e,zmax,rperi,rap) of orbits x"""
+    """Actions, frequencies, angles, and (e,zmax,rperi,rap) of orbits x"""
     aA, args = _aA(p, **kw), tuple(x[:, ii] for ii in range(6))
-    return tuple(aA(*args)) + tuple(aA.EccZmaxRperiRap(*args))
+    return tuple(aA.actionsFreqsAngles(*args)) + tuple(aA.EccZmaxRperiRap(*args))
+
+
+def _wrap(diff):
+    """Differences, those of the angles between -pi and pi"""
+    diff = numpy.array([as_numpy(d) for d in diff])
+    diff[6:9] = (diff[6:9] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    return diff
 
 
 @functools.lru_cache(maxsize=None)
@@ -78,8 +89,10 @@ def _expected():
 def test_values_match_numpy(backend):
     out = _all(_arr(backend, _ORBITS))
     assert all(type(o) is type(_arr(backend, 1.0)) for o in out)
-    diff = numpy.array([as_numpy(o) - e for o, e in zip(out, _expected())])
-    assert numpy.all(numpy.fabs(diff) < 1e-9)
+    diff = numpy.fabs(_wrap([as_numpy(o) - e for o, e in zip(out, _expected())]))
+    # (the numpy angle has the error of an arcsine at a turning point)
+    assert numpy.all(diff[:, :_NREGULAR] < 1e-9)
+    assert numpy.all(diff < 1e-6)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -95,7 +108,7 @@ def test_orbit_class(backend):
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_derivatives(backend):
     # of a random combination of all outputs, different for each orbit
-    w = numpy.random.default_rng(3).normal(size=(7, len(_ORBITS)))
+    w = numpy.random.default_rng(3).normal(size=(13, len(_ORBITS)))
 
     def total(x, p):
         return sum((o * _arr(backend, ww)).sum() for o, ww in zip(_all(x, p), w))
@@ -112,7 +125,7 @@ def test_derivatives(backend):
     assert numpy.all(numpy.isfinite(gx)) and numpy.all(numpy.isfinite(gp))
 
     def fd(f, h=2e-4):  # fourth order, for each orbit
-        d = lambda h: numpy.sum(w * (f(h) - f(-h)), axis=0) / (2.0 * h)
+        d = lambda h: numpy.sum(w * _wrap(f(h) - f(-h)), axis=0) / (2.0 * h)
         return (4.0 * d(h / 2.0) - d(h)) / 3.0
 
     for ii in range(6):
@@ -160,8 +173,8 @@ def test_order_increases(backend):
     # from an order that is too low, for the orbits that need it
     x = _ORBITS[:_NREGULAR]
     out = _all(_arr(backend, x), order=6)
-    for o, e in zip(out, _expected()[:, :_NREGULAR]):
-        assert numpy.all(numpy.fabs(as_numpy(o) - e) < 1e-6)
+    diff = _wrap([as_numpy(o) - e for o, e in zip(out, _expected()[:, :_NREGULAR])])
+    assert numpy.all(numpy.fabs(diff) < 1e-6)
 
 
 @pytest.mark.skipif(jax is None, reason="jax not installed")
@@ -195,7 +208,9 @@ def test_torch_vmap_compile_unbound():
     grads = []
     for g in (torch.compile(f, backend="eager"), f):
         out = g(x)
-        assert numpy.all(numpy.fabs(as_numpy(out) - _expected()[:, :4]) < 1e-9)
+        assert numpy.all(
+            numpy.fabs(as_numpy(out) - _expected()[[0, 1, 2, 9, 10, 11, 12], :4]) < 1e-9
+        )
         grads.append(as_numpy(torch.autograd.grad(out.sum(), x)[0]))
     assert numpy.all(numpy.fabs(grads[0] - grads[1]) < 1e-12)
 
@@ -204,7 +219,36 @@ def test_torch_vmap_compile_unbound():
 def test_float32_in_float32_out(backend):
     # computed in float64, returned in the dtype of float32 inputs
     f32 = jnp.float32 if backend == "jax" else torch.float32
-    out = _aA()(*_arr(backend, _ORBITS[:_NREGULAR].T, dtype=f32))
+    out = _aA().actionsFreqs(*_arr(backend, _ORBITS[:_NREGULAR].T, dtype=f32))
     for o, e in zip(out, _expected()):
         assert o.dtype == f32
         assert numpy.all(numpy.fabs(as_numpy(o) - e[:_NREGULAR]) < 1e-5)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_estimateDelta(backend):
+    # the potential is a Staeckel potential with these focal lengths, whose
+    # derivatives in the axis ratios follow from delta^2 = differences of axes^2
+    R, z, phi = [0.5, 0.9, 0.3], [0.2, 0.1, 0.6], [0.4, 0.9, 1.2]
+
+    def total(q, arr=lambda a: _arr(backend, a)):
+        pot = PerfectEllipsoidPotential(amp=1.1, a=1.0, b=q[0], c=q[1])
+        out = estimateDeltaStaeckelTriaxial(pot, arr(R), arr(z), phi=arr(phi))
+        return out[0] + 2.0 * out[1]
+
+    q = numpy.array([0.8, 0.6])
+    if backend == "jax":
+        val, g = jax.value_and_grad(total)(jnp.asarray(q))
+    else:
+        tq = torch.tensor(q, requires_grad=True)
+        val = total(tq)
+        (g,) = torch.autograd.grad(val, tq)
+    # delta1^2 = a^2-b^2, delta2^2 = b^2-c^2
+    d1, d2 = numpy.sqrt(1.0 - 0.8**2), numpy.sqrt(0.8**2 - 0.6**2)
+    assert numpy.fabs(as_numpy(val) - d1 - 2.0 * d2) < 1e-6
+    assert numpy.fabs(as_numpy(g)[0] - (-0.8 / d1 + 2.0 * 0.8 / d2)) < 1e-5
+    assert numpy.fabs(as_numpy(g)[1] + 2.0 * 0.6 / d2) < 1e-5
+    # numpy positions with a potential that has jax/torch parameters
+    out = total(_arr(backend, q), arr=numpy.array)
+    assert type(out) is type(val)
+    assert numpy.fabs(as_numpy(out) - as_numpy(val)) < 1e-12
