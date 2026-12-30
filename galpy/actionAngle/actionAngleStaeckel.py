@@ -33,6 +33,7 @@ from ..backend._coerce import lazy_cond
 from ..backend._namespaces import (
     as_numpy,
     has_concrete_truth_value,
+    like,
     pad_edge,
     param_grad_array,
     stop_gradient,
@@ -761,18 +762,14 @@ def _staeckel_chi_mesh(nchi):
 
 @lru_cache(maxsize=None)
 def _staeckel_chi_mesh_nearaxis(nchi):
-    """The J_R action meshes of a batch with near-axis orbits, at ONE node count
-    so the choice is a per-orbit xp.where: (uniform, graded). The graded one is
-    C's glfixed_graded on the low half t in [0, 1/2] -- panels halving toward the
-    cusp at the axis -- plus the uniform high half; the uniform one has the same
-    number of panels in all."""
+    """The J_R action mesh of near-axis orbits: C's glfixed_graded on the low half
+    t in [0, 1/2] -- panels halving toward the cusp at the axis -- plus the uniform
+    high half"""
     nhigh = nchi // 2
     lo = [0.0] + [0.5 * 2.0 ** (k + 1 - _STAECKEL_NEARAXIS_NPANELS)
                   for k in range(_STAECKEL_NEARAXIS_NPANELS)]  # fmt: skip
     hi = list(numpy.linspace(0.5, 1.0, nhigh + 1)[1:])
-    graded = _staeckel_chi_mesh_edges(numpy.array(lo + hi))
-    uniform = _staeckel_chi_mesh(_STAECKEL_NEARAXIS_NPANELS + nhigh)
-    return uniform, graded
+    return _staeckel_chi_mesh_edges(numpy.array(lo + hi))
 
 
 def _staeckel_nchi(order, vside):
@@ -818,65 +815,90 @@ def _staeckel_chi_quads(
     reaching the axis, umin < 0.2: there S picks up the potential's inner cusp,
     S ~ A - B u^0.2, i.e. chi^0.4 in the anomaly, against which a uniform rule
     converges only algebraically (4.5e-5 at two panels) and the S' edge model
-    below is wrong (the model's linearization is what the cusp breaks). Those
-    orbits get C's graded mesh and the DIRECT Q; the rest of the batch keeps the
-    uniform rule at the same node count (jr matches C to 4e-12 either way).
+    below is wrong (the model's linearization is what the cusp breaks). It gives
+    these orbits C's graded mesh and the DIRECT Q; the others have no result.
 
     Returns (action, sqrt(Q), q, wts) so every quadrature on this mesh -- the
     action and the 1/p profiles -- comes from ONE evaluation of S.
     """
     nchi = _staeckel_nchi(order, vside)
-    dev = device_of(qmin)
-    if nearaxis is None:
-        t, w = _staeckel_chi_mesh(nchi)
-        t = asarray_on_device(xp, t, dev)
-        w = asarray_on_device(xp, w, dev)
-    else:
-        (tu, wu), (tg, wg) = _staeckel_chi_mesh_nearaxis(nchi)
-        na = nearaxis[..., None]
-        t = xp.where(na, asarray_on_device(xp, tg, dev), asarray_on_device(xp, tu, dev))
-        w = xp.where(na, asarray_on_device(xp, wg, dev), asarray_on_device(xp, wu, dev))
-    chi = chimax * t
-    wts = chimax * w
-    y = xp.sin(chi / 2.0) ** 2.0
-    y1my = y * (1.0 - y)
-    # masks, not control flow: xp.where evaluates BOTH branches, so each unused
-    # denominator is kept finite or reverse-mode AD is poisoned by its NaN
-    ones = xp.ones_like(y1my)
-    is_edge = y1my <= _STAECKEL_CHI_EDGE
-    if nearaxis is not None:
-        is_edge = is_edge & ~na
-    is_lo = y < 0.5
-    y1my_safe = xp.where(is_edge, ones, y1my)
-    omy_safe = xp.where(is_lo, 1.0 - y, ones)
-    y_safe = xp.where(is_lo, ones, y)
-
-    a2 = tuple(x[..., None] if getattr(x, "ndim", 0) >= 1 else x for x in args)
-    q = qmin[..., None] + D[..., None] * y
-    Q = Ssq(q, *a2) / y1my_safe
-    dS_n = _staeckel_dS_flat(xp, dSsq, q, a2)
-    dS_lo = _staeckel_dS_flat(xp, dSsq, qmin[..., None], a2)
-    dS_hi = _staeckel_dS_flat(xp, dSsq, (qmin + D)[..., None], a2)
-    Q_edge = xp.where(
-        is_lo,
-        D[..., None] * (dS_lo + dS_n) / 2.0 / omy_safe,
-        D[..., None] * (-dS_hi - dS_n) / 2.0 / y_safe,
+    t, w = (_staeckel_chi_mesh if nearaxis is None else _staeckel_chi_mesh_nearaxis)(
+        nchi
     )
-    Q = xp.where(is_edge, Q_edge, Q)
+    a2 = tuple(x[..., None] if getattr(x, "ndim", 0) >= 1 else x for x in args)
     tiny = numpy.finfo(float).tiny
-    Q = xp.where(Q > tiny, Q, tiny * ones)
+    if isinstance(chimax, float):
+        # the same nodes for all orbits, of which only a few need the edge model
+        y = numpy.sin(chimax * t / 2.0) ** 2.0
+        y1my, factor = y * (1.0 - y), numpy.sin(chimax * t) ** 2.0
+        edge = y1my <= _STAECKEL_CHI_EDGE
+        edge = numpy.flatnonzero(edge if nearaxis is None else edge & False)
+        yq, wts, factor, y1my = like(qmin, y, chimax * w, factor, y1my)
+        q = qmin[..., None] + D[..., None] * yq
+        Q = Ssq(q, *a2) / y1my
+        if len(edge) > 0:
+            low = y[edge] < 0.5
+            ends = [qmin[..., None], (qmin + D)[..., None]]
+            ends = ends[: 1 if numpy.all(low) else 2]
+            at = like(qmin, edge)
+            dS = _staeckel_dS_flat(
+                xp, dSsq, xp.concat([xp.take(q, at, axis=-1), *ends], axis=-1), a2
+            )
+            # (S' at the turning point next to each of the nodes)
+            of = like(qmin, numpy.where(low, len(edge), len(edge) + 1))
+            sign = numpy.where(low, 1.0 / (1.0 - y[edge]), -1.0 / y[edge]) / 2.0
+            Q_edge = (dS[..., : len(edge)] + xp.take(dS, of, axis=-1)) * (
+                D[..., None] * like(qmin, sign)
+            )
+            order = numpy.arange(len(t))
+            order[edge] = len(t) + numpy.arange(len(edge))
+            Q = xp.take(xp.concat([Q, Q_edge], axis=-1), like(qmin, order), axis=-1)
+        if nearaxis is not None:
+            Q = xp.where(nearaxis[..., None], Q, 1.0)
+    else:
+        chi = chimax * like(qmin, t)
+        wts = chimax * like(qmin, w)
+        y = xp.sin(chi / 2.0) ** 2.0
+        y1my, factor = y * (1.0 - y), xp.sin(chi) ** 2.0
+        is_edge, is_lo = y1my <= _STAECKEL_CHI_EDGE, y < 0.5
+        q = qmin[..., None] + D[..., None] * y
+        # masks, not control flow: xp.where evaluates BOTH branches, so each unused
+        # denominator is kept finite or reverse-mode AD is poisoned by its NaN
+        ones = xp.ones_like(y1my)
+        Q = Ssq(q, *a2) / xp.where(is_edge, ones, y1my)
+        if xp is numpy:
+            # the edge model, only at the few nodes that need it
+            *orbit, node = numpy.nonzero(numpy.broadcast_to(is_edge, q.shape))
+            if len(node) > 0:
+                orbit = tuple(orbit)
+                here = (*orbit, node)
+                y, lo, width = y[here], is_lo[here], D[orbit]
+                a1 = tuple(x[orbit] if getattr(x, "ndim", 0) >= 1 else x for x in args)
+                dS = dSsq(q[here], *a1) + dSsq(
+                    numpy.where(lo, qmin[orbit], qmin[orbit] + width), *a1
+                )
+                Q[here] = (
+                    numpy.where(lo, width, -width)
+                    * dS
+                    / 2.0
+                    / numpy.where(lo, 1.0 - y, y)
+                )
+        else:
+            omy_safe = xp.where(is_lo, 1.0 - y, ones)
+            y_safe = xp.where(is_lo, ones, y)
+            dS_n = _staeckel_dS_flat(xp, dSsq, q, a2)
+            dS_lo = _staeckel_dS_flat(xp, dSsq, qmin[..., None], a2)
+            dS_hi = _staeckel_dS_flat(xp, dSsq, (qmin + D)[..., None], a2)
+            Q_edge = xp.where(
+                is_lo,
+                D[..., None] * (dS_lo + dS_n) / 2.0 / omy_safe,
+                D[..., None] * (-dS_hi - dS_n) / 2.0 / y_safe,
+            )
+            Q = xp.where(is_edge, Q_edge, Q)
+    Q = xp.where(Q > tiny, Q, tiny * xp.ones_like(Q))
     sqQ = xp.sqrt(Q)
-    action = (D / 4.0) * xp.sum(wts * sqQ * xp.sin(chi) ** 2.0, axis=-1)
+    action = (D / 4.0) * xp.sum(wts * sqQ * factor, axis=-1)
     return action, sqQ, q, wts
-
-
-def _staeckel_chi_action(
-    xp, Ssq, dSsq, args, qmin, D, order, chimax=numpy.pi, vside=False, nearaxis=None
-):
-    """The action integral alone -- see :func:`_staeckel_chi_quads`."""
-    return _staeckel_chi_quads(
-        xp, Ssq, dSsq, args, qmin, D, order, chimax, vside, nearaxis
-    )[0]
 
 
 def _staeckel_prep(xp, R, vR, vT, z, vz, pot, delta, flag_unbound=False, u0=None):
@@ -932,45 +954,65 @@ def _staeckel_flag_unbound(xp, s, outs):
     )
 
 
-def _staeckel_jr_jz(xp, s, umin, umax, vmin, pot, delta, order):
-    """(jr, jz) action integrals from prepared setup + turning points."""
-    sqrt2 = numpy.sqrt(2.0)
-    jr_args = (s["E"], s["Lz"], s["I3U"], delta, s["u0"], s["sinh2u0"],
-               s["v0u"], s["sin2v0u"], s["potu0v0"], pot)  # fmt: skip
-    jr = (
-        _staeckel_chi_action(
+def _staeckel_jz_args(s, pot, delta):
+    """The arguments of _JzStaeckelIntegrandSquared and its derivative"""
+    return (s["E"], s["Lz"], s["I3V"], delta, s["u0"], s["cosh2u0v"],
+            s["sinh2u0v"], s["potupi2"], pot)  # fmt: skip
+
+
+def _staeckel_quads(xp, s, umin, umax, vmin, pot, delta, order):
+    """The quadratures of _staeckel_chi_quads over the complete u and v librations,
+    which the actions, frequencies, and angles share"""
+    return (
+        _staeckel_chi_quads(
             xp,
             _JRStaeckelIntegrandSquared,
             _dJRStaeckelIntegrandSquareddu,
-            jr_args,
+            _staeckel_jr_args(s, pot, delta),
             umin,
             umax - umin,
             order,
-            nearaxis=umin < _STAECKEL_NEARAXIS,
-        )
-        * sqrt2
-        * delta
-        / numpy.pi
-    )
-    jz_args = (s["E"], s["Lz"], s["I3V"], delta, s["u0"], s["cosh2u0v"],
-               s["sinh2u0v"], s["potupi2"], pot)  # fmt: skip
-    jz = (
-        _staeckel_chi_action(
+        ),
+        _staeckel_chi_quads(
             xp,
             _JzStaeckelIntegrandSquared,
             _dJzStaeckelIntegrandSquareddv,
-            jz_args,
+            _staeckel_jz_args(s, pot, delta),
             vmin,
             numpy.pi - 2.0 * vmin,  # the FULL v loop; midplane is chi = pi/2
             order,
             chimax=numpy.pi / 2.0,
             vside=True,
-        )
-        * 2.0
-        * sqrt2
-        * delta
-        / numpy.pi
+        ),
     )
+
+
+def _staeckel_jr_jz(xp, s, umin, umax, vmin, pot, delta, order, quads):
+    """(jr, jz) from the setup quantities, turning points, and quadratures"""
+    sqrt2 = numpy.sqrt(2.0)
+    (jr, *_), (jz, *_) = quads
+    near = umin < _STAECKEL_NEARAXIS
+    if not concretely_true(~xp.any(near)):
+        args = (*_staeckel_jr_args(s, pot, delta), umin, umax - umin, near)
+        if xp is numpy:
+            args = tuple(a[near] if getattr(a, "ndim", 0) >= 1 else a for a in args)
+        *args, low, width, mask = args
+        graded = _staeckel_chi_quads(
+            xp,
+            _JRStaeckelIntegrandSquared,
+            _dJRStaeckelIntegrandSquareddu,
+            args,
+            low,
+            width,
+            order,
+            nearaxis=mask,
+        )[0]
+        if xp is numpy:
+            jr[near] = graded
+        else:
+            jr = xp.where(near, graded, jr)
+    jr = jr * sqrt2 * delta / numpy.pi
+    jz = jz * 2.0 * sqrt2 * delta / numpy.pi
     jr = xp.where((umax - umin) / umax < 1e-6, xp.zeros_like(jr), jr)
     jz = xp.where((numpy.pi / 2.0 - vmin) < 1e-7, xp.zeros_like(jz), jz)
     return jr, jz
@@ -983,8 +1025,9 @@ def _staeckel_actions(
     s, umin, umax, vmin, delta = _staeckel_prep(
         xp, R, vR, vT, z, vz, pot, delta, flag_unbound, u0=u0
     )
+    quads = _staeckel_quads(xp, s, umin, umax, vmin, pot, delta, order)
     Lz, (jr, jz) = _staeckel_flag_unbound(
-        xp, s, _staeckel_jr_jz(xp, s, umin, umax, vmin, pot, delta, order)
+        xp, s, _staeckel_jr_jz(xp, s, umin, umax, vmin, pot, delta, order, quads)
     )
     return jr, Lz, jz
 
@@ -998,65 +1041,39 @@ def _staeckel_actions(
 # branch (the orbit can sit arbitrarily close to a turning point).
 
 
-def _staeckel_chi_profiles(
-    xp, Ssq, dSsq, args, qmin, D, order, weight_fns, chimax=numpy.pi, vside=False
-):
-    """The 1/p profile integrals int f/sqrt(S) dq for every f in `weight_fns`,
-    on the SAME chi mesh as the action: int f/sqrt(S) dq = D int f/sqrt(Q) dchi.
-
-    One mesh serves all of them (main's `_chiQuadsU`/`_chiQuadsV` do the same),
-    so the six Leibniz derivatives cost two S evaluations rather than twelve."""
-    _, sqQ, q, wts = _staeckel_chi_quads(
-        xp, Ssq, dSsq, args, qmin, D, order, chimax, vside
-    )
+def _staeckel_chi_profiles(xp, quads, D, weight_fns):
+    """The 1/p profile integrals int f/sqrt(S) dq for every f in `weight_fns`, from
+    the quadrature of _staeckel_chi_quads: int f/sqrt(S) dq = D int f/sqrt(Q) dchi
+    (one evaluation of S serves all of them)"""
+    _, sqQ, q, wts = quads
     return [D * xp.sum(wts * f(xp, q) / sqQ, axis=-1) for f in weight_fns]
 
 
-def _staeckel_jacobian(xp, s, umin, umax, vmin, pot, delta, order):
+# the weights of the derivatives with respect to E, I3, and Lz
+_CHIQUAD_UWEIGHTS = (
+    lambda xp, u: xp.sinh(u) ** 2.0,
+    lambda xp, u: xp.ones_like(u),
+    lambda xp, u: 1.0 / xp.sinh(u) ** 2.0,
+)
+_CHIQUAD_VWEIGHTS = (
+    lambda xp, v: xp.sin(v) ** 2.0,
+    lambda xp, v: xp.ones_like(v),
+    lambda xp, v: 1.0 / xp.sin(v) ** 2.0,
+)
+
+
+def _staeckel_jacobian(xp, s, umin, umax, vmin, delta, quads):
     """The six full-range Leibniz derivatives (djrdE,djrdLz,djrdI3,djzdE,djzdLz,
-    djzdI3) -- the t^2-substituted dJ/d(E,Lz,I3) integrals with their prefactors.
-    Shared by the frequencies and the angles."""
+    djzdI3), shared by the frequencies and the angles"""
     sqrt2 = numpy.sqrt(2.0)
     Lz = s["Lz"]
     prefr = delta / numpy.pi / sqrt2
     prefz = sqrt2 * delta / numpy.pi  # NB: djz prefactors are 2x djr's, +I3
-    jr_args = (s["E"], s["Lz"], s["I3U"], delta, s["u0"], s["sinh2u0"],
-               s["v0u"], s["sin2v0u"], s["potu0v0"], pot)  # fmt: skip
-    jz_args = (s["E"], s["Lz"], s["I3V"], delta, s["u0"], s["cosh2u0v"],
-               s["sinh2u0v"], s["potupi2"], pot)  # fmt: skip
-    # One chi mesh per coordinate, regularized exactly as the actions are: the
-    # 1/sqrt(S) integrands are SINGULAR at the turning points, and the t^2 panels
-    # this replaces converged only to ~6e-10 -- 20x main's bar for the
-    # frequencies (gh#1357's convergence test, output 3).
     duE, duI3, duLz = _staeckel_chi_profiles(
-        xp,
-        _JRStaeckelIntegrandSquared,
-        _dJRStaeckelIntegrandSquareddu,
-        jr_args,
-        umin,
-        umax - umin,
-        order,
-        (
-            lambda xp, u: xp.sinh(u) ** 2.0,
-            lambda xp, u: xp.ones_like(u),
-            lambda xp, u: 1.0 / xp.sinh(u) ** 2.0,
-        ),
+        xp, quads[0], umax - umin, _CHIQUAD_UWEIGHTS
     )
     dvE, dvI3, dvLz = _staeckel_chi_profiles(
-        xp,
-        _JzStaeckelIntegrandSquared,
-        _dJzStaeckelIntegrandSquareddv,
-        jz_args,
-        vmin,
-        numpy.pi - 2.0 * vmin,  # the FULL v loop; the midplane is chi = pi/2
-        order,
-        (
-            lambda xp, v: xp.sin(v) ** 2.0,
-            lambda xp, v: xp.ones_like(v),
-            lambda xp, v: 1.0 / xp.sin(v) ** 2.0,
-        ),
-        chimax=numpy.pi / 2.0,
-        vside=True,
+        xp, quads[1], numpy.pi - 2.0 * vmin, _CHIQUAD_VWEIGHTS
     )
     djrdE = duE * prefr
     djrdLz = duLz * (-Lz / numpy.pi / sqrt2 / delta)
@@ -1115,14 +1132,15 @@ def _staeckel_actions_freqs(
     s, umin, umax, vmin, delta = _staeckel_prep(
         xp, R, vR, vT, z, vz, pot, delta, flag_unbound, u0=u0
     )
-    jr, jz = _staeckel_jr_jz(xp, s, umin, umax, vmin, pot, delta, order)
-    jac = _staeckel_jacobian(xp, s, umin, umax, vmin, pot, delta, order)
+    quads = _staeckel_quads(xp, s, umin, umax, vmin, pot, delta, order)
+    jr, jz = _staeckel_jr_jz(xp, s, umin, umax, vmin, pot, delta, order, quads)
+    jac = _staeckel_jacobian(xp, s, umin, umax, vmin, delta, quads)
     Omegar, Omegaphi, Omegaz = _staeckel_freqs(
         xp, s, umin, umax, vmin, pot, delta, order, jac
     )
     if torus:
         dOm = _staeckel_angles(
-            xp, s, umin, umax, vmin, pot, delta, order, jac, torus, ddelta, du0
+            xp, s, umin, umax, vmin, pot, delta, order, quads, jac, torus, ddelta, du0
         )[3]
         Omegar, Omegaphi, Omegaz = Omegar + dOm[0], Omegaphi + dOm[1], Omegaz + dOm[2]
     Lz, (jr, jz, Omegar, Omegaphi, Omegaz) = _staeckel_flag_unbound(
@@ -1450,7 +1468,19 @@ def _u0callable_hessian(rule, nargs, E, Lz, I3):
 
 
 def _staeckel_angles(
-    xp, s, umin, umax, vmin, pot, delta, order, jac, torus=False, ddelta=None, du0=None
+    xp,
+    s,
+    umin,
+    umax,
+    vmin,
+    pot,
+    delta,
+    order,
+    quads,
+    jac,
+    torus=False,
+    ddelta=None,
+    du0=None,
 ):
     """Vectorised (angler, anglephi_raw, anglez); the caller folds the azimuth phi
     into anglephi. angler/anglez are in [0, 2pi); circular orbits -> all 0.
@@ -1487,10 +1517,8 @@ def _staeckel_angles(
     dI3dJR = -djzdE / detsafe
     dI3dJz = djrdE / detsafe
     dI3dLz = -(djrdE * djzdLz - djzdE * djrdLz) / detsafe
-    jr_args = (s["E"], s["Lz"], s["I3U"], delta, s["u0"], s["sinh2u0"],
-               s["v0u"], s["sin2v0u"], s["potu0v0"], pot)  # fmt: skip
-    jz_args = (s["E"], s["Lz"], s["I3V"], delta, s["u0"], s["cosh2u0v"],
-               s["sinh2u0v"], s["potupi2"], pot)  # fmt: skip
+    jr_args = _staeckel_jr_args(s, pot, delta)
+    jz_args = _staeckel_jz_args(s, pot, delta)
     JRsq, JZsq = _JRStaeckelIntegrandSquared, _JzStaeckelIntegrandSquared
     # ---- u-branch: chi-anomaly partials (same rule as the actions/frequencies).
     # chi(u) = 2 arcsin(sqrt((u-umin)/Du)) is the anomaly of the current u, so the
@@ -1501,11 +1529,7 @@ def _staeckel_angles(
     Du_safe = xp.where(Du > 0.0, Du, xp.ones_like(Du))
     chi_ux = 2.0 * xp.asin(xp.sqrt(xp.clip((ux - umin) / Du_safe, 0.0, 1.0)))
     high_u = ux > umin + 0.5 * Du
-    uweights = (
-        lambda xp, u: xp.sinh(u) ** 2.0,
-        lambda xp, u: xp.ones_like(u),
-        lambda xp, u: 1.0 / xp.sinh(u) ** 2.0,
-    )
+    uweights = _CHIQUAD_UWEIGHTS
     if ddelta is not None:
         # sqrt(2) d p/d delta at fixed (E, I_3), over the 1/sqrt(S) of the
         # profile integrals: 2 S + L_z^2 / (delta^2 sinh^2 u) - delta dU/ddelta
@@ -1524,14 +1548,12 @@ def _staeckel_angles(
                 )
             ),
         )
-    part_u = _staeckel_chi_profiles(
+    part_u = _staeckel_chi_quads(
         xp, JRsq, _dJRStaeckelIntegrandSquareddu, jr_args, umin, Du, order,
-        uweights, chimax=chi_ux[..., None],
+        chimax=chi_ux[..., None],
     )  # fmt: skip
-    full_u = _staeckel_chi_profiles(
-        xp, JRsq, _dJRStaeckelIntegrandSquareddu, jr_args, umin, Du, order,
-        uweights,
-    )  # fmt: skip
+    part_u = _staeckel_chi_profiles(xp, part_u, Du, uweights)
+    full_u = _staeckel_chi_profiles(xp, quads[0], Du, uweights)
     PE, PI, PL, *PW = (xp.where(high_u, fu - pu, pu) for pu, fu in zip(part_u, full_u))
     pos_u = pux > 0.0
     K_u = xp.where(high_u, pi, xp.where(pos_u, 0.0, 2.0 * pi)) * xp.ones_like(ux)
@@ -1551,11 +1573,7 @@ def _staeckel_angles(
     # low_v panels integrate from the vmin turning point; by the pi/2 symmetry the
     # `above` ones are the mirrored partial, i.e. anomaly pi - chi(vx)
     chimax_v = xp.where(low_v & above, numpy.pi - chi_vx, chi_vx)
-    vweights = (
-        lambda xp, v: xp.sin(v) ** 2.0,
-        lambda xp, v: xp.ones_like(v),
-        lambda xp, v: 1.0 / xp.sin(v) ** 2.0,
-    )
+    vweights = _CHIQUAD_VWEIGHTS
     if torus:
         cols = tuple(
             a[..., None] if getattr(a, "ndim", 0) else a for a in (s["u0"], delta)
@@ -1576,14 +1594,12 @@ def _staeckel_angles(
                 )
             ),
         )
-    part_v = _staeckel_chi_profiles(
+    part_v = _staeckel_chi_quads(
         xp, JZsq, _dJzStaeckelIntegrandSquareddv, jz_args, vmin, Dv, order,
-        vweights, chimax=chimax_v[..., None], vside=True,
+        chimax=chimax_v[..., None], vside=True,
     )  # fmt: skip
-    half_v = _staeckel_chi_profiles(
-        xp, JZsq, _dJzStaeckelIntegrandSquareddv, jz_args, vmin, Dv, order,
-        vweights, chimax=numpy.pi / 2.0, vside=True,
-    )  # fmt: skip
+    part_v = _staeckel_chi_profiles(xp, part_v, Dv, vweights)
+    half_v = _staeckel_chi_profiles(xp, quads[1], Dv, vweights)
     QE, QI, QL, *QV = (
         xp.where(low_v, pv, xp.where(above, pv - hv, hv - pv))
         for pv, hv in zip(part_v, half_v)
@@ -1720,15 +1736,16 @@ def _staeckel_actions_freqs_angles(
     s, umin, umax, vmin, delta = _staeckel_prep(
         xp, R, vR, vT, z, vz, pot, delta, flag_unbound, u0=u0
     )
-    jr, jz = _staeckel_jr_jz(xp, s, umin, umax, vmin, pot, delta, order)
+    quads = _staeckel_quads(xp, s, umin, umax, vmin, pot, delta, order)
+    jr, jz = _staeckel_jr_jz(xp, s, umin, umax, vmin, pot, delta, order, quads)
     # The six Leibniz derivative panels are shared by the frequencies and the
     # angles -- compute once and thread into both (else each recomputes all six).
-    jac = _staeckel_jacobian(xp, s, umin, umax, vmin, pot, delta, order)
+    jac = _staeckel_jacobian(xp, s, umin, umax, vmin, delta, quads)
     Omegar, Omegaphi, Omegaz = _staeckel_freqs(
         xp, s, umin, umax, vmin, pot, delta, order, jac=jac
     )
     angler, anglephi, anglez, *dOm = _staeckel_angles(
-        xp, s, umin, umax, vmin, pot, delta, order, jac, torus, ddelta, du0
+        xp, s, umin, umax, vmin, pot, delta, order, quads, jac, torus, ddelta, du0
     )
     if torus:
         Omegar, Omegaphi, Omegaz = (
@@ -3026,14 +3043,8 @@ class actionAngleStaeckel(actionAngle):
                 if "u0" in kwargs:
                     u0 = numpy.asarray(kwargs["u0"])
                 else:
-                    E = numpy.array(
-                        [
-                            _evaluatePotentials(self._pot, R[ii], z[ii])
-                            + vR[ii] ** 2.0 / 2.0
-                            + vz[ii] ** 2.0 / 2.0
-                            + vT[ii] ** 2.0 / 2.0
-                            for ii in range(len(R))
-                        ]
+                    E, _ = calcELStaeckel(
+                        R, vR, vT, z, vz, _staeckel_pot(numpy, self._pot)
                     )
                     u0 = actionAngleStaeckel_c.actionAngleStaeckel_calcu0(
                         E, Lz, self._pot, delta
@@ -3204,14 +3215,8 @@ class actionAngleStaeckel(actionAngle):
                 if "u0" in kwargs:
                     u0 = numpy.asarray(kwargs["u0"])
                 else:
-                    E = numpy.array(
-                        [
-                            _evaluatePotentials(self._pot, R[ii], z[ii])
-                            + vR[ii] ** 2.0 / 2.0
-                            + vz[ii] ** 2.0 / 2.0
-                            + vT[ii] ** 2.0 / 2.0
-                            for ii in range(len(R))
-                        ]
+                    E, _ = calcELStaeckel(
+                        R, vR, vT, z, vz, _staeckel_pot(numpy, self._pot)
                     )
                     u0 = actionAngleStaeckel_c.actionAngleStaeckel_calcu0(
                         E, Lz, self._pot, delta
@@ -3440,14 +3445,8 @@ class actionAngleStaeckel(actionAngle):
                 if "u0" in kwargs:
                     u0 = numpy.asarray(kwargs["u0"])
                 else:
-                    E = numpy.array(
-                        [
-                            _evaluatePotentials(self._pot, R[ii], z[ii])
-                            + vR[ii] ** 2.0 / 2.0
-                            + vz[ii] ** 2.0 / 2.0
-                            + vT[ii] ** 2.0 / 2.0
-                            for ii in range(len(R))
-                        ]
+                    E, _ = calcELStaeckel(
+                        R, vR, vT, z, vz, _staeckel_pot(numpy, self._pot)
                     )
                     u0 = actionAngleStaeckel_c.actionAngleStaeckel_calcu0(
                         E, Lz, self._pot, delta
@@ -3737,14 +3736,8 @@ class actionAngleStaeckel(actionAngle):
                 if "u0" in kwargs:
                     u0 = numpy.asarray(kwargs["u0"])
                 else:
-                    E = numpy.array(
-                        [
-                            _evaluatePotentials(self._pot, R[ii], z[ii])
-                            + vR[ii] ** 2.0 / 2.0
-                            + vz[ii] ** 2.0 / 2.0
-                            + vT[ii] ** 2.0 / 2.0
-                            for ii in range(len(R))
-                        ]
+                    E, _ = calcELStaeckel(
+                        R, vR, vT, z, vz, _staeckel_pot(numpy, self._pot)
                     )
                     u0 = actionAngleStaeckel_c.actionAngleStaeckel_calcu0(
                         E, Lz, self._pot, delta
