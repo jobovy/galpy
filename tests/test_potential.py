@@ -5669,13 +5669,15 @@ def test_McMillan17():
 
     ro, vo = McMillan17[0]._ro, McMillan17[0]._vo
     # Check some numbers from Table 3 of McMillan17: vertical force at the Sun
+    # (74.21 for the density with the parameters of the paper, which are rounded; see
+    # test_McMillan17_forces for a precise test)
     assert (
         numpy.fabs(
             -potential.evaluatezforces(McMillan17, 1.0, 1.1 / 8.21, use_physical=False)
             * conversion.force_in_2piGmsolpc2(vo, ro)
             - 73.9
         )
-        < 0.2
+        < 0.4
     ), "Vertical force at the Sun in McMillan17 does not agree with what it should be"
     # Halo density at the Sun
     assert (
@@ -5719,6 +5721,50 @@ def test_McMillan17():
         )
         < 1e-1
     ), "Stellar massi n McMillan17 does not agree with what it is supposed to be"
+    return None
+
+
+def test_McMillan17_forces():
+    # The forces of the disk and bulge against the integral over rings of their density
+    from scipy.special import ellipe, ellipkm1
+
+    from galpy.potential.McMillan17 import bulge_dens, gas_dens, stellar_dens
+    from galpy.potential.mwpotentials import McMillan17
+
+    def nodes(x0, lo, hi):
+        # Gauss-Legendre in panels that become smaller towards x0 and 0
+        d = numpy.geomspace(1e-6, hi, 40)
+        edges = numpy.concatenate([[lo, hi, x0], x0 - d, x0 + d, -d, d])
+        edges = numpy.unique(edges[(edges >= lo) & (edges <= hi)])
+        x, w = numpy.polynomial.legendre.leggauss(6)
+        half = numpy.diff(edges)[:, None] / 2.0
+        return (edges[:-1, None] + half * (1.0 + x)).ravel(), (half * w).ravel()
+
+    for R, z in (
+        (0.02, 0.02),
+        (0.1, 0.15),
+        (1.0, 0.002),
+        (1.0, 1.1 / 8.21),
+        (2.0, 0.02),
+    ):
+        (Rp, wR), (zp, wz) = nodes(R, 0.0, 25.0), nodes(z, -3.0, 3.0)
+        Rp, zp = numpy.meshgrid(Rp, zp, indexing="ij")
+        mass = gas_dens(Rp, zp) + stellar_dens(Rp, zp) + bulge_dens(Rp, zp)
+        mass *= Rp * wR[:, None] * wz
+        far = (R + Rp) ** 2.0 + (z - zp) ** 2.0
+        near = numpy.maximum((R - Rp) ** 2.0 + (z - zp) ** 2.0, 1e-26)
+        K, E = ellipkm1(near / far), ellipe(4.0 * R * Rp / far)
+        Rforce = -2.0 / R * (K + (R**2.0 - Rp**2.0 - (z - zp) ** 2.0) / near * E)
+        zforce = -4.0 * (z - zp) * E / near
+        ref = [numpy.sum(mass * f / numpy.sqrt(far)) for f in (Rforce, zforce)]
+        pot = McMillan17[0] + McMillan17[2]
+        diff = [
+            float(pot.Rforce(R, z, use_physical=False)) - ref[0],
+            float(pot.zforce(R, z, use_physical=False)) - ref[1],
+        ]
+        assert numpy.hypot(*diff) < 1e-7 * numpy.hypot(*ref), (
+            f"Force of McMillan17 is wrong at R={R}, z={z}"
+        )
     return None
 
 
@@ -14035,18 +14081,16 @@ def test_potential_Pot_is_positional_linear():
 def test_diskscf_overflow():
     from galpy.actionAngle import estimateDeltaStaeckel
     from galpy.orbit import Orbit
-    from galpy.potential.mwpotentials import McMillan17
+    from galpy.potential.mwpotentials import DehnenBinney98I, McMillan17
     from galpy.util import conversion
 
-    ro17 = conversion.get_physical(McMillan17)["ro"]
-    vo17 = conversion.get_physical(McMillan17)["vo"]
-    o17 = Orbit([209.3, 26.8, 46.5, -1.16, -0.88, 189.11], radec=True, ro=ro17, vo=vo17)
-    delta = estimateDeltaStaeckel(
-        McMillan17, o17.R(use_physical=False), o17.z(use_physical=False)
-    )
-    assert not numpy.isnan(delta), (
-        "estimateDeltaStaeckel returns NaN due to overflow in DiskSCFPotential"
-    )
+    for pot in (DehnenBinney98I, McMillan17):
+        phys = conversion.get_physical(pot)
+        o = Orbit([209.3, 26.8, 46.5, -1.16, -0.88, 189.11], radec=True, **phys)
+        delta = estimateDeltaStaeckel(
+            pot, o.R(use_physical=False), o.z(use_physical=False)
+        )
+        assert not numpy.isnan(delta), "estimateDeltaStaeckel returns NaN"
 
 
 def test_InterpSnapshotRZPotential_pickling():
