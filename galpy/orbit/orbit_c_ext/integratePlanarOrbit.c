@@ -14,6 +14,8 @@
 #include <integrateFullOrbit.h>
 //Potentials
 #include <galpy_potentials.h>
+// Forces on the R=0 axis are evaluated at this R (phi=0), to avoid dividing by zero
+#define _R_ON_AXIS 1e-12
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -1094,6 +1096,7 @@ void evalPlanarRectForce(double t, double *q, double *a,
   x= *q;
   y= *(q+1);
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= acos(x/R);
   sinphi= y/R;
   cosphi= x/R;
@@ -1115,6 +1118,7 @@ void evalPlanarRectDeriv(double t, double *q, double *a,
   x= *q;
   y= *(q+1);
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= acos(x/R);
   sinphi= y/R;
   cosphi= x/R;
@@ -1143,6 +1147,7 @@ void evalPlanarSOSDerivx(double psi, double *q, double *a,
   x= *(q+2) * sinpsi;
   y= *(q  );
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= atan2( y ,x );
   sinphi= y/R;
   cosphi= x/R;
@@ -1177,6 +1182,7 @@ void evalPlanarSOSDerivy(double psi, double *q, double *a,
   x= *(q  );
   y= *(q+2) * sinpsi;
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= atan2( y ,x );
   sinphi= y/R;
   cosphi= x/R;
@@ -1208,6 +1214,7 @@ void evalPlanarRectDeriv_dxdv(double t, double *q, double *a,
   x= *q;
   y= *(q+1);
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= acos(x/R);
   sinphi= y/R;
   cosphi= x/R;
@@ -1310,6 +1317,7 @@ void evalPlanarRectForce_dxdv(double t, double *q, double *a,
   x= *q;
   y= *(q+1);
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= acos(x/R);
   sinphi= y/R;
   cosphi= x/R;

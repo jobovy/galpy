@@ -1364,7 +1364,7 @@ def integratePlanarOrbit(
                 out[:, 2] = l / out[:, 0]
                 # post-process to remove negative radii
                 neg_radii = out[:, 0] < 0.0
-                out[neg_radii, 0] = -out[neg_radii, 0]
+                out[neg_radii, :3] = -out[neg_radii, :3]
                 return out
 
         else:
@@ -1384,7 +1384,7 @@ def integratePlanarOrbit(
                 out[:, 2] = out[:, 0] * intOut[:, 3]
                 # post-process to remove negative radii
                 neg_radii = out[:, 0] < 0.0
-                out[neg_radii, 0] = -out[neg_radii, 0]
+                out[neg_radii, :3] = -out[neg_radii, :3]
                 out[neg_radii, 3] += numpy.pi
                 return out
 

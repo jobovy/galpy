@@ -27,6 +27,22 @@
 // Just do nothing?
 #define EXPORT
 #endif
+// Potentials for each thread, because some keep their last force
+static struct potentialArg * setup_thread_potentials(int nthreads,
+						     int npot,
+						     int * pot_type,
+						     double * pot_args,
+						     tfuncs_type_arr pot_tfuncs){
+  int tid;
+  struct potentialArg * potentialArgs= (struct potentialArg *) malloc ( nthreads * npot * sizeof (struct potentialArg) );
+  for (tid=0; tid < nthreads; tid++) {
+    int * thread_pot_type= pot_type;
+    double * thread_pot_args= pot_args;
+    tfuncs_type_arr thread_pot_tfuncs= pot_tfuncs;
+    parse_leapFuncArgs_Full(npot,potentialArgs+tid*npot,&thread_pot_type,&thread_pot_args,&thread_pot_tfuncs);
+  }
+  return potentialArgs;
+}
 /*
   MAIN FUNCTIONS
 */
@@ -48,8 +64,7 @@ EXPORT void calc_potential(int nR,
 #endif
   double * row= (double *) malloc ( nthreads * nz * ( sizeof ( double ) ) );
   //Set up the potentials
-  struct potentialArg * potentialArgs= (struct potentialArg *) malloc ( npot * sizeof (struct potentialArg) );
-  parse_leapFuncArgs_Full(npot,potentialArgs,&pot_type,&pot_args,&pot_tfuncs);
+  struct potentialArg * potentialArgs= setup_thread_potentials(nthreads,npot,pot_type,pot_args,pot_tfuncs);
   //Run through the grid and calculate
   UNUSED int chunk= CHUNKSIZE;
 #pragma omp parallel for schedule(static,chunk) private(ii,tid,jj)	\
@@ -61,11 +76,11 @@ EXPORT void calc_potential(int nR,
     tid = 0;
 #endif
     for (jj=0; jj < nz; jj++){
-      *(row+jj+tid*nz)= evaluatePotentials(*(R+ii),*(z+jj),npot,potentialArgs);
+      *(row+jj+tid*nz)= evaluatePotentials(*(R+ii),*(z+jj),npot,potentialArgs+tid*npot);
     }
     put_row(out,ii,row+tid*nz,nz);
   }
-  free_potentialArgs(npot,potentialArgs);
+  free_potentialArgs(nthreads*npot,potentialArgs);
   free(potentialArgs);
   free(row);
 }
@@ -87,8 +102,7 @@ EXPORT void calc_rforce(int nR,
 #endif
   double * row= (double *) malloc ( nthreads * nz * ( sizeof ( double ) ) );
   //Set up the potentials
-  struct potentialArg * potentialArgs= (struct potentialArg *) malloc ( npot * sizeof (struct potentialArg) );
-  parse_leapFuncArgs_Full(npot,potentialArgs,&pot_type,&pot_args,&pot_tfuncs);
+  struct potentialArg * potentialArgs= setup_thread_potentials(nthreads,npot,pot_type,pot_args,pot_tfuncs);
   //Run through the grid and calculate
   UNUSED int chunk= CHUNKSIZE;
 #pragma omp parallel for schedule(static,chunk) private(ii,tid,jj)	\
@@ -100,11 +114,11 @@ EXPORT void calc_rforce(int nR,
     tid = 0;
 #endif
     for (jj=0; jj < nz; jj++){
-      *(row+jj+tid*nz)= calcRforce(*(R+ii),*(z+jj),0.,0.,npot,potentialArgs);
+      *(row+jj+tid*nz)= calcRforce(*(R+ii),*(z+jj),0.,0.,npot,potentialArgs+tid*npot);
     }
     put_row(out,ii,row+tid*nz,nz);
   }
-  free_potentialArgs(npot,potentialArgs);
+  free_potentialArgs(nthreads*npot,potentialArgs);
   free(potentialArgs);
   free(row);
 }
@@ -126,8 +140,7 @@ EXPORT void calc_zforce(int nR,
 #endif
   double * row= (double *) malloc ( nthreads * nz * ( sizeof ( double ) ) );
   //Set up the potentials
-  struct potentialArg * potentialArgs= (struct potentialArg *) malloc ( npot * sizeof (struct potentialArg) );
-  parse_leapFuncArgs_Full(npot,potentialArgs,&pot_type,&pot_args,&pot_tfuncs);
+  struct potentialArg * potentialArgs= setup_thread_potentials(nthreads,npot,pot_type,pot_args,pot_tfuncs);
   //Run through the grid and calculate
   UNUSED int chunk= CHUNKSIZE;
 #pragma omp parallel for schedule(static,chunk) private(ii,tid,jj)	\
@@ -139,11 +152,11 @@ EXPORT void calc_zforce(int nR,
     tid = 0;
 #endif
     for (jj=0; jj < nz; jj++){
-      *(row+jj+tid*nz)= calczforce(*(R+ii),*(z+jj),0.,0.,npot,potentialArgs);
+      *(row+jj+tid*nz)= calczforce(*(R+ii),*(z+jj),0.,0.,npot,potentialArgs+tid*npot);
     }
     put_row(out,ii,row+tid*nz,nz);
   }
-  free_potentialArgs(npot,potentialArgs);
+  free_potentialArgs(nthreads*npot,potentialArgs);
   free(potentialArgs);
   free(row);
 }

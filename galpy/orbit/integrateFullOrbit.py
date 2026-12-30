@@ -1309,7 +1309,7 @@ def integrateFullOrbit(
                 out[:, 2] = l / out[:, 0]
                 # post-process to remove negative radii
                 neg_radii = out[:, 0] < 0.0
-                out[neg_radii, 0] = -out[neg_radii, 0]
+                out[neg_radii, :3] = -out[neg_radii, :3]
                 return out
 
         else:
@@ -1331,8 +1331,8 @@ def integrateFullOrbit(
                 out[:, 5] = intOut[:, 2]
                 # post-process to remove negative radii
                 neg_radii = out[:, 0] < 0.0
-                out[neg_radii, 0] = -out[neg_radii, 0]
-                out[neg_radii, 3] += numpy.pi
+                out[neg_radii, :3] = -out[neg_radii, :3]
+                out[neg_radii, 5] += numpy.pi
                 return out
 
     else:  # Assume we are forcing parallel_mapping of a C integrator...

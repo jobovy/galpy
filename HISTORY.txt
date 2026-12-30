@@ -1023,9 +1023,12 @@ at release.]
   potentials with a small core, and their evaluation no longer takes minutes
   for some points.
 
-- [slot 85]
+- Fixed orbits without angular momentum that pass through R=0 in the "dop853" and
+  "odeint" integrators (wrong signs and pi added to vz instead of phi), and orbits that
+  start exactly at R=0 in the C integrators (NaN or never finished).
 
-- [slot 86]
+- Fixed the forces of ``MultipoleExpansionPotential`` in ``interpRZPotential`` with
+  ``enable_c=True`` when it uses more than one thread.
 
 - [slot 87]
 
