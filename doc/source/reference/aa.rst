@@ -35,6 +35,7 @@ Specific actionAngle modules
    actionAngleAdiabaticGrid <aaadiabaticgrid.rst>
    actionAngleStaeckel <aastaeckel.rst>
    actionAngleStaeckelGrid <aastaeckelgrid.rst>
+   actionAngleStaeckelTriaxial <aastaeckeltriaxial.rst>
    actionAngleIsochroneApprox <aaisochroneapprox.rst>
    actionAngleAdiabaticApprox <aaadiabaticapprox.rst>
    actionAngleVertical <aavertical.rst>

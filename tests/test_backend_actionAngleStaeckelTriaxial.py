@@ -1,0 +1,210 @@
+###############################################################################
+# test_backend_actionAngleStaeckelTriaxial.py: actionAngleStaeckelTriaxial on
+# jax/torch -- values against the numpy path for each orbit class and for
+# points on turning points and symmetry planes, eager and traced; reverse-mode
+# derivatives in the phase-space point, the focal lengths, and a parameter of
+# the potential against finite differences of the numpy path, and at the
+# turning points against those of nearby points; the increase of the order,
+# unbound orbits, vmap, and float32
+###############################################################################
+import functools
+
+import numpy
+import pytest
+
+from galpy.actionAngle import UnboundError, actionAngleStaeckelTriaxial
+from galpy.backend import as_numpy
+from galpy.potential import PerfectEllipsoidPotential
+
+pytestmark = pytest.mark.backend_managed
+
+BACKENDS = []
+try:
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    import jax.numpy as jnp
+
+    BACKENDS.append("jax")
+except ImportError:  # pragma: no cover
+    jax = None
+try:
+    import torch
+
+    torch.set_default_dtype(torch.float64)
+    BACKENDS.append("torch")
+except ImportError:  # pragma: no cover
+    torch = None
+
+# (R,vR,vT,z,vz,phi)
+_ORBITS = numpy.array(
+    [
+        [0.7, 0.2, 0.15, 0.2, 0.15, 0.5],  # box
+        [1.2, 0.05, 0.62, 0.1, 0.15, 0.1],  # short-axis tube
+        [0.45, 0.1, 0.35, 0.05, 0.7, 1.5],  # inner long-axis tube
+        [1.1, 0.1, -0.12, 0.05, 0.62, 1.5],  # outer long-axis tube
+        [1.2, 0.0, 0.62, 0.0, 0.15, 0.0],  # at a turning point, on two planes
+        [0.7, 0.0, 0.0, 0.2, 0.0, 0.5],  # at rest
+    ]
+)
+_NREGULAR = 4
+_CLASSES = ["box", "short-axis tube", "inner long-axis tube", "outer long-axis tube"]
+# (delta1, delta2, amp)
+_PARAMS = numpy.array([0.55, 0.5, 1.1])
+
+
+def _arr(backend, x, **kw):
+    return jnp.asarray(x, **kw) if backend == "jax" else torch.tensor(x, **kw)
+
+
+def _aA(p=_PARAMS, **kw):
+    kw = {"order": 50, **kw}
+    pot = PerfectEllipsoidPotential(amp=p[2], a=1.0, b=0.8, c=0.6)
+    return actionAngleStaeckelTriaxial(pot=pot, delta1=p[0], delta2=p[1], **kw)
+
+
+def _all(x, p=_PARAMS, **kw):
+    """Actions and (e,zmax,rperi,rap) of orbits x"""
+    aA, args = _aA(p, **kw), tuple(x[:, ii] for ii in range(6))
+    return tuple(aA(*args)) + tuple(aA.EccZmaxRperiRap(*args))
+
+
+@functools.lru_cache(maxsize=None)
+def _expected():
+    return numpy.array(_all(_ORBITS))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_values_match_numpy(backend):
+    out = _all(_arr(backend, _ORBITS))
+    assert all(type(o) is type(_arr(backend, 1.0)) for o in out)
+    diff = numpy.array([as_numpy(o) - e for o, e in zip(out, _expected())])
+    assert numpy.all(numpy.fabs(diff) < 1e-9)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_orbit_class(backend):
+    out = _aA().orbit_class(*_arr(backend, _ORBITS[:_NREGULAR].T))
+    assert list(out) == _CLASSES
+    # numpy points with a potential that has a parameter with a derivative
+    if backend == "torch":
+        p = [0.55, 0.5, torch.tensor(1.1, requires_grad=True)]
+        assert list(_aA(p).orbit_class(*_ORBITS[:_NREGULAR].T)) == _CLASSES
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_derivatives(backend):
+    # of a random combination of all outputs, different for each orbit
+    w = numpy.random.default_rng(3).normal(size=(7, len(_ORBITS)))
+
+    def total(x, p):
+        return sum((o * _arr(backend, ww)).sum() for o, ww in zip(_all(x, p), w))
+
+    if backend == "jax":
+        grad = jax.jit(jax.grad(total, argnums=(0, 1)))
+    else:
+
+        def grad(x, p):
+            x, p = (_arr("torch", a, requires_grad=True) for a in (x, p))
+            return torch.autograd.grad(total(x, p), (x, p))
+
+    gx, gp = (as_numpy(g) for g in grad(_ORBITS, _PARAMS))
+    assert numpy.all(numpy.isfinite(gx)) and numpy.all(numpy.isfinite(gp))
+
+    def fd(f, h=2e-4):  # fourth order, for each orbit
+        d = lambda h: numpy.sum(w * (f(h) - f(-h)), axis=0) / (2.0 * h)
+        return (4.0 * d(h / 2.0) - d(h)) / 3.0
+
+    for ii in range(6):
+        step = numpy.eye(6)[ii]
+        num = fd(lambda h, s=step: numpy.array(_all(_ORBITS + h * s)))[:_NREGULAR]
+        ana = gx[:_NREGULAR, ii]
+        assert numpy.all(numpy.fabs(ana - num) < 1e-5 * (1.0 + numpy.fabs(num)))
+    # at the turning points, where finite differences are not accurate, the
+    # derivatives continue those on either side
+    dx = 1e-5 * numpy.random.default_rng(1).normal(size=_ORBITS.shape)
+    plus, minus = (grad(_ORBITS + sgn * dx, _PARAMS) for sgn in (1.0, -1.0))
+    for mid, p, m in zip((gx, gp), plus, minus):
+        mean = (as_numpy(p) + as_numpy(m)) / 2.0
+        assert numpy.all(numpy.fabs(mid - mean) < 1e-4 * (1.0 + numpy.fabs(mid)))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_parameter_derivatives(backend):
+    # of the actions and (e,zmax,rperi,rap), in the parameters
+    def total(p):
+        x = _arr(backend, _ORBITS)
+        aA, args = _aA(p), tuple(x[:, ii] for ii in range(6))
+        return sum(o.sum() for o in aA(*args) + aA.EccZmaxRperiRap(*args))
+
+    if backend == "jax":
+        out = as_numpy(jax.jit(jax.jacfwd(total))(_PARAMS))
+    else:
+        p = _arr("torch", _PARAMS, requires_grad=True)
+        out = as_numpy(torch.autograd.grad(total(p), p)[0])
+
+    def value(p):
+        aA = _aA(p)
+        return numpy.sum(aA(*_ORBITS.T)) + numpy.sum(aA.EccZmaxRperiRap(*_ORBITS.T))
+
+    for ii in range(3):
+        d = lambda h, s=numpy.eye(3)[ii]: (
+            (value(_PARAMS + h * s) - value(_PARAMS - h * s)) / (2.0 * h)
+        )
+        num = (4.0 * d(1e-4) - d(2e-4)) / 3.0
+        assert numpy.fabs(out[ii] - num) < 1e-8 * (1.0 + numpy.fabs(num))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_order_increases(backend):
+    # from an order that is too low, for the orbits that need it
+    x = _ORBITS[:_NREGULAR]
+    out = _all(_arr(backend, x), order=6)
+    for o, e in zip(out, _expected()[:, :_NREGULAR]):
+        assert numpy.all(numpy.fabs(as_numpy(o) - e) < 1e-6)
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_jax_jit_vmap_unbound():
+    unbound = numpy.array([0.8, 0.2, 9.0, 0.2, 0.15, 0.5])
+    x = numpy.concatenate([_ORBITS[:_NREGULAR], unbound[None]])
+    aA = _aA(order=6)
+    with pytest.raises(UnboundError):
+        aA(*jnp.asarray(x).T)
+    one = lambda x: jnp.stack([o[0] for o in aA(*x)])
+    for f in (
+        jax.jit(lambda x: jnp.stack(aA(*x.T), axis=1)),
+        jax.jit(jax.vmap(one)),
+    ):
+        out = numpy.asarray(f(x))
+        assert numpy.all(numpy.isnan(out[-1]))
+        assert numpy.all(numpy.fabs(out[:-1].T - _expected()[:3, :_NREGULAR]) < 1e-8)
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_torch_vmap_compile_unbound():
+    aA, x = _aA(), torch.tensor(_ORBITS[:_NREGULAR])
+    with pytest.raises(UnboundError):
+        aA(*torch.tensor([0.8, 0.2, 9.0, 0.2, 0.15, 0.5]))
+    one = lambda x: torch.stack([o.reshape(()) for o in aA(*x)])
+    out = as_numpy(torch.func.vmap(one)(x))
+    assert numpy.all(numpy.fabs(out.T - _expected()[:3, :_NREGULAR]) < 1e-9)
+    # torch.compile, with derivatives
+    f = lambda x: torch.stack(tuple(aA(*x.T)) + tuple(aA.EccZmaxRperiRap(*x.T)))
+    x.requires_grad_(True)
+    grads = []
+    for g in (torch.compile(f, backend="eager"), f):
+        out = g(x)
+        assert numpy.all(numpy.fabs(as_numpy(out) - _expected()[:, :4]) < 1e-9)
+        grads.append(as_numpy(torch.autograd.grad(out.sum(), x)[0]))
+    assert numpy.all(numpy.fabs(grads[0] - grads[1]) < 1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_float32_in_float32_out(backend):
+    # computed in float64, returned in the dtype of float32 inputs
+    f32 = jnp.float32 if backend == "jax" else torch.float32
+    out = _aA()(*_arr(backend, _ORBITS[:_NREGULAR].T, dtype=f32))
+    for o, e in zip(out, _expected()):
+        assert o.dtype == f32
+        assert numpy.all(numpy.fabs(as_numpy(o) - e[:_NREGULAR]) < 1e-5)
