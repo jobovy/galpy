@@ -326,7 +326,8 @@ static int evalPoint(double * in,double * out,int npot,
     qmax[k]= turningPoint(coords[k],qend,p,s,at_max+k);
     if ( k == 0 ) at_max[0]= false;
   }
-  *(out+9)= at_min[0] + 2 * at_max[2];
+  // which coordinates reach the symmetry planes
+  *(out+9)= 8 * at_min[0] + 4 * at_min[1] + 2 * at_max[1] + at_max[2];
   for (k=0; k < 3; k++) {
     *(out+10+k)= qmin[k];
     *(out+13+k)= qmax[k];

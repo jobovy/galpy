@@ -122,12 +122,16 @@ _TILT = 1e-4
 # of quadrature nodes of one evaluation above the given order
 _BLOCK = 25
 _MAXNODES = 2**20
-_CLASSES = numpy.array(
-    [
-        ["short-axis tube", "outer long-axis tube"],
-        ["box", "inner long-axis tube"],
-    ]
-)
+# orbit classes from which coordinates reach the symmetry planes, as the binary
+# number with digits: u at its lower end, p at its lower and at its upper end, q
+# at its upper end; the others do not exist in a Staeckel potential
+_CLASSES = numpy.full(16, "inconsistent", dtype="<U21")
+_CLASSES[0b1100] = "box"
+_CLASSES[0b0110] = "short-axis tube"
+_CLASSES[0b1001] = "inner long-axis tube"
+_CLASSES[0b0011] = "outer long-axis tube"
+# point used instead of those that are not finite: R,vR,vT,z,vz,phi,delta1,delta2
+_REGULAR = (1.0, 0.0, 0.0, 0.5, 0.0, 0.5, 0.3, 0.3)
 
 
 def _expand(arr, x):
@@ -350,17 +354,21 @@ class actionAngleStaeckelTriaxial(actionAngle):
                     for a in points[:6]
                 )
             )
-            d1, Dy = (
-                numpy.broadcast_to(numpy.maximum(d, _MIN_DELTA) ** 2.0, R.shape)
-                for d in points[6:]
+            points = (R, vR, vT, z, vz, phi) + tuple(
+                numpy.broadcast_to(d, R.shape) for d in points[6:]
             )
         else:
             points = coerce_coords(xp, *points)
             dtype = points[0].dtype
-            R, vR, vT, z, vz, phi, d1, Dy = xp.broadcast_arrays(
+            points = xp.broadcast_arrays(
                 *(xp.reshape(xp.astype(a, xp.float64), (-1,)) for a in points)
             )
-            d1, Dy = (_floor(xp, d, _MIN_DELTA) ** 2.0 for d in (d1, Dy))
+        # points that are not finite have output NaN; any orbit instead of these
+        bad = ~xp.all(xp.isfinite(xp.stack(tuple(points))), axis=0)
+        R, vR, vT, z, vz, phi, d1, Dy = (
+            xp.where(bad, regular, a) for regular, a in zip(_REGULAR, points)
+        )
+        d1, Dy = (_floor(xp, d, _MIN_DELTA) ** 2.0 for d in (d1, Dy))
         Dx = d1 + Dy
         c, s = xp.cos(phi), xp.sin(phi)
         x = xp.stack([R * c, R * s, z])
@@ -406,6 +414,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             u, p = xp.arcsinh(rlamx / xp.sqrt(d1)), xp.arctan2(rmuy, rmux)
         q = xp.arctan2(x[2] * xp.sqrt(Dx * Dy / (lam * mu)), rnuy)
         s = {"Dx": Dx, "Dy": Dy, "d1": d1, "signs": signs, "coords": (u, p, q)}
+        s["bad"] = bad
         if xp is not numpy:
             s["dtype"] = dtype
         lam, mu, nu = (_tau(k, s["coords"][k], s) for k in range(3))
@@ -574,14 +583,15 @@ class actionAngleStaeckelTriaxial(actionAngle):
             out.append((qmin, qmax, at_min, at_max & (k > 0)))
         return out
 
-    def _bk_output(self, xp, s, out):
-        """The output on jax/torch: nan for unbound orbits, which can only
-        raise an error where their values are known"""
+    def _output(self, xp, s, out):
+        """The output: nan for points that are not finite and, on jax/torch, for
+        unbound orbits, which can only raise an error where their values are known"""
+        if xp is numpy:
+            return tuple(numpy.where(s["bad"], numpy.nan, o) for o in out)
+        good = s["bound"] & ~s["bad"]
         return tuple(
             xp.astype(
-                o
-                if concretely_true(xp.all(s["bound"]))
-                else xp.where(s["bound"], o, numpy.nan),
+                o if concretely_true(xp.all(good)) else xp.where(good, o, numpy.nan),
                 s["dtype"],
             )
             for o in out
@@ -688,7 +698,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         order = min(kwargs.get("order", self._order), _ORDERS[-1])
         if "points" in s:
             mode = 1 + freqs + angles
-            return tuple(self._evaluate_c(s, mode, order)[: 3 * mode])
+            return self._output(xp, s, self._evaluate_c(s, mode, order)[: 3 * mode])
         sx, sy, sz = s["signs"]
         # M = d(J_lambda,J_mu,J_nu)/dI, W = d(int p dq)/dI from zero phase, for
         # G = E (tau-Dx) (tau-Dy) + I_2 (tau-Dy) + I_3
@@ -808,7 +818,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             else:
                 W = xp.sum(W[:, :, None] * dIdJ, axis=1) % (2.0 * numpy.pi)
                 out += tuple(W[:, j] for j in range(3))
-        return out if xp is numpy else self._bk_output(xp, s, out)
+        return self._output(xp, s, out)
 
     def _bk_integrals(self, xp, k, psi1, psi2, action, order, motion, s):
         """The integrals of _quadrature on jax/torch, with the order increased
@@ -913,7 +923,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         lam, mu = (_tau(k, limits[1, k], s) for k in range(2))
         zmax = xp.sqrt(lam * mu / s["Dx"]) * xp.sin(q[1])
         out = ((rap - rperi) / (rap + rperi), zmax, rperi, rap)
-        return out if xp is numpy else self._bk_output(xp, s, out)
+        return self._output(xp, s, out)
 
     def _quadrature(self, k, psi1, psi2, action, order, motion, s):
         """The integrals of the momentum (action) or of its derivatives with
@@ -989,11 +999,12 @@ class actionAngleStaeckelTriaxial(actionAngle):
         Returns
         -------
         numpy.ndarray
-            array of 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube'
+            array of 'box', 'short-axis tube', 'inner long-axis tube', or 'outer long-axis tube'; 'inconsistent' for points of which the ranges of the coordinates are not those of any class (see Notes); 'none' for points that are not finite
 
         Notes
         -----
         - The class is that of the point: along an orbit close to the boundary between two classes, it can change in a potential that is not a Staeckel potential.
+        - In a potential that is not a Staeckel potential, the approximation treats the motion in each coordinate separately, and the ranges of the three coordinates can then be a combination that does not exist in a Staeckel potential, for example those of a box in two coordinates and those of a short-axis tube in the third. This is typically so for 5% to 15% of all points, mostly close to the boundaries between classes, and the same orbit can go in and out of this state. The class of these points is 'inconsistent'. Their actions, frequencies, and angles are still computed, but they are less accurate: in tests, the largest error of an action was typically 12% to 18% of the sum of the actions, compared to 4% to 5% for other points on the same orbits. Focal lengths that are fit to the positions along the orbit (estimateDeltaStaeckelTriaxial) often help.
         - 2026-12-21 - Written - Bovy (UofT)
         """
         points = self._parse(args, kwargs)
@@ -1016,12 +1027,14 @@ class actionAngleStaeckelTriaxial(actionAngle):
         s = self._setup(args, kwargs)
         if "points" in s:
             oclass = self._evaluate_c(s, 0, 1)[9].astype(int)
-            return _CLASSES[oclass % 2, oclass // 2]
-        limits = self._limits(s)
-        return _CLASSES[
-            as_numpy_constant(limits[0][2]).astype(int),
-            as_numpy_constant(limits[2][3]).astype(int),
-        ]
+        else:
+            lims = self._limits(s)
+            planes = (lims[0][2], lims[1][2], lims[1][3], lims[2][3])
+            oclass = sum(
+                digit * as_numpy_constant(plane).astype(int)
+                for digit, plane in zip((8, 4, 2, 1), planes)
+            )
+        return numpy.where(as_numpy_constant(s["bad"]), "none", _CLASSES[oclass])
 
 
 def _vectorizes(pot):

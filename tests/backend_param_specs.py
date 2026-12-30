@@ -1555,6 +1555,8 @@ add_aa(
     {"b": 0.8, "c": 0.6, "delta1": 0.55, "delta2": 0.5},
     afa(),
     diff_coords=["R", "vz"],
+    # larger steps for the quadrature's noise, as for actionAngleStaeckel
+    fdscale=10.0,
 )
 add_aa(
     "actionAngleIsochrone",
