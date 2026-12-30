@@ -295,7 +295,7 @@ def _force_accepts_arrays(pot):
     instead calls the integrand ONCE with the whole node array, which breaks for
     potentials whose force methods are scalar-only -- either they raise on an
     array input (those decorated with :func:`check_potential_inputs_not_arrays`,
-    e.g. ``DoubleExponentialDiskPotential``) or they silently return a wrong
+    e.g. ``AnyAxisymmetricRazorThinDiskPotential``) or they silently return a wrong
     value for one (e.g. ``AnySphericalPotential``, whose force closes over
     ``scipy.integrate.quad`` with a scalar upper limit and so collapses an array
     ``r`` to ``r[0]``). For those, ``mass()`` must drive the backend quadrature
@@ -1168,10 +1168,8 @@ class Potential(Force):
             #
             # Ask in the BACKEND's terms: a potential that opts in with
             # `_backend_accepts_arrays` broadcasts here even though its methods
-            # carry the numpy-contract scalar-only marker. `_force_accepts_arrays`
-            # says False for those, so mass() was driving DoubleExponentialDisk
-            # node-by-node for nothing -- 0.62 s vs 0.08 s on eager jax, same
-            # value to 12 digits.
+            # carry the numpy-contract scalar-only marker, for which
+            # `_force_accepts_arrays` says False.
             _vec = _accepts_node_array_on_backend(self, "_Rforce", "_zforce", "_rforce")
             xp = get_namespace(R) if z is None else get_namespace(R, z)
             if z is None and xp is not numpy:  # Within spherical shell, backend

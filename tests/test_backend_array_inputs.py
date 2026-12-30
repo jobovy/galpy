@@ -61,14 +61,8 @@ def _dep():
     return DoubleExponentialDiskPotential(amp=1.0, hr=1.0 / 3.0, hz=1.0 / 16.0)
 
 
-# Vectorising changes the SHAPE of the Ogata reduction -- a scalar call sums a
-# (10000,) table, an array call sums (len, 10000) along the trailing axis -- and
-# a backend may associate a batched reduction differently. So the two agree to
-# floating-point reassociation of the same 10000-term sum, not bit for bit: the
-# operations are identical, only their grouping can differ. The bound below is
-# ~sqrt(10000) * eps, the standard reassociation estimate, which is tight enough
-# that any genuine change of computation (a dropped node, a wrong axis, a lost
-# factor) fails it by orders of magnitude.
+# An array call can use more integration nodes than a scalar one (as many as its
+# smallest R needs), so the two agree to round-off
 _REASSOC_RTOL = 1e-13
 
 
@@ -107,13 +101,8 @@ def test_doubleexp_torch_arrays_bit_identical_to_scalars():
     _array_matches_scalars(_dep(), lambda v: torch.as_tensor(v))
 
 
-def test_doubleexp_numpy_arrays_still_rejected():
-    # The documented contract off the backend is unchanged: these methods take
-    # scalars. Opting in must not open the numpy path.
-    pot = _dep()
-    for name in _METHODS:
-        with pytest.raises(TypeError, match="do not accept array inputs"):
-            getattr(pot, name)(numpy.array(_RS), numpy.array(_ZS), use_physical=False)
+def test_doubleexp_numpy_arrays():
+    _array_matches_scalars(_dep(), numpy.array)
 
 
 def test_doubleexp_numpy_scalars_unaffected():

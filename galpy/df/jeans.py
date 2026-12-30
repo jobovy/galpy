@@ -173,12 +173,12 @@ def _sigmar_on_grid(Pot, rs, dens=None, beta=0.0, nstart=1001, maxrefine=3):
       (MWPotential2014: drift 1.2e-06 for a true ~9.5e-07), so demanding 1e-7
       rejects potentials that in fact beat the ~1e-6 the per-radius rule itself
       delivers.
-    - Some integrands never converge here: a DoubleExponentialDiskPotential has
-      vertical structure along the r = (R, z) ray that a log-spaced spline
-      cannot resolve (drift stays of order 1). That is not a case worth chasing
-      -- it is not really an application of the SPHERICAL Jeans equation -- so
-      an obviously diverging integrand is abandoned immediately instead of
-      being refined three times first.
+    - The integral is accumulated from the outer edge inwards: where the density
+      falls exponentially, a difference of integrals from small r would be lost
+      to roundoff.
+    - An obviously diverging integrand (e.g., a density that oscillates between
+      the samples) is abandoned immediately instead of being refined three times
+      first.
     """
     rs = numpy.asarray(rs, dtype=float)
     if callable(beta) or rs[0] <= 0.0 or rs[-1] <= rs[0]:
@@ -225,11 +225,13 @@ def _sigmar_on_grid(Pot, rs, dens=None, beta=0.0, nstart=1001, maxrefine=3):
     def _build(nquad):
         u = numpy.linspace(numpy.log(rs[0]), numpy.log(rs[-1]), nquad)
         xs = numpy.exp(u)
-        # int g dx = int g(x) x d(ln x), so spline the log-space integrand
-        anti = interpolate.CubicSpline(u, _on(integrand, xs) * xs).antiderivative()
-        return numpy.sqrt(
-            (anti(u[-1]) - anti(logrs) + tail) / dens_rs / rs ** (2.0 * beta)
-        )
+        # int g dx = int g(x) x d(ln x), so spline the log-space integrand; in
+        # -ln x, such that the integral accumulates from the outer edge and
+        # stays accurate where it is tiny compared to its value at small r
+        anti = interpolate.CubicSpline(
+            -u[::-1], (_on(integrand, xs) * xs)[::-1]
+        ).antiderivative()
+        return numpy.sqrt((anti(-logrs) + tail) / dens_rs / rs ** (2.0 * beta))
 
     prev = _build(nstart)
     nquad = nstart

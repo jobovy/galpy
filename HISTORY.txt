@@ -626,7 +626,18 @@ at release.]
 
 - [slot 79]
 
-- [slot 80]
+- ``DoubleExponentialDiskPotential`` is accurate at any (R,z), in Python, C,
+  and on jax and torch, where it used to be wrong near R=0 (within about 0.1
+  scale lengths: at 0.01 scale lengths the potential was off by 1-2 per
+  cent, and it went to zero for R -> 0). Its relative errors are now below
+  about 2e-12, orbit integration in C is more than ten times faster, arrays
+  are accepted, and its derivatives with respect to R, z, ``hr``, and ``hz``
+  are regular everywhere. The parameters ``de_h`` and ``de_n``, which it no
+  longer uses, are removed.
+
+- Fixed the velocity dispersion that ``ChandrasekharDynamicalFrictionForce``
+  computes by default when the density falls exponentially: it could be lost
+  to roundoff at large radii.
 
 - On the jax and PyTorch backends, the construction of an
   ``actionAngleSphericalInverse`` or ``actionAngleStaeckelInverse`` family no
