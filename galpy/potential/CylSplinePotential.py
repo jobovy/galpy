@@ -2,17 +2,18 @@
 #   CylSplinePotential.py: potential represented by quintic splines in (R,z)
 #                          for each azimuthal harmonic
 ###############################################################################
+import functools
 import inspect
 
 import numpy
-from scipy import linalg, optimize
+from numpy.polynomial import legendre, polynomial
+from scipy import linalg
 from scipy.interpolate import BSpline, NdBSpline
 
 from ..util import conversion
-from ..util.special import compute_legendre, sph_harm_normalization
+from ..util.special import sph_harm_normalization
 from .MultipoleExpansionPotential import MultipoleExpansionPotential
 from .Potential import Potential, _isNonAxi, evaluateDensities, evaluatePotentials
-from .SphericalHarmonicPotentialMixin import SphericalHarmonicPotentialMixin
 
 _K = 5  # spline degree
 _N_OUTSIDE = 5  # multipoles in the fit outside of the grid, per harmonic
@@ -56,6 +57,31 @@ def _spline_matrix(n, h, left, skip_first=False):
     out = numpy.zeros((nc, n))
     out[:, int(skip_first) :] = numpy.linalg.inv(M)[:, : n - skip_first]
     return t, out
+
+
+@functools.cache
+def _outside_polynomials(M, step):
+    """
+    Terms that represent the potential outside of the grid: for harmonic m, term
+    t, and x = z/r, (R/r)^m r^p Q(x) is P_l^m r^-(l+1), P_l^m r^(2-slope), or,
+    for m = 0, a constant.
+
+    Returns the coefficients of Q and of its first two derivatives, shape
+    (order of the derivative, power, m, t), and p for the first and last kind.
+    """
+    ls = numpy.arange(M)[:, None] + step * numpy.arange(_N_OUTSIDE)
+    norm = sph_harm_normalization(ls.max() + 1, M)
+    Q = numpy.zeros((step * (_N_OUTSIDE - 1) + 1, M, 2 * _N_OUTSIDE + 1))
+    for m, t in numpy.ndindex(ls.shape):
+        l = ls[m, t]
+        poly = polynomial.polyder(legendre.leg2poly([0.0] * l + [1.0]), m)
+        Q[: len(poly), m, t] = (-1.0) ** m * norm[l, m] * poly
+    Q[:, :, _N_OUTSIDE:-1] = Q[:, :, :_N_OUTSIDE]
+    Q[0, 0, -1] = norm[0, 0]
+    p = numpy.zeros(Q.shape[1:])
+    p[:, :_N_OUTSIDE] = -ls - 1.0
+    pad = lambda n: numpy.pad(polynomial.polyder(Q, n), ((0, n), (0, 0), (0, 0)))
+    return numpy.stack([pad(n) for n in range(3)]), p
 
 
 class _PoissonAxis:
@@ -686,9 +712,6 @@ class CylSplinePotential(Potential):
 
     def _setup_outside(self):
         """Fit the multipoles that represent the potential outside of the grid"""
-        step = 1 + self._zsym
-        self._ls = [numpy.arange(m, m + step * _N_OUTSIDE, step) for m in self._ms]
-        self._L = self._ls[-1][-1] + 1
         # Fit the potential and forces at points on the edge equidistant in angle
         theta = numpy.linspace(0.0, numpy.pi / 2.0, 101)
         R, z = numpy.sin(theta) / self._Rmax, numpy.cos(theta) / self._zmax
@@ -702,71 +725,87 @@ class CylSplinePotential(Potential):
             [self._harmonics_inside(R, z, *o) * r ** sum(o) for o in orders]
         )
 
-        def fit(slope, m):
+        def fit(slope, M):
             A = numpy.concatenate(
-                [
-                    self._outside_basis(R, z, *o, slope, m) * r[..., 0] ** sum(o)
-                    for o in orders
-                ]
+                [self._outside_basis(R, z, *o, slope, M) * r ** sum(o) for o in orders]
             )
-            coeffs = numpy.linalg.lstsq(A, target[:, m], rcond=1e-13)[0]
-            return coeffs, numpy.sum((A @ coeffs - target[:, m]) ** 2.0)
+            return numpy.stack(
+                [numpy.linalg.pinv(A[:, m], 1e-13) @ target[:, m] for m in range(M)]
+            ), A
 
-        # The slope is that for which the axisymmetric part fits best
+        def error(slope):
+            coeffs, A = fit(slope, 1)
+            return numpy.sum((A[:, 0] @ coeffs[0] - target[:, 0]) ** 2.0)
+
+        # The slope is that for which the axisymmetric part fits best; the steps
+        # avoid slopes of exactly 2 and 3, where two of the terms are the same
         slopes = numpy.linspace(0.55, 5.95, 28)
-        best = slopes[numpy.argmin([fit(slope, 0)[1] for slope in slopes])]
-        self._slope = optimize.minimize_scalar(
-            lambda slope: fit(slope, 0)[1],
-            bounds=(best - 0.2, best + 0.2),
-            method="bounded",
-        ).x
-        self._outside_coeffs = [fit(self._slope, m)[0] for m in self._ms]
+        for step in (0.047, 0.0097, None):
+            errors = numpy.array([error(slope) for slope in slopes])
+            i = numpy.clip(numpy.argmin(errors), 1, len(slopes) - 2)
+            self._slope = slopes[i]
+            if step is not None:
+                slopes = self._slope + step * numpy.arange(-4.0, 5.0)
+        # Minimum of the parabola through the last three
+        lo, mid, hi = errors[i - 1 : i + 2]
+        curv = lo - 2.0 * mid + hi
+        if curv > 0.0:
+            self._slope += 0.0097 * numpy.clip((lo - hi) / curv / 2.0, -1.0, 1.0)
+        self._outside_coeffs = fit(self._slope, self._M)[0]  # shape (M,nterms,2)
         return None
 
-    def _outside_basis(self, R, z, dR, dz, slope, m):
+    def _outside_basis(self, R, z, dR, dz, slope, M):
         """
-        Derivatives of the terms that represent harmonic m outside of the grid.
+        Derivatives of the terms that represent the first M harmonics outside of
+        the grid, shape (len(R),M,nterms).
 
-        These are P_l^m(cos theta) times r^-(l+1), for zero density, and times
-        r^(2-slope), for a density that falls as r^-slope, and a constant.
-        Returns an array with shape (len(R),nterms).
+        See _outside_polynomials: each term is R^m r^a Q(x) with x = z/r, and its
+        derivatives have the same form.
         """
-        l = self._ls[m]
-        p = numpy.concatenate([-l - 1.0, numpy.full(len(l), 2.0 - slope), [0.0]])
-        l = numpy.concatenate([l, l, [0]])
-        if m > 0:
-            l, p = l[:-1], p[:-1]
-        r = numpy.hypot(R, z)
-        # not exactly on the axis, where derivatives of P_l^m diverge
-        x = numpy.clip(z / r, -1.0 + 1e-14, 1.0 - 1e-14)
-        norm = sph_harm_normalization(self._L, self._M)[l, m]
-        P, dP, d2P = (
-            y[:, l, m] * norm for y in compute_legendre(x, self._L, self._M, deriv=2)
-        )
-        R, z, r, x = (y[:, None] for y in (R, z, r, x))
-        s2 = 1.0 - x**2
+        Q, p = _outside_polynomials(M, 1 + self._zsym)
+        p = p.copy()
+        p[:, _N_OUTSIDE:-1] = 2.0 - slope
+        m = numpy.arange(float(M))[:, None]
+        r = numpy.sqrt(R**2 + z**2)
+        xpowers = (z / r)[:, None] ** numpy.arange(Q.shape[1])
+        x, s, r = (y[:, None, None] for y in (z / r, R / r, r))
         f = (r / numpy.hypot(self._Rmax, self._zmax)) ** p
-        df = p * f / r
-        dP, d2P = -numpy.sqrt(s2) * dP, s2 * d2P - x * dP  # d/dtheta
+        deriv = lambda n: numpy.einsum("nk,kmt->nmt", xpowers, Q[n])
+        # s^(m+n), or 1 when that power is negative (in terms that are zero)
+        spow = lambda n: s ** numpy.maximum(m + n, 0.0)
+        q, a = deriv(0), p - m
         if dR + dz == 0:
-            return f * P
-        elif dR + dz == 1:
-            a, b = (R, z) if dR else (z, -R)
-            return df * P * a / r + f * dP * b / r**2
-        # chain rule for (Phi_rr, Phi_tt, Phi_pp, Phi_rt, Phi_rp, Phi_tp, Phi_r, Phi_t)
-        return SphericalHarmonicPotentialMixin._cyl_2nd_deriv_from_spher(
-            {(2, 0): "R2", (0, 2): "z2", (1, 1): "Rz"}[dR, dz],
-            R,
-            z,
-            *((p - 1.0) * df / r * P, f * d2P, 0.0, df * dP, 0.0, 0.0, df * P, f * dP),
+            return f * spow(0) * q
+        # d(r^a Q)/dz = r^(a-1) Z and d(r^a Q)/dR = R r^(a-2) W
+        dq = deriv(1)
+        Z = a * x * q + (1.0 - x**2) * dq
+        W = a * q - x * dq
+        if dR + dz == 1:
+            if dz:
+                return f / r * spow(0) * Z
+            return f / r * (m * spow(-1) * q + spow(1) * W)
+        d2q = deriv(2)
+        dZ = a * q + (a - 2.0) * x * dq + (1.0 - x**2) * d2q
+        dW = (a - 1.0) * dq - x * d2q
+        f = f / r**2
+        if dz == 2:
+            return f * spow(0) * ((a - 1.0) * x * Z + (1.0 - x**2) * dZ)
+        if dz == 1:
+            return f * (m * spow(-1) * Z + spow(1) * ((a - 1.0) * Z - x * dZ))
+        return f * (
+            m * (m - 1.0) * spow(-2) * q
+            + (2.0 * m + 1.0) * spow(0) * W
+            + spow(2) * ((a - 2.0) * W - x * dW)
         )
 
     def _serialize_for_c(self):
         """The arguments of CylSplinePotential.c, see initCylSplinePotentialArgs there"""
         du, dv = (t[-1] - t[-2] for t in self._splines[0].t)
         outside = numpy.zeros((self._M, 2 * _N_OUTSIDE + 1, 2))
-        norm = sph_harm_normalization(self._L, self._M)
-        for m, (l, coeffs) in enumerate(zip(self._ls, self._outside_coeffs)):
+        step = 1 + self._zsym
+        norm = sph_harm_normalization(self._M + step * _N_OUTSIDE, self._M)
+        for m, coeffs in enumerate(self._outside_coeffs):
+            l = numpy.arange(m, m + step * _N_OUTSIDE, step)
             # (C does not include the normalization and the Condon-Shortley phase)
             factor = (-1.0) ** m * norm[numpy.concatenate([l, l]), m]
             outside[m, :-1] = coeffs[: 2 * _N_OUTSIDE] * factor[:, None]
@@ -790,14 +829,10 @@ class CylSplinePotential(Potential):
         if numpy.any(inside):
             out[inside] = self._harmonics_inside(R[inside], z[inside], dR, dz)
         if not numpy.all(inside):
-            out[~inside] = numpy.stack(
-                [
-                    self._outside_basis(R[~inside], z[~inside], dR, dz, self._slope, m)
-                    @ self._outside_coeffs[m]
-                    for m in self._ms
-                ],
-                axis=1,
+            basis = self._outside_basis(
+                R[~inside], z[~inside], dR, dz, self._slope, self._M
             )
+            out[~inside] = numpy.einsum("nmt,mtk->nmk", basis, self._outside_coeffs)
         return out
 
     def _derivative(self, R, z, phi, dR=0, dz=0, dphi=0):
