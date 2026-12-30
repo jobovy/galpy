@@ -163,6 +163,10 @@ class CylSplinePotential(Potential):
             isinstance(normalize, (int, float)) and not isinstance(normalize, bool)
         ):
             self.normalize(normalize)
+        self.hasC = True
+        self.hasC_dxdv = True
+        self.hasC_dxdv3d = True
+        self.hasC_dens = True
         return None
 
     @staticmethod
@@ -476,6 +480,28 @@ class CylSplinePotential(Potential):
             R,
             z,
             *((p - 1.0) * df / r * P, f * d2P, 0.0, df * dP, 0.0, 0.0, df * P, f * dP),
+        )
+
+    def _serialize_for_c(self):
+        """The arguments of CylSplinePotential.c, see initCylSplinePotentialArgs there"""
+        du, dv = (t[-1] - t[-2] for t in self._splines[0].t)
+        outside = numpy.zeros((self._M, 2 * _N_OUTSIDE + 1, 2))
+        norm = sph_harm_normalization(self._L, self._M)
+        for m, (l, coeffs) in enumerate(zip(self._ls, self._outside_coeffs)):
+            # (C does not include the normalization and the Condon-Shortley phase)
+            factor = (-1.0) ** m * norm[numpy.concatenate([l, l]), m]
+            outside[m, :-1] = coeffs[: 2 * _N_OUTSIDE] * factor[:, None]
+            if m == 0:
+                outside[m, -1] = coeffs[-1] * norm[0, 0]
+        coeffs = [spline.c.ravel() for spline in self._splines]
+        return numpy.concatenate(
+            [
+                [self._amp, self._M, *self._splines[0].c.shape[:2], self._zsym],
+                [self._Rmax, self._zmax, self._Rscale, self._zscale],
+                [du, dv, self._slope],
+                *coeffs,
+                outside.ravel(),
+            ]
         )
 
     def _harmonics(self, R, z, dR, dz):
