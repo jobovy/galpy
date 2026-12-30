@@ -13951,6 +13951,103 @@ def test_potential_Pot_is_positional_linear():
 
 
 # Issue #495
+def test_mwpotentials_lazy_loading():
+    import importlib
+
+    from galpy.potential import mwpotentials
+
+    # In a fresh copy of the module, models are only set up when they are used
+    spec = importlib.util.find_spec("galpy.potential.mwpotentials")
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    assert "Irrgang13I" in dir(fresh) and "bar" in dir(fresh)
+    assert "Irrgang13I" not in vars(fresh)
+    assert fresh.Irrgang13I is mwpotentials.Irrgang13I
+    assert "Irrgang13I" in vars(fresh)
+    assert fresh.bar is importlib.import_module("galpy.potential.mwpotentials.bar")
+    assert "Sormani22" in dir(fresh.bar)
+    for module in (fresh, fresh.bar):
+        with pytest.raises(AttributeError, match="has no attribute 'NotAModel'"):
+            module.NotAModel
+    return None
+
+
+# Test that the Sormani et al. (2022) model is what it's supposed to be
+def test_Sormani22():
+    from galpy.orbit import Orbit
+    from galpy.potential.mwpotentials import bar
+    from galpy.potential.mwpotentials.bar import Sormani22, define_sormani22_model
+    from galpy.util import conversion
+
+    ro, vo = 8.2, 238.0
+    assert conversion.get_physical(Sormani22) == {"ro": ro, "vo": vo}
+    # Masses in 1e10 Msun: the paper gives 1.28, 0.33, and 0.22 for the parts of the
+    # bar, 3.19 for the disk; Portail et al. (2017) give 0.2 for the central mass
+    x, w = numpy.polynomial.legendre.leggauss(200)
+    r = 1e-4 * (60.0 / 1e-4) ** ((x + 1.0) / 2.0)
+    w = w / 2.0 * numpy.log(60.0 / 1e-4) * r
+    phi = (numpy.arange(64) + 0.5) * numpy.pi / 128.0
+    R, z, p = numpy.meshgrid(r, r, phi, indexing="ij")
+
+    def mass(dens):
+        return 4.0 * numpy.pi * numpy.einsum("i,j,ijk->", w * r, w, dens) / 64.0
+
+    xyz = R * numpy.cos(p), R * numpy.sin(p), z
+    masses = [
+        mass(bar._sormani22_xbar(*xyz)),
+        *(mass(bar._sormani22_longbar(*xyz, *b)) for b in bar._SORMANI22_LONGBARS),
+    ]
+    assert numpy.allclose(masses, [1.28, 0.33, 0.22], rtol=0.05)
+    total = mass(bar._sormani22_bar(R, z, p))
+    assert numpy.fabs(total - sum(masses) - 0.2) < 1e-3
+    assert numpy.fabs(mass(bar._sormani22_disk(R, z)) - 3.19) < 0.01
+    # The potentials have the densities that they should have
+    bar_pot, disk, halo = Sormani22
+    amp = 10.0 / conversion.dens_in_msolpc3(vo, ro)
+    R, z = (
+        numpy.array([0.1, 0.5, 1.0, 2.0, 4.0]),
+        numpy.array([0.05, 0.4, 0.2, 0.3, 0.1]),
+    )
+    p = numpy.array([0.0, 0.4, 1.0, 2.0, 5.0])
+    k = {"use_physical": False}
+    bar_dens, disk_dens = bar._sormani22_bar(R, z, p), bar._sormani22_disk(R, z)
+    for pot, dens, tol in (
+        (bar_pot._pot, bar_dens, 1e-3 * (bar_dens + disk_dens)),
+        (disk, disk_dens, 1e-4 * (bar_dens + disk_dens)),
+        (halo, bar._sormani22_halo(R, z), 1e-7),
+    ):
+        diff = pot.dens(R / ro, z / ro, phi=p, **k) / amp - dens
+        assert numpy.all(numpy.fabs(diff) < tol)
+    # Circular velocity at the Sun of Portail et al. (2017)
+    vc = numpy.sqrt(
+        numpy.mean(
+            [
+                -potential.evaluateRforces(Sormani22, 1.0, 0.0, phi=q, **k)
+                for q in numpy.arange(0.0, numpy.pi, 0.1 * numpy.pi)
+            ]
+        )
+    )
+    assert numpy.fabs(vc * vo - 238.0) < 3.0
+    # The bar is at 28 deg from the Sun, the near end at l > 0, and rotates in the
+    # direction of the disk, with 39 km/s/kpc
+    assert Orbit([10.0, 0.0, 5.0, 0.0, 0.0, 0.0], lb=True, ro=ro, vo=vo).phi() > 0.0
+    phis = numpy.linspace(-0.5, 0.5, 1001) * numpy.pi
+    for pot, t, angle in (
+        (Sormani22, 0.0, 28.0),
+        (Sormani22, 0.2, 28.0 + numpy.degrees(0.2 * 39.0 * ro / vo)),
+        (define_sormani22_model(omega=0.0, pa=-10.0), 0.2, -10.0),
+    ):
+        dens = pot[0].dens(3.0 / ro, 0.0, phi=phis, t=t, **k)
+        assert numpy.fabs(numpy.degrees(phis[numpy.argmax(dens)]) - angle) < 0.2
+    # The Jacobi integral is conserved
+    o = Orbit([4.0 / ro, 0.1, 0.8, 0.02, 0.05, 0.3])
+    ts = numpy.linspace(0.0, 60.0, 101)
+    o.integrate(ts, Sormani22, method="dop853_c")
+    J = o.Jacobi(ts, OmegaP=39.0 * ro / vo, pot=Sormani22)
+    assert numpy.all(numpy.fabs(J / J[0] - 1.0) < 1e-7)
+    return None
+
+
 def test_diskscf_overflow():
     from galpy.actionAngle import estimateDeltaStaeckel
     from galpy.orbit import Orbit
