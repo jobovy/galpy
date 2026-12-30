@@ -9,6 +9,9 @@ exact derivatives of the splined potential. This makes it a good choice for pote
 that are slow to evaluate, especially those of thin disks, which a multipole expansion
 does not represent well.
 
+See the `Spline Potentials tutorial <../tutorials/potentials/cylspline.html>`__ for examples and
+advice on choosing the grid.
+
 To represent an existing potential, do
 
 >>> from galpy import potential
