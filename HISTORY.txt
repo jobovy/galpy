@@ -1048,7 +1048,8 @@ at release.]
 - ``actionAngleStaeckelTriaxial``: fit the focal lengths for each orbital torus
   with ``delta1='fit', delta2='fit'``.
 
-- [slot 91]
+- ``actionAngleStaeckelTriaxialInverse.from_forward``: set up the inverse of an
+  ``actionAngleStaeckelTriaxial`` instance.
 
 - [slot 92]
 
