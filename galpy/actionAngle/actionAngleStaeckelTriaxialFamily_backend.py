@@ -1,0 +1,898 @@
+# jax/torch part of the families of tori of actionAngleStaeckelTriaxialInverse: the
+# solutions for the tori and the phases. The methods of _Family that evaluate tori are
+# shared with numpy. The solutions are found without derivatives, for all points at once,
+# and a last step of Newton's method gives these
+import copy
+import weakref
+
+import numpy
+
+from ..backend import bucket_size, concretely_true, get_namespace
+from ..backend._coerce import lazy_cond, map_row_chunks
+from ..backend._namespaces import (
+    as_numpy_constant,
+    device_of,
+    eager_memo_applies,
+    has_concrete_truth_value,
+    like,
+    name_of_namespace,
+    stop_gradient,
+    under_trace,
+)
+from ..backend.optimize import iterate_to_fixed_point
+from .actionAngleStaeckelTriaxial_backend import split_roots
+from .actionAngleStaeckelTriaxialInverse_backend import (
+    _concrete,
+    _inverse3,
+    _iterate,
+    _pick,
+    _sign,
+)
+
+_HALFPI = numpy.pi / 2.0
+# number of steps of the arithmetic-geometric mean
+_NAGM = 8
+# largest numbers of points for which the phases, of tori that are evaluated, and of tori of
+# the grid that are compared at once, for the memory
+_CHUNK, _NTORI, _NCLOSEST = 2**13, 2**11, 2**15
+
+
+def series(family, k, t, sizes):
+    """_Family._series, with a number of terms between the two sizes that is sufficient
+    for all tori, the largest under a trace"""
+    xp = get_namespace(t["x"])
+    m, (N, nmax) = t["x"].shape[1], sizes
+    known = has_concrete_truth_value(xp.all(stop_gradient(t["x"]) < numpy.inf))
+    N = N if known else nmax
+    while True:
+        points = (numpy.arange(N) + 0.5) / N
+        phase = xp.broadcast_to(like(t["x"], points), (m, N))
+        # (the discrete cosine transform)
+        matrix = 2.0 / N * numpy.cos(numpy.pi * points[:, None] * numpy.arange(N))
+        matrix[:, 0] /= 2.0
+        out = family._momentum(k, t, phase, deriv=True) @ like(t["x"], matrix)
+        if N >= nmax:
+            break
+        size = numpy.fabs(as_numpy_constant(out))
+        largest = numpy.max(size, axis=2)
+        tail = numpy.max(size[:, :, -N // 4 :], axis=2)
+        if not numpy.any(tail > 1e-11 * largest):
+            break
+        N *= 2
+    # a period of the phase is two (radial) or four times the range of tau
+    motion = family._motions[k]
+    signs = numpy.ones(N) * (1.0 if motion == "radial" else 2.0) / numpy.pi
+    if motion == "mirror":
+        signs[1::2] *= -1.0
+    out = out * like(out, signs)
+    return out[0], out[1:]
+
+
+def chebyshev(z, n):
+    """_chebyshev of the inverse, from T_{m+j} = 2 T_m T_j - T_{m-j} for all 0 < j <= m at
+    once: many times fewer operations to compile than one order at a time"""
+    xp = get_namespace(z)
+    f = xp.stack([xp.ones_like(z), z])
+    df = xp.stack([xp.zeros_like(z), xp.ones_like(z)])
+    while len(f) < n:
+        lower, dlower = (xp.flip(a[:-1], axis=0) for a in (f, df))
+        new = 2.0 * f[-1:] * f[1:] - lower
+        dnew = 2.0 * (df[-1:] * f[1:] + f[-1:] * df[1:]) - dlower
+        f, df = xp.concat([f, new]), xp.concat([df, dnew])
+    return f[:n], df[:n]
+
+
+def jacobi(phase, m1):
+    """_jacobi of the inverse, where the complete integral cancels: it is pi/2 divided by
+    the arithmetic-geometric mean"""
+    xp = get_namespace(phase)
+    far = phase > 0.5
+    root = xp.sqrt(m1)
+    a, g = xp.ones_like(m1), root
+    ratios = []
+    # (always the number of steps for m1 = 1e-16)
+    for _ in range(_NAGM):
+        c, a, g = 0.5 * (a - g), 0.5 * (a + g), xp.sqrt(a * g)
+        ratios.append(c / a)
+    phase = 2.0**_NAGM * _HALFPI * xp.where(far, 1.0 - phase, phase)
+    for ratio in ratios[::-1]:
+        phase = 0.5 * (phase + xp.arcsin(ratio * xp.sin(phase)))
+    s, c = xp.sin(phase), xp.cos(phase)
+    d = xp.sqrt(c**2.0 + m1 * s**2.0)
+    return (
+        xp.where(far, c / d, s),
+        xp.where(far, root * s / d, c),
+        xp.where(far, root / d, d),
+    )
+
+
+def foci_shift(shift, t, phi):
+    """_Family._foci_shift, from one evaluation of the function shift of (phi,t)"""
+    from .actionAngleStaeckelTriaxialInverse import _take_tori
+
+    xp, n, eps = get_namespace(phi), phi.shape[1], 1e-4
+    # (fourth order)
+    steps = numpy.array([-2.0, -1.0, 1.0, 2.0])
+    weights = numpy.array([1.0, -8.0, 8.0, -1.0]) / 12.0 / eps
+    at = eps * numpy.hstack([numpy.zeros((3, 1)), numpy.kron(numpy.eye(3), steps)])
+    many = xp.reshape(phi[:, None, :] + like(phi, at)[:, :, None], (3, -1))
+    tori = _take_tori(t, like(phi, numpy.tile(numpy.arange(n), at.shape[1])))
+    out = xp.reshape(shift(many, tori), (3, -1, n))
+    deriv = xp.reshape(out[:, 1:], (3, 3, 4, n)) * like(phi, weights)[:, None]
+    return out[:, 0], xp.sum(deriv, axis=2)
+
+
+def ellipsoidal(x, v, d1, Dy):
+    """_ellipsoidal of the inverse"""
+    from .actionAngleStaeckelTriaxialInverse import _tangents
+
+    xp, Dx = get_namespace(x), d1 + Dy
+    rows = [[x[i] * x[j] for j in range(3)] for i in range(3)]
+    rows[0][0], rows[1][1] = rows[0][0] + Dx, rows[1][1] + Dy
+    ev = xp.linalg.eigvalsh(xp.stack([xp.stack(r, axis=-1) for r in rows], axis=-2))
+    nu, mu, lam = ev[:, 0], ev[:, 1], ev[:, 2]
+    rtx, rmux = split_roots(xp, lam - Dx, Dx - mu, x[0] * xp.sqrt(d1 * Dx / (Dx - nu)))
+    rmuy, rnuy = split_roots(xp, mu - Dy, Dy - nu, x[1] * xp.sqrt(d1 * Dy / (lam - Dy)))
+    y = xp.stack(
+        [
+            xp.arcsinh(rtx / xp.sqrt(d1)),
+            xp.arctan2(rmuy, rmux),
+            xp.arctan2(x[2] * xp.sqrt(Dx * Dy / (lam * mu)), rnuy),
+        ]
+    )
+    return y, xp.einsum("ip,kip->kp", v, _tangents(y, d1, Dy))
+
+
+def _multiply(xp, matrix, vector):
+    """The products [n,i] of matrices [n,i,j] and vectors [n,j]"""
+    return xp.sum(matrix * vector[:, None, :], axis=2)
+
+
+def _solve(xp, matrix, rhs):
+    """The solutions [n,j] for matrices [n,i,j] and rhs [n,i]"""
+    return _multiply(xp, _inverse3(xp, matrix), rhs)
+
+
+def _chunks(xp, f, args, step):
+    """f(*args), for at most step rows at a time"""
+    n, step = args[0].shape[0], max(step, 1)
+    return map_row_chunks(
+        xp, lambda *a: (f(*a),), tuple(args), step, recompute=n > step
+    )[0]
+
+
+def _flag(xp, mask, ref):
+    """1 where mask [n] and otherwise 0, with the type of ref [n]"""
+    one = 0.0 * ref + 1.0
+    return xp.where(mask, one, 0.0 * one)
+
+
+def _amax(xp, a):
+    return xp.amax(xp.abs(a), axis=1)
+
+
+class Family:
+    """A _Family with its tables on jax/torch"""
+
+    def __init__(self, family, ref):
+        self.xp = get_namespace(ref)
+        self.family = out = copy.copy(family)
+        out._coeffs, out._energy = like(ref, family._coeffs, family._energy)
+        if family._foci_rule is not None:
+            rule = out._foci_rule = copy.copy(family._foci_rule)
+            rule._family, rule._coeffs = out, like(ref, rule._coeffs)
+        out._last = (None, None)
+        x, J, inverse = family._nodes
+        self._nodes = like(ref, x.T, J.T, inverse)
+        lo, hi = (edge[:, 0] for edge in family._edges())
+        self._lo, self._hi = like(ref, lo, hi)
+        # (with derivatives with respect to the parameters)
+        self._fixed = copy.copy(out)
+        self._fixed._coeffs = stop_gradient(out._coeffs)
+
+    # the tori with given actions
+
+    def labels(self, active, js):
+        """The labels x of the tori with (positive) actions js [n,3], dx/dJ, and 1 or 0 for
+        whether these exist, in one array [n,13]; only for the active rows"""
+        xp, family = self.xp, self._fixed
+        nstart, maxiter = 8, 25
+        nodes, J, inverse = self._nodes
+        target = _pick(xp, active, stop_gradient(js), J[0][None])
+        width = self._hi - self._lo
+
+        # the tori of the grid from which the first step is smallest
+        def closest(js):
+            step = xp.einsum("nij,pnj->pni", inverse, js[:, None] - J) / width
+            dist = xp.sum(step**2.0, axis=2)
+            return xp.argsort(dist, axis=1)[:, :nstart]
+
+        order = _chunks(xp, closest, (target,), _NCLOSEST // len(nodes))
+        nstart = order.shape[1]
+        starts = xp.reshape(
+            xp.take(nodes, xp.reshape(order, (-1,)), axis=0), (-1, nstart, 3)
+        )
+
+        # The state of each torus: labels, number of the start, number of iterations, and
+        # whether it is finished and found
+        def step(state, data):
+            x, start, niter, *_ = state
+            js, starts = data
+            t = family._tori(x.T)
+            diff, size = t["J"].T - js, xp.sum(js, axis=1)
+            change = _multiply(xp, t["dxdJ"], diff)
+            change = xp.where(xp.isfinite(change), change, 0.0 * x)
+            change = xp.clip(change, -0.25 * width, 0.25 * width)
+            new = self._inside(x, x - change)
+            dev = _amax(xp, diff)
+            solved = dev < 1e-13 * size
+            still = _amax(xp, (new - x) / width) < 1e-15
+            new = _pick(xp, solved, x, new)
+            over = solved | still | (niter > maxiter - 1.5)
+            found = over & (dev < 1e-10 * size)
+            again = over & ~found
+            last = start > nstart - 1.5
+            following = self._start(starts, start + 1.0)
+            one = 0.0 * start + 1.0
+            return (
+                _pick(xp, again & ~last, following, new),
+                xp.where(again & ~last, start + 1.0, start),
+                xp.where(over, 0.0 * niter, niter + 1.0),
+                xp.where(found | (again & last), one, 0.0 * one),
+                xp.where(found, one, 0.0 * one),
+                t["dxdJ"],
+            )
+
+        zero = 0.0 * target[:, 0]
+        done = _flag(xp, ~active, zero)
+        matrix = 0.0 * target[:, :, None] * target[:, None, :]
+        x, _, _, _, found, dxdJ = _iterate(
+            xp,
+            step,
+            (starts[:, 0], zero, zero, done, zero, matrix),
+            (target, starts),
+            nstart * maxiter,
+            lambda state: state[3] > 0.5,
+        )
+        return xp.concat([x, xp.reshape(dxdJ, (-1, 9)), found[:, None]], axis=1)
+
+    def _start(self, starts, start):
+        """The labels starts [n,m,3] with the numbers start [n]"""
+        xp, m = self.xp, starts.shape[1]
+        is_this = start[:, None] == like(start, numpy.arange(float(m)))
+        return xp.sum(xp.where(is_this[:, :, None], starts, 0.0 * starts), axis=1)
+
+    def _inside(self, x, new):
+        """_Family._inside"""
+        xp, lo, hi = self.xp, self._lo, self._hi
+        new = xp.clip(new, lo, hi)
+        limited = xp.maximum(new, lo + 0.05 * (x - lo))
+        limited = xp.minimum(limited, hi - 0.05 * (hi - x))
+        return xp.stack([new[:, 0], limited[:, 1], limited[:, 2]], axis=1)
+
+    def tori(self, js, labels, exists, integrals=True):
+        """The tori with actions js [n,3], from the output of labels, with any other torus
+        for those that do not exist, for finite derivatives"""
+        xp, labels = self.xp, stop_gradient(labels)
+        nodes, _, inverse = self._nodes
+        any_torus = xp.concat([nodes[0], xp.reshape(inverse[0], (-1,))])
+        labels = _pick(xp, exists, labels[:, :12], any_torus[None])
+        change = js - stop_gradient(js)
+        x = labels[:, :3] + _multiply(
+            xp, xp.reshape(labels[:, 3:12], (-1, 3, 3)), change
+        )
+        return self.family._tori(x.T, integrals=integrals)
+
+    # the phases
+
+    def phases(self, active, t, which, theta, maxiter, starts):
+        """The phases [n,3] at which the angles of the tori t[which] are theta [n,3], and
+        whether these were found, see _Family._phases; only for the active rows"""
+        xp, family = self.xp, self._fixed
+        t = {
+            key: (
+                [tuple(map(stop_gradient, a)) for a in v]
+                if key == "motion"
+                else [(focus, stop_gradient(a)) for focus, a in v]
+                if key == "points"
+                else [stop_gradient(a) for a in v]
+                if key in ("table", "dtable", "series")
+                else v
+                if v is None or key == "foci"
+                else stop_gradient(v)
+            )
+            for key, v in t.items()
+        }
+        wrap = lambda x: (x + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        starts = like(theta, numpy.vstack((numpy.zeros(3), starts)))
+        nstart = len(starts)
+        theta = stop_gradient(theta)
+
+        # The state of each point: phases, the step from these that is tried, the size of the
+        # difference, numbers of steps, of halvings of this one, and of the start, and
+        # whether it is finished and found
+        def step(state, data):
+            phi, change, size, niter, nhalf, start, *_ = state
+            theta, which = data
+            trial = phi - change
+            angles, matrix = family._angles(t, trial.T, which)
+            res = wrap(angles.T - theta)
+            dev = _amax(xp, res)
+            better = dev < size
+            new = _solve(xp, xp.permute_dims(matrix, (2, 0, 1)), res)
+            new = xp.where(xp.isfinite(new), new, 0.0 * new)
+            new = new / xp.maximum(0.0 * dev + 1.0, _amax(xp, new))[:, None]
+            size = xp.where(better, dev, size)
+            stalled = ~better & ((size <= 1e-10) | (nhalf > 18.5))
+            niter = xp.where(better, niter + 1.0, niter)
+            found = (size < 1e-11) | (stalled & (size < 1e-8))
+            over = found | stalled | (niter > maxiter + 0.5)
+            again = over & ~found & (start < nstart - 1.5)
+            start = xp.where(again, start + 1.0, start)
+            following = theta + self._start(
+                xp.broadcast_to(starts[None], (len(theta), nstart, 3)), start
+            )
+            one = 0.0 * size + 1.0
+            return (
+                _pick(xp, again, following, _pick(xp, better, trial, phi)),
+                _pick(xp, again, 0.0 * new, _pick(xp, better, new, change / 2.0)),
+                xp.where(again, numpy.inf, size),
+                xp.where(again, 0.0 * one, niter),
+                xp.where(again | better, 0.0 * one, nhalf + 1.0),
+                start,
+                xp.where(over & ~again, one, 0.0 * one),
+                xp.where(found, one, 0.0 * one),
+            )
+
+        zero = 0.0 * theta[:, 0]
+        out = _iterate(
+            xp,
+            step,
+            (
+                theta,
+                0.0 * theta,
+                zero + numpy.inf,
+                *(zero, zero, zero, _flag(xp, ~active, zero), zero),
+            ),
+            (theta, which),
+            nstart * 4 * maxiter,
+            lambda state: state[6] > 0.5,
+        )
+        return out[0], out[7] > 0.5
+
+    def allowed(self, js):
+        """_Family.allowed, for actions js [n,3]"""
+        rotates = like(js, numpy.array([m == "rotation" for m in self.family._motions]))
+        return self.xp.all((js > 0.0) | ((js < 0.0) & rotates), axis=1)
+
+    def frequencies(self, exists, js, x):
+        """The frequencies [m,3] of the tori with (positive) actions js [m,3] and labels
+        x, if they exist"""
+        t = self.tori(js, x, exists, integrals=False)
+        return self.family._frequencies(t).T
+
+    def evaluate(self, js, x, exists, signs, which, theta, maxiter, starts):
+        """(R,vR,vT,z,vz,phi,Omegar,Omegaphi,Omegaz) and 1 or 0 for whether the phases
+        were found [n,10], at angles theta [n,3] of the tori which [n] of those with the
+        (positive) actions js [m,3], labels x, and signs of the actions"""
+        from .actionAngleStaeckelTriaxialInverse import _phase_space, _take_tori
+
+        xp = self.xp
+        t = self.tori(js, x, exists)
+        Omega = self.family._frequencies(t).T * signs
+
+        def evaluate(which, theta):
+            sign = xp.take(signs, which, axis=0)
+            theta = sign * theta
+            active = xp.take(exists, which, axis=0)
+            phi, found = self.phases(active, t, which, theta, maxiter, starts)
+            angles, matrix = self.family._angles(t, phi.T, which)
+            res = (angles.T - theta + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+            matrix = stop_gradient(xp.permute_dims(matrix, (2, 0, 1)))
+            phi = phi - _solve(xp, matrix, res)
+            sub = _take_tori(t, which)
+            y, p = self.family._coordinates(sub, phi.T)
+            R, vR, vT, z, vz, phi = _phase_space(y, p, *sub["variables"][3:])
+            # the other sense of rotation (see _Family._evaluate)
+            xv = [R, vR, vT * sign[:, 1], z * sign[:, 2], vz * sign[:, 2]]
+            xv.append(phi * sign[:, 1])
+            out = xp.concat(
+                [xp.stack(xv, axis=1), xp.take(Omega, which, axis=0)], axis=1
+            )
+            found = _flag(xp, found, stop_gradient(out[:, 0]))
+            return xp.concat([out, found[:, None]], axis=1)
+
+        return _chunks(xp, evaluate, (which, theta), _CHUNK)
+
+    # the torus through a point
+
+    def _descend(self, active, point, starts):
+        """The labels [n,3] of the tori through the points [n,6], with Newton's method from
+        the first of starts [n,m,3] that works, and whether there are any, see
+        _Family._newton_torus; only for the active rows"""
+        xp, family, maxiter = self.xp, self._fixed, 50
+        nstart = starts.shape[1]
+        lo, hi = self._lo, self._hi
+        width = hi - lo
+        starts = xp.clip(starts, lo + 1e-3 * width, hi - 1e-3 * width)
+
+        # The state of each point: labels, the step from these that is tried, the misfit and
+        # the sizes of its terms, numbers of steps, of reductions of this one, and of the
+        # start, and whether it is finished and found
+        def step(state, data):
+            x, change, res, size, niter, nless, start, *_ = state
+            point, starts = data
+            first = niter < 0.5
+            trial = _pick(xp, first, x, self._inside(x, x - change))
+            diff, deriv = family._misfit(trial.T, self._split(point))
+            diff, deriv = diff.T, xp.permute_dims(deriv, (2, 0, 1))
+            size = _pick(xp, first, xp.sum(xp.abs(deriv), axis=2), size)
+            now = _amax(xp, diff / size)
+            better = now < res
+            new = _solve(xp, deriv, diff)
+            new = xp.where(xp.isfinite(new), new, 0.0 * new)
+            new = xp.clip(new, -0.25 * width, 0.25 * width)
+            res = xp.where(better, now, res)
+            stalled = ~better & ((res <= 1e-12) | (nless > 8.5))
+            niter = xp.where(better, niter + 1.0, niter)
+            over = (res < 1e-14) | stalled | (niter > maxiter + 0.5)
+            found = over & (res < 1e-10)
+            again = over & ~found & (start < nstart - 1.5)
+            start = xp.where(again, start + 1.0, start)
+            one = 0.0 * res + 1.0
+            return (
+                _pick(
+                    xp,
+                    again,
+                    self._start(starts, start),
+                    _pick(xp, better, trial, x),
+                ),
+                _pick(xp, better, new, change / 3.0),
+                xp.where(again, numpy.inf, res),
+                size,
+                xp.where(again, 0.0 * one, niter),
+                xp.where(again | better, 0.0 * one, nless + 1.0),
+                start,
+                xp.where(over & ~again, one, 0.0 * one),
+                xp.where(found, one, 0.0 * one),
+            )
+
+        x = starts[:, 0]
+        zero = 0.0 * point[:, 0]
+        out = _iterate(
+            xp,
+            step,
+            (
+                x,
+                0.0 * x,
+                zero + numpy.inf,
+                0.0 * x + 1.0,
+                *(zero, zero, zero, _flag(xp, ~active, zero), zero),
+            ),
+            (point, starts),
+            nstart * 4 * maxiter,
+            lambda state: state[7] > 0.5,
+        )
+        return out[0], out[8] > 0.5
+
+    def _split(self, point):
+        """The points [n,6] as what _Family._misfit takes"""
+        return self.xp.stack([point[:, :3].T, point[:, 3:].T])
+
+    def start(self, y, p):
+        """The points [n,6] with coordinates y and momenta p [3,n] for the search"""
+        from .actionAngleStaeckelTriaxialInverse import _position, _velocity
+
+        xp, family = self.xp, self.family
+        if family._foci_rule is not None:
+            foci = [family.d1 + 0.0 * y[0], family.Dy + 0.0 * y[0]]
+            y, p = _position(y, *foci), _velocity(y, p, *foci)
+        return xp.concat([xp.stack(tuple(y)), xp.stack(tuple(p))]).T
+
+    def torus(self, active, point, limits):
+        """The labels of the tori through the points [n,6], and 1 or 0 for whether there are
+        any [n,4], see _Family._find_torus; only for the active rows"""
+        xp = self.xp
+        point = stop_gradient(point)
+        x, found = self._descend(
+            active, point, self._fixed._limits_labels(limits).T[:, None, :]
+        )
+        nodes = self._nodes[0]
+        m = nodes.shape[0]
+
+        # from the tori of the grid that are closest
+        def closest(point):
+            n = point.shape[0]
+            diff, deriv = self._fixed._misfit(
+                xp.tile(nodes.T, (1, n)),
+                self._split(
+                    xp.reshape(
+                        xp.broadcast_to(point[:, None], (n, m, 6)),
+                        (-1, 6),
+                    )
+                ),
+            )
+            size = xp.sum(xp.abs(deriv), axis=1)
+            misfit = xp.reshape(xp.sum((diff / size) ** 2.0, axis=0), (n, m))
+            order = xp.argsort(misfit, axis=1)[:, :32]
+            return xp.reshape(
+                xp.take(nodes, xp.reshape(order, (-1,)), axis=0), (n, -1, 3)
+            )
+
+        def again(active, point):
+            starts = _chunks(xp, closest, (point,), _NCLOSEST // m)
+            new, ok = self._descend(active, point, starts)
+            return xp.concat([new, _flag(xp, ok, new[:, 0])[:, None]], axis=1)
+
+        out = xp.concat([x, _flag(xp, found, x[:, 0])[:, None]], axis=1)
+        left = active & ~found
+        if has_concrete_truth_value(xp.all(left)):
+            todo = numpy.flatnonzero(as_numpy_constant(left))
+            if len(todo) == 0:
+                return out
+            at, position = like(point, todo), numpy.arange(len(x))
+            position[todo] = len(x) + numpy.arange(len(todo))
+            new = again(xp.take(active, at, axis=0), xp.take(point, at, axis=0))
+            return xp.take(xp.concat([out, new]), like(point, position), axis=0)
+        new = lazy_cond(xp, xp.any(left), lambda: again(left, point), lambda: out)
+        return _pick(xp, left, new, out)
+
+    def invert(self, found, y, p, signs, x, nout):
+        """_Family.invert, for coordinates y and momenta p [3,n] and the labels x [n,3] of
+        the tori that were found; returns [n,nout]"""
+        xp, family = self.xp, self.family
+        point = self.start(y, p)
+        x = _pick(xp, found, stop_gradient(x), self._nodes[0][0][None])
+        diff, deriv = family._misfit(x.T, self._split(point))
+        deriv = stop_gradient(xp.permute_dims(deriv, (2, 0, 1)))
+        change = _solve(xp, deriv, diff.T)
+        x = x - _pick(xp, found, change, 0.0 * x)
+        # (within the range of the labels, whose edges are the planar orbits)
+        now = stop_gradient(x)
+        x = (x + (xp.clip(now, self._lo, self._hi) - now)).T
+        t = family._tori(x, integrals=nout > 3)
+        y, p = family._point(self._split(point), t["variables"][3:])
+        # the sense of rotation of the coordinates for the positive actions
+        motions, one = family._motions, 0.0 * x[0] + 1.0
+        signs, sign = list(signs), [one, one, one]
+        if "rotation" in motions:
+            k = motions.index("rotation")
+            pair = signs[1] * signs[0 if k == 1 else 2] * stop_gradient(p[k])
+            sign[k] = xp.where(pair < 0.0, -one, one)
+            signs[k] = signs[k] * sign[k]
+        sign = xp.stack(sign)
+        out = [t["J"] * sign]
+        if nout > 3:
+            out.append(family._frequencies(t) * sign)
+        if nout > 6:
+            phi = self._phases_at(t, y, p, signs)
+            out.append((family._angles(t, phi)[0] * sign) % (2.0 * numpy.pi))
+        return xp.concat(out).T
+
+    def _phases_at(self, t, y, p, signs):
+        """_Family._phases_at, with derivatives that follow from those of both the
+        coordinates and the momenta, and are finite at the turning points"""
+        xp, family = self.xp, self.family
+        phi = stop_gradient(family._phases_at(t, y, p, signs))
+        # not reflected
+        ys, ps = [], []
+        for k, motion in enumerate(family._motions):
+            yk, pk = y[k], p[k]
+            if motion == "plane":
+                yk, pk = signs[k] * yk, signs[k] * pk
+            elif motion == "mirror":
+                yk, pk = _HALFPI - signs[0] * (_HALFPI - yk), signs[0] * pk
+            elif motion == "rotation":
+                around, first = signs[k], signs[k - 1]
+                yk = around * xp.where(first < 0.0, numpy.pi - yk, yk)
+                pk = around * first * pk
+            ys.append(yk)
+            ps.append(pk)
+        from .actionAngleStaeckelTriaxialInverse import _take_tori
+
+        eps = 1e-3
+        n = phi.shape[1]
+        at = like(phi, eps * numpy.array([0.0, -2.0, -1.0, 1.0, 2.0]))
+        repeat = like(phi, numpy.tile(numpy.arange(n), 5))
+        many = xp.reshape(phi[:, None, :] + at[:, None], (3, -1))
+        yt, pt = family._coordinates(_take_tori(t, repeat), many)
+        around = lambda a: (a + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        out = []
+        for k, motion in enumerate(family._motions):
+            step, size = 0.0, 0.0
+            for now, here, angle in (
+                (yt[k], ys[k], motion == "rotation"),
+                (pt[k], ps[k], False),
+            ):
+                # (rotations increase by 2 pi in a period)
+                diff = xp.reshape(now, (5, n)) - here
+                diff = around(diff) if angle else diff
+                d = stop_gradient(diff - diff[0])
+                deriv = (d[1] - 8.0 * d[2] + 8.0 * d[3] - d[4]) / 12.0 / eps
+                step, size = step + deriv * diff[0], size + deriv**2.0
+            out.append(phi[k] - step / size)
+        return xp.stack(out)
+
+
+def _padded(index):
+    """index with its last element repeated, to one of a few lengths: eager jax compiles
+    for every new one"""
+    n = len(index)
+    return numpy.append(index, numpy.repeat(index[-1:], bucket_size(n) - n))
+
+
+# the Families of instances, with what jax compiled for them
+_FAMILIES = weakref.WeakKeyDictionary()
+
+
+def families(owner, numpy_families, ref, *constants):
+    """Families(numpy_families, ref, *constants), under eager jax kept for the instance
+    owner: jax compiles again for new ones, and does not free what it compiled"""
+    jax = name_of_namespace(get_namespace(ref)) == "jax"
+    if not jax or not eager_memo_applies(None, ref):
+        return Families(numpy_families, ref, *constants)
+    key = (str(device_of(ref)), *(c[0] for c in constants))
+    kept = _FAMILIES.get(owner)
+    if kept is None or kept[0] is not numpy_families or kept[1] != key:
+        kept = (numpy_families, key, Families(numpy_families, ref, *constants))
+        if not under_trace(*kept[2]._families[0]._nodes):
+            _FAMILIES[owner] = kept
+    return kept[2]
+
+
+class Families:
+    """The families of all orbit classes (_Families), or that of one, on jax/torch"""
+
+    def __init__(self, families, ref, constants=(0, None, 0.0)):
+        self.xp = get_namespace(ref)
+        self._maxiter, self._starts, self._outtol = constants
+        self._all = getattr(families, "_families", [families])
+        self._families = [Family(f, ref) for f in self._all]
+        self._steps = {}
+
+    def _staged(self, key, f, *args):
+        """f(*args), under eager jax as one step of a loop that is compiled as a whole, for
+        the first f with this key: only once for arguments of the same shapes"""
+        if name_of_namespace(self.xp) != "jax" or not _concrete(self.xp, *args):
+            return f(*args)
+        import jax
+
+        if key not in self._steps:
+            self._steps[key] = lambda carry, a: (carry, f(*a))
+        out = jax.lax.scan(self._steps[key], None, tuple(a[None] for a in args))
+        return out[1][0]
+
+    def _part(self, key, this, function, *args, shared=(), step=_NTORI):
+        """function(active, *args, *shared) [n,k] for the rows of args for which this holds,
+        and NaN for the others: for only those rows without a trace, for which all are then
+        active. key is that of the function, which cannot use other arrays (see _staged)"""
+        xp, nargs = self.xp, len(args) + 1
+
+        def evaluate(*a):
+            rows, rest = a[:nargs], a[nargs:]
+            return _chunks(
+                xp, lambda *r: function(*r, *rest), rows, step or len(rows[0])
+            )
+
+        if not has_concrete_truth_value(xp.all(this)):
+            return _pick(xp, this, evaluate(this, *args, *shared), numpy.nan)
+        index = numpy.flatnonzero(as_numpy_constant(this))
+        if len(index) == 0:
+            return None
+        n = len(index)
+        if name_of_namespace(xp) == "jax":
+            # (padded to a few sizes: eager jax compiles for every new one)
+            index = _padded(index)
+        at = like(args[0], index)
+        args = [xp.take(a, at, axis=0) for a in (this, *args)]
+        new = self._staged(key, evaluate, *args, *shared)
+        position = numpy.full(len(this), len(new))
+        position[index[:n]] = numpy.arange(n)
+        new = xp.concat([new, 0.0 * new[:1] + numpy.nan])
+        return xp.take(new, like(args[0], position), axis=0)
+
+    def _combine(self, parts):
+        """The sum of the parts, of which at most one is not NaN for each row"""
+        xp, out = self.xp, None
+        for part in parts:
+            if part is not None:
+                out = part if out is None else xp.where(xp.isnan(out), part, out)
+        return out
+
+    def _distances(self, js, size):
+        """_Family.distance to the outlines of all families [n,families], for the actions
+        and their absolute values"""
+        xp, out = self.xp, []
+        logs = xp.log(size)
+        point, total = logs[:, :2] - logs[:, 2:], xp.log(xp.sum(size, axis=1))
+        for numpy_family, family in zip(self._all, self._families):
+            dist = 0.0 * total
+            if numpy_family._outline is not None:
+                outline = like(size, numpy_family._outline)
+                first, second = map(float, numpy_family._outsize[:2])
+                last = len(outline) - 1.0
+                x = xp.clip((total - first) / (second - first), 0.0, last)
+                low = xp.clip(xp.floor(x), None, last - 1.0)
+
+                def distance(point, x, low, outline=outline):
+                    row = xp.astype(low, xp.int64)
+                    frac = (x - low)[:, None, None]
+                    start = (1.0 - frac) * xp.take(outline, row, axis=0)
+                    start = start + frac * xp.take(outline, row + 1, axis=0)
+                    start = start - point[:, None]
+                    side = xp.concat([start[:, 1:], start[:, :1]], axis=1) - start
+                    length = xp.clip(xp.sum(side**2.0, axis=2), 1e-300, None)
+                    at = xp.clip(-xp.sum(start * side, axis=2) / length, 0.0, 1.0)
+                    dist = xp.sum((start + at[:, :, None] * side) ** 2.0, axis=2)
+                    # (inside: see _Family.distance)
+                    cross = (start[..., 1] > 0.0) != (
+                        start[..., 1] + side[..., 1] > 0.0
+                    )
+                    right = start[..., 0] * side[..., 1] > start[..., 1] * side[..., 0]
+                    crosses = cross & (right == (side[..., 1] > 0.0))
+                    one = 0.0 * dist + 1.0
+                    odd = xp.sum(xp.where(crosses, one, 0.0 * one), axis=1) % 2.0
+                    return (2.0 * odd - 1.0) * xp.sqrt(xp.amin(dist, axis=1))
+
+                dist = _chunks(
+                    xp, distance, (point, x, low), _NCLOSEST // outline.shape[1]
+                )
+            out.append(xp.where(family.allowed(js), dist, -numpy.inf))
+        return xp.stack(out, axis=1)
+
+    def tori(self, js):
+        """The labels [m,12] in each family of the tori with actions js [m,3] and whether
+        it is the family of each torus (see _Families._which)"""
+        xp, js = self.xp, stop_gradient(js)
+        size = xp.abs(js)
+        if len(self._families) == 1:
+            masks = [self._families[0].allowed(js)]
+        else:
+            dist = self._distances(js, size)
+            order = xp.argsort(-dist, axis=1)
+            best = -xp.sort(-dist, axis=1)
+            clear = (best[:, 0] > self._outtol) & (best[:, 1] <= -self._outtol)
+            masks = [
+                xp.where(clear, order[:, 0] == k, dist[:, k] > -self._outtol)
+                for k in range(len(self._families))
+            ]
+        labels, has = [], []
+        for k, (family, mask) in enumerate(zip(self._families, masks)):
+            x = self._part(("labels", k), mask, family.labels, size)
+            x = xp.tile(0.0 * size[:, :1], (1, 13)) if x is None else x
+            labels.append(x)
+            has.append(x[:, 12] > 0.5)
+        if len(has) > 1:
+            # the closest of the families that have the torus
+            dist = xp.where(xp.stack(has, axis=1), dist, -numpy.inf)
+            first = xp.argmax(dist, axis=1)
+            has = [h & (first == k) for k, h in enumerate(has)]
+        return labels, has
+
+    def missing(self, js, has):
+        """The first of the actions js without a torus, if there is one (None under a
+        trace), and whether its signs are those of a torus"""
+        xp = self.xp
+        exists = xp.any(xp.stack(has), axis=0)
+        if not concretely_true(~xp.all(exists)):
+            return None, True
+        ii = int(numpy.argmin(as_numpy_constant(exists)))
+        fine = xp.any(xp.stack([f.allowed(js[ii : ii + 1]) for f in self._families]))
+        return as_numpy_constant(js[ii]), bool(fine)
+
+    def __call__(self, js, which, theta, tori):
+        """Family.evaluate for the points of all families, with actions js [m,3], theta
+        [n,3], and which [n] a numpy array; NaN without a torus"""
+        xp, parts = self.xp, []
+        size, signs = xp.abs(js), stop_gradient(_sign(xp, js))
+        # (each point on its own torus?)
+        single = numpy.array_equal(which, numpy.arange(len(js)))
+        points = like(js, which)
+        for k, (family, x, exists) in enumerate(zip(self._families, *tori)):
+            this, data = xp.take(exists, points, axis=0), (size, x, exists, signs)
+            evaluate = lambda *a, family=family: family.evaluate(
+                *a, self._maxiter, self._starts
+            )
+            if single:
+
+                def each(_, theta, *data, evaluate=evaluate):
+                    return evaluate(*data, like(js, numpy.arange(len(theta))), theta)
+
+                parts.append(self._part(("each", k), this, each, theta, *data))
+                continue
+            row = points
+            if len(self._families) > 1 and has_concrete_truth_value(xp.all(exists)):
+                # (only the tori of this family)
+                rows = numpy.flatnonzero(as_numpy_constant(exists))
+                if len(rows) == 0:
+                    continue
+                position = numpy.zeros(len(exists), dtype=int)
+                position[rows] = numpy.arange(len(rows))
+                rows = _padded(rows) if name_of_namespace(xp) == "jax" else rows
+                data = [xp.take(a, like(js, rows), axis=0) for a in data]
+                row = xp.take(like(js, position), points, axis=0)
+
+            def some(_, row, theta, *data, evaluate=evaluate):
+                return evaluate(*data, row, theta)
+
+            part = self._part(
+                ("some", k), this, some, row, theta, shared=tuple(data), step=None
+            )
+            parts.append(part)
+        return self._combine(parts)
+
+    def Freqs(self, js, tori):
+        """The frequencies [m,3] of the tori with actions js [m,3]"""
+        xp = self.xp
+        parts = [
+            self._part(("frequencies", k), exists, family.frequencies, xp.abs(js), x)
+            for k, (family, x, exists) in enumerate(zip(self._families, *tori))
+        ]
+        return self._combine(parts) * stop_gradient(_sign(xp, js))
+
+    def _search(self, points):
+        """The labels [n,3] of the torus through each of the points (see invert), and the
+        number of its family, or -1 if there is none, first for the families of the class
+        with the limits, and then for the others"""
+        xp = self.xp
+        radial, around_x = points[:, 9] > 0.0, points[:, 14] >= _HALFPI
+        finite = xp.all(xp.isfinite(points), axis=1)
+        none = 0.0 * points[:, 0]
+        none = xp.where(finite, none, 0.0) - 1.0
+
+        def step(state):
+            x, number, later = state[:, :3], state[:, 3], state[:, 4]
+            for k, family in enumerate(self._families):
+                motions = self._all[k]._motions
+                likely = (radial == (motions[0] == "radial")) & (
+                    around_x == (motions[2] == "rotation")
+                )
+
+                def search(active, points, family=family):
+                    c = points.T
+                    limits = [(c[9 + 2 * i], c[10 + 2 * i]) for i in range(3)]
+                    return family.torus(active, family.start(c[:3], c[3:6]), limits)
+
+                todo = finite & (number < 0.0)
+                if len(self._families) > 1:
+                    todo = todo & (likely == (later < 0.5))
+                new = self._part(("search", k), todo, search, points)
+                if new is not None:
+                    found = new[:, 3] > 0.5
+                    x = _pick(xp, found, new[:, :3], x)
+                    number = xp.where(found, 0.0 * number + k, number)
+            return xp.concat([x, number[:, None], later[:, None] + 1.0], axis=1)
+
+        zero = none[:, None] + 1.0
+        state = xp.concat([zero, zero, zero, none[:, None], zero], axis=1)
+        done = lambda state: xp.all((state[:, 3] >= 0.0) | ~finite)
+        if len(self._families) == 1:
+            state = step(state)
+        elif has_concrete_truth_value(done(state)):
+            state = step(state)
+            state = state if bool(done(state)) else step(state)
+        else:
+            state = iterate_to_fixed_point(step, state, 2, done)
+        return state[:, :3], state[:, 3]
+
+    def invert(self, y, p, signs, limits, nout):
+        """_Families.invert, for coordinates y, momenta p, and signs [3,n]; returns
+        [n,nout]"""
+        xp = self.xp
+        points = xp.concat([y, p, signs]).T
+        flat = xp.stack([a for lims in limits for a in lims], axis=1)
+        x, number = self._search(stop_gradient(xp.concat([points, flat], axis=1)))
+        parts = []
+        for k, family in enumerate(self._families):
+
+            def evaluate(active, points, x, family=family):
+                c = points.T
+                return family.invert(active, c[:3], c[3:6], c[6:9], x, nout)
+
+            parts.append(
+                self._part(("invert", k, nout), number == k, evaluate, points, x)
+            )
+        out = self._combine(parts)
+        return (
+            xp.tile(0.0 * points[:, :1] + numpy.nan, (1, nout)) if out is None else out
+        )

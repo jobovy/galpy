@@ -282,7 +282,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         -----
         - The Staeckel potential of a torus depends on the torus, so the torus through a point is found by iteration. Points for which this does not converge, typically a few in a thousand, close to the z axis or to a boundary between orbit classes, are NaN, with a warning. Close to a boundary between orbit classes, tori of more than one Staeckel potential can pass through a point; one of the orbit class of the inverse is then preferred over one on the other side of the boundary between long-axis tubes and other orbits. For tori with given actions, there is a warning if the torus found is not of the orbit class of the inverse. Rarely, two tori of the orbit class of the inverse, each with its own Staeckel potential, pass through a point; there is no warning for this. The class of each point's torus is given by orbit_class, for example to leave out points of another class.
         - For a family of tori (setup_interp=True), the actions, frequencies, and angles are those of the family: they are found by iteration, starting from those of the Staeckel potential of the torus through each point, until the family returns the point. Points that are of another orbit class or outside the range of the family are NaN, with a warning. For the families of all orbit classes (without orbit_class for the inverse), that of the class of the point's orbit in the Staeckel approximation is tried first and then the others; less than about one in a hundred points, close to a boundary between classes, are on tori of two classes, of which one is given without a warning. EccZmaxRperiRap and orbit_class use the Staeckel potential of the torus.
-        - jax and torch phase-space points, focal lengths, and parameters of the potential are supported, with first derivatives with respect to all of these, which include the change of the torus's Staeckel potential.
+        - jax and torch phase-space points, focal lengths, and parameters of the potential are supported, with first derivatives with respect to all of these, which include the change of the torus's Staeckel potential. For a family of tori, there are only derivatives with respect to the phase-space points.
         - 2026-12-22 - Written - Bovy (UofT)
         """
         for name in ("pot", "delta1", "delta2", "rotation"):
@@ -562,7 +562,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         s = {"Dx": Dx, "Dy": Dy, "d1": d1, "signs": signs, "coords": (u, p, q)}
         s["bad"] = bad
         if xp is not numpy:
-            s["dtype"] = dtype
+            s["dtype"], s["npoints"] = dtype, kwargs.get("npoints", len(Dx))
         lam, mu, nu = (_tau(k, s["coords"][k], s) for k in range(3))
         # momenta v . dx/d(u,p,q)
         su, cu, sp, cp = xp.sinh(u), xp.cosh(u), xp.sin(p), xp.cos(p)
@@ -612,7 +612,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             s["rows"] = _bk.make_rows(xp, s, Phi0, Kmu / 2.0)
             if self._model is not None and models:
                 s["vLv"] = xv2 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
-                self._bk_set_models(xp, s, kwargs.get("npoints", len(Dx)))
+                self._bk_set_models(xp, s, s["npoints"])
         elif self._model is not None and models:
             s["vLv"] = xv2 + Dx * v[0] ** 2.0 + Dy * v[1] ** 2.0
             self._set_models(s)
@@ -969,7 +969,14 @@ class actionAngleStaeckelTriaxial(actionAngle):
     def _bk_limits(self, xp, s):
         """_limits on jax/torch: (qmin, qmax, at_min, at_max) for the rows"""
         *out, s["bound"] = s.get("limits") or _bk.limits(
-            xp, self._bk_momentum2, s["rows"], _SCANSTEP, _NSCAN, _NUSTEP
+            xp,
+            self._bk_momentum2,
+            s["rows"],
+            _SCANSTEP,
+            _NSCAN,
+            _NUSTEP,
+            # (in the potential of a torus that is not that of the point)
+            strict=self._model is None,
         )
         return out
 
@@ -1077,10 +1084,6 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 return self._invert_family(s, 3 * (1 + freqs + angles))
             return self._integrate_setup(s, kwargs, freqs, angles)
 
-        if self._family is not None:
-            points = self._parse(args, kwargs)
-            return _on_numpy(lambda *a: integrate(a, {}), *points[:6])
-
         return self._in_chunks(integrate, args, kwargs)
 
     def _limits_family(self, s):
@@ -1098,6 +1101,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
     def _invert_family(self, s, nout):
         """The first nout of the actions, frequencies, and angles of a family of tori of
         the inverse, from the torus of the family through each point"""
+        if get_namespace(s["Dx"]) is not numpy:
+            return self._bk_invert_family(s, nout)
         out = numpy.full((nout, len(s["bad"])), numpy.nan)
         todo = numpy.flatnonzero(~s["bad"])
         if len(todo) > 0:
@@ -1108,14 +1113,38 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 [[lim[todo] for lim in lims] for lims in self._limits_family(s)],
                 nout,
             )
-        bad = numpy.isnan(out[0])
+        self._warn_family(numpy.isnan(out[0]))
+        return tuple(out)
+
+    @staticmethod
+    def _warn_family(bad):
         if numpy.any(bad):
             warnings.warn(
                 f"{numpy.sum(bad)} of the {len(bad)} points are not on a torus of the "
                 "family of the inverse, so the output for these is NaN",
                 galpyWarning,
             )
-        return tuple(out)
+
+    def _bk_invert_family(self, s, nout):
+        """_invert_family on jax/torch"""
+        from . import actionAngleStaeckelTriaxialFamily_backend as _bk_family
+
+        xp = get_namespace(s["Dx"])
+        lo, hi = (
+            xp.reshape(stop_gradient(a), (3, -1)) for a in self._bk_limits(xp, s)[:2]
+        )
+        good = ~s["bad"] & s["bound"]
+        y, p = (
+            xp.where(good, xp.stack(tuple(s[key])), numpy.nan)
+            for key in ("coords", "momenta")
+        )
+        family = _bk_family.families(self, self._family, s["Dx"])
+        limits = [(lo[k], hi[k]) for k in range(3)]
+        out = family.invert(y, p, s["signs"], limits, nout)
+        bad = xp.isnan(stop_gradient(out[:, 0]))
+        if has_concrete_truth_value(xp.any(bad)):
+            self._warn_family(as_numpy_constant(bad)[: s["npoints"]])
+        return tuple(xp.astype(out[:, k], s["dtype"]) for k in range(nout))
 
     def _integrate_setup(self, s, kwargs, freqs, angles):
         """_integrate for points that are set up"""
@@ -1527,21 +1556,6 @@ class actionAngleStaeckelTriaxial(actionAngle):
         """The orbit classes from the ranges of the coordinates"""
         planes = (limits[0][2], limits[1][2], limits[1][3], limits[2][3])
         return _CLASSES[numpy.dot([8, 4, 2, 1], numpy.array(planes, dtype=int))]
-
-
-def _on_numpy(func, *args):
-    """func for a family of tori, on numpy"""
-    xp = get_namespace(*args)
-    if xp is numpy:
-        return func(*args)
-    if under_trace(*args) or requires_backend_grad(*args):
-        raise NotImplementedError(
-            "Families of tori do not support derivatives or jax.jit"
-        )
-    ref = coerce_coords(xp, *args)[0]
-    with use("numpy", force=True):
-        out = func(*(as_numpy(a) for a in args))
-    return tuple(xp.astype(like(ref, o), ref.dtype) for o in out)
 
 
 def _bk_model():

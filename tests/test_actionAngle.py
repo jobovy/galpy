@@ -21325,7 +21325,10 @@ def test_actionAngleStaeckelTriaxialInverse_all_classes():
     assert numpy.all(numpy.fabs(jfa[3:6] - out[6:]) < 1e-7), "Freqs not recovered"
     dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
     assert numpy.all(numpy.fabs(dangle) < 1e-6), "Angles not recovered"
-    assert numpy.all(numpy.array(aAI.Freqs(*js)) == out[6:])
+    freqs = aAI.Freqs(*js)
+    # (jax and torch evaluate these with other numbers of points, for other rounding)
+    tol = 1e-12 if is_backend_array(freqs[0]) else 0.0
+    assert numpy.all(numpy.fabs(numpy.array(freqs) - out[6:]) <= tol)
     # the same as with the class given
     boxes = classes == "box"
     box = actionAngleStaeckelTriaxialInverse(orbit_class="box", **kw)
@@ -21497,6 +21500,48 @@ def test_actionAngleStaeckelTriaxialInverse_interp_fit(orbit_class):
 
 
 # Test that focal lengths can only be fitted both and for a family
+def test_actionAngleStaeckelTriaxialInverse_interp_fit_freqs():
+    # The frequencies of a family with fitted focal lengths are the derivatives of the
+    # mean of the Hamiltonian over each torus with respect to its actions
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
+    from galpy.potential import LogarithmicHaloPotential, evaluatePotentials
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    aAI = actionAngleStaeckelTriaxialInverse(
+        pot=pot,
+        delta1="fit",
+        delta2="fit",
+        orbit_class="short-axis tube",
+        setup_interp=True,
+        Rmin=1.0,
+        Rmax=1.4,
+        nR=3,
+        nshape=6,
+    )
+    phases = 2.0 * numpy.pi * (numpy.arange(12) + 0.5) / 12.0
+    angles = [a.ravel() for a in numpy.meshgrid(phases, phases, phases)]
+
+    def energy(j):
+        R, vR, vT, z, vz, phi = aAI(*j, *angles)
+        return numpy.mean(
+            numpy.array(
+                evaluatePotentials(pot, R, z, phi=phi)
+                + (vR**2.0 + vT**2.0 + vz**2.0) / 2.0
+            )
+        )
+
+    eps = 2e-3
+    for j in ((0.05, 1.0, 0.1), (0.1, 0.9, 0.1)):
+        Omega = numpy.ravel(aAI.Freqs(*j))
+        dEdJ = [
+            (energy(j + dj) - energy(j - dj)) / (2.0 * eps) for dj in eps * numpy.eye(3)
+        ]
+        assert numpy.all(numpy.fabs(Omega - dEdJ) < 5e-3 * numpy.amax(Omega)), (
+            "Frequencies are not the derivatives of the energy for fitted focal lengths"
+        )
+    return None
+
+
 def test_actionAngleStaeckelTriaxialInverse_interp_fit_errors():
     from galpy.actionAngle import actionAngleStaeckelTriaxialInverse
     from galpy.potential import LogarithmicHaloPotential
@@ -21948,15 +21993,17 @@ def test_actionAngleStaeckelTriaxialInverse_from_inverse_family_c():
             warnings.filterwarnings("ignore", message=".*not on a torus of the family")
             jfa = numpy.array(aA.actionsFreqsAngles(*points))
             jfa_py = numpy.array(aA_py.actionsFreqsAngles(*points))
-            jf = numpy.array(aA.actionsFreqs(*points))
-            j = numpy.array(aA(*points))
+            jf = aA.actionsFreqs(*points)
+            tol = 1e-12 if is_backend_array(jf[0]) else 0.0
+            jf, j = numpy.array(jf), numpy.array(aA(*points))
         assert numpy.all(numpy.isnan(jfa[0]) == (numpy.arange(points.shape[1]) > 4))
         assert numpy.all(numpy.fabs(jfa[:3, :5].T - js) < 1e-8)
         assert numpy.all(numpy.fabs(jfa - jfa_py)[:, :5] < 1e-9), (
             "from_inverse for a family differs between C and Python"
         )
-        assert numpy.array_equal(jf, jfa[:6], equal_nan=True)
-        assert numpy.array_equal(j, jfa[:3], equal_nan=True)
+        same = lambda a, b: numpy.allclose(a, b, rtol=0.0, atol=tol, equal_nan=True)
+        assert same(jf, jfa[:6])
+        assert same(j, jfa[:3])
     return None
 
 
