@@ -341,3 +341,30 @@ def test_single_precision(bar, bk):
         assert out.dtype == dtype
         assert abs(float(out) / getattr(bar, name)(1.0, 0.1, phi=0.3) - 1.0) < 1e-6
     return None
+
+
+@both
+def test_milky_way_bar_models(bk):
+    # Models with a bar can be differentiated with respect to their parameters, also
+    # while the bar grows; their potentials are set up with numpy
+    from galpy.potential import evaluateRforces
+    from galpy.potential.mwpotentials import bar as models
+
+    def banikbovy19(x):
+        mass, omega, pa, age = x
+        pot = models.define_banikbovy19_model(1e10 * mass, omega, pa, age=age)
+        return evaluateRforces(pot, 0.3, 0.02, phi=0.4, t=-52.0, use_physical=False)
+
+    def sormani22(x):
+        pot = models.define_sormani22_model(*x)
+        return evaluateRforces(pot, 0.3, 0.02, phi=0.4, t=0.7, use_physical=False)
+
+    for f, x in ((banikbovy19, [1.0, 39.0, 27.0, 2.0]), (sormani22, [39.0, 28.0])):
+        x = numpy.array(x)
+        ref = [float(f(x + h) - f(x - h)) / 2e-5 for h in numpy.diag(1e-5 * x)] / x
+        assert numpy.all(numpy.fabs(ref) > 1e-5)
+        for mode in ("rev", "fwd"):
+            out = as_numpy(_jac(bk, f, mode)(_arr(bk, x)))
+            assert numpy.allclose(out, ref, rtol=1e-5)
+    assert type(models.BanikBovy19[1]._amp) is float
+    return None
