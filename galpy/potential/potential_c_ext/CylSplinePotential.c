@@ -4,6 +4,9 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include <galpy_potentials.h>
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -11,29 +14,34 @@
 #define CSP_NB 6 // non-zero basis functions of a quintic spline
 #define CSP_NL 5 // multipoles per harmonic outside of the grid
 #define CSP_NTERMS (2 * CSP_NL + 1)
+#define CSP_NSTACK 256 // work space that does not need malloc
 
+// Forces and second derivatives at the last point of a thread
+struct cylspline_last {
+  double R, Z, phi;
+  double D[9];
+  int order; // highest order of the derivatives that are kept; 0: none
+  char pad[24]; // threads do not write to the same cache line
+};
 struct cylspline_data {
   int M, ncu, ncv, zsym;
   double amp, Rmax, zmax, Rs, zs, du, dv, slope;
   double *coeffs;  // [part][iu][iv][m][cos/sin]
   double *outside; // [m][term][cos/sin]
-  double *work;    // harmonics and their derivatives, for the forces
-  // Forces and second derivatives at the last point
-  int order; // highest order of the derivatives that are kept; 0: none
-  double R, Z, phi;
-  double D[9];
+  int nthreads;    // threads can share this struct
+  struct cylspline_last *last; // [thread]
 };
 // Phi, its derivatives (R,z), and its second derivatives (RR,zz,Rz)
 #define CSP_NDERIV 6
 static const int nderiv_order[3]= {1,3,6};
-// Derivatives in cylspline_data.D
+// Derivatives in cylspline_last.D
 enum {CSP_R, CSP_Z, CSP_PHI, CSP_RR, CSP_ZZ, CSP_RZ, CSP_PP, CSP_RP, CSP_ZP};
 
 static void freeCylSplineData(void *data){
   struct cylspline_data *d= (struct cylspline_data *) data;
   free(d->coeffs);
   free(d->outside);
-  free(d->work);
+  free(d->last);
   free(d);
 }
 void initCylSplinePotentialArgs(struct potentialArg * potentialArgs,
@@ -62,8 +70,12 @@ void initCylSplinePotentialArgs(struct potentialArg * potentialArgs,
   d->outside= (double *) malloc ( n * sizeof(double) );
   memcpy(d->outside,args,n * sizeof(double));
   args+= n;
-  d->work= (double *) malloc ( 2 * CSP_NDERIV * d->M * sizeof(double) );
-  d->order= 0;
+  d->nthreads= 1;
+#ifdef _OPENMP
+  d->nthreads= omp_get_max_threads();
+#endif
+  d->last= (struct cylspline_last *)
+    calloc ( d->nthreads , sizeof(struct cylspline_last) );
   *pot_args= args;
   potentialArgs->pot_data= d;
   potentialArgs->free_pot_data= freeCylSplineData;
@@ -263,18 +275,28 @@ static inline void harmonics(const struct cylspline_data *d,double R,double Z,
 }
 // The forces (order=1), or also the second derivatives (order=2), of Phi, kept
 // for the next one at the same point
-static const double * cylspline_derivs(double R,double Z,double phi,int order,
-				       struct potentialArg * potentialArgs){
+static struct cylspline_last cylspline_derivs(double R,double Z,double phi,int order,
+					      struct potentialArg * potentialArgs){
   struct cylspline_data *d= (struct cylspline_data *) potentialArgs->pot_data;
-  double *D= d->D;
-  int m, ii, n= 2 * d->M;
-  if ( d->order >= order && d->R == R && d->Z == Z && d->phi == phi )
-    return D;
-  harmonics(d,R,Z,order,d->work);
+  struct cylspline_last out;
+  double *D= out.D;
+  int m, ii, n= 2 * d->M, tid= 0;
+#ifdef _OPENMP
+  tid= omp_get_thread_num();
+#endif
+  if ( tid < d->nthreads ) {
+    const struct cylspline_last *last= d->last + tid;
+    if ( last->order >= order && last->R == R && last->Z == Z && last->phi == phi )
+      return *last;
+  }
+  double stack[CSP_NSTACK];
+  double *work= CSP_NDERIV * n <= CSP_NSTACK ? stack :
+    (double *) malloc ( CSP_NDERIV * n * sizeof(double) );
+  harmonics(d,R,Z,order,work);
   for (ii=0; ii < 9; ii++) D[ii]= 0.;
   double c1= cos(phi), s1= sin(phi), c= 1., s= 0.;
   for (m=0; m < d->M; m++) {
-    const double *h= d->work + 2 * m;
+    const double *h= work + 2 * m;
     double a[CSP_NDERIV], b[CSP_NDERIV]; // and its d/d(m phi)
     for (ii=0; ii < nderiv_order[order]; ii++) {
       a[ii]= h[ii*n] * c + h[ii*n+1] * s;
@@ -296,19 +318,19 @@ static const double * cylspline_derivs(double R,double Z,double phi,int order,
     c= cnew;
   }
   for (ii=0; ii < 9; ii++) D[ii]*= d->amp;
-  d->order= order;
-  d->R= R;
-  d->Z= Z;
-  d->phi= phi;
-  return D;
+  if ( work != stack ) free(work);
+  out.order= order;
+  out.R= R;
+  out.Z= Z;
+  out.phi= phi;
+  if ( tid < d->nthreads ) d->last[tid]= out;
+  return out;
 }
 double CylSplinePotentialEval(double R,double Z,double phi,double t,
 			      struct potentialArg * potentialArgs){
   struct cylspline_data *d= (struct cylspline_data *) potentialArgs->pot_data;
-  // (not d->work and without keeping the result, because threads that evaluate
-  // the potential share this)
-  double stack[64];
-  double *g= 2 * d->M <= 64 ? stack :
+  double stack[CSP_NSTACK];
+  double *g= 2 * d->M <= CSP_NSTACK ? stack :
     (double *) malloc ( 2 * d->M * sizeof(double) );
   double out= 0.;
   int m;
@@ -320,48 +342,51 @@ double CylSplinePotentialEval(double R,double Z,double phi,double t,
 }
 double CylSplinePotentialRforce(double R,double Z,double phi,double t,
 				struct potentialArg * potentialArgs){
-  return -cylspline_derivs(R,Z,phi,1,potentialArgs)[CSP_R];
+  return -cylspline_derivs(R,Z,phi,1,potentialArgs).D[CSP_R];
 }
 double CylSplinePotentialzforce(double R,double Z,double phi,double t,
 				struct potentialArg * potentialArgs){
-  return -cylspline_derivs(R,Z,phi,1,potentialArgs)[CSP_Z];
+  return -cylspline_derivs(R,Z,phi,1,potentialArgs).D[CSP_Z];
 }
 double CylSplinePotentialphitorque(double R,double Z,double phi,double t,
 				   struct potentialArg * potentialArgs){
-  return -cylspline_derivs(R,Z,phi,1,potentialArgs)[CSP_PHI];
+  return -cylspline_derivs(R,Z,phi,1,potentialArgs).D[CSP_PHI];
 }
 double CylSplinePotentialR2deriv(double R,double Z,double phi,double t,
 				 struct potentialArg * potentialArgs){
-  return cylspline_derivs(R,Z,phi,2,potentialArgs)[CSP_RR];
+  return cylspline_derivs(R,Z,phi,2,potentialArgs).D[CSP_RR];
 }
 double CylSplinePotentialz2deriv(double R,double Z,double phi,double t,
 				 struct potentialArg * potentialArgs){
-  return cylspline_derivs(R,Z,phi,2,potentialArgs)[CSP_ZZ];
+  return cylspline_derivs(R,Z,phi,2,potentialArgs).D[CSP_ZZ];
 }
 double CylSplinePotentialRzderiv(double R,double Z,double phi,double t,
 				 struct potentialArg * potentialArgs){
-  return cylspline_derivs(R,Z,phi,2,potentialArgs)[CSP_RZ];
+  return cylspline_derivs(R,Z,phi,2,potentialArgs).D[CSP_RZ];
 }
 double CylSplinePotentialphi2deriv(double R,double Z,double phi,double t,
 				   struct potentialArg * potentialArgs){
-  return cylspline_derivs(R,Z,phi,2,potentialArgs)[CSP_PP];
+  return cylspline_derivs(R,Z,phi,2,potentialArgs).D[CSP_PP];
 }
 double CylSplinePotentialRphideriv(double R,double Z,double phi,double t,
 				   struct potentialArg * potentialArgs){
-  return cylspline_derivs(R,Z,phi,2,potentialArgs)[CSP_RP];
+  return cylspline_derivs(R,Z,phi,2,potentialArgs).D[CSP_RP];
 }
 double CylSplinePotentialzphideriv(double R,double Z,double phi,double t,
 				   struct potentialArg * potentialArgs){
-  return cylspline_derivs(R,Z,phi,2,potentialArgs)[CSP_ZP];
+  return cylspline_derivs(R,Z,phi,2,potentialArgs).D[CSP_ZP];
 }
 double CylSplinePotentialDens(double R,double Z,double phi,double t,
 			      struct potentialArg * potentialArgs){
   struct cylspline_data *d= (struct cylspline_data *) potentialArgs->pot_data;
-  const double *D= cylspline_derivs(R,Z,phi,2,potentialArgs);
+  struct cylspline_last last= cylspline_derivs(R,Z,phi,2,potentialArgs);
+  const double *D= last.D;
   double lap= D[CSP_ZZ];
   if ( R < 1e-4 * d->Rs ) { // see CylSplinePotential._dens
-    harmonics(d,R,Z,2,d->work);
-    lap+= 2. * d->amp * d->work[3*2*d->M];
+    double *work= (double *) malloc ( 2 * CSP_NDERIV * d->M * sizeof(double) );
+    harmonics(d,R,Z,2,work);
+    lap+= 2. * d->amp * work[3*2*d->M];
+    free(work);
   }
   else
     lap+= D[CSP_RR] + D[CSP_R] / R + D[CSP_PP] / R / R;
