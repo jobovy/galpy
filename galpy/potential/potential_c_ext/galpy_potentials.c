@@ -115,6 +115,16 @@ double evaluatePotentials(double R, double Z,
   potentialArgs-= nargs;
   return pot;
 }
+//The value of non-axisymmetric or time-dependent potentials (evaluatePotentials
+//is for phi=0 and t=0)
+double calcPotential(double R, double Z, double phi, double t,
+		     int nargs, struct potentialArg * potentialArgs){
+  int ii;
+  double pot= 0.;
+  for (ii=0; ii < nargs; ii++)
+    pot+= (potentialArgs+ii)->potentialEval(R,Z,phi,t,potentialArgs+ii);
+  return pot;
+}
 // function name in parentheses, because actual function defined by macro
 // in galpy_potentials.h and parentheses are necessary to avoid macro expansion
 double (calcRforce)(double R, double Z, double phi, double t,

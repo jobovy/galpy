@@ -5276,7 +5276,8 @@ def test_DehnenBar_special():
     # Test that array input works
     dp = potential.DehnenBarPotential()
     # Test from rs < rb through to rs > rb
-    rs = numpy.linspace(0.1 * dp._rb, 2.11 * dp._rb)
+    rb = float(dp._rb)
+    rs = numpy.linspace(0.1 * rb, 2.11 * rb)
     zs = numpy.ones_like(rs) * 0.1
     phis = numpy.ones_like(rs) * 0.1
     # Potential itself
@@ -18874,3 +18875,34 @@ class mockTimeDependentTruncatedHernquistPotential(
         potential.TruncatedHernquistPotential.__init__(
             self, amp=1.3, a=0.7, rc=1.5 + 0.5 * numpy.sin(tgrid), n=1, tgrid=tgrid
         )
+
+
+def test_RotateAndTiltWrapperPotential_evaluate_arrays():
+    # The potential, unlike the forces, takes arrays of positions, but not of times
+    from galpy.backend import use
+    from galpy.potential import RotateAndTiltWrapperPotential, TriaxialNFWPotential
+
+    pot = RotateAndTiltWrapperPotential(
+        pot=TriaxialNFWPotential(normalize=1.0, a=2.0, b=0.8, c=0.6),
+        inclination=0.3,
+        galaxy_pa=0.4,
+        offset=[0.1, 0.0, -0.1],
+        center=[0.0, 0.2, 0.1],
+    )
+    R = numpy.array([[0.5, 1.0, numpy.inf], [1.5, 0.0, 0.3]])
+    z = numpy.array([[0.1, -0.3, 0.2], [0.0, 0.2, 0.4]])
+    phi = numpy.array([[0.2, 3.0, 1.0], [5.0, 0.0, 0.1]])
+    out = as_numpy(pot(R, z, phi=phi))
+    assert out.shape == R.shape
+    for o, tR, tz, tphi in zip(out.flat, R.flat, z.flat, phi.flat):
+        single = as_numpy(pot(tR, tz, phi=tphi))
+        assert numpy.ndim(single) == 0
+        assert numpy.fabs(o - single) < 1e-12
+    # (jax and torch take those too)
+    with use("numpy", force=True):
+        pot = RotateAndTiltWrapperPotential(
+            pot=TriaxialNFWPotential(normalize=1.0, b=0.8, c=0.6), galaxy_pa=0.4
+        )
+        with pytest.raises(TypeError, match="arrays of times"):
+            pot(1.0, 0.1, phi=0.2, t=numpy.array([0.0, 1.0]))
+    return None

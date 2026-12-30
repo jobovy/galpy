@@ -401,6 +401,7 @@ def test_dynamfric_c(potid):
     tol["TriaxialHernquistPotential"] = -6.0
     tol["TriaxialNFWPotential"] = -6.0
     tol["TriaxialJaffePotential"] = -6.0
+    tol["PerfectEllipsoidPotential"] = -6.0  # 1.06e-7 on some Windows machines
     tol["MWPotential3021"] = -6.0
     tol["HomogeneousSpherePotential"] = -6.0
     tol["interpSphericalPotential"] = -6.0  # == HomogeneousSpherePotential

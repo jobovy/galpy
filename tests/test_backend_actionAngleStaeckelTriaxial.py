@@ -5,9 +5,12 @@
 # derivatives in the phase-space point, the focal lengths, and a parameter of
 # the potential against finite differences of the numpy path, and at the
 # turning points against those of nearby points; the increase of the order,
-# unbound orbits, vmap, float32, and the estimate of the focal lengths
+# unbound orbits, vmap, float32, and the estimate of the focal lengths; orbits
+# with small amplitudes, and potentials with other axes or their own focal lengths
 ###############################################################################
 import functools
+import sys
+import warnings
 
 import numpy
 import pytest
@@ -16,9 +19,20 @@ from galpy.actionAngle import (
     UnboundError,
     actionAngleStaeckelTriaxial,
     estimateDeltaStaeckelTriaxial,
+    estimateRotationStaeckelTriaxial,
 )
+from galpy.actionAngle.actionAngleStaeckelTriaxial_c import potential_in_c
 from galpy.backend import as_numpy
-from galpy.potential import PerfectEllipsoidPotential
+from galpy.orbit import Orbit
+from galpy.potential import (
+    FerrersPotential,
+    KuzminKutuzovStaeckelPotential,
+    LogarithmicHaloPotential,
+    MiyamotoNagaiPotential,
+    PerfectEllipsoidPotential,
+    RotateAndTiltWrapperPotential,
+    TriaxialNFWPotential,
+)
 
 pytestmark = pytest.mark.backend_managed
 
@@ -150,6 +164,28 @@ def test_derivatives(backend):
         assert numpy.all(numpy.fabs(mid - mean) < 1e-4 * (1.0 + numpy.fabs(mid)))
 
 
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_torch_forward_mode():
+    # also with the C code, which has no derivatives and thus cannot be used
+    from torch.autograd import forward_ad
+
+    aA, x = _aA(c=True), torch.tensor(_ORBITS[:_NREGULAR])
+    one = lambda x: torch.stack([o.reshape(()) for o in aA(*x)])
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*torch.jit.script.*")
+        rev = as_numpy(torch.func.vmap(torch.func.jacrev(one))(x))
+        out = [torch.func.vmap(torch.func.jacfwd(one))(x)]
+        out += [torch.stack([torch.func.jacfwd(one)(xx) for xx in x])]
+        with forward_ad.dual_level():
+            dual = forward_ad.make_dual(x, torch.ones_like(x))
+            dual = [forward_ad.unpack_dual(o).tangent for o in aA(*dual.T)]
+    assert numpy.amax(numpy.fabs(rev)) > 0.1
+    for o in out:
+        assert numpy.all(numpy.fabs(as_numpy(o) - rev) < 1e-9)
+    dual = numpy.array([as_numpy(o) for o in dual]).T
+    assert numpy.all(numpy.fabs(dual - numpy.sum(rev, axis=2)) < 1e-9)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_parameter_derivatives(backend):
     # of the actions and (e,zmax,rperi,rap), in the parameters
@@ -163,6 +199,15 @@ def test_parameter_derivatives(backend):
     else:
         p = _arr("torch", _PARAMS, requires_grad=True)
         out = as_numpy(torch.autograd.grad(total(p), p)[0])
+
+    # with the default of using C, which cannot be used here
+    one = lambda p: _aA(p, c=True)(*_ORBITS[1])[0][0]
+    ref = _aA(p=_PARAMS)(*_ORBITS[1])[0][0]
+    if backend == "jax":
+        val = jax.value_and_grad(one)(jnp.asarray(_PARAMS))[0]
+    else:
+        val = one(_arr("torch", _PARAMS, requires_grad=True))
+    assert numpy.fabs(as_numpy(val) - ref) < 1e-9
 
     def value(p):
         aA = _aA(p)
@@ -290,9 +335,252 @@ def test_notfinite_and_inconsistent(backend):
     )
     numpy.testing.assert_allclose(out, expected, rtol=1e-9, atol=1e-9)
     numpy.testing.assert_allclose(deriv[:, ::2], ref[:, ::2], rtol=1e-9, atol=1e-12)
-    # classes; in the first orbit, the second coordinate reaches both planes
-    y = numpy.array([0.3611, 0.3747, -0.2588, 1.398, 0.1231, -2.8372])
+    # classes
+    y = numpy.array([1.45, -0.03, 0.32, -0.07, 0.55, -2.82])
     pot = PerfectEllipsoidPotential(normalize=1.0, a=1.0, b=0.8, c=0.6)
     aA = actionAngleStaeckelTriaxial(pot=pot, delta1=0.4, delta2=0.45, c=False)
     points = _arr(backend, numpy.stack([y, x[1, :6], _ORBITS[0]]).T)
     assert list(aA.orbit_class(*points)) == ["inconsistent", "none", "box"]
+
+
+def _gradient(backend, func, x):
+    """The gradient of a scalar function of an array"""
+    if backend == "jax":
+        return numpy.asarray(jax.grad(func)(jnp.asarray(x)))
+    x = torch.tensor(x, requires_grad=True)
+    return torch.autograd.grad(func(x), x)[0].numpy()
+
+
+def _numerical(func, x, h=1e-4):
+    """The same from finite differences of the numpy path"""
+    out = []
+    for step in h * numpy.eye(len(x)):
+        diff = [float(func(x + c * step)) for c in (1.0, -1.0, 2.0, -2.0)]
+        out.append((8.0 * (diff[0] - diff[1]) - diff[2] + diff[3]) / 12.0 / h)
+    return numpy.array(out)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_small_amplitudes(backend):
+    # Oscillations that are treated as harmonic: near the center of a cored halo
+    # and very close to a circular orbit in the plane of a thin disk
+    halo = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.8, core=0.2)
+    disk = halo + MiyamotoNagaiPotential(normalize=0.5, a=0.3, b=0.001)
+    x = numpy.array(
+        [
+            [1e-3, 2e-3, 1e-3, 1e-3, 1e-3, 0.4],
+            [1e-6, 0.0, 1e-6, 1e-6, 1e-6, 0.4],
+            [0.9, 1e-5, 1.1, 1e-6, 1e-5, 0.3],
+            [0.9, 0.1, 1.1, 1e-4, 1e-3, 0.3],
+        ]
+    )
+    for pot in (halo, disk):
+        aA = actionAngleStaeckelTriaxial(pot=pot, delta1=0.3, delta2=0.4, c=False)
+        ref = numpy.array(aA.actionsFreqsAngles(*x.T))
+        fn = lambda x: aA.actionsFreqsAngles(*(x[:, ii] for ii in range(6)))
+        runs = [fn] if backend == "torch" else [fn, jax.jit(fn)]
+        for run in runs:
+            out = numpy.array([as_numpy(o) for o in run(_arr(backend, x))])
+            numpy.testing.assert_allclose(out[:3], ref[:3], rtol=1e-8, atol=1e-15)
+            numpy.testing.assert_allclose(out[3:6], ref[3:6], rtol=1e-6)
+            assert numpy.all(numpy.fabs(numpy.sin((out[6:] - ref[6:]) / 2.0)) < 1e-6)
+        grad = _gradient(backend, lambda x: sum(sum(o) for o in fn(x)[:6]), x)
+        assert numpy.all(numpy.isfinite(grad))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_rotation(backend):
+    # A potential with other axes: values, and derivatives with respect to the
+    # phase-space point and the potential's amplitude
+    y0 = numpy.append(_ORBITS[1], 1.1)
+
+    def aA(amp):
+        pot = RotateAndTiltWrapperPotential(
+            pot=PerfectEllipsoidPotential(amp=amp, a=1.0, b=0.8, c=0.6),
+            galaxy_pa=0.4,
+            inclination=0.3,
+        )
+        return actionAngleStaeckelTriaxial(pot=pot, rotation=rotation, c=False)
+
+    pot = RotateAndTiltWrapperPotential(
+        pot=PerfectEllipsoidPotential(a=1.0, b=0.8, c=0.6),
+        galaxy_pa=0.4,
+        inclination=0.3,
+    )
+    rotation = estimateRotationStaeckelTriaxial(pot)
+    x = _ORBITS[:_NREGULAR].T
+    ref = numpy.array(aA(1.0).actionsFreqsAngles(*x))
+    out = aA(1.0).actionsFreqsAngles(*_arr(backend, x))
+    numpy.testing.assert_allclose(
+        numpy.array([as_numpy(o) for o in out]), ref, rtol=1e-6, atol=1e-6
+    )
+    func = lambda y: sum(o[0] for o in aA(y[6])(*(y[ii : ii + 1] for ii in range(6))))
+    numpy.testing.assert_allclose(
+        _gradient(backend, func, y0), _numerical(func, y0), rtol=1e-5, atol=1e-6
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_own_focal_lengths(backend):
+    # Those that the potential supplies follow from its parameters, also in a
+    # combined potential and in the frame of a rotated potential
+    x = tuple(_ORBITS[1])
+
+    def total(p, pa=None, twice=False):
+        pot = PerfectEllipsoidPotential(amp=1.0, a=p[0], b=p[1], c=p[2], pa=pa)
+        if twice:
+            pot = pot + PerfectEllipsoidPotential(amp=0.1, a=p[0], b=p[1], c=p[2])
+        kw = {} if pa is None else {"rotation": rotation}
+        aA = actionAngleStaeckelTriaxial(pot=pot, c=False, **kw)
+        return sum(o[0] for o in aA(*x))
+
+    p0 = numpy.array([1.0, 0.8, 0.6])
+    c, s = numpy.cos(0.3), numpy.sin(0.3)
+    rotation = numpy.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])
+    for kw in ({}, {"twice": True}, {"pa": 0.3}):
+        func = functools.partial(total, **kw)
+        numpy.testing.assert_allclose(
+            _gradient(backend, func, p0), _numerical(func, p0), rtol=1e-5
+        )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_estimateRotation(backend):
+    # The axes do not depend on whether the potential's parameters are backend
+    # arrays, and are used for the focal lengths
+    R, z, phi = numpy.array([[0.8, 0.9, 1.1], [0.2, 0.1, 0.3], [0.3, 1.0, 2.0]])
+
+    def pot(amp):
+        return RotateAndTiltWrapperPotential(
+            pot=PerfectEllipsoidPotential(amp=amp, a=1.0, b=0.8, c=0.6),
+            galaxy_pa=0.4,
+            inclination=0.3,
+        )
+
+    ref = estimateRotationStaeckelTriaxial(pot(1.0))
+    out = estimateRotationStaeckelTriaxial(pot(_arr(backend, 1.0)))
+    numpy.testing.assert_allclose(as_numpy(out), ref, atol=1e-10)
+    for rotation in ("auto", out):
+        deltas = estimateDeltaStaeckelTriaxial(
+            pot(1.0), *_arr(backend, [R, z]), phi=_arr(backend, phi), rotation=rotation
+        )
+        numpy.testing.assert_allclose(as_numpy(deltas), [0.6, numpy.sqrt(0.28)])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_arrays_of_positions(backend):
+    # Potentials that take scalars on numpy take arrays on the backend, also
+    # inside a wrapper
+    ferrers = FerrersPotential(normalize=1.0, a=1.0, b=0.8, c=0.6)
+    wrapped = RotateAndTiltWrapperPotential(pot=ferrers, galaxy_pa=0.3)
+    R, z, phi = numpy.array([[0.8, 1.9], [0.2, 0.1], [0.3, 1.0]])
+    for pot in (ferrers, wrapped):
+        ref = [pot(*p[:2], phi=p[2]) for p in zip(R, z, phi)]
+        out = pot(_arr(backend, R), _arr(backend, z), phi=_arr(backend, phi))
+        numpy.testing.assert_allclose(as_numpy(out), ref, rtol=1e-6)
+        with pytest.raises(TypeError, match="do not accept array"):
+            pot(R, z, phi=phi)
+    # of any number of dimensions
+    shaped = tuple(_arr(backend, a.reshape((2, 1))) for a in (R, z, phi))
+    for name in ("__call__", "Rforce", "zforce", "phitorque", "R2deriv", "phi2deriv"):
+        func = getattr(
+            RotateAndTiltWrapperPotential(
+                pot=TriaxialNFWPotential(normalize=1.0, b=0.8, c=0.6),
+                galaxy_pa=0.3,
+                inclination=0.2,
+            ),
+            name,
+        )
+        ref = [[func(*p[:2], phi=p[2])] for p in zip(R, z, phi)]
+        out = as_numpy(func(*shaped[:2], phi=shaped[2]))
+        numpy.testing.assert_allclose(out, ref, rtol=1e-10)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_plane_of_thin_disk(backend):
+    # An orbit in the plane, where the squared momentum has a double zero
+    pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=100.0, Delta=0.45)
+    aA = actionAngleStaeckelTriaxial(pot=pot, c=False)
+    x = _arr(backend, [[1.0, 0.0, 1.0, 0.0, 0.0, 0.5], [1.0, 0.0, 1.0, 0.0, 1e-6, 0.5]])
+    out = as_numpy(aA.actionsFreqs(*x.T)[5])
+    numpy.testing.assert_allclose(out, pot.verticalfreq(1.0), rtol=1e-6)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_orbit_changed_arguments(backend):
+    # Orbit sets up a new actionAngle instance when an argument changes
+    pot = PerfectEllipsoidPotential(amp=1.0, a=1.0, b=0.8, c=0.6)
+    o = Orbit(list(_ORBITS[1]))
+    jr = lambda **kw: float(o.jr(pot=pot, type="staeckelTriaxial", c=False, **kw))
+    own, other = jr(), jr(delta1=0.4)
+    assert abs(own - other) > 1e-6
+    delta1 = _arr(backend, 0.4)
+    for kw, expected in (
+        ({"delta1": delta1}, other),
+        ({"delta1": delta1}, other),
+        ({"delta1": _arr(backend, 0.4)}, other),
+        ({"delta1": _arr(backend, 0.6)}, own),
+        ({}, own),
+    ):
+        assert abs(jr(**kw) - expected) < 1e-10
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_c_for_backend_parameters(backend):
+    # C is used when parameters are jax/torch arrays that are not differentiated
+    param = _arr(backend, 0.8)
+    pot = PerfectEllipsoidPotential(a=1.0, b=param, c=0.6)
+    assert potential_in_c(pot)
+    ref = PerfectEllipsoidPotential(a=1.0, b=0.8, c=0.6)
+    out = [
+        numpy.array([as_numpy(j) for j in aA(*_ORBITS.T)])
+        for aA in (
+            actionAngleStaeckelTriaxial(pot=p, delta1=0.6, delta2=0.28**0.5, c=True)
+            for p in (pot, ref)
+        )
+    ]
+    assert numpy.all(numpy.fabs(out[0] - out[1]) < 1e-13)
+    ts = numpy.linspace(0.0, 1.0, 3)
+    for vxvv in (_ORBITS[1], _ORBITS[1][[0, 1, 2, 5]]):
+        out = []
+        for p in (pot, ref):
+            o = Orbit(vxvv)
+            o.integrate(ts, p, method="dop853_c")
+            out.append(as_numpy(o.x(ts)))
+        assert numpy.all(numpy.fabs(out[0] - out[1]) < 1e-13)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_chunks(backend, monkeypatch):
+    # large numbers of points are evaluated in chunks
+    module = sys.modules["galpy.actionAngle.actionAngleStaeckelTriaxial"]
+    points = _arr(backend, numpy.tile(_ORBITS, (2, 1)).T)
+    aA = _aA()
+
+    def run():
+        if backend == "jax":
+            out = jax.jit(lambda x: jnp.stack(aA(*x)))(points)
+            grad = jax.jit(jax.grad(lambda x: jnp.stack(aA(*x)).sum()))(points)
+            return [numpy.array(out), numpy.array(grad)]
+        x = points.clone().requires_grad_()
+        out = torch.stack(aA(*x))
+        (grad,) = torch.autograd.grad(out.sum(), x)
+        ranges = torch.stack(aA.EccZmaxRperiRap(*x))
+        assert list(aA.orbit_class(*x)) == list(aA.orbit_class(*as_numpy(points)))
+        return [as_numpy(out), as_numpy(grad), as_numpy(ranges)]
+
+    ref = run()
+    monkeypatch.setitem(module._CHUNK, backend, 3)
+    for out, expected in zip(run(), ref):
+        assert numpy.all(numpy.fabs(out - expected) < 1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_numpy_after_backend(backend):
+    # an instance that was first evaluated on a backend gives numpy for numpy points
+    aA = _aA()
+    aA(*_arr(backend, _ORBITS.T))
+    if backend == "torch":
+        aA(*_arr(backend, _ORBITS.T, requires_grad=True))
+    for method in (aA, aA.actionsFreqsAngles, aA.EccZmaxRperiRap):
+        assert all(isinstance(o, numpy.ndarray) for o in method(*_ORBITS.T))
