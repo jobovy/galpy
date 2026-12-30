@@ -228,7 +228,13 @@ def _energy_differences(family, pot, x):
     )
     size = [m if v == "radial" else m // 2 for m, v in zip(n, family._motions)]
     mean = lambda which: _mean_energy(family, pot, tori, which, n, size)
-    step = max(1, _NENERGYPOINTS // int(numpy.prod(size)))
+    points = _NENERGYPOINTS
+    if name_of_namespace(get_namespace(x)) == "torch":
+        from ..backend._torch.chunks import recomputed
+
+        # (storing all intermediates for backward takes tens of GB)
+        mean, points = recomputed(mean), points // 2
+    step = max(1, points // int(numpy.prod(size)))
     which = like(x, numpy.arange(x.shape[1]))
     return _chunks(get_namespace(x), mean, (which,), step) - tori["E"]
 

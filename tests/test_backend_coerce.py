@@ -511,3 +511,34 @@ def test_rl_bracket_search_is_one_loop_under_a_trace():
     numpy.testing.assert_allclose(
         float(jax.jit(f)(jnp.asarray(1.3))), rl(lp, 1.3), rtol=1e-12, atol=0.0
     )
+
+
+def test_recomputed_torch():
+    # backward evaluates the function again, with the default dtype of the forward
+    # evaluation, instead of storing its intermediates; torch.func does not
+    torch = pytest.importorskip("torch")
+    from galpy.backend._torch.chunks import recomputed
+
+    dtypes = []
+
+    def f(x):
+        dtypes.append(torch.get_default_dtype())
+        return torch.sin(x) * torch.exp(x)
+
+    x = torch.linspace(0.1, 1.0, 4, dtype=torch.float64)
+    expected = (torch.cos(x) + torch.sin(x)) * torch.exp(x)
+    with torch.no_grad():
+        assert recomputed(f) is f
+    previous, other = torch.get_default_dtype(), torch.float16
+    y = x.clone().requires_grad_(True)
+    try:
+        torch.set_default_dtype(other)
+        out = recomputed(f)(y)
+    finally:
+        torch.set_default_dtype(previous)
+    assert dtypes == [other]
+    out.sum().backward()
+    assert dtypes == [other, other] and torch.get_default_dtype() == previous
+    assert torch.allclose(y.grad, expected, rtol=1e-13)
+    grad = torch.func.grad(lambda x: recomputed(f)(x).sum())(x)
+    assert len(dtypes) == 3 and torch.allclose(grad, expected, rtol=1e-13)
