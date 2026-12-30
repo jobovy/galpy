@@ -32,12 +32,14 @@ from ..backend import (
 from ..backend._coerce import lazy_cond
 from ..backend._namespaces import (
     as_numpy,
+    eager_memo_applies,
     has_concrete_truth_value,
     like,
     pad_edge,
     param_grad_array,
     stop_gradient,
     under_jax_trace,
+    with_derivative_of,
 )
 from ..backend.optimize import (
     bisect_root,
@@ -1467,6 +1469,35 @@ def _u0callable_hessian(rule, nargs, E, Lz, I3):
     return out * sgn[:, None] * sgn[None, :]
 
 
+def _staeckel_chi(xp, dSsq, args, q, qmin, D, p, delta, pot):
+    """The anomaly 2 arcsin(sqrt([q - qmin] / D)) of the current position. Next to
+    a turning point, where the derivatives of this form are 0 / 0, they are those
+    of sin(chi) = sqrt(2) |p| / (delta sqrt[Q]), with p the momentum and Q as in
+    _staeckel_chi_quads (S from the mean of S' since the turning point)."""
+    y = xp.clip((q - qmin) / D, 0.0, 1.0)
+    if xp is numpy or eager_memo_applies(pot, q, qmin, D, p, delta, *args):
+        return 2.0 * xp.asin(xp.sqrt(y))
+    edge, low = y * (1.0 - y) <= _STAECKEL_ANGLE_EDGE, y < 0.5
+    # (each branch away from its singularity where it is not used)
+    half = 0.5 * xp.ones_like(y)
+    chi = 2.0 * xp.asin(xp.sqrt(xp.where(edge, half, y)))
+    turn = xp.where(low, qmin, qmin + D)[..., None]
+    t, w = (like(q, a) for a in numpy.polynomial.legendre.leggauss(5))
+    dS = _staeckel_dS_flat(
+        xp,
+        dSsq,
+        turn + (q[..., None] - turn) * (t + 1.0) / 2.0,
+        tuple(a[..., None] if getattr(a, "ndim", 0) >= 1 else a for a in args),
+    )
+    Q = D * xp.sum(w * dS, axis=-1) / 2.0
+    Q = xp.where(low, Q / (1.0 - xp.where(low, y, half)), -Q / xp.where(low, half, y))
+    sinchi = numpy.sqrt(2.0) / delta * xp.where(p > 0.0, p, -p)
+    sinchi = sinchi / xp.sqrt(xp.where(edge & (Q > 0.0), Q, xp.ones_like(Q)))
+    chi_p = xp.asin(xp.where(edge & (sinchi < 0.5), sinchi, xp.zeros_like(y)))
+    value = 2.0 * xp.asin(xp.sqrt(stop_gradient(y)))
+    return xp.where(edge, with_derivative_of(value, xp.where(low, chi_p, -chi_p)), chi)
+
+
 def _staeckel_angles(
     xp,
     s,
@@ -1527,7 +1558,9 @@ def _staeckel_angles(
     # converged only to ~1.6e-9 -- 50x main's bar for the angles.
     Du = umax - umin
     Du_safe = xp.where(Du > 0.0, Du, xp.ones_like(Du))
-    chi_ux = 2.0 * xp.asin(xp.sqrt(xp.clip((ux - umin) / Du_safe, 0.0, 1.0)))
+    chi_ux = _staeckel_chi(
+        xp, _dJRStaeckelIntegrandSquareddu, jr_args, ux, umin, Du_safe, pux, delta, pot
+    )
     high_u = ux > umin + 0.5 * Du
     uweights = _CHIQUAD_UWEIGHTS
     if ddelta is not None:
@@ -1566,7 +1599,9 @@ def _staeckel_angles(
     # plus the to-midplane integral (chi = pi/2).
     Dv = numpy.pi - 2.0 * vmin
     Dv_safe = xp.where(Dv > 0.0, Dv, xp.ones_like(Dv))
-    chi_vx = 2.0 * xp.asin(xp.sqrt(xp.clip((vx - vmin) / Dv_safe, 0.0, 1.0)))
+    chi_vx = _staeckel_chi(
+        xp, _dJzStaeckelIntegrandSquareddv, jz_args, vx, vmin, Dv_safe, pvx, delta, pot
+    )
     mid_v_pt = vmin + 0.5 * (pi / 2.0 - vmin)
     low_v = (vx < mid_v_pt) | (vx > (pi - mid_v_pt))
     above = vx > pi / 2.0
@@ -1933,8 +1968,8 @@ def _staeckel_c_grad_actionsfreqsangles(
     are #1051/#131-PR-A; the angle rows compose the action Hessians through the SAME
     dP/dcoord chain PLUS the current-position boundary term (#131 PR-B). phi enters
     analytically (d anglephi/dphi==1) via the backend tie. numpy never reaches here.
-    First-order only; near-turning-point angle-Jacobian rows are zeroed in C (the AA
-    turning-point-edge convention)."""
+    First-order only; the angle rows of close-to-circular and planar orbits, which
+    have no radial or vertical angle, are zeroed in C."""
     from ..orbit.integrateFullOrbit import _parse_pot
 
     _parse_pot(
@@ -3996,6 +4031,8 @@ _CHIQUAD_GLX, _CHIQUAD_GLW = numpy.polynomial.legendre.leggauss(10)
 # below this y(1-y) the direct S is a cancelling difference; Q is rebuilt from
 # S' instead (C's STAECKEL_CHI_EDGE)
 _STAECKEL_CHI_EDGE = 1e-6
+# below this y(1-y) the derivatives of the angles are taken in terms of the momentum
+_STAECKEL_ANGLE_EDGE = 1e-3
 # umin below which the J_R action uses the graded near-axis mesh (C's
 # STAECKEL_NEARAXIS); its low-half panel count. C grades 24 panels deep; 8
 # already reproduce C's jr to 4e-12 (6: 1e-10, 4: 2e-7) on the near-axis grid

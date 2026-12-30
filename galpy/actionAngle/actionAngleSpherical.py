@@ -26,6 +26,13 @@ from ..backend import (
     to_host,
 )
 from ..backend._coerce import fill_where
+from ..backend._namespaces import (
+    eager_memo_applies,
+    has_concrete_truth_value,
+    stop_gradient,
+    with_derivative_of,
+)
+from ..backend.quadrature import turning_point_integral
 from ..potential import _dim, epifreq, rl, vcirc
 from ..potential.planarPotential import (
     _evaluateplanarPotentials,
@@ -39,6 +46,11 @@ from ..util import quadpack
 from .actionAngle import _BACKEND_GL_ORDER, UnboundError, actionAngle
 
 _EPS = 10.0**-15.0
+# within this fraction of the radial range (or this of the sine of an angle) of a
+# turning point, the derivatives are taken in terms of the velocity
+_TURNING_POINT_EDGE = 10.0**-3.0
+# and this one when only the values are needed
+_TURNING_POINT_EDGE_VALUES = 10.0**-8.0
 # an orbit is not close to circular, and never reaches the circular-orbit
 # machinery, when its radial velocity or its tangential velocity's excess over
 # the local circular speed exceeds this fraction of that speed (an epicycle of
@@ -1025,8 +1037,38 @@ class actionAngleSpherical(actionAngle):
         Op = 2.0 * L * I * Or / 2.0 / numpy.pi
         return (Or, Op)
 
+    def _edge_panels_backend(self, xp, r, rperi, rap, vr, L):
+        """Masks of the points next to the peri- and apocentre, and there the time
+        and int dt / r^2 from that turning point to r, from the radial velocity:
+        the panels' integrand is round-off there and their derivatives are not
+        finite at the turning point itself. None when there are no such points"""
+        fraction = _TURNING_POINT_EDGE
+        if eager_memo_applies(self._2dpot, r, rperi, rap, vr, L):
+            fraction = _TURNING_POINT_EDGE_VALUES
+        width = fraction * xp.where(rap - rperi < rperi, rap - rperi, rperi)
+        near_a = rap - r < fraction * (rap - rperi)
+        near_p = (r - rperi < width) & ~near_a
+        near = near_p | near_a
+        if has_concrete_truth_value(near) and not bool(xp.any(near)):
+            return None
+        turn = xp.where(near_a, rap, xp.where(near_p, rperi, r))
+        sign = xp.where(near_a, -2.0 * xp.ones_like(r), 2.0 * xp.ones_like(r))
+        speed = xp.where(vr < 0.0, -vr, vr)
+        force = self._radial_force()
+
+        def slope(x):
+            return sign[:, None, None] * (force(x) + L[:, None, None] ** 2.0 / x**3.0)
+
+        return (
+            near_p,
+            near_a,
+            *turning_point_integral(
+                xp, turn, r, speed, slope, (None, lambda x: 1.0 / x**2.0)
+            ),
+        )
+
     def _calc_angles_backend(
-        self, Or, Op, z, r, Rmean, rperi, rap, L, Lz, vr, vtheta, phi, rad
+        self, Or, Op, z, R, r, Rmean, rperi, rap, L, Lz, vr, vtheta, phi, rad
     ):
         """Vectorised ar, az (un-modded): the radial angle from the r-panel up to
         r, the azimuthal sweep from the inverse-radius panel up to r (nothing
@@ -1047,8 +1089,13 @@ class actionAngleSpherical(actionAngle):
             xp.where(inner, 0.0 * r, self._sqrt_pos(xp, rap - r)),
             rad,
         )
+        edges = self._edge_panels_backend(xp, r, rperi, rap, vr, L)
+        if edges is not None:
+            near_p, near_a, tr, tz = edges
+            wr_small_raw = xp.where(near_p, Or * tr, wr_small_raw)
+            wr_large_raw = xp.where(near_a, Or * tr, wr_large_raw)
         ar = self._assemble_angler(xp, r, Rmean, vr, wr_small_raw, wr_large_raw)
-        psi = self._calc_psi_backend(z, r, L, Lz, vtheta, phi)
+        psi = self._calc_psi_backend(z, R, r, L, Lz, vtheta, phi)
         dpsi = Op / Or * 2.0 * numpy.pi  # full I integral
         wz_small = L * self._panel_backend(
             xp,
@@ -1056,6 +1103,8 @@ class actionAngleSpherical(actionAngle):
             xp.where(inner & pos, self._sqrt_pos(xp, 1.0 / rp_s - 1.0 / r), 0.0 * r),
             rad,
         )
+        if edges is not None:
+            wz_small = xp.where(near_p, L * tz, wz_small)
         wz_small = xp.where(vr < 0.0, dpsi - wz_small, wz_small)
         wz_large = L * self._panel_backend(
             xp,
@@ -1063,6 +1112,8 @@ class actionAngleSpherical(actionAngle):
             xp.where(inner, 0.0 * r, self._sqrt_pos(xp, 1.0 / r - 1.0 / rap)),
             rad,
         )
+        if edges is not None:
+            wz_large = xp.where(near_a, L * tz, wz_large)
         wz_large = xp.where(vr < 0.0, dpsi / 2.0 + wz_large, dpsi / 2.0 - wz_large)
         wz = xp.where(inner, wz_small, wz_large)
         az = -wz + psi + Op / Or * ar
@@ -1098,16 +1149,21 @@ class actionAngleSpherical(actionAngle):
         Or, Op = self._calc_or_op_backend(Rmean, rperi, rap, L, rad)
         asc = self._calc_long_asc_backend(z, R, vtheta, phi, Lz, L)
         ar, az = self._calc_angles_backend(
-            Or, Op, z, r, Rmean, rperi, rap, L, Lz, vr, vtheta, phi, rad
+            Or, Op, z, R, r, Rmean, rperi, rap, L, Lz, vr, vtheta, phi, rad
         )
         # an epicycle: r = r_c - w cos(ar), v_r = w kappa sin(ar), and the
         # azimuth runs ahead of its angle by (2 Omega_c / kappa)(w / r_c) sin(ar)
         # circular to r_c's round-off (the force's, amplified by Newton): the
         # phase of r_c - r is noise, take ar = 0
         dr = xp.where(w <= 10.0**-12.0 * rc, xp.zeros_like(r), rc - r)
-        ar_e = xp.arctan2(vr / kappa, dr)
+        # (0 exactly on a circular orbit, without arctan2's 0 / 0 derivative there)
+        still = (dr == 0.0) & (vr == 0.0)
+        ar_e = xp.arctan2(
+            xp.where(still, xp.zeros_like(r), vr / kappa),
+            xp.where(still, xp.ones_like(r), dr),
+        )
         az_e = self._calc_psi_backend(
-            z, r, L, Lz, vtheta, phi
+            z, R, r, L, Lz, vtheta, phi
         ) - 2.0 * Omc / kappa * w / rc * xp.sin(ar_e)
         Jr, Or, Op, ar, az = (
             fill_where(xp, unbound, xp.where(isepi, e, x), numpy.nan)
@@ -1140,7 +1196,7 @@ class actionAngleSpherical(actionAngle):
         wr_large = xp.where(vr < 0.0, numpy.pi + wr_large_raw, numpy.pi - wr_large_raw)
         return xp.where(r < Rmean, wr_small, wr_large)
 
-    def _calc_psi_backend(self, z, r, L, Lz, vtheta, phi):
+    def _calc_psi_backend(self, z, R, r, L, Lz, vtheta, phi):
         """Vectorised _calc_psi: the angle in the orbital plane from the node."""
         xp = get_namespace(r)
         # sin i from the square root, as numpy's: exactly zero in the plane, in
@@ -1156,10 +1212,28 @@ class actionAngleSpherical(actionAngle):
             xp.ones_like(sinpsi),
             xp.where(sinpsi < -1.0, -xp.ones_like(sinpsi), sinpsi),
         )
-        psi = xp.arcsin(sinpsi_c)
-        psi = xp.where(vtheta > 0.0, numpy.pi - psi, psi)
+        # (cos psi = -R vtheta / L / sin i)
+        psi = self._arcsin_backend(xp, sinpsi_c, finite, vtheta, z * L, -r * R * vtheta)
         psi = xp.where(finite, psi, xp.where(Lz < 0.0, -phi, phi))
         return psi % (2.0 * numpy.pi)
+
+    @staticmethod
+    def _arcsin_backend(xp, sine, finite, vtheta, num, den):
+        """The angle arcsin(sine), or pi minus it when vtheta > 0, with the
+        derivatives of arctan2(num, den), the same angle, near sine = +/-1, where
+        those of the arcsin are 0 / 0"""
+
+        def angle(s):
+            a = xp.arcsin(s)
+            return xp.where(vtheta > 0.0, numpy.pi - a, a)
+
+        top = finite & (xp.abs(sine) > 1.0 - _TURNING_POINT_EDGE)
+        tan = xp.atan2(num, xp.where(top, den, xp.ones_like(den)))
+        return xp.where(
+            top,
+            with_derivative_of(angle(stop_gradient(sine)), tan),
+            angle(xp.where(top, xp.zeros_like(sine), sine)),
+        )
 
     def _calc_long_asc_backend(self, z, R, vtheta, phi, Lz, L):
         """Vectorised longitude of the ascending node (mirror _calc_long_asc)."""
@@ -1179,8 +1253,9 @@ class actionAngleSpherical(actionAngle):
             xp.ones_like(sinu),
             xp.where(sinu < -1.0, -xp.ones_like(sinu), sinu),
         )
-        u = xp.arcsin(sinu_c)
-        u = xp.where(vtheta > 0.0, numpy.pi - u, u)
+        u = self._arcsin_backend(
+            xp, sinu_c, finite, vtheta, z * Lz, -R * xp.sqrt(R**2.0 + z**2.0) * vtheta
+        )
         u = xp.where(finite, u, phi)  # non-inclined: Omega=0 (u=phi)
         return phi - u
 

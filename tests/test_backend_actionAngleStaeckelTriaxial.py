@@ -24,7 +24,7 @@ from galpy.actionAngle import (
     estimateRotationStaeckelTriaxial,
 )
 from galpy.actionAngle.actionAngleStaeckelTriaxial_c import potential_in_c
-from galpy.backend import as_numpy
+from galpy.backend import as_numpy, use
 from galpy.orbit import Orbit
 from galpy.potential import (
     FerrersPotential,
@@ -722,3 +722,18 @@ def test_from_inverse_parameter_derivatives(backend):
         d = lambda h, unit=unit: f(_FROMPARAMS + h * unit) - f(_FROMPARAMS - h * unit)
         num = (8.0 * d(1e-4) - d(2e-4)) / 1.2e-3
         assert numpy.all(numpy.fabs(numpy.reshape(jac, (3, 3))[:, ii] - num) < 1e-6)
+
+
+@pytest.mark.skipif("jax" not in BACKENDS, reason="needs jax")
+def test_setup_under_jit_with_traced_focal_lengths():
+    # the check of the potential's symmetry is of concrete values
+    pot = PerfectEllipsoidPotential(normalize=1.0, a=0.6, b=0.9, c=0.7)
+
+    def jr(delta1, delta2):
+        aA = actionAngleStaeckelTriaxial(pot=pot, delta1=delta1, delta2=delta2, c=False)
+        return aA(1.0, 0.1, 1.1, 0.1, 0.1, 0.4)[0]
+
+    ref = as_numpy(jr(0.3, 0.4))
+    with use("jax", force=True):
+        got = as_numpy(jax.jit(jr)(0.3, 0.4))
+    numpy.testing.assert_allclose(got, ref, rtol=1e-9)

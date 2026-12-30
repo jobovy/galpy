@@ -33,15 +33,14 @@ except ImportError:  # pragma: no cover
     torch = None
 
 from galpy.actionAngle import actionAngleStaeckel
-from galpy.potential import MiyamotoNagaiPotential
+from galpy.potential import KuzminKutuzovStaeckelPotential, MiyamotoNagaiPotential
 
 _MP = MiyamotoNagaiPotential(normalize=1.0, a=0.5, b=0.0375)
 _DELTA, _ORDER = 0.45, 10
 _AAS = actionAngleStaeckel(pot=_MP, delta=_DELTA, c=True)
 # (R,vR,vT,z,vz,phi). Interior orbits are used for grad-vs-FD; the vR0/vz0/z0
-# edges (near a confocal turning point) are checked for finiteness/guard only
-# (there S(ux)->0 makes the boundary factor large; the c=False AD reference can
-# itself be NaN at z=0, so those are not FD-comparable -- guarded to 0 in C).
+# edges are checked for finiteness here and against exact relations in
+# test_staeckel_angle_grad_turning_points.
 _ORBITS = {
     "generic": (1.0, 0.2, 1.1, 0.1, 0.15, 0.3),
     "eccentric": (1.2, 0.35, 0.85, 0.25, -0.2, -0.7),
@@ -171,8 +170,7 @@ def test_staeckel_angle_phi_dphi_is_one(backend):
 @pytest.mark.parametrize("orbit", list(_EDGE_ORBITS))
 def test_staeckel_angle_grad_finite_edges(backend, orbit):
     # near-turning-point edge orbits (vR=0/vz=0/z=0): the angle grad must be
-    # FINITE (guarded, not NaN/inf) -- the C zeros the angle rows where S(pos)->0
-    # per the AA turning-point-edge convention.
+    # FINITE
     g = _backend_angle_grads(backend, _EDGE_ORBITS[orbit])
     for k in range(3):
         assert numpy.all(numpy.isfinite(g[k])), f"non-finite angle grad row {k}"
@@ -210,3 +208,60 @@ def test_staeckel_angle_grad_useu0(backend):
     g = _backend_angle_grads(backend, coords, useu0=True)
     for k in range(3):
         numpy.testing.assert_allclose(g[k], fd[k], rtol=3e-3, atol=3e-5)
+
+
+# Orbits at a turning point in u, in v, in both, in the plane, and next to these
+_TURNING = {
+    "vR0": (1.007, 0.0, 0.96, 0.1, 0.05, 1.4),
+    "apocenter": (1.007, 0.0, 0.8, 0.1, 0.0, 1.4),
+    "pericenter": (0.8, 0.0, 1.25, -0.05, 0.0, 0.3),
+    "z0": (1.007, 0.1, 0.96, 0.0, 0.05, 1.4),
+    "z0_down": (1.007, -0.1, 0.96, 0.0, -0.05, 1.4),
+    "z0_vR0": (1.007, 0.0, 0.9, 0.0, 0.1, 1.4),
+    "near": (1.007, 1e-7, 0.8, -0.1, -1e-7, 1.4),
+    "near_pericenter": (0.8, -1e-5, 1.25, 0.05, 1e-5, 0.3),
+}
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("c", [True, False])
+def test_staeckel_angle_grad_turning_points(backend, c):
+    # In a Staeckel potential, (J, angle) are canonical: the Jacobian with respect
+    # to (R, phi, z, vR, Lz, vz) is symplectic, at each point of the orbit
+    pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=5.0, Delta=_DELTA)
+    aA = actionAngleStaeckel(pot=pot, delta=_DELTA, c=c)
+    w = numpy.array(list(_TURNING.values()))
+    if backend == "jax":
+        out, vjp = jax.vjp(
+            lambda *a: jnp.stack(aA.actionsFreqsAngles(*a)), *map(jnp.array, w.T)
+        )
+        rows = [vjp(jnp.zeros_like(out).at[i].set(1.0)) for i in range(9)]
+        jac = numpy.array(rows)
+    else:
+        x = [torch.tensor(a, requires_grad=True) for a in w.T]
+        out = aA.actionsFreqsAngles(*x)
+        rows = [
+            torch.autograd.grad(o.sum(), x, retain_graph=True, allow_unused=True)
+            for o in out
+        ]
+        jac = numpy.array(
+            [
+                [numpy.zeros(len(w)) if g is None else g.detach().numpy() for g in r]
+                for r in rows
+            ]
+        )
+    unit = numpy.block(
+        [[numpy.zeros((3, 3)), numpy.eye(3)], [-numpy.eye(3), numpy.zeros((3, 3))]]
+    )
+    for ii, name in enumerate(_TURNING):
+        R, vT = w[ii, 0], w[ii, 2]
+        # rows (angler, anglephi, anglez, jr, Lz, jz); columns R, vR, vT, z, vz, phi
+        M = jac[[6, 7, 8, 0, 1, 2], :, ii]
+        # at fixed Lz instead of vT
+        M = numpy.stack(
+            [M[:, 0] - M[:, 2] * vT / R, M[:, 5], M[:, 3], M[:, 1], M[:, 2] / R, M[:, 4]],
+            axis=1,
+        )  # fmt: skip
+        numpy.testing.assert_allclose(
+            M.T @ unit @ M, unit, atol=1e-6, err_msg=f"{name}, c={c}"
+        )

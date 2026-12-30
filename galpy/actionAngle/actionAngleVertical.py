@@ -23,14 +23,17 @@ from ..backend import (
     use,
 )
 from ..backend._namespaces import (
+    eager_memo_applies,
     has_concrete_truth_value,
     namespace_from_arrays,
     set_at,
     stop_gradient,
     under_trace,
+    with_derivative_of,
 )
 from ..backend.optimize import brentq as _backend_brentq
 from ..backend.optimize import iterate_to_fixed_point
+from ..backend.quadrature import turning_point_integral
 from ..potential.linearPotential import (
     _evaluatelinearForces,
     _evaluatelinearPotentials,
@@ -51,6 +54,9 @@ _FORCE_BELOW = 1e-4
 # integral near the midplane) exceeds this fraction of E - Phi, the force form
 # is used instead of the direct difference
 _FORCE_RTOL = 1e-12
+# within this fraction of the height of the turning point, the derivatives of the
+# angle are taken in terms of the velocity
+_TURNING_POINT_EDGE = 1e-3
 _GL_NODES01, _GL_WEIGHTS01 = (
     0.5 * (v + 1.0) if ii == 0 else 0.5 * v
     for ii, v in enumerate(numpy.polynomial.legendre.leggauss(_GL_ORDER))
@@ -438,13 +444,41 @@ class actionAngleVertical(actionAngle):
         x = xmax - t^2 from t = sqrt(xmax - |x|) to sqrt(xmax)"""
         xp = get_namespace(x, xmax, E)
         nodes, weights = self._gl01(xp, xmax)
-        gap = xmax - xp.abs(x)
+        # (abs has no derivative at the midplane, where the angle has)
+        gap = xmax - (xp.abs(x) if xp is numpy else xp.where(x >= 0.0, x, -x))
         lo = xp.sqrt(xp.where(gap > 0.0, gap, xp.zeros_like(gap)))
         span = xp.sqrt(xmax) - lo
         t = lo[..., None] + span[..., None] * nodes
         rad = self._rad(t**2.0, xmax, E)
         integrand = self._inv_sqrt_integrand(xp, t, rad)
         return xp.sum(weights * integrand, axis=-1) * span
+
+    def _angle_backend(self, x, vx, xmax, E, Omega):
+        """Omega times _angle, with derivatives that are regular at the midplane
+        and, from the quarter period less the time to the turning point in terms
+        of the velocity, at the turning point"""
+        xp = get_namespace(x, xmax, E)
+        absx = xp.where(x >= 0.0, x, -x)
+        if eager_memo_applies(self._pot, x, vx, xmax, E):
+            return Omega * self._angle(absx, xmax, E)
+        edge = (xmax - absx) < _TURNING_POINT_EDGE * xmax
+        if has_concrete_truth_value(edge) and not bool(xp.any(edge)):
+            return Omega * self._angle(absx, xmax, E)
+        angle = Omega * self._angle(
+            xp.where(edge, stop_gradient(absx) / 2.0, absx), xmax, E
+        )
+        value = Omega * self._angle(stop_gradient(absx), xmax, E)
+        (tail,) = turning_point_integral(
+            xp,
+            xmax,
+            xp.where(edge, absx, xmax),
+            # vx = 0 is on the side of vx > 0 for x > 0, vx < 0 for x < 0
+            xp.where((vx > 0.0) | ((vx == 0.0) & (x >= 0.0)), vx, -vx),
+            lambda xi: -2.0 * self._call(_evaluatelinearForces, xi),
+        )
+        return xp.where(
+            edge, with_derivative_of(value, numpy.pi / 2.0 - Omega * tail), angle
+        )
 
     # ------------------------------------------------ backend (jax/torch) path
     # The same turning points and quadratures as numpy's, vectorized and
@@ -560,7 +594,7 @@ class actionAngleVertical(actionAngle):
         E = self._E_backend(x, vx)
         xmax = self._calc_xmax_backend(x, vx, E)
         J, Omega = self._JOmega(xmax, E)
-        angle = Omega * self._angle(x, xmax, E)
+        angle = self._angle_backend(x, vx, xmax, E, Omega)
         # quadrant assembly (mirror the numpy masked writes; disjoint conditions)
         angle = xp.where((x >= 0.0) & (vx < 0.0), numpy.pi - angle, angle)
         angle = xp.where((x < 0.0) & (vx <= 0.0), numpy.pi + angle, angle)

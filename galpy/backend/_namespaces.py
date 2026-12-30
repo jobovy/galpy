@@ -596,6 +596,12 @@ def host_copy(obj, _depth=0):
     return out
 
 
+def with_derivative_of(value, x):
+    """``value``, but with the derivatives of ``x``, an equal quantity whose
+    derivatives are regular where those of ``value`` are not"""
+    return stop_gradient(value) + (x - stop_gradient(x))
+
+
 def stop_gradient(x):
     """Backend stop-gradient: identity (numpy), ``jax.lax.stop_gradient`` / ``.detach``.
 

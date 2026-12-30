@@ -2045,11 +2045,10 @@ void calcAnglePartialDerivU(struct dJRStaeckelArg * p,
   double shb= sinh(base), sinh2b= shb*shb;
   double SPbase[3]= { sinh2b, -Ld2/sinh2b, -1. };
   double Su_base= JRStaeckel_dSdu(base,p);
-  double dbase[5],dmid[5];
+  double dbase[5];
   for (c=0;c<5;c++)
     dbase[c]= (-SPbase[0]/Su_base)*dE[c]+(-SPbase[1]/Su_base)*dLz[c]
       +(-SPbase[2]/Su_base)*dI3Ut[c];
-  for (c=0;c<5;c++) dmid[c]= sign*(dux[c]-dbase[c])/(2.*mid);
   double si,wi;
   for (gi=0;gi<order;gi++){
     gsl_integration_glfixed_point(0.,1.,gi,&si,&wi,T);
@@ -2070,7 +2069,7 @@ void calcAnglePartialDerivU(struct dJRStaeckelArg * p,
     for (k=0;k<3;k++){
       Pval[k]+= wi*2.*mid*mid*si*(gv[k]/sq);
       for (c=0;c<5;c++){
-	double term1= 4.*mid*dmid[c]*si*(gv[k]/sq);
+	double term1= 2.*sign*(dux[c]-dbase[c])*si*(gv[k]/sq); // 4 mid dmid/dc
 	double term2= 2.*mid*mid*si*( (gu[k]/sq)*u_c[c]
 				      -0.5*(gv[k]/S15)*(Su*u_c[c]+Sc[c]) );
 	dP[k*5+c]+= wi*(term1+term2);
@@ -2089,7 +2088,7 @@ void calcAnglePartialDerivV(struct dJzStaeckelArg * p,
 			    double * dvx,double * Qval,double * dQ){
   int gi,k,c;
   for (k=0;k<3;k++){ Qval[k]= 0.; for (c=0;c<5;c++) dQ[k*5+c]= 0.; }
-  double dbase[5],dmid[5];
+  double dbase[5];
   if ( high_panel ){
     for (c=0;c<5;c++) dbase[c]= 0.;
   } else {
@@ -2100,7 +2099,6 @@ void calcAnglePartialDerivV(struct dJzStaeckelArg * p,
       dbase[c]= (-SPbase[0]/Sv_base)*dE[c]+(-SPbase[1]/Sv_base)*dLz[c]
 	+(-SPbase[2]/Sv_base)*dI3V[c]+(-SPbase[3]/Sv_base)*du0[c];
   }
-  for (c=0;c<5;c++) dmid[c]= sign*(dvx[c]-dbase[c])/(2.*mid);
   double si,wi;
   for (gi=0;gi<order;gi++){
     gsl_integration_glfixed_point(0.,1.,gi,&si,&wi,T);
@@ -2121,13 +2119,70 @@ void calcAnglePartialDerivV(struct dJzStaeckelArg * p,
     for (k=0;k<3;k++){
       Qval[k]+= wi*2.*mid*mid*si*(gv[k]/sq);
       for (c=0;c<5;c++){
-	double term1= 4.*mid*dmid[c]*si*(gv[k]/sq);
+	double term1= 2.*sign*(dvx[c]-dbase[c])*si*(gv[k]/sq); // 4 mid dmid/dc
 	double term2= 2.*mid*mid*si*( (gu[k]/sq)*v_c[c]
 				      -0.5*(gv[k]/S15)*(Sv*v_c[c]+Sc[c]) );
 	dQ[k*5+c]+= wi*(term1+term2);
       }
     }
   }
+}
+// The partial integrals and their derivatives next to a turning point, where the
+// t^2 form above loses its digits (and is 0/0 at the turning point itself). With
+// S= sigma^2 S_x as the variable, S_x= p^2 / [2 delta^2] at the current position,
+//   int g / sqrt(S) dq = sqrt(2) |p| / delta int_0^1 g / |dS/dq| dsigma ,
+// which only has the momentum and quantities at the q(sigma), found with Newton's
+// method. Sfunc,Sqfunc: S and dS/dq; v: whether this is the v side; the parameters
+// are {E,Lz,I3,u0} with derivatives dpar[4][5] (no u0 on the u side); p,dp: |p| and
+// its derivatives; q: the current position
+#define ANGLE_EDGE 1.e-3
+#define ANGLE_EDGE_ORDER 5
+static void calcAnglePartialEdge(double (*Sfunc)(double,void *),
+				 double (*Sqfunc)(double,void *),
+				 double (*Su0func)(double,void *),void * args,
+				 double Ld2,double delta,double p,double * dp,
+				 double q,double dpar[4][5],
+				 double * Pval,double * dP){
+  // Gauss-Legendre on [0,1]
+  static const double x[ANGLE_EDGE_ORDER]= {
+    0.046910077030668,0.230765344947158,0.5,0.769234655052842,0.953089922969332};
+  static const double w[ANGLE_EDGE_ORDER]= {
+    0.118463442528095,0.239314335249683,0.284444444444444,0.239314335249683,
+    0.118463442528095};
+  int i,k,c,it;
+  int v= Su0func != NULL;
+  double hh= 1.e-4, pref= sqrt(2.)/delta, Sx= 0.5*p*p/delta/delta;
+  double qi= q;
+  for (k=0;k<3;k++){ Pval[k]= 0.; for (c=0;c<5;c++) dP[k*5+c]= 0.; }
+  for (i=ANGLE_EDGE_ORDER-1;i>=0;i--){
+    double s2= x[i]*x[i];
+    for (it=0;it<4;it++) qi-= (Sfunc(qi,args)-s2*Sx)/Sqfunc(qi,args);
+    double sn= v? sin(qi):sinh(qi), cs= v? cos(qi):cosh(qi), sn2= sn*sn;
+    double g[3]= {sn2,1.,1./sn2}, gq[3]= {2.*sn*cs,0.,-2.*cs/(sn2*sn)};
+    double SP[4]= {sn2,-Ld2/sn2,v? 1.:-1.,v? Su0func(qi,args):0.};
+    double Sq= Sqfunc(qi,args);
+    double Sqq= ( Sqfunc(qi+hh,args)-Sqfunc(qi-hh,args) )/2./hh;
+    double SqP[4]= {2.*sn*cs,2.*Ld2*cs/(sn2*sn),0.,
+		    v? ( Su0func(qi+hh,args)-Su0func(qi-hh,args) )/2./hh:0.};
+    for (c=0;c<5;c++){
+      double Sc= 0., dSq= 0., dq;
+      for (k=0;k<4;k++){ Sc+= SP[k]*dpar[k][c]; dSq+= SqP[k]*dpar[k][c]; }
+      dq= (s2*p*dp[c]/delta/delta-Sc)/Sq;
+      dSq+= Sqq*dq;
+      for (k=0;k<3;k++)
+	dP[k*5+c]+= w[i]*pref/fabs(Sq)*(dp[c]*g[k]+p*(gq[k]*dq-g[k]*dSq/Sq));
+    }
+    for (k=0;k<3;k++) Pval[k]+= w[i]*pref/fabs(Sq)*p*g[k];
+  }
+}
+static double JRStaeckel_dSdu_void(double u,void * p){
+  return JRStaeckel_dSdu(u,(struct dJRStaeckelArg *) p);
+}
+static double JzStaeckel_dSdv_void(double v,void * p){
+  return JzStaeckel_dSdv(v,(struct dJzStaeckelArg *) p);
+}
+static double JzStaeckel_dSdu0_void(double v,void * p){
+  return JzStaeckel_dSdu0(v,(struct dJzStaeckelArg *) p);
 }
 // c=True C-native ANGLE Jacobian (#131 PR-B): emits jr,jz,Omega{r,phi,z} + the
 // three angles (values, angles fmod-wrapped as calcAnglesStaeckel, anglephi WITHOUT
@@ -2303,7 +2358,7 @@ EXPORT void actionAngleStaeckel_actionsFreqsAnglesJac(int ndata,
     double midpt_u= tumin+0.5*(tumax-tumin);
     int high_u= tux>midpt_u;
     double base_u= high_u? tumax:tumin, sign_u= high_u? -1.:1.;
-    double mid_u= sqrt( high_u? (tumax-tux) : (tux-tumin) );
+    double mid_u= sqrt(fabs( high_u? (tumax-tux) : (tux-tumin) ));
     double Ku= high_u? M_PI : ( tpux>0.? 0. : 2.*M_PI );
     double su= high_u? (tpux>0.? -1.:1.) : (tpux>0.? 1.:-1.);
     double tvmin=vmin[ii],tvx=vx[ii];
@@ -2321,11 +2376,14 @@ EXPORT void actionAngleStaeckel_actionsFreqsAnglesJac(int ndata,
       if ( tpvx>0. ){ Kv= 0.5*M_PI; sv2= above? 1.:-1.; }
       else { Kv= 1.5*M_PI; sv2= above? -1.:1.; }
     }
-    // near-turning-point guard (z=0 -> mid_v=0; position at a panel base) -> zero
-    if ( mid_u<1.e-7 || mid_v<1.e-7 ){
+    // circular or planar orbit: no radial or vertical angle
+    double Dq_u= tumax-tumin, Dq_v= M_PI-2.*tvmin;
+    if ( Dq_u<1.e-6*tumax || Dq_v<2.e-7 ){
       for (kk=0;kk<15;kk++) ajac[(size_t) ii*15+kk]=0.;
       continue;
     }
+    int edge_u= mid_u*mid_u<ANGLE_EDGE*Dq_u;
+    int edge_v= low_v && mid_v*mid_v<ANGLE_EDGE*Dq_v;
     double Ld2= tLz/(tdelta*tdelta);
     double dvx_eff[5];
     for (kk=0;kk<5;kk++) dvx_eff[kk]= above? -dvx[kk]:dvx[kk];
@@ -2338,8 +2396,27 @@ EXPORT void actionAngleStaeckel_actionsFreqsAnglesJac(int ndata,
     pv.u0=tu0; pv.cosh2u0=cosh2u0[ii]; pv.sinh2u0=sinh2u0[ii]; pv.potupi2=potupi2[ii];
     pv.vmin=tvmin; pv.nargs=npot; pv.actionAngleArgs=targs;
     double Pval[3],Qval[3],dPu[15],dQv[15];
-    calcAnglePartialDerivU(&pu,Tang,order,base_u,sign_u,mid_u,Ld2,dE,dLz,dI3Ut,dux,Pval,dPu);
-    calcAnglePartialDerivV(&pv,Tang,order,base_v,sign_v,mid_v,Ld2,!low_v,dE,dLz,dI3V_,du0,dvx_eff,Qval,dQv);
+    if ( edge_u ){
+      double dabsp[5],dpar[4][5];
+      for (kk=0;kk<5;kk++){
+	dabsp[kk]= tpux>0.? dpux[kk]:-dpux[kk];
+	dpar[0][kk]= dE[kk]; dpar[1][kk]= dLz[kk]; dpar[2][kk]= dI3Ut[kk]; dpar[3][kk]= 0.;
+      }
+      calcAnglePartialEdge(&JRStaeckelIntegrandSquared4dJR,&JRStaeckel_dSdu_void,NULL,
+			   &pu,Ld2,tdelta,fabs(tpux),dabsp,tux,dpar,Pval,dPu);
+    } else
+      calcAnglePartialDerivU(&pu,Tang,order,base_u,sign_u,mid_u,Ld2,dE,dLz,dI3Ut,dux,Pval,dPu);
+    if ( edge_v ){
+      double dabsp[5],dpar[4][5];
+      for (kk=0;kk<5;kk++){
+	dabsp[kk]= tpvx>0.? dpvx[kk]:-dpvx[kk];
+	dpar[0][kk]= dE[kk]; dpar[1][kk]= dLz[kk]; dpar[2][kk]= dI3V_[kk]; dpar[3][kk]= du0[kk];
+      }
+      calcAnglePartialEdge(&JzStaeckelIntegrandSquared4dJz,&JzStaeckel_dSdv_void,
+			   &JzStaeckel_dSdu0_void,&pv,Ld2,tdelta,fabs(tpvx),dabsp,
+			   above? M_PI-tvx:tvx,dpar,Qval,dQv);
+    } else
+      calcAnglePartialDerivV(&pv,Tang,order,base_v,sign_v,mid_v,Ld2,!low_v,dE,dLz,dI3V_,du0,dvx_eff,Qval,dQv);
     double pr=tdelta/sqrt(2.), aL=tLz/tdelta/sqrt(2.), aLc=1./tdelta/sqrt(2.);
     double Or1=Ku*djrdE[ii]+su*pr*Pval[0], I3r1=Ku*djrdI3[ii]-su*pr*Pval[1], PLv=Pval[2];
     double Or2=Kv*djzdE[ii]+sv2*pr*Qval[0], I3r2=Kv*djzdI3[ii]+sv2*pr*Qval[1], QLv=Qval[2];
