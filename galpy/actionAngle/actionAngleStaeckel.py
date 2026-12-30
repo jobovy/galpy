@@ -18,6 +18,7 @@ import numpy
 
 from ..potential import (
     CompositePotential,
+    CylSplinePotential,
     DiskSCFPotential,
     MWPotential,
     SCFPotential,
@@ -2512,17 +2513,15 @@ def estimateDeltaStaeckel(pot, R, z, no_median=False, delta0=1e-6):
         raise PotentialError(
             "Calling estimateDeltaStaeckel with non-axisymmetric potentials is not supported"
         )
-    # We'll special-case delta<0 when the potential includes SCF/DiskSCF components
-    # because their numerical second derivatives can lead to slightly negative delta2
+    # delta2 < 0 is set to delta0^2 when the potential includes SCF/DiskSCF components,
+    # because their numerical second derivatives can lead to slightly negative delta2,
+    # or CylSplinePotential, which represents the same kinds of disks (delta2 < 0 does
+    # occur in the true potential of a disk and halo far above the disk)
+    includes = (SCFPotential, DiskSCFPotential, CylSplinePotential)
     pot_includes_scf = (
-        numpy.any(
-            [
-                isinstance(p, SCFPotential) or isinstance(p, DiskSCFPotential)
-                for p in pot
-            ]
-        )
+        numpy.any([isinstance(p, includes) for p in pot])
         if isinstance(pot, CompositePotential)
-        else isinstance(pot, SCFPotential) or isinstance(pot, DiskSCFPotential)
+        else isinstance(pot, includes)
     )
     if numpy.any(z == 0.0):
         if isinstance(z, numpy.ndarray):
