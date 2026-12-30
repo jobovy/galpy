@@ -18197,6 +18197,63 @@ def test_actionAngleStaeckel_inverse_nearaxis():
     return None
 
 
+def test_actionAngleStaeckel_interp():
+    # setup_interp=True: actions from a grid, the rest directly
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelGrid
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    pot = MWPotential2014
+    direct = actionAngleStaeckel(pot=pot, delta=0.45)
+    interp = actionAngleStaeckel(
+        pot=pot, delta=0.45, setup_interp=True, nE=31, Rmax=4.0
+    )
+    rng = numpy.random.default_rng(1)
+    x = (
+        numpy.array([1.0, 0.0, 1.0, 0.0, 0.0])[:, None]
+        + rng.uniform(-1.0, 1.0, (5, 100))
+        * numpy.array([0.3, 0.2, 0.2, 0.1, 0.2])[:, None]
+    )
+    ref, out = numpy.array(direct(*x)), numpy.array(interp(*x))
+    assert numpy.median(numpy.fabs(out - ref), axis=1) == pytest.approx(0.0, abs=1e-3)
+    assert numpy.all(numpy.fabs(out - ref) < 0.02) and numpy.any(out != ref)
+    # not interpolated: frequencies, eccentricities without interpecc=True, another
+    # order or focal length, and points outside of the grid
+    for name in ("actionsFreqs", "EccZmaxRperiRap"):
+        assert numpy.all(
+            numpy.array(getattr(interp, name)(*x))
+            == numpy.array(getattr(direct, name)(*x))
+        )
+    for kw in ({"order": 12}, {"delta": 0.5}):
+        assert numpy.all(numpy.array(interp(*x, **kw)) == numpy.array(direct(*x, **kw)))
+    far = (1.0, 0.1, 6.0, 0.1, 0.1)
+    assert numpy.all(numpy.array(interp(*far)) == numpy.array(direct(*far)))
+    # floats and an Orbit as input, with and without units
+    units = actionAngleStaeckel(
+        pot=pot, delta=0.45, setup_interp=True, nE=31, Rmax=4.0, ro=8.0, vo=220.0
+    )
+    one = numpy.array(interp(*x[:, 0]))
+    assert one.shape == (3, 1)
+    orb = Orbit([*x[:, 0], 0.0])
+    for aA, fac in ((interp, 1.0), (units, 8.0 * 220.0)):
+        for args in (x[:, 0], [orb]):
+            assert numpy.allclose(aA(*args), fac * one, rtol=1e-10)
+    # with the same grid, the same as the deprecated class
+    setup = {"delta": 0.45, "nE": 11, "npsi": 9, "nLz": 10, "interpecc": True}
+    interp = actionAngleStaeckel(pot=pot, setup_interp=True, c=True, **setup)
+    with pytest.warns(galpyWarning, match="actionAngleStaeckelGrid is deprecated"):
+        old = actionAngleStaeckelGrid(pot=pot, c=True, **setup)
+    for name in ("__call__", "EccZmaxRperiRap"):
+        out = numpy.array(getattr(interp, name)(*x))
+        assert numpy.all(out == numpy.array(getattr(old, name)(*x)))
+        assert numpy.any(out != numpy.array(getattr(direct, name)(*x)))
+    # only for a single focal length
+    for kw in ({"u0": "torus", "delta": 0.45}, {"delta": numpy.array([0.4, 0.5])}):
+        with pytest.raises(TypeError, match="setup_interp=True requires"):
+            actionAngleStaeckel(pot=pot, setup_interp=True, **kw)
+    return None
+
+
 def test_actionAngleStaeckel_delta_fit():
     import pickle
 

@@ -10,6 +10,7 @@
 #             __call__: returns (jr,lz,jz)
 #
 ###############################################################################
+import copy
 import math
 import warnings
 from functools import lru_cache
@@ -1124,13 +1125,29 @@ class actionAngleStaeckel(actionAngle):
         Rmin, Rmax : float or Quantity, optional
             For delta='fit': radii of the circular orbits with the smallest and
             largest angular momentum for which the focal length is fitted.
-            Default is 0.5 and 2.
+            Default is 0.5 and 2. For setup_interp=True, Rmax is the radius of the
+            circular orbit with the largest angular momentum of the grid. Default is 5.
         Rinf : float or Quantity, optional
             For delta='fit': largest apocenter in the plane for which the focal
             length is fitted. Default is 10.
         delta_deg : tuple of int, optional
             For delta='fit': degrees of the fitted polynomial in the energy, the
             third integral, and the angular momentum. Default is (3,3,3).
+        setup_interp : bool, optional
+            If True, set up a grid with which the actions are interpolated, which is
+            faster when they are computed for many points in the same potential, but
+            less accurate. Points outside of the grid are computed directly, as are
+            frequencies and angles (and the actions that are returned with these).
+            Only for a single focal length without a rule for u0. Default is False.
+        nE, npsi, nLz : int, optional
+            For setup_interp=True: numbers of points of the grid in the energy, an
+            angle for the third integral, and the angular momentum. Default is 25, 25,
+            and 30.
+        interpecc : bool, optional
+            For setup_interp=True: if True, also interpolate the eccentricity, maximum
+            height, and peri- and apocenter radii. Default is False.
+        numcores : int, optional
+            For setup_interp=True without C: number of cores to use. Default is 1.
         useu0 : bool, optional
             Use u0 to calculate dV (not recommended). Default is False.
         c : bool, optional
@@ -1196,7 +1213,39 @@ class actionAngleStaeckel(actionAngle):
         )
         # Check the units
         self._check_consistent_units()
+        self._grid = None
+        if kwargs.get("setup_interp", False):
+            self._setup_grid(kwargs)
         return None
+
+    def _setup_grid(self, kwargs):
+        """Set up the grid for the actions"""
+        from .actionAngleStaeckelGrid import _StaeckelGrid
+
+        if self._inverse is not None or numpy.ndim(self._delta) != 0:
+            raise TypeError(
+                "setup_interp=True requires a single focal length and no rule for u0"
+            )
+        grid = {
+            key: kwargs[key]
+            for key in ("nE", "npsi", "nLz", "numcores", "interpecc")
+            if key in kwargs
+        }
+        if "Rmax" in kwargs:
+            grid["Rmax"] = conversion.parse_length(kwargs["Rmax"], ro=self._ro)
+        # the grid is in internal units
+        direct = copy.copy(self)
+        direct._roSet, direct._voSet = False, False
+        self._grid = _StaeckelGrid(
+            pot=self._pot, delta=self._delta, c=self._c, aA=direct, **grid
+        )
+        return None
+
+    def _use_grid(self, kwargs):
+        """Whether to interpolate: not for another focal length or order"""
+        return self._grid is not None and not any(
+            key in kwargs for key in ("delta", "order", "u0")
+        )
 
     @staticmethod
     def _has_rules(kwargs):
@@ -1768,6 +1817,10 @@ class actionAngleStaeckel(actionAngle):
         """
         if self._own_rules and not kwargs.pop("_direct", False):
             return self._evaluate_rules("_evaluate", *args, **kwargs)
+        if self._use_grid(kwargs):
+            return tuple(
+                numpy.atleast_1d(out) for out in self._grid._evaluate(*args, **kwargs)
+            )
         if self._polish and not kwargs.pop("_direct", False):
             return self._polished(*args, **kwargs)[:3]
         loop_c = bool(self._c and kwargs.get("c", True))
@@ -2283,6 +2336,11 @@ class actionAngleStaeckel(actionAngle):
         """
         if self._own_rules and not kwargs.pop("_direct", False):
             return self._evaluate_rules("_EccZmaxRperiRap", *args, **kwargs)
+        if self._use_grid(kwargs) and self._grid._interpecc:
+            return tuple(
+                numpy.atleast_1d(out)
+                for out in self._grid._EccZmaxRperiRap(*args, **kwargs)
+            )
         # (with the focal length of each point's own model)
         umin, umax, vmin, delta = self._uminumaxvmin(*args, **kwargs)
         rperi = coords.uv_to_Rz(umin, numpy.pi / 2.0, delta=delta)[0]
