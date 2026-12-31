@@ -1,9 +1,12 @@
 # Tests of CylSplinePotential
+import warnings
+
 import numpy
 import pytest
 
 from galpy import potential
 from galpy.potential import CylSplinePotential
+from galpy.util import galpyWarning
 
 _DERIVS = [
     "__call__",
@@ -632,3 +635,19 @@ def test_few_harmonics_of_a_bar():
         rtol=1e-12,
     )
     return None
+
+
+def test_flat_grid():
+    # The potential outside of a grid that is much wider than it is high cannot be
+    # represented: this warns, and a high grid has the right mass far away
+    def dens(R, z):
+        return numpy.exp(-R / 0.3 - numpy.fabs(z) / 0.04)
+
+    mass = 4.0 * numpy.pi * 0.3**2.0 * 0.04
+    kwargs = {"Rmax": 10.0, "Rscale": 0.1, "zscale": 0.04}
+    with pytest.warns(galpyWarning, match="outside of its grid differs"):
+        CylSplinePotential.from_density(dens, zmax=0.2, **kwargs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", galpyWarning)
+        pot = CylSplinePotential.from_density(dens, zmax=10.0, **kwargs)
+    numpy.testing.assert_allclose(-(30.0**2.0) * pot.Rforce(30.0, 0.0), mass, rtol=2e-3)
