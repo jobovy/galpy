@@ -265,6 +265,14 @@ Spiral, bar, other triaxial, and miscellaneous potentials
 
 All ``galpy`` potentials can also be made to rotate using the ``SolidBodyRotationWrapperPotential`` listed in the section on wrapper potentials :ref:`below <potwrapperapi>`.
 
+Models of the Milky Way
+***********************
+
+.. toctree::
+   :maxdepth: 1
+
+   mwpotentials.rst
+
 General Poisson solvers for disks and halos
 *******************************************
 
