@@ -2326,7 +2326,7 @@ EXPORT void actionAngleStaeckel_actionsFreqsAnglesJac(int ndata,
     if ( a==9999.99 || dJZ==9999.99 || detA[ii]==0. ){
       for (kk=0;kk<15;kk++) ojac[(size_t) ii*25+10+kk]=0.;
       for (kk=0;kk<15;kk++) ajac[(size_t) ii*15+kk]=0.;
-      continue; // zero freq + angle rows
+      continue; // zero freq + angle rows, also for circular and planar orbits
     }
     double id=1./detA[ii],id2=id*id,N=cJR*eJZ-fJZ*b,Mm=a*eJZ-dJZ*b;
     double gOr[6]={-fJZ*fJZ*id2,0.,fJZ*dJZ*id2,fJZ*cJR*id2,0.,id-fJZ*a*id2};
@@ -2376,12 +2376,7 @@ EXPORT void actionAngleStaeckel_actionsFreqsAnglesJac(int ndata,
       if ( tpvx>0. ){ Kv= 0.5*M_PI; sv2= above? 1.:-1.; }
       else { Kv= 1.5*M_PI; sv2= above? -1.:1.; }
     }
-    // circular or planar orbit: no radial or vertical angle
     double Dq_u= tumax-tumin, Dq_v= M_PI-2.*tvmin;
-    if ( Dq_u<1.e-6*tumax || Dq_v<2.e-7 ){
-      for (kk=0;kk<15;kk++) ajac[(size_t) ii*15+kk]=0.;
-      continue;
-    }
     int edge_u= mid_u*mid_u<ANGLE_EDGE*Dq_u;
     int edge_v= low_v && mid_v*mid_v<ANGLE_EDGE*Dq_v;
     double Ld2= tLz/(tdelta*tdelta);
