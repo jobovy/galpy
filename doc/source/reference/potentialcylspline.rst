@@ -33,9 +33,10 @@ points for each azimuth, so it should be a function that accepts arrays. The pot
 is zero at infinity, up to a small constant for halos that extend far beyond the grid.
 
 The splines are also implemented in C, including the second derivatives, so orbits and
-action-angle coordinates can use the fast C code. Integrating orbits in the splined
-version of ``McMillan17``, for example, is about 40 times faster than in ``McMillan17``
-itself, for differences in the positions of about 1e-6 after 30 azimuthal periods.
+action-angle coordinates can use the fast C code. The disks and the bulge of the
+``McMillan17`` potential in ``galpy.potential.mwpotentials``, for example, are
+``CylSplinePotential`` instances: the relative errors in their forces are about 1e-8, and
+orbits integrate about ten times faster than with the expansions that galpy used before.
 
 The grid is linear in ``R`` and ``z`` below ``Rscale`` and ``zscale`` and logarithmic
 above them. About a third of the smallest scale length and the smallest scale height

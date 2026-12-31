@@ -32,8 +32,7 @@ def expexp_dens_with_hole(R, z, Rd, Rm, zd, Sigma0):
     """rho(R,z) = Sigma0 / (4zd) exp(-Rm/R-R/Rd-|z|/zd)"""
     xp, R, z = _xp(R, z)
     if xp is numpy:
-        if R == 0.0:
-            return 0.0
+        R = numpy.maximum(R, 1e-300)  # density is zero at R=0
         return Sigma0 / (2 * zd) * numpy.exp(-Rm / R - R / Rd - numpy.fabs(z) / zd)
     Rs = xp.where(R == 0.0, 1.0, R)  # safe dead branch for AD
     out = Sigma0 / (2 * zd) * xp.exp(-Rm / Rs - Rs / Rd - xp.abs(z) / zd)
@@ -44,8 +43,7 @@ def expsech2_dens_with_hole(R, z, Rd, Rm, zd, Sigma0):
     """rho(R,z) = Sigma0 / (4zd) exp(-Rm/R-R/Rd)*sech(z/[2zd])^2"""
     xp, R, z = _xp(R, z)
     if xp is numpy:
-        if R == 0.0:
-            return 0.0
+        R = numpy.maximum(R, 1e-300)  # density is zero at R=0
         return (
             Sigma0
             / (4 * zd)
