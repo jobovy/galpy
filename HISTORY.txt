@@ -1041,9 +1041,10 @@ at release.]
 - ``actionAngleStaeckelInverse.from_forward``: set up the inverse of an
   ``actionAngleStaeckel`` instance.
 
-- ``actionAngleStaeckel``: interpolate the actions on a grid with
-  ``setup_interp=True``. This replaces ``actionAngleStaeckelGrid``, which is
-  deprecated.
+- ``actionAngleStaeckel``: with ``setup_interp=True``, the actions,
+  frequencies, angles, and orbital parameters are those of interpolated tori,
+  set up as for ``actionAngleStaeckelInverse``. This replaces
+  ``actionAngleStaeckelGrid``, which is deprecated.
 
 - ``actionAngleStaeckelTriaxial``: fit the focal lengths for each orbital torus
   with ``delta1='fit', delta2='fit'``.
@@ -1061,7 +1062,11 @@ at release.]
   transformation in any potential: their angles and frequencies include the
   change of the Staeckel approximation from torus to torus.
 
-- [slot 96]
+- ``actionAngleStaeckel.from_inverse`` with ``polish=True`` uses C and is much
+  faster.
+
+- Fixed ``estimateDeltaStaeckel`` changing its input array ``z`` where ``z`` is
+  zero.
 
 - [slot 97]
 

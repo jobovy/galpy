@@ -1121,33 +1121,30 @@ class actionAngleStaeckel(actionAngle):
             of the potential, as in actionAngleStaeckelInverse. With a rule, all
             points along a torus are transformed in the same Staeckel model.
             Default is the u of each point itself or, for a delta that follows
-            the tori, 'torus'.
+            the tori or for setup_interp=True, 'torus'.
         Rmin, Rmax : float or Quantity, optional
-            For delta='fit': radii of the circular orbits with the smallest and
-            largest angular momentum for which the focal length is fitted.
-            Default is 0.5 and 2. For setup_interp=True, Rmax is the radius of the
-            circular orbit with the largest angular momentum of the grid. Default is 5.
+            For delta='fit' and for setup_interp=True: radii of the circular orbits
+            with the smallest and largest angular momentum for which the focal
+            length is fitted and of the interpolation grid. Default is 0.5 and 2.
         Rinf : float or Quantity, optional
-            For delta='fit': largest apocenter in the plane for which the focal
-            length is fitted. Default is 10.
+            For delta='fit' and for setup_interp=True: largest apocenter in the plane
+            for which the focal length is fitted and of the interpolation grid.
+            Default is 10.
         delta_deg : tuple of int, optional
             For delta='fit': degrees of the fitted polynomial in the energy, the
             third integral, and the angular momentum. Default is (3,3,3).
         setup_interp : bool, optional
-            If True, set up a grid with which the actions are interpolated, which is
-            faster when they are computed for many points in the same potential, but
-            less accurate. Points outside of the grid are computed directly, as are
-            frequencies and angles (and the actions that are returned with these).
-            Only for a single focal length without a rule for u0. Default is False.
-        nE, npsi, nLz : int, optional
-            For setup_interp=True: numbers of points of the grid in the energy, an
-            angle for the third integral, and the angular momentum. Default is 25, 25,
-            and 30.
-        interpecc : bool, optional
-            For setup_interp=True: if True, also interpolate the eccentricity, maximum
-            height, and peri- and apocenter radii. Default is False.
-        numcores : int, optional
-            For setup_interp=True without C: number of cores to use. Default is 1.
+            If True, interpolate the tori of the Staeckel approximation, which is
+            faster for many points in the same potential: a grid of tori is set up
+            as in actionAngleStaeckelInverse (setup_interp=True), and the torus of
+            each point, with its actions, frequencies, angles, and orbital
+            parameters, is that of the interpolated tori on which the point lies.
+            actionAngleStaeckelInverse.from_forward gives the inverse of the
+            interpolated transformation. Points outside of the grid are transformed
+            without interpolation. For another grid, set up the inverse with it and use
+            from_inverse with polish=True.
+            Requires a single focal length or a rule for it, and C (also for
+            potentials without a C implementation). Default is False.
         useu0 : bool, optional
             Use u0 to calculate dV (not recommended). Default is False.
         c : bool, optional
@@ -1170,6 +1167,19 @@ class actionAngleStaeckel(actionAngle):
         self._polish = kwargs.get("polish", False)
         if self._polish and not (self._inverse is not None and self._inverse._interp):
             raise ValueError("polish= requires a family (setup_interp=True)")
+        # the family of tori that is interpolated with setup_interp=True
+        self._family = None
+        setup_interp = kwargs.pop("setup_interp", False)
+        if setup_interp:
+            if self._inverse is not None:
+                raise TypeError("setup_interp= cannot be given to from_inverse")
+            grid = {k: kwargs[k] for k in ("Rmin", "Rmax", "Rinf") if k in kwargs}
+            if (
+                kwargs.get("u0", None) is None
+                and _focal_length_of(kwargs.get("pot", None)) is None
+            ):
+                # (the tori of an exact Staeckel potential do not need a rule)
+                kwargs["u0"] = "torus"
         # whether the rules for the Staeckel models are those of delta= and u0=
         # themselves (else those of the instance given to from_inverse)
         self._own_rules = self._inverse is None and self._has_rules(kwargs)
@@ -1206,6 +1216,8 @@ class actionAngleStaeckel(actionAngle):
                 )  # pragma: no cover
         else:
             self._c = False
+        # (the family of setup_interp=True does not need the potential in C)
+        self._c_family = ext_loaded and bool(kwargs.get("c", True))
         self._useu0 = kwargs.get("useu0", False)
         self._order = kwargs.get("order", 10)
         self._delta = _coerce_delta_arraylike(
@@ -1213,39 +1225,79 @@ class actionAngleStaeckel(actionAngle):
         )
         # Check the units
         self._check_consistent_units()
-        self._grid = None
-        if kwargs.get("setup_interp", False):
-            self._setup_grid(kwargs)
+        if setup_interp:
+            if self._c_family:
+                self._setup_family(grid)
+            else:
+                warnings.warn(
+                    "setup_interp=True requires C: points are transformed without "
+                    "interpolation",
+                    galpyWarning,
+                )
         return None
 
-    def _setup_grid(self, kwargs):
-        """Set up the grid for the actions"""
-        from .actionAngleStaeckelGrid import _StaeckelGrid
+    def _setup_family(self, grid):
+        """Set up the family of tori that is interpolated with setup_interp=True"""
+        from .actionAngleStaeckelInverse import actionAngleStaeckelInverse
 
-        if self._inverse is not None or numpy.ndim(self._delta) != 0:
-            raise TypeError(
-                "setup_interp=True requires a single focal length and no rule for u0"
+        # the same transformation without interpolation, in internal units
+        self._exact = copy.copy(self)
+        self._exact._roSet, self._exact._voSet = False, False
+        with warnings.catch_warnings():
+            # (the maps of tori that go far above a thin disk converge slowly, but
+            # their errors are smaller than those of the interpolation)
+            warnings.filterwarnings("ignore", message=".*anomaly map is not converged")
+            self._family = actionAngleStaeckelInverse.from_forward(
+                self, setup_interp=True, nE=17, progressbar=False, **grid
             )
-        grid = {
-            key: kwargs[key]
-            for key in ("nE", "npsi", "nLz", "numcores", "interpecc")
-            if key in kwargs
-        }
-        if "Rmax" in kwargs:
-            grid["Rmax"] = conversion.parse_length(kwargs["Rmax"], ro=self._ro)
-        # the grid is in internal units
-        direct = copy.copy(self)
-        direct._roSet, direct._voSet = False, False
-        self._grid = _StaeckelGrid(
-            pot=self._pot, delta=self._delta, c=self._c, aA=direct, **grid
-        )
         return None
 
-    def _use_grid(self, kwargs):
-        """Whether to interpolate: not for another focal length or order"""
-        return self._grid is not None and not any(
-            key in kwargs for key in ("delta", "order", "u0")
-        )
+    def _family_tori(self, *q):
+        """The tori of the interpolated family through the points
+        (R,vR,vT,z,vz,phi), with C: the output of _points_family of the inverse,
+        with nan for points that are not on a torus of the grid"""
+        aAI = self._inverse if self._family is None else self._family
+        E = calcELStaeckel(*q[:5], _staeckel_pot(aAI._chart_pot))[0]
+        return aAI._points_family(numpy.stack(q, axis=1), E)
+
+    def _interpolated(self, name, *args, **kwargs):
+        """The output of the method called name with setup_interp=True: that of
+        the interpolated tori or, for points that are not on these, that without
+        interpolation"""
+        if "delta" in kwargs:
+            raise TypeError(
+                "delta= cannot be given for a transformation with setup_interp=True"
+            )
+        q = self._parse_points(*args)
+        if not kwargs.get("c", True):
+            return getattr(self._exact, name)(
+                *q[: 5 + (name == "_actionsFreqsAngles")], **kwargs
+            )
+        tori = self._family_tori(*q)
+        if name == "_EccZmaxRperiRap":
+            out = numpy.array(_orbit_parameters(*tori[9:]))
+        else:
+            out = tori[: {"_evaluate": 3, "_actionsFreqs": 6}.get(name, 9)]
+        missing = numpy.isnan(tori[0])
+        if numpy.any(missing):
+            points = [a[missing] for a in q[: 5 + (name == "_actionsFreqsAngles")]]
+            out[:, missing] = getattr(self._exact, name)(*points, **kwargs)
+        return tuple(out)
+
+    def _parse_points(self, *args):
+        """(R,vR,vT,z,vz,phi) of the points that a method is called with, as
+        arrays of the same length"""
+        if len(args) not in (5, 6):
+            self._eval_phi = 0.0
+            self._parse_eval_args(*args)
+            args = [getattr(self, f"_eval_{c}") for c in ("R", "vR", "vT", "z", "vz")]
+            args.append(self._eval_phi)
+        return [
+            a.copy()
+            for a in numpy.broadcast_arrays(
+                *(numpy.atleast_1d(a) * 1.0 for a in (*args, 0.0)[:6])
+            )
+        ]
 
     @staticmethod
     def _has_rules(kwargs):
@@ -1349,42 +1401,31 @@ class actionAngleStaeckel(actionAngle):
         to the points exactly: Newton's method on the family's interpolated
         map, from those of its tori, with the family's frequencies"""
         aAI = self._inverse
-        if len(args) == 5 or len(args) == 6:
-            R, vR, vT, z, vz = args[:5]
-            phi = args[5] if len(args) == 6 else 0.0
-        else:
-            self._eval_phi = 0.0
-            self._parse_eval_args(*args)
-            R, vR, vT = self._eval_R, self._eval_vR, self._eval_vT
-            z, vz, phi = self._eval_z, self._eval_vz, self._eval_phi
-        R, vR, vT, z, vz, phi = (
-            a.copy()
-            for a in numpy.broadcast_arrays(
-                *(numpy.atleast_1d(a) * 1.0 for a in (R, vR, vT, z, vz, phi))
-            )
-        )
-        out = numpy.array(
-            self._actionsFreqsAngles(R, vR, vT, z, vz, phi, _direct=True, **kwargs)
-        )
-        out[1] = R * vT
-        ok = numpy.all(numpy.isfinite(out[[0, 2]]), axis=0)
-        sol = numpy.full((5, len(R)), numpy.nan)
-        if numpy.any(ok):
-            sol[:, ok] = aAI._invert_family(
-                R[ok], vR[ok], vT[ok], z[ok], vz[ok], phi[ok], *out[[0, 2]][:, ok]
-            )
-        out[[0, 2, 6, 7, 8]] = sol
-        bad = numpy.isnan(sol[0])
+        q = self._parse_points(*args)
+        out = numpy.full((9, len(q[0])), numpy.nan)
+        if self._c_family and kwargs.get("c", True):
+            out = self._family_tori(*q)[:9]
+        # the points that are left (all without C), from the actions of their
+        # tori without interpolation
+        idx = numpy.flatnonzero(numpy.isnan(out[0]))
+        if len(idx) > 0:
+            points = numpy.array(q)[:, idx]
+            start = numpy.array(self._evaluate(*points[:5], _direct=True, **kwargs))
+            out[1, idx] = points[0] * points[2]
+            ok = numpy.all(numpy.isfinite(start[[0, 2]]), axis=0)
+            if numpy.any(ok):
+                sol = aAI._invert_family(*points[:, ok], *start[[0, 2]][:, ok])
+                out[numpy.ix_([0, 2, 6, 7, 8], idx[ok])] = sol
+            idx = idx[numpy.isfinite(out[0, idx])]
+            if len(idx) > 0:
+                out[3:6, idx] = aAI._Freqs(*out[:3, idx])
+        bad = numpy.isnan(out[0])
         if numpy.any(bad):
             warnings.warn(
                 f"{numpy.sum(bad)} points are not on a torus of the inverse: their "
                 "actions, frequencies and angles are nan",
                 galpyWarning,
             )
-        good = ~bad
-        out[3:6, bad] = numpy.nan
-        if numpy.any(good):
-            out[3:6, good] = aAI._Freqs(*out[:3][:, good])
         return tuple(out)
 
     def _inverse_model(self, R, vR, vT, z, vz, c=True, deriv=True):
@@ -1815,12 +1856,10 @@ class actionAngleStaeckel(actionAngle):
         - 2012-11-27 - Written - Bovy (IAS)
         - 2017-12-27 - Allowed individual delta for each point - Bovy (UofT)
         """
+        if self._family is not None:
+            return self._interpolated("_evaluate", *args, **kwargs)
         if self._own_rules and not kwargs.pop("_direct", False):
             return self._evaluate_rules("_evaluate", *args, **kwargs)
-        if self._use_grid(kwargs):
-            return tuple(
-                numpy.atleast_1d(out) for out in self._grid._evaluate(*args, **kwargs)
-            )
         if self._polish and not kwargs.pop("_direct", False):
             return self._polished(*args, **kwargs)[:3]
         loop_c = bool(self._c and kwargs.get("c", True))
@@ -1939,6 +1978,8 @@ class actionAngleStaeckel(actionAngle):
         -----
         - 2013-08-28 - Written - Bovy (IAS)
         """
+        if self._family is not None:
+            return self._interpolated("_actionsFreqs", *args, **kwargs)
         if self._own_rules and not kwargs.pop("_direct", False):
             return self._evaluate_rules("_actionsFreqs", *args, **kwargs)
         if self._polish and not kwargs.pop("_direct", False):
@@ -2118,6 +2159,8 @@ class actionAngleStaeckel(actionAngle):
         -----
         - 2013-08-28 - Written - Bovy (IAS)
         """
+        if self._family is not None:
+            return self._interpolated("_actionsFreqsAngles", *args, **kwargs)
         if self._own_rules and not kwargs.pop("_direct", False):
             return self._evaluate_rules("_actionsFreqsAngles", *args, **kwargs)
         if self._polish and not kwargs.pop("_direct", False):
@@ -2334,20 +2377,12 @@ class actionAngleStaeckel(actionAngle):
         -----
         - 2017-12-12 - Written - Bovy (UofT)
         """
+        if self._family is not None:
+            return self._interpolated("_EccZmaxRperiRap", *args, **kwargs)
         if self._own_rules and not kwargs.pop("_direct", False):
             return self._evaluate_rules("_EccZmaxRperiRap", *args, **kwargs)
-        if self._use_grid(kwargs) and self._grid._interpecc:
-            return tuple(
-                numpy.atleast_1d(out)
-                for out in self._grid._EccZmaxRperiRap(*args, **kwargs)
-            )
         # (with the focal length of each point's own model)
-        umin, umax, vmin, delta = self._uminumaxvmin(*args, **kwargs)
-        rperi = coords.uv_to_Rz(umin, numpy.pi / 2.0, delta=delta)[0]
-        rap_tmp, zmax = coords.uv_to_Rz(umax, vmin, delta=delta)
-        rap = numpy.sqrt(rap_tmp**2.0 + zmax**2.0)
-        e = (rap - rperi) / (rap + rperi)
-        return (e, zmax, rperi, rap)
+        return _orbit_parameters(*self._uminumaxvmin(*args, **kwargs))
 
     def _uminumaxvmin(self, *args, **kwargs):
         """
@@ -2449,6 +2484,16 @@ class actionAngleStaeckel(actionAngle):
             if self._inverse is not None:
                 umin, umax, vmin = self._inverse_missing(delta, u0, umin, umax, vmin)
             return (umin, umax, vmin, delta)
+
+
+def _orbit_parameters(umin, umax, vmin, delta):
+    """The eccentricity, maximum height, and peri- and apocenter radii for the
+    turning points of the orbits"""
+    rperi = coords.uv_to_Rz(umin, numpy.pi / 2.0, delta=delta)[0]
+    rap_tmp, zmax = coords.uv_to_Rz(umax, vmin, delta=delta)
+    rap = numpy.sqrt(rap_tmp**2.0 + zmax**2.0)
+    e = (rap - rperi) / (rap + rperi)
+    return (e, zmax, rperi, rap)
 
 
 def calcELStaeckel(R, vR, vT, z, vz, pot, vc=1.0, ro=1.0):
@@ -2708,7 +2753,7 @@ def estimateDeltaStaeckel(pot, R, z, no_median=False, delta0=1e-6):
     )
     if numpy.any(z == 0.0):
         if isinstance(z, numpy.ndarray):
-            z[z == 0.0] = 1e-4
+            z = numpy.where(z == 0.0, 1e-4, z)
         else:
             z = 1e-4
     if isinstance(R, numpy.ndarray):
