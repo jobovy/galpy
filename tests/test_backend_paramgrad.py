@@ -727,6 +727,32 @@ def test_multiply_keeps_the_other_parameters_gradient():
     numpy.testing.assert_allclose(float(grad), 2.0 * float(ref), rtol=1e-14)
 
 
+@pytest.mark.skipif("torch" not in BACKENDS, reason="needs torch")
+def test_multiply_keeps_the_gradient_of_parameters_in_containers():
+    # torch: also for a potential that holds its parameters in a list or dictionary,
+    # and that holds a class or a module
+    from galpy.potential import MiyamotoNagaiPotential, Potential
+
+    class Held(Potential):
+        def __init__(self, a, b):
+            Potential.__init__(self, amp=1.0)
+            self.hasC = False
+            self._parameters = {"lengths": [a, (b,)]}
+            self._kind, self._module = MiyamotoNagaiPotential, numpy
+
+        def _Rforce(self, R, z, phi=0.0, t=0.0):
+            a, (b,) = self._parameters["lengths"]
+            return self._kind(a=a, b=b)._Rforce(R, z, phi=phi, t=t)
+
+    a, b = (torch.tensor(x, requires_grad=True) for x in (0.5, 0.05))
+    # (not leaves, which cannot be copied)
+    pot = Held(1.0 * a, 1.0 * b)
+    refs = torch.autograd.grad(pot.Rforce(0.9, 0.1), (a, b), retain_graph=True)
+    grads = torch.autograd.grad((2.0 * pot).Rforce(0.9, 0.1), (a, b))
+    for grad, ref in zip(grads, refs):
+        numpy.testing.assert_allclose(float(grad), 2.0 * float(ref), rtol=1e-14)
+
+
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
 def test_multiply_potential_by_nonscalar_array(backend_name):
     from galpy.potential import (
