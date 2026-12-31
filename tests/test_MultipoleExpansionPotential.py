@@ -2154,3 +2154,37 @@ def test_continuous_at_innermost_radius():
                 f"Energy not conserved with {method}"
             )
     return None
+
+
+def test_flattened_density_far_out():
+    # High harmonics far outside of a flattened density: the integral of the density
+    # outside of a radius is smaller than that over the whole grid by many orders of
+    # magnitude, and second derivatives used to be dominated by round-off
+    from galpy.potential import (
+        MultipoleExpansionPotential,
+        TriaxialGaussianPotential,
+        evaluateR2derivs,
+        evaluatez2derivs,
+    )
+
+    true = TriaxialGaussianPotential(amp=1.0, sigma=0.3, b=1.0, c=0.4)
+    rgrid = numpy.geomspace(1e-3, 30.0, 401)
+    static = MultipoleExpansionPotential.from_density(
+        true, L=17, symmetry="axisymmetric", rgrid=rgrid
+    )
+    tdep = MultipoleExpansionPotential.from_density(
+        lambda R, z, phi, t=0.0: true.dens(R, z, phi=0.0, use_physical=False),
+        L=17,
+        symmetry="axisymmetric",
+        rgrid=rgrid,
+        tgrid=numpy.linspace(0.0, 1.0, 4),
+    )
+    R, z = numpy.linspace(1.5, 2.5, 11), 0.1
+    for pot in (static, tdep):
+        for func in (evaluateR2derivs, evaluatez2derivs):
+            numpy.testing.assert_allclose(
+                [func(pot, r, z, phi=0.0) for r in R],
+                [func(true, r, z, phi=0.0) for r in R],
+                rtol=1e-4,
+            )
+    return None

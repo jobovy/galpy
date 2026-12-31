@@ -1057,6 +1057,8 @@ at release.]
   default): the mass inside of it was left out of the forces and potential outside of it.
   Forces were too small by ~10% at 3 times this radius, and ~1% at 10 times, for a density
   proportional to 1/r, and jumped at this radius.
+  Also fixed round-off in the forces and, mainly, second derivatives of expansions of
+  flattened densities with more than ~8 harmonics, far outside of their scale length.
 
 - [slot 99]
 

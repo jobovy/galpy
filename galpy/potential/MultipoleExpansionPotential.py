@@ -42,6 +42,13 @@ if _types.ModuleType not in _copy._deepcopy_dispatch:  # pragma: no branch
     _copy._deepcopy_dispatch[_types.ModuleType] = lambda module, memo: module
 
 
+def _integral_to_end(spline, grid):
+    """Integral of a spline from each grid point to the last one, summed from the end:
+    the integral over the whole grid can be larger by many orders of magnitude"""
+    parts = [spline.integral(a, b) for a, b in zip(grid[:-1], grid[1:])]
+    return numpy.append(numpy.cumsum(parts[::-1])[::-1], 0.0)
+
+
 class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
     r"""Class that implements a gravitational potential computed via multipole expansion of an arbitrary density distribution.
 
@@ -1114,13 +1121,7 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
                     f_outer_spline = InterpolatedUnivariateSpline(
                         rgrid, f_outer, k=self._k
                     )
-                    total_outer = f_outer_spline.integral(rgrid[0], rgrid[-1])
-                    I_outer_vals = numpy.array(
-                        [
-                            total_outer - f_outer_spline.integral(rgrid[0], r)
-                            for r in rgrid
-                        ]
-                    )
+                    I_outer_vals = _integral_to_end(f_outer_spline, rgrid)
                     # Compute 2nd derivatives of the integrals at grid points
                     # d²I_inner/dr² = d/dr[r^{l+2} ρ] = (l+2) r^{l+1} ρ + r^{l+2} ρ'
                     # d²I_outer/dr² = d/dr[-r^{1-l} ρ] = -(1-l) r^{-l} ρ - r^{1-l} ρ'
@@ -1227,13 +1228,7 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
                         f_outer_spline = InterpolatedUnivariateSpline(
                             rgrid, f_outer, k=k
                         )
-                        total_outer = f_outer_spline.integral(rgrid[0], rgrid[-1])
-                        I_outer_all[it] = numpy.array(
-                            [
-                                total_outer - f_outer_spline.integral(rgrid[0], r)
-                                for r in rgrid
-                            ]
-                        )
+                        I_outer_all[it] = _integral_to_end(f_outer_spline, rgrid)
                         f_outer_all[it] = f_outer
                         # 2nd derivatives
                         rho_deriv = rho_spline(rgrid, 1)
