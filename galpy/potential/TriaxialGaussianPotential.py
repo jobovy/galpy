@@ -103,6 +103,11 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
         # (aligned frame only)
         self.hasC_dxdv3d = self.hasC_dxdv
         self.hasC_dens = self.hasC  # works if mdens is defined, necessary for hasC
+        # The hooks that galpy.df.constantbetadf asks of a potential only exist
+        # for a spherical Gaussian: decided once, here
+        if _JAX_LOADED and self._b == 1.0 and self._c == 1.0:
+            self._rforce_jax = self._rforce_jax_spherical
+            self._ddenstwobetadr = self._ddenstwobetadr_spherical
         return None
 
     def _setup_gl(self, glorder, inner_slope=0.0):
@@ -146,17 +151,9 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
         """Derivative of the density as a function of m"""
         return -2.0 * m * numpy.exp(-(m**2) / self._twosigma2) / self._twosigma2
 
-    def _check_spherical_jax(self, name):
-        if not _JAX_LOADED:  # pragma: no cover
-            raise ImportError(f"Making use of {name} requires the google/jax library")
-        if self._b != 1.0 or self._c != 1.0:
-            raise NotImplementedError(
-                f"{name} of TriaxialGaussianPotential is only implemented for a spherical Gaussian (b = c = 1)"
-            )
-
-    def _rforce_jax(self, r):
+    def _rforce_jax_spherical(self, r):
         """
-        Evaluate the radial force of a spherical Gaussian (b = c = 1) with JAX.
+        Evaluate the radial force of a spherical Gaussian (b = c = 1) with JAX; available as _rforce_jax for a spherical Gaussian only.
 
         Parameters
         ----------
@@ -174,7 +171,6 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
         - 2026-12-30 - Written - Bovy (UofT)
 
         """
-        self._check_spherical_jax("_rforce_jax")
         # self._amp is the mass over (2 pi)^(3/2) sigma^3
         mass = self._amp * (2.0 * numpy.pi) ** 1.5 * self._sigma**3.0
         u = r / (numpy.sqrt(2.0) * self._sigma)
@@ -197,9 +193,9 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
             * jnp.where(small, series * usmall, closed / ubig**2.0)
         )
 
-    def _ddenstwobetadr(self, r, beta=0):
+    def _ddenstwobetadr_spherical(self, r, beta=0):
         """
-        Evaluate the radial density derivative x r^(2beta) of a spherical Gaussian (b = c = 1).
+        Evaluate the radial density derivative x r^(2beta) of a spherical Gaussian (b = c = 1); available as _ddenstwobetadr for a spherical Gaussian only.
 
         Parameters
         ----------
@@ -218,7 +214,6 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
         - 2026-12-30 - Written - Bovy (UofT)
 
         """
-        self._check_spherical_jax("_ddenstwobetadr")
         return (
             self._amp
             * jnp.exp(-(r**2.0) / self._twosigma2)

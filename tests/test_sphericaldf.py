@@ -4657,10 +4657,21 @@ def test_gaussian_ddenstwobetadr_and_rforce_jax():
     # Only for a spherical Gaussian
     for kwargs in [{"b": 0.9}, {"c": 0.8}]:
         flat = potential.TriaxialGaussianPotential(amp=1.0, sigma=1.0, **kwargs)
-        with pytest.raises(NotImplementedError):
-            flat._rforce_jax(1.0)
-        with pytest.raises(NotImplementedError):
-            flat._ddenstwobetadr(1.0, beta=0.2)
+        assert not hasattr(flat, "_rforce_jax") and not hasattr(
+            flat, "_ddenstwobetadr"
+        ), (
+            "A TriaxialGaussianPotential that is not spherical has the hooks of constantbetadf"
+        )
+        # and a combination that contains it says so
+        with pytest.raises(NotImplementedError, match="TriaxialGaussianPotential"):
+            (flat + pot)._rforce_jax(1.0)
+    # the hooks survive pickling
+    import pickle
+
+    unpickled = pickle.loads(pickle.dumps(pot))
+    assert float(unpickled._rforce_jax(1.3)) == float(pot._rforce_jax(1.3)), (
+        "_rforce_jax of a spherical TriaxialGaussianPotential does not survive pickling"
+    )
     return None
 
 
