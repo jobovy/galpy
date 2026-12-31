@@ -1044,7 +1044,10 @@ at release.]
   37.5 times the distance scale ``ro`` (300 kpc for ro=8): turning points are
   now found out to 10^6 times ``ro``.
 
-- [slot 90]
+- Fixed the actions that ``actionAngleStaeckel`` computes in C for orbits that
+  start exactly at a radial or vertical turning point when the focal length is
+  very small, as it is by default for spherical potentials: round-off made them
+  9999.99 (or NaN from an ``Orbit``) or very wrong.
 
 - [slot 91]
 
