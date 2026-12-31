@@ -2108,3 +2108,49 @@ def test_arrays_match_points():
                 array[:, 0], points, rtol=1e-9, atol=1e-11, equal_nan=True
             ), f"{name} at an array of points differs from that at single points"
     return None
+
+
+def test_continuous_at_innermost_radius():
+    # The mass within the innermost radius of the grid also counts outside of it: the
+    # potential and forces are continuous there, also in C, and close to the truth
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        HernquistPotential,
+        MultipoleExpansionPotential,
+        evaluateRforces,
+    )
+
+    hp = HernquistPotential(amp=2.0, a=1.0)
+    rgrid = numpy.geomspace(1e-2, 50.0, 201)
+    static = MultipoleExpansionPotential.from_density(hp, L=3, rgrid=rgrid)
+    tdep = MultipoleExpansionPotential.from_density(
+        lambda R, z, phi, t=0.0: hp.dens(R, z, use_physical=False),
+        L=3,
+        rgrid=rgrid,
+        tgrid=numpy.linspace(0.0, 10.0, 5),
+    )
+    for pot in (static, tdep):
+        inside, outside = (rgrid[0] * (1.0 + s * 1e-9) for s in (-1.0, 1.0))
+        for func in (pot, pot.Rforce, pot.zforce):
+            numpy.testing.assert_allclose(
+                func(0.8 * inside, 0.6 * inside),
+                func(0.8 * outside, 0.6 * outside),
+                rtol=1e-6,
+            )
+        for r, rtol in ((3.0, 0.05), (10.0, 5e-3)):
+            numpy.testing.assert_allclose(
+                evaluateRforces(pot, r * rgrid[0], 0.0),
+                evaluateRforces(hp, r * rgrid[0], 0.0),
+                rtol=rtol,
+            )
+        # Energy of an orbit that crosses the innermost radius
+        for method in ("dop853_c", "dop853"):
+            o = Orbit([0.05, 0.02, 0.03, 0.01, 0.0, 0.0])
+            ts = numpy.linspace(0.0, 2.0, 101)
+            o.integrate(ts, pot, method=method)
+            assert numpy.amin(o.r(ts)) < rgrid[0], "Orbit does not test this"
+            E = o.E(ts, pot=pot)
+            assert numpy.amax(numpy.fabs(E / E[0] - 1.0)) < 1e-6, (
+                f"Energy not conserved with {method}"
+            )
+    return None

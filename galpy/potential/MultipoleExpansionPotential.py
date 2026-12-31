@@ -1105,7 +1105,8 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
                     f_inner_spline = InterpolatedUnivariateSpline(
                         rgrid, f_inner, k=self._k
                     )
-                    I_inner_vals = numpy.array(
+                    # (starting with the constant density below the grid)
+                    I_inner_vals = f_inner[0] * rgrid[0] / (l + 3) + numpy.array(
                         [f_inner_spline.integral(rgrid[0], r) for r in rgrid]
                     )
                     # Outer integral: integrand = r^{1-l} * rho_lm(r)
@@ -1216,7 +1217,8 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
                         f_inner_spline = InterpolatedUnivariateSpline(
                             rgrid, f_inner, k=k
                         )
-                        I_inner_all[it] = numpy.array(
+                        # (starting with the constant density below the grid)
+                        I_inner_all[it] = f_inner[0] * rgrid[0] / (l + 3) + numpy.array(
                             [f_inner_spline.integral(rgrid[0], r) for r in rgrid]
                         )
                         f_inner_all[it] = f_inner
