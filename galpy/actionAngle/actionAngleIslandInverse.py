@@ -235,7 +235,7 @@ class actionAngleIslandInverse(actionAngleInverse):
         orbit : Orbit
             An orbit that is trapped by a resonance of its radial and vertical motions (a single orbit; it need not be integrated). The instance evaluates the torus that this orbit lies on.
         nmodes : tuple of int, optional
-            Number of Fourier modes of the torus in its two angles: that of the libration around the resonant periodic orbit and that of the loop (the orbit's path in the meridional plane, which nearly closes after a few radial and vertical periods). By default, the torus starts with (32, 128) and the number in an angle is doubled until the outer quarter of the torus's modes in that angle falls below mode_tol, maxmodes is reached, or a doubling no longer brings the invariance error down tenfold (the orbit's torus is then out of reach of these angles, e.g., that of an orbit that is not trapped and very eccentric).
+            Number of Fourier modes of the torus in its two angles: that of the libration around the resonant periodic orbit and that of the loop (the orbit's path in the meridional plane, which nearly closes after a few radial and vertical periods). By default, the torus starts with (32, 128) (more in the loop's angle for a loop of more than four crossings of the plane) and the number in an angle is doubled until the outer quarter of the torus's modes in that angle falls below mode_tol, maxmodes is reached, or a doubling no longer brings the invariance error down tenfold while that error is above ten thousand times tol (the orbit's torus is then out of reach of these angles, e.g., that of an orbit that is not trapped and very eccentric).
         nloops : int, optional
             Number of loops of the orbit that the torus is fitted to; at least a few times the number of coefficients in the libration angle, 2 nmodes[0] + 1 (default: 12 nmodes[0] + 16).
         amplitudes : tuple of float, optional
@@ -327,12 +327,13 @@ class actionAngleIslandInverse(actionAngleInverse):
             K = G.trunc(K)
             K, Om, errors, _ = LT.lift(K, LT.actions(K), tol, maxiter, cut)
             # (by default: more modes in an angle whose series has not ended,
-            # as long as more modes bring the error down tenfold)
+            # as long as more modes bring the error down tenfold or the
+            # error is within ten thousand times the tolerance)
             more = tuple(
                 min(2 * m, mx) if t > mode_tol else m
                 for m, mx, t in zip((Ml, Mf), maxmodes, G.tails(K))
             )
-            if not auto or more == (Ml, Mf) or errors[-1] > 0.1 * last:
+            if not auto or more == (Ml, Mf) or errors[-1] > max(0.1 * last, 1e4 * tol):
                 break
             (Ml, Mf), last = more, errors[-1]
 
