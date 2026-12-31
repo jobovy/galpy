@@ -12,6 +12,7 @@ import numpy
 import pytest
 
 from galpy import potential
+from galpy.orbit import Orbit
 from galpy.orbit.cuda import driver, forces, integrate, nvrtc, source
 from galpy.orbit.integrateFullOrbit import integrateFullOrbit_c
 
@@ -302,6 +303,61 @@ def test_dop853_failed(device):
     assert numpy.all(numpy.isnan(orbits[2, 1:, 0]))
     good = err == 0
     assert numpy.array_equal(orbits[good], expected[good])
+
+
+# Test the method of Orbit.integrate: shapes, continuing, and orbits without phi
+def test_orbit_integrate(device):
+    vxvv = _initial_conditions(6)
+    times = numpy.linspace(0.0, 4.0, 9)
+    pot = potential.MWPotential2014
+    tol = {"rtol": 1e-12, "atol": 1e-12}
+    for ic in (vxvv.reshape((2, 3, 6)), vxvv[:, :5], vxvv[0]):
+        orbits, expected = Orbit(ic), Orbit(ic)
+        orbits.integrate(times[:5], pot, method="dop853_cuda", **tol)
+        orbits.integrate(times[4:], pot, method="dop853_cuda", **tol)
+        expected.integrate(times, pot, method="dop853_c", progressbar=False, **tol)
+        assert orbits.getOrbit().shape == ic.shape[:-1] + (9, ic.shape[-1])
+        assert numpy.array_equal(orbits.time(), times)
+        for quantity in ("R", "vR", "vT", "z", "vz"):
+            numpy.testing.assert_allclose(
+                getattr(orbits, quantity)(times),
+                getattr(expected, quantity)(times),
+                rtol=0.0,
+                atol=1e-8,
+            )
+        numpy.testing.assert_allclose(orbits.E(times), expected.E(times), rtol=1e-9)
+
+
+# Test that what doesn't work on the GPU raises an error, without changing the orbit
+def test_orbit_integrate_errors(device):
+    times = numpy.linspace(0.0, 1.0, 3)
+    pot = potential.LogarithmicHaloPotential(q=0.8)
+    orbits = Orbit(_initial_conditions(2))
+    orbits.integrate(times, pot, method="dop853_cuda")
+    before = orbits.getOrbit().copy()
+
+    class PythonPotential(potential.Potential):
+        def _Rforce(self, R, z, phi=0.0, t=0.0):
+            return -1.0 / R
+
+    for error, match, bad_times, bad_pot in (
+        (ValueError, "same time array", numpy.tile(times, (2, 1)), pot),
+        (NotImplementedError, "implemented in C", times, PythonPotential()),
+        (
+            NotImplementedError,
+            "DoubleExponentialDisk",
+            times + 1.0,
+            pot + potential.DoubleExponentialDiskPotential(),
+        ),
+    ):
+        with pytest.raises(error, match=match):
+            orbits.integrate(bad_times, bad_pot, method="dop853_cuda")
+        assert numpy.array_equal(orbits.getOrbit(), before)
+        assert numpy.array_equal(orbits.time(), times)
+    with pytest.raises(ValueError, match="three-dimensional"):
+        Orbit([1.0, 0.1, 1.1, 0.0]).integrate(times, pot, method="dop853_cuda")
+    with pytest.raises(ValueError, match="is not a valid `method`"):
+        orbits.integrate_SOS(times, pot, method="dop853_cuda")
 
 
 # Test that errors of the compiler are shown and that compiled code is kept

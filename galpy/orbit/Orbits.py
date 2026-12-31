@@ -1666,6 +1666,7 @@ class Orbit:
             "rk6_c",
             "dopr54_c",
             "dop853_c",
+            "dop853_cuda",
             "ias15_c",
         ]
         if no_symplec:
@@ -1675,6 +1676,7 @@ class Orbit:
             symplec_methods = [
                 "leapfrog",
                 "ias15_c",  # practically speaking, ias15 has the same limitations as symplectic integrators in galpy
+                "dop853_cuda",  # only integrates orbits
             ]
             if not allow_c_symplec:
                 symplec_methods += ["leapfrog_c", "symplec4_c", "symplec6_c"]
@@ -1723,7 +1725,7 @@ class Orbit:
 
     @staticmethod
     def _check_array_evenlyspaced(t, method):  # for ODE integrators
-        if method in ["odeint", "dop853", "dop853_c"]:
+        if method in ["odeint", "dop853", "dop853_c", "dop853_cuda"]:
             return True
         else:
             diffs = numpy.diff(t, axis=-1)
@@ -2163,6 +2165,11 @@ class Orbit:
             t_for_int = t.reshape(self.size, t.shape[-1])
         else:
             t_for_int = t
+        cuda = "_cuda" in method
+        if cuda:
+            from .cuda.integrate import check_cuda, integrateFullOrbit_cuda
+
+            check_cuda(pot, self.dim(), t)
         # Check that t is evenly spaced if not using odeint (axis=-1 handles per-orbit)
         if not self._check_array_evenlyspaced(t, method):
             raise ValueError(
@@ -2227,10 +2234,17 @@ class Orbit:
         self.t = numpy.array(t_for_int) if indiv_t else numpy.array(t)
         self._pot = thispot
         self._orig_pot = pot  # differs from self._pot if planar wrapper used
-        method = self._check_method_c_compatible(method, self._pot)
+        if not cuda:
+            method = self._check_method_c_compatible(method, self._pot)
         method = self._check_method_dissipative_compatible(method, self._pot)
+        if cuda:
+            vxvvs = numpy.pad(self.vxvv, ((0, 0), (0, 6 - self.phasedim())))
+            out, msg = integrateFullOrbit_cuda(
+                self._pot, vxvvs, t_for_int, method, rtol=rtol, atol=atol
+            )
+            out = out[:, :, : self.phasedim()]
         # Implementation with parallel_map in Python
-        if not "_c" in method or not ext_loaded or force_map:
+        elif not "_c" in method or not ext_loaded or force_map:
             _refuse_numpy_integrator_on_cuda(method)
             if self.dim() == 1:
                 out, msg = integrateLinearOrbit(
@@ -2803,7 +2817,7 @@ class Orbit:
         Parameters
         ----------
         t : numpy.ndarray, Quantity, or Potential
-            - If an array: equispaced times at which to compute the orbit. The initial condition is t[0]. (note that for method='odeint', method='dop853', and method='dop853_c', the time array can be non-equispaced). If the orbit has already been integrated and the new time array continues from the end point of the previous integration (t[0] equals the last time of the previous integration), the orbit will be continued and the two integrations will be merged. Similarly, if t[0] equals the first time of a previous integration and the new time array goes in the opposite direction, the orbit will be integrated backward and prepended to the existing integration. The time array can also be per-orbit, with shape ``orbit.shape + (nt,)`` (each orbit integrated on its own grid and, for the in-backend adaptive solvers under jax, with its own step-size control; see the Notes); in this case continuation is not supported and the new integration always starts from the original initial conditions. Continuation is also disabled after a ``bruteSOS`` or ``SOS`` call, which rewrite ``self.t`` into a non-standard form.
+            - If an array: equispaced times at which to compute the orbit. The initial condition is t[0]. (note that for method='odeint', method='dop853', method='dop853_c', and method='dop853_cuda', the time array can be non-equispaced). If the orbit has already been integrated and the new time array continues from the end point of the previous integration (t[0] equals the last time of the previous integration), the orbit will be continued and the two integrations will be merged. Similarly, if t[0] equals the first time of a previous integration and the new time array goes in the opposite direction, the orbit will be integrated backward and prepended to the existing integration. The time array can also be per-orbit, with shape ``orbit.shape + (nt,)`` (each orbit integrated on its own grid and, for the in-backend adaptive solvers under jax, with its own step-size control; see the Notes); in this case continuation is not supported and the new integration always starts from the original initial conditions. Continuation is also disabled after a ``bruteSOS`` or ``SOS`` call, which rewrite ``self.t`` into a non-standard form.
             - If Potential: Integrate for 10 dynamical times (default auto-time behavior). In this case, this parameter is the potential and the second parameter (pot) becomes method.
         pot : Potential, DissipativeForce, or a combined force/potential formed using addition (pot1+pot2+force3+…)
             Gravitational field to integrate the orbit in.
@@ -2843,6 +2857,7 @@ class Orbit:
           -  'dopr54_c' for a 5-4 Dormand-Prince integrator in C
           -  'dop853' for a 8-5-3 Dormand-Prince integrator in Python
           -  'dop853_c' for a 8-5-3 Dormand-Prince integrator in C
+          -  'dop853_cuda' for the same integrator on an NVIDIA GPU, for large numbers of three-dimensional orbits. It uses the same C code as 'dop853_c', compiled for the GPU at run time, which requires the NVRTC compiler (``pip install --pre "galpy[cuda]"``). Not all potentials with a C implementation are supported yet (a NotImplementedError names the potential that isn't); all orbits must use the same time array
           -  'ias15_c' for an adaptive 15th order integrator using Gauß-Radau quadrature (see IAS15 paper) in C
           -  'diffrax' (jax), 'torchdiffeq' or 'torchode' (torch) for the in-backend differentiable ODE integrators; these require a jax/torch initial condition, and 'torchode' can be compiled with torch.compile. A batch of orbits on one shared time array is integrated under jax as a single diffrax solve with one adaptive step-size controller for the whole batch (its error norm runs over all orbits, so the step sequence is common to them); a per-orbit time array of shape ``orbit.shape + (nt,)`` instead gives each orbit its own solve and its own step-size control (jax.vmap over single-orbit solves), as does a user's own jax.vmap over single-orbit integrations. 'torchode' controls the steps per orbit in either case; 'torchdiffeq' shares one controller like the jax batch
           -  'leapfrog_jax' (jax) or 'leapfrog_torch' (torch) for an in-backend, differentiable kick-drift-kick leapfrog with a constant step (set by inbackend_kwargs={'nsteps': ...} or dt) and one force evaluation per step, for forces that derive from a potential (including a NonInertialFrameForce without rotation); requires a jax or torch initial condition, respectively, and equally-spaced times
