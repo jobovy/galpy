@@ -12,7 +12,8 @@ import numpy
 import pytest
 
 from galpy import potential
-from galpy.orbit.cuda import driver, forces, nvrtc, source
+from galpy.orbit.cuda import driver, forces, integrate, nvrtc, source
+from galpy.orbit.integrateFullOrbit import integrateFullOrbit_c
 
 try:
     nvrtc._load()
@@ -28,10 +29,16 @@ _CPU_PRELUDE = """
 #define __constant__
 #define __global__
 #define __noinline__
+#define __forceinline__ inline
+static int atomicAdd(int * value,int n) { *value+= n; return *value-n; }
 extern "C" { struct { int x; } blockIdx, blockDim, threadIdx; }
 """
 _SYSTEM_HEADERS = ("math.h", "stdbool.h", "stdio.h", "stdlib.h", "string.h")
-_KERNEL_ARGTYPES = {"forces": (ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)}
+_INT, _DOUBLE, _POINTER = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
+_KERNEL_ARGTYPES = {
+    "forces": (_INT, _POINTER, _POINTER),
+    "dop853": (_INT, _POINTER, _INT, _POINTER, _DOUBLE, _DOUBLE, _POINTER, _POINTER),
+}
 
 
 class CPUDriver:
@@ -46,7 +53,11 @@ class CPUDriver:
         return lambda *args: 0
 
     def cuDeviceGetAttribute(self, value, attribute, device):
-        value._obj.value = {75: 9, 76: 0}[attribute]
+        value._obj.value = {75: 9, 76: 0, 16: 2}[attribute]
+        return 0
+
+    def cuMemGetInfo_v2(self, free, total):
+        free._obj.value = total._obj.value = 10**9
         return 0
 
     def cuMemAlloc_v2(self, address, nbytes):
@@ -220,6 +231,77 @@ def test_forces_unsupported():
     ):
         with pytest.raises(NotImplementedError, match=name):
             source.potential_source(potential.NFWPotential() + pot)
+
+
+def _initial_conditions(n):
+    rng = numpy.random.default_rng(2)
+    return numpy.column_stack(
+        [
+            rng.uniform(0.5, 1.5, n),
+            rng.normal(0.0, 0.15, n),
+            rng.normal(1.0, 0.1, n),
+            rng.normal(0.0, 0.05, n),
+            rng.normal(0.0, 0.1, n),
+            rng.uniform(0.0, 6.28, n),
+        ]
+    )
+
+
+# Test that orbits are those of the C integrator
+def test_dop853(device):
+    bar = potential.DehnenBarPotential(tform=-1.0, tsteady=2.0)
+    yo = _initial_conditions(150)
+    for pot, t in (
+        (potential.MWPotential2014, numpy.linspace(0.0, 10.0, 101)),
+        (potential.MWPotential2014, numpy.linspace(0.0, -10.0, 11)),
+        (potential.MWPotential2014 + bar, numpy.array([0.0, 0.01, 0.5, 3.0, 5.0])),
+        (potential.LogarithmicHaloPotential(q=0.8, core=0.1), numpy.array([0.0, 5.0])),
+    ):
+        orbits, err = integrate.integrateFullOrbit_cuda(
+            pot, yo, t, rtol=1e-12, atol=1e-12
+        )
+        expected, _ = integrateFullOrbit_c(
+            pot, yo.copy(), t, "dop853_c", rtol=1e-12, atol=1e-12, progressbar=False
+        )
+        assert orbits.shape == (len(yo), len(t), 6)
+        assert numpy.all(err == 0)
+        difference = orbits - expected
+        # phi = pi and -pi are the same
+        difference[..., 5] = numpy.sin(difference[..., 5] / 2.0)
+        assert numpy.amax(numpy.fabs(difference)) < 1e-8, (
+            f"Orbits on the GPU differ by {numpy.amax(numpy.fabs(difference))}"
+        )
+
+
+# Test that integrating in parts, because of the memory, gives the same
+def test_dop853_parts(device, monkeypatch):
+    yo, t = _initial_conditions(7), numpy.linspace(0.0, 3.0, 4)
+    pot = potential.MWPotential2014
+    expected, _ = integrate.integrateFullOrbit_cuda(pot, yo, t)
+    monkeypatch.setattr(driver, "free_memory", lambda: 3 * 8 * 6 * 5 / 0.8 + 1)
+    parts = []
+    run = driver.run
+    monkeypatch.setattr(
+        driver,
+        "run",
+        lambda *args, **kwargs: parts.append(args[2][0]) or run(*args, **kwargs),
+    )
+    orbits, _ = integrate.integrateFullOrbit_cuda(pot, yo, t)
+    assert parts == [3, 3, 1]
+    assert numpy.array_equal(orbits, expected)
+
+
+# Test that an orbit that cannot be integrated ends as NaN, without affecting others
+def test_dop853_failed(device):
+    yo, t = _initial_conditions(5), numpy.linspace(0.0, 3.0, 4)
+    expected, err = integrate.integrateFullOrbit_cuda(potential.MWPotential2014, yo, t)
+    assert numpy.all(err == 0)
+    yo[2, 1] = numpy.nan
+    orbits, err = integrate.integrateFullOrbit_cuda(potential.MWPotential2014, yo, t)
+    assert numpy.array_equal(err, [0, 0, 1, 0, 0])
+    assert numpy.all(numpy.isnan(orbits[2, 1:, 0]))
+    good = err == 0
+    assert numpy.array_equal(orbits[good], expected[good])
 
 
 # Test that errors of the compiler are shown and that compiled code is kept
