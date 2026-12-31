@@ -399,6 +399,11 @@ setup(
     packages=find_namespace_packages(where=".", include=["galpy*"]),
     package_data={
         "galpy/orbit": ["named_objects.json"],
+        # the C code is compiled at run time to integrate orbits on GPUs
+        "galpy.orbit": ["orbit_c_ext/*.[ch]"],
+        "galpy.orbit.cuda": ["*.cu", "include/*.h", "include/gsl/*.h"],
+        "galpy.potential": ["potential_c_ext/*.[ch]"],
+        "galpy.util": ["bovy_coords.[ch]"],
         "galpy/df": ["data/*.sav"],
         "": ["README.md", "README.dev", "LICENSE", "AUTHORS.rst"],
     },
