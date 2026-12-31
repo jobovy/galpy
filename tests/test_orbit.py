@@ -4751,17 +4751,26 @@ def test_lyapunov_spectrum_henonheiles_chaotic():
     # deviation vectors have different alignment transients, and the deviation
     # vectors enter the adaptive step-size control), so the default-input
     # long-time comparison is loose (both estimates individually sit in the
-    # documented band); the TIGHT consistency check seeds the spectrum with
-    # the SAME initial deviation vector as the largest-exponent-only run, for
-    # which |R_11| accumulation reduces mathematically to single-vector
+    # documented band) and between averages over orbits that start 1e-12 apart,
+    # because round-off changes a single orbit's by up to 30%; the TIGHT
+    # consistency check seeds the spectrum with the SAME initial deviation
+    # vector as the largest-exponent-only run, for which |R_11| accumulation reduces mathematically to single-vector
     # Benettin on the same vector -- agreement at integrator precision
-    oF2 = Orbit([0.016, 0.0, 0.49974, -numpy.pi / 2.0])
-    lam_max = oF2.lyapunov(ts, pot=hh, method="dop853_c")
-    rel = numpy.fabs(lam[0, -1] - lam_max[-1]) / lam_max[-1]
+    oFs = Orbit(
+        [[0.016 + d, 0.0, 0.49974, -numpy.pi / 2.0] for d in 1e-12 * numpy.arange(8)]
+    )
+    lam1, lam_max = (
+        numpy.mean(x)
+        for x in (
+            oFs.lyapunov(ts, pot=hh, method="dop853_c", spectrum=True)[:, 0, -1],
+            oFs.lyapunov(ts, pot=hh, method="dop853_c")[:, -1],
+        )
+    )
+    rel = numpy.fabs(lam1 - lam_max) / lam_max
     assert rel < 0.3, (
         "Largest exponent of the Lyapunov spectrum of the chaotic "
         "Henon-Heiles orbit differs from the largest-exponent-only estimate "
-        f"by {rel:g} (spectrum: {lam[0, -1]:g}, largest-only: {lam_max[-1]:g})"
+        f"by {rel:g} (spectrum: {lam1:g}, largest-only: {lam_max:g})"
     )
     ts_short = numpy.linspace(0.0, 300.0, 301)
     d0 = numpy.ones(4) / 2.0
@@ -17138,3 +17147,25 @@ def test_orbit_along_the_axis_c():
     E = o.vz(ts) ** 2.0 / 2.0 + pot(0.0, o.z(ts))
     assert numpy.amax(numpy.fabs(E - E[0])) < 1e-9
     return None
+
+
+@pytest.mark.parametrize("type", ["staeckel", "adiabatic"])
+def test_actions_large_apocenter(type):
+    # Bound orbits with apocenters beyond 37.5 were unbound for the actions in C
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    vescs = numpy.array([0.9, 0.96, 0.98]) * MWPotential2014.vesc(1.0)
+    o = Orbit(numpy.array([[1.0, 0.8 * v, 0.55 * v, 0.0, 0.2 * v, 0.0] for v in vescs]))
+    kwargs = {"pot": MWPotential2014, "type": type}
+    if type == "staeckel":
+        kwargs["delta"] = 0.45
+    assert o[-1].rap(analytic=True, **kwargs) > 100.0
+    actions = [
+        [getattr(o, j)(c=c, **kwargs) for j in ("jr", "jz")] for c in (True, False)
+    ]
+    assert numpy.all(actions[0][0] < 1000.0)
+    numpy.testing.assert_allclose(actions[0], actions[1], rtol=1e-4)
+    # unbound
+    unbound = Orbit([1.0, 1.1 * vescs[-1], 0.5, 0.0, 0.2, 0.0])
+    assert numpy.isnan(unbound.jr(c=True, **kwargs))

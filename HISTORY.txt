@@ -1038,7 +1038,11 @@ at release.]
   density-derivative hooks that it needs to CompositePotential (forwarded
   to its potentials) and to TriaxialGaussianPotential with b = c = 1.
 
-- [slot 89]
+- The actions, frequencies, and angles that ``actionAngleStaeckel`` and
+  ``actionAngleAdiabatic`` compute in C are no longer those of an unbound
+  orbit (9999.99, or NaN from an ``Orbit``) when a bound orbit goes beyond
+  37.5 times the distance scale ``ro`` (300 kpc for ro=8): turning points are
+  now found out to 10^6 times ``ro``.
 
 - [slot 90]
 
