@@ -13,7 +13,9 @@ class SphericalHarmonicPotentialMixin:
     _phitorque) via the chain rule from spherical force components.
 
     Subclasses must implement ``_compute_spher_forces_at_point(self, R, z, phi, t=0)``
-    returning ``(dPhi_dr, dPhi_dtheta, dPhi_dphi)``.
+    returning ``(dPhi_dr, dPhi_dtheta, dPhi_dphi)`` and, for the second derivatives,
+    ``_compute_spher_2nd_derivs_at_point``, and the versions ``..._at_points`` of
+    both, which take flat arrays and return a flat array for each output.
     """
 
     def _evaluate_cyl_force(self, dr_dx, dtheta_dx, dphi_dx, R, z, phi, t=0.0):
@@ -67,28 +69,16 @@ class SphericalHarmonicPotentialMixin:
             z = z * numpy.ones(shape)
             phi = phi * numpy.ones(shape)
             t = t * numpy.ones(shape)
-            force = numpy.zeros(shape, float)
             dr_dx = dr_dx * numpy.ones(shape)
             dtheta_dx = dtheta_dx * numpy.ones(shape)
             dphi_dx = dphi_dx * numpy.ones(shape)
-            if hasattr(self, "_compute_spher_forces_at_points"):  # all points at once
-                dPhi_dr, dPhi_dtheta, dPhi_dphi = (
-                    o.reshape(shape)
-                    for o in self._compute_spher_forces_at_points(
-                        R.ravel(), z.ravel(), phi.ravel(), t=t.ravel()
-                    )
+            dPhi_dr, dPhi_dtheta, dPhi_dphi = (
+                o.reshape(shape)
+                for o in self._compute_spher_forces_at_points(
+                    R.ravel(), z.ravel(), phi.ravel(), t=t.ravel()
                 )
-                return dr_dx * dPhi_dr + dtheta_dx * dPhi_dtheta + dPhi_dphi * dphi_dx
-            for idx in numpy.ndindex(*shape):
-                dPhi_dr, dPhi_dtheta, dPhi_dphi = self._compute_spher_forces_at_point(
-                    R[idx], z[idx], phi[idx], t=t[idx]
-                )
-                force[idx] = (
-                    dr_dx[idx] * dPhi_dr
-                    + dtheta_dx[idx] * dPhi_dtheta
-                    + dPhi_dphi * dphi_dx[idx]
-                )
-            return force
+            )
+            return dr_dx * dPhi_dr + dtheta_dx * dPhi_dtheta + dPhi_dphi * dphi_dx
         return self._evaluate_cyl_forces_backend(
             xp, ((dr_dx, dtheta_dx, dphi_dx),), R, z, phi, t
         )[0]
@@ -264,19 +254,12 @@ class SphericalHarmonicPotentialMixin:
             z = z * numpy.ones(shape)
             phi = phi * numpy.ones(shape)
             t = t * numpy.ones(shape)
-            if hasattr(self, "_compute_spher_2nd_derivs_at_points"):  # all at once
-                spher = self._compute_spher_2nd_derivs_at_points(
-                    R.ravel(), z.ravel(), phi.ravel(), t=t.ravel()
-                )
-                return self._cyl_2nd_deriv_from_spher(
-                    deriv_type, R, z, *(o.reshape(shape) for o in spher)
-                )
-            result = numpy.zeros(shape, float)
-            for idx in numpy.ndindex(*shape):
-                result[idx] = self._cyl_2nd_deriv_at_point(
-                    deriv_type, R[idx], z[idx], phi[idx], t=t[idx]
-                )
-            return result
+            spher = self._compute_spher_2nd_derivs_at_points(
+                R.ravel(), z.ravel(), phi.ravel(), t=t.ravel()
+            )
+            return self._cyl_2nd_deriv_from_spher(
+                deriv_type, R, z, *(o.reshape(shape) for o in spher)
+            )
         # backend path: identical per-point evaluation, assembled functionally.
         # Anchor coords on one device (CUDA array meeting scalar siblings); dev
         # is None for numpy -> byte-identical.

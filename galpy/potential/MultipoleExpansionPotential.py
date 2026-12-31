@@ -1665,10 +1665,8 @@ class MultipoleExpansionPotential(
         z = z * numpy.ones(shape)
         phi = phi * numpy.ones(shape)
         t = t * numpy.ones(shape)
-        result = numpy.zeros(shape, float)
-        for idx in numpy.ndindex(*shape):
-            result[idx] = self._evaluate_at_point(R[idx], z[idx], phi[idx], t=t[idx])
-        return match_input_dtype(result, *in_coords)
+        result = self._evaluate_at_points(R.ravel(), z.ravel(), phi.ravel(), t.ravel())
+        return match_input_dtype(result.reshape(shape), *in_coords)
 
     def _below_grid_integrals(self, r, l, I_inner_spline, I_outer_spline):
         """Compute extended I_inner and I_outer for r < rmin.
@@ -2065,10 +2063,8 @@ class MultipoleExpansionPotential(
         R = R * numpy.ones(shape)
         z = z * numpy.ones(shape)
         phi = phi * numpy.ones(shape)
-        result = numpy.zeros(shape, float)
-        for idx in numpy.ndindex(*shape):
-            result[idx] = self._dens_at_point(R[idx], z[idx], phi[idx])
-        return match_input_dtype(result, *in_coords)
+        result = self._dens_at_points(R.ravel(), z.ravel(), phi.ravel())
+        return match_input_dtype(result.reshape(shape), *in_coords)
 
     def _ensure_rho_for_time(self, t):
         """Lazy rho spline creation for time-dependent density evaluation.
@@ -2417,6 +2413,156 @@ class MultipoleExpansionPotential(
         )
         return self._cached_2nd_derivs
 
+    def _radial_at_points(self, r, l, I_inner_spline, I_outer_spline, order):
+        """R_lm and its first order derivatives (_eval_R_lm, _eval_dR_lm, _eval_d2R_lm)
+        at an array of radii"""
+        rmin, rmax = self._rgrid[0], self._rgrid[-1]
+        inside = numpy.clip(r, rmin, rmax)
+        low = r < rmin
+        inner = [I_inner_spline(inside, k) for k in range(order + 1)]
+        # (no density outside the grid, constant density below it)
+        outer = [
+            numpy.where(r > rmax, 0.0, I_outer_spline(inside, k))
+            for k in range(order + 1)
+        ]
+        P_rho0 = 0.0
+        if numpy.any(low):
+            I_inner_ext, I_outer_ext, P_rho0 = self._below_grid_integrals(
+                numpy.where(low, r, rmin), l, I_inner_spline, I_outer_spline
+            )
+            inner[0] = numpy.where(low, I_inner_ext, inner[0])
+            outer[0] = numpy.where(low, I_outer_ext, outer[0])
+        out_of_grid = low | (r > rmax)
+        for k in range(1, order + 1):
+            inner[k] = numpy.where(out_of_grid, 0.0, inner[k])
+            outer[k] = numpy.where(out_of_grid, 0.0, outer[k])
+        out = [r ** (-(l + 1)) * inner[0] + r**l * outer[0]]
+        if order > 0:
+            out.append(
+                -(l + 1) * r ** (-(l + 2)) * inner[0]
+                + r ** (-(l + 1)) * inner[1]
+                + l * r ** (l - 1) * outer[0]
+                + r**l * outer[1]
+            )
+        if order > 1:
+            out.append(
+                (l + 1) * (l + 2) * r ** (-(l + 3)) * inner[0]
+                - 2 * (l + 1) * r ** (-(l + 2)) * inner[1]
+                + r ** (-(l + 1)) * inner[2]
+                + l * (l - 1) * r ** (l - 2) * outer[0]
+                + 2 * l * r ** (l - 1) * outer[1]
+                + r**l * outer[2]
+                - numpy.where(low, (2 * l + 1) * P_rho0, 0.0)
+            )
+        return out
+
+    def _harmonics_at_points(self, r, phi, order):
+        """For each (l,m): l, m, the sum over cos and sin of R_lm(r) times cos(m phi) or
+        sin(m phi) and its radial derivatives, and the same for its derivative in phi"""
+        for l in range(self._L):
+            for m in range(min(l + 1, self._M)):
+                cos, sin = numpy.cos(m * phi), numpy.sin(m * phi)
+                radial = self._radial_at_points(
+                    r, l, self._I_inner_cos[l][m], self._I_outer_cos[l][m], order
+                )
+                even, odd = [a * cos for a in radial], [-m * a * sin for a in radial]
+                if m > 0:
+                    radial = self._radial_at_points(
+                        r, l, self._I_inner_sin[l][m], self._I_outer_sin[l][m], order
+                    )
+                    even = [a + b * sin for a, b in zip(even, radial)]
+                    odd = [a + m * b * cos for a, b in zip(odd, radial)]
+                yield l, m, even, odd
+
+    def _evaluate_at_points(self, R, z, phi, t):
+        """_evaluate_at_point at flat arrays of points"""
+        if self._tdep:
+            return numpy.array(
+                [self._evaluate_at_point(*x, t=tt) for *x, tt in zip(R, z, phi, t)]
+            )
+        r, theta, phi = coords.cyl_to_spher(R, z, phi)
+        bad = (r == 0.0) | ~numpy.isfinite(r)
+        PP = compute_legendre(numpy.cos(theta), self._L, self._M)
+        out = numpy.zeros(len(r))
+        for l, m, (even,), _ in self._harmonics_at_points(
+            numpy.where(bad, self._rgrid[0], r), phi, 0
+        ):
+            out += PP[:, l, m] * even
+        for ii in numpy.nonzero(bad)[0]:
+            out[ii] = self._evaluate_at_point(R[ii], z[ii], phi[ii])
+        return out
+
+    def _compute_spher_forces_at_points(self, R, z, phi, t=0.0):
+        """_compute_spher_forces_at_point at flat arrays of points"""
+        if self._tdep:
+            return numpy.array(
+                [
+                    self._compute_spher_forces_at_point(*x, t=tt)
+                    for *x, tt in zip(R, z, phi, t)
+                ]
+            ).T.reshape(3, -1)
+        r, theta, phi = coords.cyl_to_spher(R, z, phi)
+        bad = (r == 0.0) | ~numpy.isfinite(r)
+        PP, dPP = compute_legendre(numpy.cos(theta), self._L, self._M, deriv=True)
+        sintheta = numpy.sin(theta)
+        out = numpy.zeros((3, len(r)))
+        for l, m, even, odd in self._harmonics_at_points(
+            numpy.where(bad, self._rgrid[0], r), phi, 1
+        ):
+            out[0] -= PP[:, l, m] * even[1]
+            out[1] += dPP[:, l, m] * sintheta * even[0]
+            out[2] -= PP[:, l, m] * odd[0]
+        return numpy.where(bad, 0.0, out)
+
+    def _compute_spher_2nd_derivs_at_points(self, R, z, phi, t=0.0):
+        """_compute_spher_2nd_derivs_at_point at flat arrays of points"""
+        if self._tdep:
+            return numpy.array(
+                [
+                    self._compute_spher_2nd_derivs_at_point(*x, t=tt)
+                    for *x, tt in zip(R, z, phi, t)
+                ]
+            ).T.reshape(8, -1)
+        r, theta, phi = coords.cyl_to_spher(R, z, phi)
+        bad = (r == 0.0) | ~numpy.isfinite(r)
+        costheta, sintheta = numpy.cos(theta), numpy.sin(theta)
+        if self._M > 1:  # off the pole, as for one point
+            pole = numpy.fabs(1.0 - costheta * costheta) < 1e-14
+            costheta = numpy.where(pole, numpy.sign(costheta) * (1.0 - 1e-7), costheta)
+            sintheta = numpy.where(pole, numpy.sqrt(1.0 - costheta**2), sintheta)
+        PP, dPP, d2PP = compute_legendre(costheta, self._L, self._M, deriv=2)
+        out = numpy.zeros((8, len(r)))
+        for l, m, even, odd in self._harmonics_at_points(
+            numpy.where(bad, self._rgrid[0], r), phi, 2
+        ):
+            P = PP[:, l, m]
+            dP = -dPP[:, l, m] * sintheta
+            d2P = d2PP[:, l, m] * sintheta**2 - dPP[:, l, m] * costheta
+            out[0] += P * even[2]
+            out[1] += d2P * even[0]
+            out[2] -= m * m * P * even[0]
+            out[3] += dP * even[1]
+            out[4] += P * odd[1]
+            out[5] += dP * odd[0]
+            out[6] += P * even[1]
+            out[7] += dP * even[0]
+        return numpy.where(bad, 0.0, out)
+
+    def _dens_at_points(self, R, z, phi):
+        """_dens_at_point at flat arrays of points"""
+        r, theta, phi = coords.cyl_to_spher(R, z, phi)
+        outside = ~numpy.isfinite(r) | (r > self._rgrid[-1])
+        PP = compute_legendre(numpy.cos(theta), self._L, self._M)
+        r = numpy.clip(r, self._rgrid[0], self._rgrid[-1])
+        out = numpy.zeros(len(r))
+        for l in range(self._L):
+            for m in range(min(l + 1, self._M)):
+                rho = numpy.cos(m * phi) * self._rho_cos_splines[l][m](r)
+                if m > 0:
+                    rho += numpy.sin(m * phi) * self._rho_sin_splines[l][m](r)
+                out += PP[:, l, m] * rho
+        return numpy.where(outside, 0.0, out)
+
     def _R2deriv(self, R, z, phi=0.0, t=0.0):
         return self._evaluate_cyl_2nd_deriv("R2", R, z, phi, t=t)
 
@@ -2438,9 +2584,8 @@ class MultipoleExpansionPotential(
     ###########################################################################
     # Backend (jax/torch) evaluation path.
     #
-    # The numpy path above evaluates the radial functions point-by-point
-    # through the scipy BPoly/spline objects and is kept bit-for-bit
-    # unchanged (the dispatchers below only route non-numpy inputs away from
+    # The numpy path above evaluates the radial functions through the scipy
+    # BPoly/spline objects (the dispatchers below only route non-numpy inputs away from
     # it). For jax/torch arrays the same piecewise polynomials are evaluated
     # in a vectorized, autodiff/jit-friendly way: the BPoly radial integrals
     # are converted once to power-basis (PPoly) coefficient stacks evaluated
