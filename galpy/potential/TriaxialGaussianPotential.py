@@ -11,7 +11,12 @@ import numpy
 from scipy import optimize, special
 
 from ..util import conversion
+from ..util._optional_deps import _JAX_LOADED
 from .EllipsoidalPotential import EllipsoidalPotential
+
+if _JAX_LOADED:
+    import jax.numpy as jnp
+    from jax.scipy.special import erf as _jax_erf
 
 
 class TriaxialGaussianPotential(EllipsoidalPotential):
@@ -98,6 +103,11 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
         # (aligned frame only)
         self.hasC_dxdv3d = self.hasC_dxdv
         self.hasC_dens = self.hasC  # works if mdens is defined, necessary for hasC
+        # The hooks that galpy.df.constantbetadf asks of a potential only exist
+        # for a spherical Gaussian: decided once, here
+        if _JAX_LOADED and self._b == 1.0 and self._c == 1.0:
+            self._rforce_jax = self._rforce_jax_spherical
+            self._ddenstwobetadr = self._ddenstwobetadr_spherical
         return None
 
     def _setup_gl(self, glorder, inner_slope=0.0):
@@ -140,6 +150,76 @@ class TriaxialGaussianPotential(EllipsoidalPotential):
     def _mdens_deriv(self, m):
         """Derivative of the density as a function of m"""
         return -2.0 * m * numpy.exp(-(m**2) / self._twosigma2) / self._twosigma2
+
+    def _rforce_jax_spherical(self, r):
+        """
+        Evaluate the radial force of a spherical Gaussian (b = c = 1) with JAX; available as _rforce_jax for a spherical Gaussian only.
+
+        Parameters
+        ----------
+        r : float or jax array
+            Spherical radius.
+
+        Returns
+        -------
+        float or jax array
+            The radial force -G M(<r) / r^2, with the amplitude.
+
+        Notes
+        -----
+        - With u = r / (sqrt(2) sigma): M(<r) / M = erf(u) - 2 u exp(-u^2) / sqrt(pi), whose two terms cancel at small u; for u < 1/2 the series (4 / sqrt(pi)) sum_n (-1)^n u^(2n+3) / [n! (2n+3)] of the same function is used, to 12 terms.
+        - 2026-12-30 - Written - Bovy (UofT)
+
+        """
+        # self._amp is the mass over (2 pi)^(3/2) sigma^3
+        mass = self._amp * (2.0 * numpy.pi) ** 1.5 * self._sigma**3.0
+        u = r / (numpy.sqrt(2.0) * self._sigma)
+        small = u < 0.5
+        ubig = jnp.where(small, 1.0, u)  # keeps the dead branches finite
+        usmall = jnp.where(small, u, 0.25)
+        closed = _jax_erf(ubig) - 2.0 * ubig * jnp.exp(-(ubig**2.0)) / numpy.sqrt(
+            numpy.pi
+        )
+        # series of the enclosed-mass fraction over u^3
+        series, term = 0.0, 1.0
+        for n in range(12):
+            series = series + term / (2.0 * n + 3.0)
+            term = -term * usmall**2.0 / (n + 1.0)
+        series = 4.0 / numpy.sqrt(numpy.pi) * series
+        # -M(<r) / r^2 = -M frac / (2 sigma^2 u^2)
+        return (
+            -mass
+            / self._twosigma2
+            * jnp.where(small, series * usmall, closed / ubig**2.0)
+        )
+
+    def _ddenstwobetadr_spherical(self, r, beta=0):
+        """
+        Evaluate the radial density derivative x r^(2beta) of a spherical Gaussian (b = c = 1); available as _ddenstwobetadr for a spherical Gaussian only.
+
+        Parameters
+        ----------
+        r : float or jax array
+            Spherical radius.
+        beta : float, optional
+            Power of r in the density derivative. Default is 0.
+
+        Returns
+        -------
+        float or jax array
+            The derivative of the density times r^(2beta).
+
+        Notes
+        -----
+        - 2026-12-30 - Written - Bovy (UofT)
+
+        """
+        return (
+            self._amp
+            * jnp.exp(-(r**2.0) / self._twosigma2)
+            * r ** (2.0 * beta - 1.0)
+            * (2.0 * beta - r**2.0 / self._sigma**2.0)
+        )
 
     def _mass(self, R, z=None, t=0.0):
         if not z is None:

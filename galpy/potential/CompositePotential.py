@@ -256,6 +256,61 @@ class CompositePotential(baseCompositePotential, DissipativeForce, Potential):
             for pot in self._potlist
         )
 
+    def _sum_spherical_hook(self, name, *args, **kwargs):
+        # Sum of a hook that galpy.df's spherical distribution functions ask of
+        # a potential, over the potentials of the combination (each includes
+        # its own amplitude)
+        for pot in self._potlist:
+            if not hasattr(pot, name):
+                raise NotImplementedError(
+                    f"{name} is not implemented for {type(pot).__name__}, so it is not available for a combination that contains it"
+                )
+        return sum(getattr(pot, name)(*args, **kwargs) for pot in self._potlist)
+
+    def _rforce_jax(self, r):
+        """
+        Evaluate the radial force of a combination of spherical potentials with JAX.
+
+        Parameters
+        ----------
+        r : float or jax array
+            Spherical radius.
+
+        Returns
+        -------
+        float or jax array
+            The radial force: the sum of those of the potentials.
+
+        Notes
+        -----
+        - 2026-12-30 - Written - Bovy (UofT)
+
+        """
+        return self._sum_spherical_hook("_rforce_jax", r)
+
+    def _ddenstwobetadr(self, r, beta=0):
+        """
+        Evaluate the radial density derivative x r^(2beta) of a combination of spherical potentials.
+
+        Parameters
+        ----------
+        r : float or jax array
+            Spherical radius.
+        beta : float, optional
+            Power of r in the density derivative. Default is 0.
+
+        Returns
+        -------
+        float or jax array
+            The derivative of the density times r^(2beta): the sum of those of the potentials.
+
+        Notes
+        -----
+        - 2026-12-30 - Written - Bovy (UofT)
+
+        """
+        return self._sum_spherical_hook("_ddenstwobetadr", r, beta=beta)
+
     def _dens(self, R, z, phi=0.0, t=0.0):
         """
         Evaluate the density.
