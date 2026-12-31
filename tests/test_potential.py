@@ -17200,6 +17200,39 @@ def test_pickling_potential_drops_units_wrapper():
     return None
 
 
+# Test the force of PowerSphericalPotentialwCutoff in C against the enclosed mass
+# from scipy, for all ways in which C computes the incomplete gamma function
+def test_powersphericalcutoff_c_force():
+    from scipy import special
+
+    from galpy.potential.interpRZPotential import eval_force_c
+
+    rc = 0.7
+    # (r/rc)^2 below 20: series; above: asymptotic series, or GSL for alpha=-6 and -20
+    r = rc * numpy.sqrt(
+        numpy.array([1e-6, 0.1, 1.0, 5.0, 19.9, 20.1, 22.0, 30.0, 80.0])
+    )
+    for alpha in [2.9, 1.8, 0.0, -6.0, -20.0]:
+        pot = potential.PowerSphericalPotentialwCutoff(amp=1.3, alpha=alpha, rc=rc)
+        a = 1.5 - alpha / 2.0
+        mass = (
+            2.0
+            * numpy.pi
+            * rc ** (3.0 - alpha)
+            * special.gamma(a)
+            * special.gammainc(a, (r / rc) ** 2.0)
+        )
+        force = eval_force_c(pot, r, numpy.zeros_like(r))[0]
+        numpy.testing.assert_allclose(force, -pot._amp * mass / r**2.0, rtol=1e-12)
+        # In a sum, the parameters of the other potentials need to be in the right place
+        both = pot + potential.MiyamotoNagaiPotential(a=0.4, b=0.1)
+        numpy.testing.assert_allclose(
+            eval_force_c(both, r, 0.1 * r)[0],
+            as_numpy(potential.evaluateRforces(both, r, 0.1 * r)),
+            rtol=1e-12,
+        )
+
+
 # Test that the second derivative of 1D potentials is the derivative of
 # their force, for each 1D potential and for a composite
 def test_linear_x2deriv():

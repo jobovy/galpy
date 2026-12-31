@@ -334,7 +334,7 @@ void parse_leapFuncArgs_Full(int npot,
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;
-    case 15: //PowerSphericalwCutoffPotential, 5 arguments
+    case 15: //PowerSphericalwCutoffPotential, 8 arguments
       potentialArgs->potentialEval= &PowerSphericalPotentialwCutoffEval;
       potentialArgs->Rforce= &PowerSphericalPotentialwCutoffRforce;
       potentialArgs->zforce= &PowerSphericalPotentialwCutoffzforce;
@@ -344,7 +344,7 @@ void parse_leapFuncArgs_Full(int npot,
       potentialArgs->z2deriv= &PowerSphericalPotentialwCutoffz2deriv;
       potentialArgs->Rzderiv= &PowerSphericalPotentialwCutoffRzderiv;
       //spherical: phi2deriv, Rphideriv, zphideriv = 0 (leave NULL)
-      potentialArgs->nargs= 5;
+      potentialArgs->nargs= 8;
       potentialArgs->ntfuncs= 0;
       potentialArgs->requiresVelocity= false;
       break;

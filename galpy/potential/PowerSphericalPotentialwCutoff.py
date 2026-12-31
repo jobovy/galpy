@@ -79,6 +79,13 @@ class PowerSphericalPotentialwCutoff(Potential):
         self.hasC_dens = True
         self._nemo_accname = "PowSphwCut"
 
+    def _c_args(self):
+        """Return the parameters for C, without the amplitude: those of the
+        density and the constants in the enclosed mass."""
+        alpha, rc = float(self.alpha), float(self.rc)
+        a = 1.5 - 0.5 * alpha
+        return [alpha, rc, a, special.gamma(a), 2.0 * numpy.pi * rc ** (3.0 - alpha)]
+
     def _evaluate(self, R, z, phi=0.0, t=0.0):
         xp = get_namespace(R, z)
         R, z = coerce_coords(xp, R, z)
