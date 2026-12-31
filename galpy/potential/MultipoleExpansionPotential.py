@@ -1611,16 +1611,20 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
         PP = compute_legendre(numpy.cos(theta), L, M)
         result = 0.0
         if r == 0.0:
+            # limit of the constant density below the grid
+            r = 1e-10 * self._rgrid[0]
             if self._tdep:
                 R_00, _, _ = self._eval_radial_lm_timedep(
-                    self._rgrid[0],
+                    r,
                     t,
                     0,
                     self._I_inner_cos_interp[0][0],
                     self._I_outer_cos_interp[0][0],
                 )
             else:
-                R_00 = float(self._I_outer_cos[0][0](self._rgrid[0]))
+                R_00 = self._eval_R_lm(
+                    r, 0, self._I_inner_cos[0][0], self._I_outer_cos[0][0]
+                )
             return R_00 * PP[0, 0]
         for l in range(L):
             for m in range(min(l + 1, M)):
