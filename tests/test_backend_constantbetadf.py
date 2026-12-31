@@ -42,7 +42,9 @@ from galpy.df import constantbetadf, constantbetaHernquistdf, constantbetaPowerL
 from galpy.potential import (
     DehnenCoreSphericalPotential,
     HernquistPotential,
+    PlummerPotential,
     PowerSphericalPotential,
+    TriaxialGaussianPotential,
 )
 
 
@@ -847,3 +849,42 @@ def test_built_inside_jit_from_plain_parameters():
     numpy.testing.assert_allclose(
         float(gj), (4.0 * fd(5e-4) - fd(1e-3)) / 3.0, rtol=1e-7
     )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_gaussians_in_combination(backend):
+    # A tracer that is a sum of spherical Gaussians in a combination of potentials:
+    # the backend f(E) is numpy's, and differentiates in a Gaussian's sigma
+    def mk(sigma):
+        return constantbetadf(
+            pot=PlummerPotential(amp=2.0, b=1.5)
+            + TriaxialGaussianPotential(amp=1.0, sigma=1.0),
+            denspot=TriaxialGaussianPotential(amp=0.7, sigma=sigma)
+            + TriaxialGaussianPotential(amp=0.3, sigma=1.6),
+            twobeta=-1,
+            rmax=numpy.inf,
+        )
+
+    Es = numpy.array([-1.8, -1.2, -0.6])
+    with use("numpy", force=True):
+        dfg = mk(0.8)
+        ref = dfg.fE(Es)
+        # 4th-order finite difference
+        h = 1e-3
+        fm2, fm1, fp1, fp2 = (mk(0.8 + k * h).fE(Es) for k in (-2, -1, 1, 2))
+        fd = (8.0 * (fp1 - fm1) - (fp2 - fm2)) / (12.0 * h)
+    assert numpy.all(ref > 0.0)
+    got = dfg.fE(_arr(backend, Es))
+    assert _is_backend_array(backend, got)
+    numpy.testing.assert_allclose(as_numpy(got), ref, rtol=1e-8)
+    if backend == "jax":
+        g = jax.jacrev(lambda s: mk(s).fE(jnp.asarray(Es)))(0.8)
+    else:
+        g = torch.autograd.functional.jacobian(
+            lambda s: mk(s).fE(torch.tensor(Es)), torch.tensor(0.8)
+        )
+    numpy.testing.assert_allclose(as_numpy(g), fd, rtol=1e-7)
+    # an axis ratio that is differentiated is not fixed to spherical
+    if backend == "torch":
+        flat = TriaxialGaussianPotential(c=torch.tensor(1.0, requires_grad=True))
+        assert not hasattr(flat, "_ddenstwobetadr")

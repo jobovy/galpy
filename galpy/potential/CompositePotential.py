@@ -3,7 +3,7 @@
 ###############################################################################
 import numpy
 
-from ..backend import get_namespace
+from ..backend import get_namespace, use
 from ..util.conversion import physical_compatible
 from .baseCompositePotential import baseCompositePotential
 from .DissipativeForce import DissipativeForce, _isConservative, _isDissipative
@@ -286,6 +286,61 @@ class CompositePotential(baseCompositePotential, DissipativeForce, Potential):
                 else [a + o for a, o in zip(tot, out)]
             )
         return dict(zip(which, tot))
+
+    def _rforce_jax(self, r):
+        """
+        Evaluate the radial force of a combination of spherical potentials with JAX.
+
+        Parameters
+        ----------
+        r : float or jax array
+            Spherical radius.
+
+        Returns
+        -------
+        float or jax array
+            The radial force: the sum of those of the potentials.
+
+        Notes
+        -----
+        - 2026-12-30 - Written - Bovy (UofT)
+
+        """
+        with use("jax", force=True):  # for those without their own JAX force
+            return sum(
+                pot._rforce_jax(r)
+                if hasattr(pot, "_rforce_jax")
+                else pot.Rforce(r, 0.0, use_physical=False)
+                for pot in self._potlist
+            )
+
+    def _ddenstwobetadr(self, r, beta=0):
+        """
+        Evaluate the radial density derivative x r^(2beta) of a combination of spherical potentials.
+
+        Parameters
+        ----------
+        r : float or array
+            Spherical radius.
+        beta : float, optional
+            Power of r in the density derivative. Default is 0.
+
+        Returns
+        -------
+        float or array
+            The derivative of the density times r^(2beta): the sum of those of the potentials.
+
+        Notes
+        -----
+        - 2026-12-30 - Written - Bovy (UofT)
+
+        """
+        for pot in self._potlist:
+            if not hasattr(pot, "_ddenstwobetadr"):
+                raise NotImplementedError(
+                    f"_ddenstwobetadr is not implemented for {type(pot).__name__}, so it is not available for a combination that contains it"
+                )
+        return sum(pot._ddenstwobetadr(r, beta=beta) for pot in self._potlist)
 
     def _dens(self, R, z, phi=0.0, t=0.0):
         """
