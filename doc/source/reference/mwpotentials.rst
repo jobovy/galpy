@@ -37,6 +37,7 @@ Name             Reference
 ``Sormani22``    `Sormani et al. (2022) <https://ui.adsabs.harvard.edu/abs/2022MNRAS.514L...5S>`__: the bar region
 ``Hunter24``     `Hunter et al. (2024) <https://ui.adsabs.harvard.edu/abs/2024A%26A...692A.216H>`__: the entire Galaxy, optionally with spiral arms
 ``BanikBovy19``  `Banik & Bovy (2019) <https://ui.adsabs.harvard.edu/abs/2019MNRAS.484.2009B>`__: ``MWPotential2014`` with a bar instead of its bulge
+``Khalil25``     `Khalil et al. (2025) <https://ui.adsabs.harvard.edu/abs/2025A%26A...699A.263K>`__: the plane of the disk, with a bar and two sets of spiral arms
 ===============  =========================================================================
 
 For example,
@@ -55,3 +56,5 @@ another pattern speed or angle of the bar. Only the first use of a model takes t
 .. autofunction:: galpy.potential.mwpotentials.bar.define_hunter24_model
 
 .. autofunction:: galpy.potential.mwpotentials.bar.define_banikbovy19_model
+
+.. autofunction:: galpy.potential.mwpotentials.bar.define_khalil25_model
