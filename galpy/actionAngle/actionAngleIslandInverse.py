@@ -24,18 +24,29 @@ from .actionAngleInverse import actionAngleInverse
 from .actionAngleLiftInverse import _fourier_sum, _LiftedTorus, _TorusGrid
 
 
-def _loop_crossings(R, vR, nmax=12, frac=0.8):
+def _loop_crossings(R, vR, nmax=32, frac=0.8):
     """The number of crossings of the surface of section per loop of a
     trapped orbit, from (R, vR) at its crossings: the smallest n > 1 for
     which every n-th crossing stays in one island of the section (a spread
-    below frac of that of all crossings), and otherwise 1"""
+    below frac of that of all crossings, which the first half of the
+    crossings has as well: the crossings of a torus whose rotation is
+    close to 1/n drift apart instead), and otherwise 1"""
     x = numpy.array([(R - R.mean()) / R.std(), (vR - vR.mean()) / vR.std()])
-    for n in range(2, nmax + 1):
-        spread = [
-            ((x[:, i::n] - x[:, i::n].mean(axis=1, keepdims=True)) ** 2).sum(axis=0)
+
+    def spread(x, n):
+        return max(
+            numpy.sqrt(
+                ((x[:, i::n] - x[:, i::n].mean(axis=1, keepdims=True)) ** 2)
+                .sum(axis=0)
+                .mean()
+                / 2.0
+            )
             for i in range(n)
-        ]
-        if max(numpy.sqrt(s.mean() / 2.0) for s in spread) < frac:
+        )
+
+    for n in range(2, nmax + 1):
+        s = spread(x, n)
+        if s < frac and spread(x[:, : x.shape[1] // 2], n) > 0.75 * s:
             return n
     return 1
 
@@ -259,7 +270,6 @@ class actionAngleIslandInverse(actionAngleInverse):
             raise OSError("Must specify pot= for actionAngleIslandInverse")
         self._pot = _check_potential_list_and_deprecate(pot)
         auto = nmodes is None
-        Ml, Mf = nmodes or (32, 128)
         seed = _SeedOrbit(
             self._pot,
             [
@@ -270,7 +280,10 @@ class actionAngleIslandInverse(actionAngleInverse):
         Lz = float(orbit.R(use_physical=False) * orbit.vT(use_physical=False))
         # the loop: the crossings of z = 0 that the orbit repeats, and their period
         tc, Rc, vRc = seed.section(2048)
-        tc = tc[:: _loop_crossings(Rc, vRc)]
+        ncross = _loop_crossings(Rc, vRc)
+        tc = tc[::ncross]
+        # (a loop of many crossings starts with more modes in its angle)
+        Ml, Mf = nmodes or (32, max(128, 32 * 2 ** int(numpy.ceil(numpy.log2(ncross)))))
         w0 = 2.0 * numpy.pi / numpy.polyfit(numpy.arange(len(tc)), tc, 1)[0]
         # the libration: the strongest line of R at fixed phases of the loop
         _, X = seed.sample(w0, 1024, 8)
