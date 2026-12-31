@@ -86,9 +86,10 @@ def compile(source, headers, arch):
     -----
     - 2026-12-31 - Written - Bovy (UofT)
     """
-    # No fused multiply-adds: the same arithmetic as galpy's C on the CPU
+    # On an H100, with fewer registers, more threads fit at the same time (see
+    # _BLOCKS_PER_PROCESSOR in integrate.py), which makes dop853 faster
     return _compile(
         source,
         tuple(sorted(headers.items())),
-        (f"-arch={arch}", "-default-device", "-fmad=false"),
+        (f"-arch={arch}", "-default-device", "-fmad=true", "-maxrregcount=80"),
     )

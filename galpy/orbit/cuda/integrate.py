@@ -7,7 +7,7 @@ from ..integrateFullOrbit import _parse_tol
 from . import driver, nvrtc, source
 
 _THREADS = 128  # in a block
-_BLOCKS_PER_PROCESSOR = 2  # what fits on a multiprocessor
+_BLOCKS_PER_PROCESSOR = 6  # what fits on a multiprocessor of an H100
 
 
 def check_cuda(pot, dim, t):
