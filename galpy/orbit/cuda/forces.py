@@ -40,7 +40,7 @@ def evaluate_forces(pot, R, z, phi=0.0, t=0.0):
         program,
         "forces",
         [points[0].size, points],
-        (3, points[0].size),
+        numpy.empty((3, points[0].size)),
         constants={"galpy_args": args},
     )
     return out.reshape((3, *points.shape[1:]))

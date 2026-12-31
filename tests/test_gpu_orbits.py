@@ -4,6 +4,7 @@
 import ctypes
 import ctypes.util
 import importlib.util
+import re
 import shutil
 import subprocess
 import types
@@ -33,6 +34,7 @@ _CPU_PRELUDE = """
 #define __forceinline__ inline
 static int atomicAdd(int * value,int n) { *value+= n; return *value-n; }
 extern "C" { struct { int x; } blockIdx, blockDim, threadIdx; }
+#include "pow.h"
 """
 _SYSTEM_HEADERS = ("math.h", "stdbool.h", "stdio.h", "stdlib.h", "string.h")
 _INT, _DOUBLE, _POINTER = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
@@ -272,6 +274,30 @@ def test_dop853(device):
         assert numpy.amax(numpy.fabs(difference)) < 1e-8, (
             f"Orbits on the GPU differ by {numpy.amax(numpy.fabs(difference))}"
         )
+
+
+# Test the powers that are written out for the GPU against Python's
+def test_powers(tmp_path):
+    compiler = shutil.which("c++") or shutil.which("g++")
+    if compiler is None:
+        pytest.skip("No C++ compiler")
+    header = source.headers()["pow.h"]
+    powers = [float(y) for y in re.findall(r"y == (-?[\d.]+)", header)]
+    assert len(powers) > 10
+    (tmp_path / "pow.h").write_text(header)
+    (tmp_path / "code.cpp").write_text(
+        _CPU_PRELUDE + 'extern "C" double power(double x,double y){return pow(x,y);}'
+    )
+    subprocess.run(
+        [compiler, "-shared", "-fPIC", "-o", "code.so", "code.cpp", "-I."],
+        cwd=tmp_path,
+        check=True,
+    )
+    power = ctypes.CDLL(str(tmp_path / "code.so")).power
+    power.restype, power.argtypes = _DOUBLE, (_DOUBLE, _DOUBLE)
+    for y in [*powers, 0.3, -7.0]:
+        for x in [1e-3, 0.7, 1.0, 123.4]:
+            assert abs(power(x, y) / x**y - 1.0) < 1e-15 * 4, f"{x}**{y}"
 
 
 # Test that integrating in parts, because of the memory, gives the same

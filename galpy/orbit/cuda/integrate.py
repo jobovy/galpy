@@ -91,7 +91,7 @@ def integrateFullOrbit_cuda(pot, yo, t, int_method="dop853_cuda", rtol=None, ato
         blocks = min(
             -(-len(part) // _THREADS), _BLOCKS_PER_PROCESSOR * driver.processors()
         )
-        out[start : start + chunk] = driver.run(
+        driver.run(
             program,
             int_method.replace("_cuda", ""),
             [
@@ -103,7 +103,7 @@ def integrateFullOrbit_cuda(pot, yo, t, int_method="dop853_cuda", rtol=None, ato
                 atol,
                 numpy.zeros(1, dtype=numpy.int32),
             ],
-            (len(part), len(t), 6),
+            out[start : start + chunk],
             constants={"galpy_args": args},
             threads=_THREADS,
             blocks=blocks,
