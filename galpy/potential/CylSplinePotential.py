@@ -5,6 +5,7 @@
 ###############################################################################
 import functools
 import inspect
+import warnings
 
 import numpy
 from numpy.polynomial import legendre, polynomial
@@ -34,7 +35,7 @@ from ..backend._namespaces import (
     under_trace,
 )
 from ..backend.interpolate import _index_dtype, _take
-from ..util import conversion
+from ..util import conversion, galpyWarning
 from ..util.special import sph_harm_normalization
 from .MultipoleExpansionPotential import MultipoleExpansionPotential, _dens_on_grid
 from .Potential import (
@@ -59,6 +60,7 @@ _BSPLINES = numpy.stack(
     ]
 )
 
+_MAX_MISMATCH = 0.03  # largest mismatch at the edge of the grid without a warning
 _N_OUTSIDE = 5  # multipoles in the fit outside of the grid, per harmonic
 _CHUNK = 20000  # points times harmonics evaluated at the same time
 _FAR = 100.0  # Poisson's equation is solved out to this times the size of the grid
@@ -225,7 +227,7 @@ class CylSplinePotential(Potential):
 
     with :math:`\Phi_m(R,z) = \left(R/\sqrt{R^2+R_s^2}\right)^{p_m}\,g_m(u,v)`, where :math:`g_m` is a quintic tensor-product spline in :math:`u = \mathrm{arcsinh}(R/R_s)` and :math:`v = \mathrm{arcsinh}(|z|/z_s)`. The power :math:`p_m` is 0 for m=0, 1 for odd m, and 2 for even m, such that the potential is regular at R=0. The forces, second derivatives, and density are the exact derivatives of the potential, so they are all consistent with each other. The splines start at z=0, such that the kink that a thin disk has in the vertical derivatives of its density is represented exactly.
 
-    Outside of the grid, each harmonic is a sum of multipoles that decline like those of the potential of a density that is zero there or that falls as a power law, fit to the potential and the forces at the edge of the grid. The potential and forces are therefore only approximately continuous at the edge, and the grid should cover the region of interest.
+    Outside of the grid, each harmonic is a sum of multipoles that decline like those of the potential of a density that is zero there or that falls as a power law, fit to the potential and the forces at the edge of the grid. The potential and forces are therefore only approximately continuous at the edge, and the grid should cover the region of interest. They are only accurate if Rmax and zmax are similar, also for a thin disk; the scales Rscale and zscale give the grid its resolution near the disk.
     """
 
     def __init__(
@@ -333,7 +335,7 @@ class CylSplinePotential(Potential):
         # makes roundoff in Phi_m near R=0 large
         self._powers = numpy.where(self._ms > 0, 2 - self._ms % 2, 0)
         self._setup_splines(xp, Phi[: self._M])
-        self._setup_outside(xp)
+        self._setup_outside(xp, Phi)
         if _normalize_requested(normalize):
             self.normalize(normalize)
         self.hasC = True
@@ -982,7 +984,7 @@ class CylSplinePotential(Potential):
 
         return [derivative(*o) for o in orders]
 
-    def _setup_outside(self, xp):
+    def _setup_outside(self, xp, Phi):
         """Fit the multipoles that represent the potential outside of the grid"""
         # Fit the potential and forces at points on the edge equidistant in angle
         theta = numpy.linspace(0.0, numpy.pi / 2.0, 101)
@@ -1051,6 +1053,26 @@ class CylSplinePotential(Potential):
         self._outside_coeffs = xp.stack(
             [xp.matmul(const(pinv(A[:, m])), target[:, m]) for m in range(self._M)]
         )
+        if host:
+            self._check_outside(A, values, as_numpy_constant(Phi))
+        return None
+
+    def _check_outside(self, A, target, Phi):
+        """Warn when the potential outside of the grid does not match that inside"""
+        # Mismatch of the potential and of r times the forces at the edge
+        mismatch = numpy.einsum(
+            "nmt,mtk->nmk", A, as_numpy_constant(self._outside_coeffs)
+        )
+        largest = max(numpy.amax(numpy.fabs(Phi)), 1e-300)
+        mismatch = numpy.amax(numpy.fabs(mismatch - target)) / largest
+        if mismatch > _MAX_MISMATCH:
+            warnings.warn(
+                "The potential of CylSplinePotential outside of its grid differs by "
+                f"{100.0 * mismatch:.0f}% of its largest value from that inside at the "
+                "edge of the grid; this happens when zmax is much smaller than Rmax or "
+                "the other way around: use a larger grid",
+                galpyWarning,
+            )
         return None
 
     def _outside_basis(self, xp, R, z, orders, slope, M):
