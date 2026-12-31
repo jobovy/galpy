@@ -172,6 +172,28 @@ def _supported_potentials():
         p.PowerSphericalPotentialwCutoff(alpha=-6.0, rc=0.3),
         p.PseudoIsothermalPotential(a=0.7),
         p.SoftenedNeedleBarPotential(a=1.3, b=0.2, c=0.3, omegab=1.3, pa=0.4),
+        *_wrapper_potentials(),
+    ]
+
+
+def _wrapper_potentials():
+    p = potential
+    bar = p.SoftenedNeedleBarPotential(a=1.3, b=0.2, c=0.3, omegab=0.0)
+    disk = p.MiyamotoNagaiPotential(a=0.5, b=0.1)
+    return [
+        p.CorotatingRotationWrapperPotential(pot=bar, vpo=1.1, beta=-0.2, to=3.0),
+        p.CylindricallySeparablePotentialWrapper(pot=disk, Rp=1.1),
+        p.DehnenSmoothWrapperPotential(pot=bar, tform=-5.0, tsteady=20.0),
+        p.GaussianAmplitudeWrapperPotential(pot=bar + disk, to=3.0, sigma=8.0),
+        p.KuzminLikeWrapperPotential(pot=p.LogarithmicHaloPotential(), a=0.4, b=0.1),
+        p.SolidBodyRotationWrapperPotential(pot=bar + disk, omega=1.3, pa=0.4),
+        # a wrapper in a wrapper, next to a potential that isn't a wrapper
+        p.DehnenSmoothWrapperPotential(
+            pot=p.SolidBodyRotationWrapperPotential(pot=bar + disk, omega=1.3) + disk,
+            tform=-5.0,
+            tsteady=20.0,
+            decay=True,
+        ),
     ]
 
 
@@ -228,8 +250,16 @@ def test_forces_unsupported():
         (potential.MultipoleExpansionPotential(), "MultipoleExpansionPotential"),
         (potential.TwoPowerSphericalPotential(alpha=1.3), "TwoPowerSpherical"),
         (
-            potential.DehnenSmoothWrapperPotential(pot=potential.NFWPotential()),
-            "DehnenSmoothWrapper",
+            potential.DehnenSmoothWrapperPotential(
+                pot=potential.TwoPowerSphericalPotential(alpha=1.3)
+            ),
+            "TwoPowerSpherical",
+        ),
+        (
+            potential.RotateAndTiltWrapperPotential(
+                pot=potential.NFWPotential(), offset=[0.1, 0.0, 0.0]
+            ),
+            "RotateAndTiltWrapper",
         ),
     ):
         with pytest.raises(NotImplementedError, match=name):
@@ -254,11 +284,20 @@ def _initial_conditions(n):
 def test_dop853(device):
     bar = potential.DehnenBarPotential(tform=-1.0, tsteady=2.0)
     yo = _initial_conditions(150)
+    needle = potential.SoftenedNeedleBarPotential(
+        amp=0.1, a=0.5, b=0.1, c=0.1, omegab=0.0
+    )
+    wrapped_bar = potential.DehnenSmoothWrapperPotential(
+        pot=potential.SolidBodyRotationWrapperPotential(pot=needle, omega=1.3),
+        tform=1.0,
+        tsteady=3.0,
+    )
     for pot, t in (
         (potential.MWPotential2014, numpy.linspace(0.0, 10.0, 101)),
         (potential.MWPotential2014, numpy.linspace(0.0, -10.0, 11)),
         (potential.MWPotential2014 + bar, numpy.array([0.0, 0.01, 0.5, 3.0, 5.0])),
         (potential.LogarithmicHaloPotential(q=0.8, core=0.1), numpy.array([0.0, 5.0])),
+        (potential.MWPotential2014 + wrapped_bar, numpy.linspace(0.0, 8.0, 5)),
     ):
         orbits, err = integrate.integrateFullOrbit_cuda(
             pot, yo, t, rtol=1e-12, atol=1e-12
