@@ -18202,8 +18202,6 @@ def test_actionAngleStaeckel_inverse_nearaxis():
 
 def test_actionAngleStaeckel_interp():
     # setup_interp=True: everything from the interpolated tori of a family
-    from astropy import units
-
     from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
     from galpy.orbit import Orbit
     from galpy.potential import MWPotential2014
@@ -18213,7 +18211,7 @@ def test_actionAngleStaeckel_interp():
     setup = {"pot": MWPotential2014, "delta": 0.45}
     direct = actionAngleStaeckel(u0="torus", **setup)
     interp = actionAngleStaeckel(
-        setup_interp=True, Rmax=12.0 * units.kpc, Rinf=5.0, ro=ro, vo=vo, **setup
+        setup_interp=True, Rmax=1.5, Rinf=5.0, ro=ro, vo=vo, **setup
     )
     interp.turn_physical_off()
     rng = numpy.random.default_rng(1)
