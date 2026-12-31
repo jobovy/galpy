@@ -1050,7 +1050,8 @@ at release.]
 
 - [slot 96]
 
-- [slot 97]
+- ``MultipoleExpansionPotential`` evaluates arrays of points at once in Python, 20 to 60
+  times faster for a few hundred points.
 
 - [slot 98]
 
