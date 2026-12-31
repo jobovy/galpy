@@ -705,8 +705,11 @@ class CylSplinePotential(Potential):
             self._splines.append(NdBSpline((tu, tv), coeffs, _K))
         return None
 
-    def _harmonics_inside(self, R, z, dR, dz):
-        """d^(dR+dz) Phi_m / dR^dR dz^dz inside of the grid, shape (len(R),M,2)"""
+    def _harmonics_inside(self, R, z, orders):
+        """
+        d^(dR+dz) Phi_m / dR^dR dz^dz inside of the grid for each (dR,dz) in orders,
+        each with shape (len(R),M,2)
+        """
         absz = numpy.fabs(z)
         uv = numpy.stack(
             [numpy.arcsinh(R / self._Rscale), numpy.arcsinh(absz / self._zscale)],
@@ -714,38 +717,41 @@ class CylSplinePotential(Potential):
         )
         sgn = numpy.where(z < 0.0, -1.0, 1.0)[:, None, None]
 
+        @functools.cache
         def g(nu, nv):
             out = self._splines[0](uv, nu=(nu, nv)) * sgn**nv
             if not self._zsym:
                 out += self._splines[1](uv, nu=(nu, nv)) * sgn ** (nv + 1)
             return out
 
-        # The derivatives with respect to z of g for each order in u
-        if dz == 0:
-            gz = lambda nu: g(nu, 0)
-        else:
-            dv = (1.0 / numpy.hypot(absz, self._zscale))[:, None, None]
-            if dz == 1:
-                gz = lambda nu: g(nu, 1) * dv
-            else:
-                d2v = -z[:, None, None] * dv**3
-                gz = lambda nu: g(nu, 2) * dv**2 + g(nu, 1) * d2v
-        # Those with respect to R of tanh(u)^p g
+        du = (1.0 / numpy.hypot(R, self._Rscale))[:, None, None]
+        dv = (1.0 / numpy.hypot(absz, self._zscale))[:, None, None]
+        R, z = R[:, None, None], z[:, None, None]
         p = self._powers[None, :, None]
-        th = (R / numpy.hypot(R, self._Rscale))[:, None, None]
+        th = R * du
         f = th**p
-        if dR == 0:
-            return f * gz(0)
         sech2 = 1.0 - th**2
         df = p * th ** numpy.maximum(p - 1, 0) * sech2
-        du = (1.0 / numpy.hypot(R, self._Rscale))[:, None, None]
-        if dR == 1:
-            return (df * gz(0) + f * gz(1)) * du
-        d2f = p * (p - 1) * sech2**2 - 2.0 * p * f * sech2
-        g0, g1 = gz(0), gz(1)
-        return (d2f * g0 + 2.0 * df * g1 + f * gz(2)) * du**2 - (df * g0 + f * g1) * R[
-            :, None, None
-        ] * du**3
+
+        def deriv(dR, dz):
+            # The derivatives with respect to z of g for each order in u
+            if dz == 0:
+                gz = lambda nu: g(nu, 0)
+            elif dz == 1:
+                gz = lambda nu: g(nu, 1) * dv
+            else:
+                gz = lambda nu: g(nu, 2) * dv**2 - g(nu, 1) * z * dv**3
+            # Those with respect to R of tanh(u)^p g
+            if dR == 0:
+                return f * gz(0)
+            first = df * gz(0) + f * gz(1)
+            if dR == 1:
+                return first * du
+            d2f = p * (p - 1) * sech2**2 - 2.0 * p * f * sech2
+            second = d2f * gz(0) + 2.0 * df * gz(1) + f * gz(2)
+            return second * du**2 - first * R * du**3
+
+        return [deriv(*order) for order in orders]
 
     def _setup_outside(self):
         """Fit the multipoles that represent the potential outside of the grid"""
@@ -759,7 +765,10 @@ class CylSplinePotential(Potential):
         r = numpy.hypot(R, z)[:, None, None]
         orders = ((0, 0), (1, 0), (0, 1))
         target = numpy.concatenate(
-            [self._harmonics_inside(R, z, *o) * r ** sum(o) for o in orders]
+            [
+                h * r ** sum(o)
+                for h, o in zip(self._harmonics_inside(R, z, orders), orders)
+            ]
         )
 
         def fit(slope, M):
@@ -859,34 +868,45 @@ class CylSplinePotential(Potential):
             ]
         )
 
-    def _harmonics(self, R, z, dR, dz):
-        """d^(dR+dz) Phi_m / dR^dR dz^dz for 1D arrays, shape (len(R),M,2)"""
-        out = numpy.empty((len(R), self._M, 2))
+    def _harmonics(self, R, z, orders):
+        """
+        d^(dR+dz) Phi_m / dR^dR dz^dz for 1D arrays and each (dR,dz) in orders,
+        shape (len(orders),len(R),M,2)
+        """
+        out = numpy.empty((len(orders), len(R), self._M, 2))
         inside = (R <= self._Rmax) & (numpy.fabs(z) <= self._zmax)
         if numpy.any(inside):
-            out[inside] = self._harmonics_inside(R[inside], z[inside], dR, dz)
+            out[:, inside] = self._harmonics_inside(R[inside], z[inside], orders)
         if not numpy.all(inside):
-            basis = self._outside_basis(
-                R[~inside], z[~inside], dR, dz, self._slope, self._M
-            )
-            out[~inside] = numpy.einsum("nmt,mtk->nmk", basis, self._outside_coeffs)
+            for o, order in zip(out, orders):
+                basis = self._outside_basis(
+                    R[~inside], z[~inside], *order, self._slope, self._M
+                )
+                o[~inside] = numpy.einsum("nmt,mtk->nmk", basis, self._outside_coeffs)
         return out
 
-    def _derivative(self, R, z, phi, dR=0, dz=0, dphi=0):
-        """d^(dR+dz+dphi) Phi / dR^dR dz^dz dphi^dphi, for scalars or arrays"""
-        phi = 0.0 if phi is None else phi
-        R, z, phi = numpy.broadcast_arrays(
-            *(numpy.asarray(x, float) for x in (R, z, phi))
-        )
-        harm = self._harmonics(R.ravel(), z.ravel(), dR, dz)
+    def _sum_harmonics(self, harm, phi, dphi=0):
+        """Sum of the harmonics, or its dphi-th derivative with respect to phi"""
         # dphi derivatives shift the phase by dphi pi/2
-        arg = self._ms * phi.ravel()[:, None] + dphi * numpy.pi / 2.0
+        arg = self._ms * phi[:, None] + dphi * numpy.pi / 2.0
         fac = self._ms.astype(float) ** dphi
-        out = numpy.sum(
+        return numpy.sum(
             fac * (harm[..., 0] * numpy.cos(arg) + harm[..., 1] * numpy.sin(arg)),
             axis=-1,
         )
-        return out.reshape(R.shape)[()]
+
+    @staticmethod
+    def _flat(R, z, phi):
+        """The coordinates as 1D arrays, and their shape"""
+        phi = 0.0 if phi is None else phi
+        coords = numpy.broadcast_arrays(*(numpy.asarray(x, float) for x in (R, z, phi)))
+        return *(x.ravel() for x in coords), coords[0].shape
+
+    def _derivative(self, R, z, phi, dR=0, dz=0, dphi=0):
+        """d^(dR+dz+dphi) Phi / dR^dR dz^dz dphi^dphi, for scalars or arrays"""
+        R, z, phi, shape = self._flat(R, z, phi)
+        harm = self._harmonics(R, z, [(dR, dz)])[0]
+        return self._sum_harmonics(harm, phi, dphi).reshape(shape)[()]
 
     def _evaluate(self, R, z, phi=0.0, t=0.0):
         return self._derivative(R, z, phi)
@@ -921,20 +941,16 @@ class CylSplinePotential(Potential):
     def _dens(self, R, z, phi=0.0, t=0.0):
         # Poisson's equation; on the axis, dPhi/dR / R + d2Phi/dphi2 / R^2 is
         # d2Phi/dR2 averaged over phi, plus terms that cancel for m > 0
-        R = numpy.asarray(R, dtype=float)
+        R, z, phi, shape = self._flat(R, z, phi)
+        harm, dR, d2R, d2z = self._harmonics(R, z, [(0, 0), (1, 0), (2, 0), (0, 2)])
         onaxis = R < 1e-4 * self._Rscale
-        invR = 1.0 / numpy.where(onaxis, 1.0, R)
-        d2R = self._R2deriv(R, z, phi)
-        axis = 0.0
-        if numpy.any(onaxis):
-            Rb, zb = numpy.broadcast_arrays(R, numpy.asarray(z, dtype=float))
-            axis = 2.0 * self._harmonics(Rb.ravel(), zb.ravel(), 2, 0)[:, 0, 0]
-            axis = axis.reshape(Rb.shape)
-        away = (
-            d2R - self._Rforce(R, z, phi) * invR + self._phi2deriv(R, z, phi) * invR**2
-        )
-        lap = numpy.where(onaxis, axis, away) + self._z2deriv(R, z, phi)
-        return (lap / 4.0 / numpy.pi)[()]
+        invR = (1.0 / numpy.where(onaxis, 1.0, R))[:, None, None]
+        m2 = self._ms[:, None] ** 2.0
+        lap = d2R + dR * invR - m2 * harm * invR**2
+        lap[onaxis] = 0.0
+        lap[onaxis, 0] = 2.0 * d2R[onaxis, 0]
+        out = self._sum_harmonics(lap + d2z, phi)
+        return (out / 4.0 / numpy.pi).reshape(shape)[()]
 
     def OmegaP(self):
         return 0

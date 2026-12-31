@@ -12,15 +12,13 @@ def expexp_dens(R, z, Rd, zd, Sigma0):
 
 def expexp_dens_with_hole(R, z, Rd, Rm, zd, Sigma0):
     """rho(R,z) = Sigma0 / (4zd) exp(-Rm/R-R/Rd-|z|/zd)"""
-    if R == 0.0:
-        return 0.0
+    R = numpy.maximum(R, 1e-300)  # density is zero at R=0
     return Sigma0 / (2 * zd) * numpy.exp(-Rm / R - R / Rd - numpy.fabs(z) / zd)
 
 
 def expsech2_dens_with_hole(R, z, Rd, Rm, zd, Sigma0):
     """rho(R,z) = Sigma0 / (4zd) exp(-Rm/R-R/Rd)*sech(z/[2zd])^2"""
-    if R == 0.0:
-        return 0.0
+    R = numpy.maximum(R, 1e-300)  # density is zero at R=0
     return (
         Sigma0 / (4 * zd) * numpy.exp(-Rm / R - R / Rd) / numpy.cosh(z / (2 * zd)) ** 2
     )
