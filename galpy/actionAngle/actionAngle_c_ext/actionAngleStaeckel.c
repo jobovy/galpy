@@ -29,6 +29,8 @@
 #endif
 #include <integrateFullOrbit.h>
 #include <actionAngle.h>
+// Orbits whose turning points lie beyond this are considered unbound
+#define _MAXTURN 1e6
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -2692,7 +2694,7 @@ void calcUminUmax(int ndata,
 	}
 	u_lo= *(ux+ii) + 0.000001;
 	u_hi= 1.1 * (*(ux+ii) + 0.000001);
-	while ( GSL_FN_EVAL(JRRoot+tid,u_hi) >= 0. && u_hi < asinh(37.5/ *(delta+ii*delta_stride))) {
+	while ( GSL_FN_EVAL(JRRoot+tid,u_hi) >= 0. && u_hi < asinh(_MAXTURN/ *(delta+ii*delta_stride))) {
 	  u_lo= u_hi; //this makes sure that brent evaluates using previous
 	  u_hi*= 1.1;
 	}
@@ -2766,7 +2768,7 @@ void calcUminUmax(int ndata,
       //Find starting points for maximum
       u_lo= *(ux+ii);
       u_hi= 1.1 * *(ux+ii);
-      while ( GSL_FN_EVAL(JRRoot+tid,u_hi) > 0. && u_hi < asinh(37.5/ *(delta+ii*delta_stride))) {
+      while ( GSL_FN_EVAL(JRRoot+tid,u_hi) > 0. && u_hi < asinh(_MAXTURN/ *(delta+ii*delta_stride))) {
 	u_lo= u_hi; //this makes sure that brent evaluates using previous
 	u_hi*= 1.1;
       }

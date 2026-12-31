@@ -26,6 +26,8 @@
 #endif
 #include <integrateFullOrbit.h>
 #include <actionAngle.h>
+// Orbits whose turning points lie beyond this are considered unbound
+#define _MAXTURN 1e6
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -413,7 +415,7 @@ void calcRapRperi(int ndata,
 	*(rperi+ii)= *(R+ii);
 	R_lo= *(R+ii) + 0.0000001;
 	R_hi= 1.1 * (*(R+ii) + 0.0000001);
-	while ( GSL_FN_EVAL(JRRoot+tid,R_hi) >= 0. && R_hi < 37.5) {
+	while ( GSL_FN_EVAL(JRRoot+tid,R_hi) >= 0. && R_hi < _MAXTURN) {
 	  R_lo= R_hi; //this makes sure that brent evaluates using previous
 	  R_hi*= 1.1;
 	}
@@ -487,7 +489,7 @@ void calcRapRperi(int ndata,
       //Find starting points for maximum
       R_lo= *(R+ii);
       R_hi= 1.1 * *(R+ii);
-      while ( GSL_FN_EVAL(JRRoot+tid,R_hi) > 0. && R_hi < 37.5) {
+      while ( GSL_FN_EVAL(JRRoot+tid,R_hi) > 0. && R_hi < _MAXTURN) {
 	R_lo= R_hi; //this makes sure that brent evaluates using previous
 	R_hi*= 1.1;
       }
@@ -578,7 +580,7 @@ void calcZmax(int ndata,
     else {
       z_lo= fabs ( *(z+ii) );
       z_hi= ( *(z+ii) == 0. ) ? 0.1: 1.1 * fabs( *(z+ii) );
-      while ( GSL_FN_EVAL(JzRoot+tid,z_hi) >= 0. && z_hi < 37.5) {
+      while ( GSL_FN_EVAL(JzRoot+tid,z_hi) >= 0. && z_hi < _MAXTURN) {
 	z_lo= z_hi; //this makes sure that brent evaluates using previous
 	z_hi*= 1.1;
       }
