@@ -5,18 +5,20 @@
 ###############################################################################
 import functools
 import inspect
+import warnings
 
 import numpy
 from numpy.polynomial import legendre, polynomial
 from scipy import linalg
 from scipy.interpolate import BSpline, NdBSpline
 
-from ..util import conversion
+from ..util import conversion, galpyWarning
 from ..util.special import sph_harm_normalization
 from .MultipoleExpansionPotential import MultipoleExpansionPotential
 from .Potential import Potential, _isNonAxi, evaluateDensities, evaluatePotentials
 
 _K = 5  # spline degree
+_MAX_MISMATCH = 0.03  # largest mismatch at the edge of the grid without a warning
 _N_OUTSIDE = 5  # multipoles in the fit outside of the grid, per harmonic
 _FAR = 100.0  # Poisson's equation is solved out to this times the size of the grid
 
@@ -60,10 +62,13 @@ def _spline_matrix(n, h, left, skip_first=False):
     return t, out
 
 
-def _azimuths(M, phi_order, phisym):
+def _azimuths(M, phi_order, phisym, nonaxi):
     """Azimuths at which to evaluate a function to obtain its first M harmonics, their weights in averages over azimuth, and the matrix that gives the cosine and sine parts of the harmonics, shape (M,2,number of azimuths)"""
-    n = 1 if M == 1 else 4 * M if phi_order is None else phi_order
-    if phisym and M > 1:
+    if phi_order is None:
+        n = max(4 * M, 32) if nonaxi or M > 1 else 1
+    else:
+        n = phi_order
+    if phisym and n > 1:
         n = -(-n // 4)  # intervals between 0 and pi/2
         phi, weights = numpy.pi / 2.0 * numpy.arange(n + 1) / n, numpy.ones(n + 1) / n
         weights[[0, -1]] /= 2.0
@@ -149,7 +154,7 @@ class CylSplinePotential(Potential):
 
     with :math:`\Phi_m(R,z) = \left(R/\sqrt{R^2+R_s^2}\right)^{p_m}\,g_m(u,v)`, where :math:`g_m` is a quintic tensor-product spline in :math:`u = \mathrm{arcsinh}(R/R_s)` and :math:`v = \mathrm{arcsinh}(|z|/z_s)`. The power :math:`p_m` is 0 for m=0, 1 for odd m, and 2 for even m, such that the potential is regular at R=0. The forces, second derivatives, and density are the exact derivatives of the potential, so they are all consistent with each other. The splines start at z=0, such that the kink that a thin disk has in the vertical derivatives of its density is represented exactly.
 
-    Outside of the grid, each harmonic is a sum of multipoles that decline like those of the potential of a density that is zero there or that falls as a power law, fit to the potential and the forces at the edge of the grid. The potential and forces are therefore only approximately continuous at the edge, and the grid should cover the region of interest.
+    Outside of the grid, each harmonic is a sum of multipoles that decline like those of the potential of a density that is zero there or that falls as a power law, fit to the potential and the forces at the edge of the grid. The potential and forces are therefore only approximately continuous at the edge, and the grid should cover the region of interest. They are only accurate if Rmax and zmax are similar, also for a thin disk; the scales Rscale and zscale give the grid its resolution near the disk.
     """
 
     def __init__(
@@ -242,7 +247,7 @@ class CylSplinePotential(Potential):
         # makes roundoff in Phi_m near R=0 large
         self._powers = numpy.where(self._ms > 0, 2 - self._ms % 2, 0)
         self._setup_splines(Phi[: self._M])
-        self._setup_outside()
+        self._setup_outside(max(numpy.amax(big), 1e-300))
         if normalize or (
             isinstance(normalize, (int, float)) and not isinstance(normalize, bool)
         ):
@@ -342,7 +347,7 @@ class CylSplinePotential(Potential):
         phisym : bool, optional
             Whether the potential is symmetric around both x=0 and y=0, like that of a bar that is aligned with these axes. It is then only evaluated in a quarter of all azimuths and only even harmonics are computed.
         phi_order : int, optional
-            Number of azimuths at which the potential is evaluated to compute the harmonics. Default: 4M.
+            Number of azimuths at which the potential is evaluated to compute the harmonics. Default: 4M, but at least 32; 1 for an axisymmetric function if M=1.
         t : float or Quantity, optional
             Time at which to evaluate the potential.
         amp : float, optional
@@ -370,10 +375,11 @@ class CylSplinePotential(Potential):
             for x in (Rmax, zmax, Rscale, zscale)
         )
         t = conversion.parse_time(t, ro=units["ro"], vo=units["vo"])
+        nonaxi = _isNonAxi(pot)
         if M is None:
-            M = 13 if _isNonAxi(pot) else 1
+            M = 13 if nonaxi else 1
         R, z = cls.grid(nR, nz, Rmax, zmax, Rscale, zscale, zsym=zsym)
-        phi, _, transform = _azimuths(M, phi_order, phisym)
+        phi, _, transform = _azimuths(M, phi_order, phisym, nonaxi)
         coords = [x.ravel() for x in numpy.meshgrid(R, z, phi, indexing="ij")]
         func = lambda R, z, phi: evaluatePotentials(
             pot, R, z, phi=phi, t=t, use_physical=False
@@ -449,7 +455,7 @@ class CylSplinePotential(Potential):
         phisym : bool, optional
             Whether the density is symmetric around both x=0 and y=0, like that of a bar that is aligned with these axes. It is then only evaluated in a quarter of all azimuths and only even harmonics are computed.
         phi_order : int, optional
-            Number of azimuths at which the density is evaluated to compute the harmonics. Default: 4M.
+            Number of azimuths at which the density is evaluated to compute the harmonics. Default: 4M, but at least 32; 1 for an axisymmetric function if M=1.
         t : float or Quantity, optional
             Time at which to evaluate the density.
         amp : float, optional
@@ -504,7 +510,7 @@ class CylSplinePotential(Potential):
         Phi = cls._solve_poisson(
             func,
             M,
-            _azimuths(M, phi_order, phisym),
+            _azimuths(M, phi_order, phisym, nonaxi),
             (nR, Rmax, Rscale),
             (nz, zmax, zscale),
             zsym,
@@ -754,7 +760,7 @@ class CylSplinePotential(Potential):
 
         return [deriv(*order) for order in orders]
 
-    def _setup_outside(self):
+    def _setup_outside(self, largest):
         """Fit the multipoles that represent the potential outside of the grid"""
         # Fit the potential and forces at points on the edge equidistant in angle
         theta = numpy.linspace(0.0, numpy.pi / 2.0, 101)
@@ -798,7 +804,18 @@ class CylSplinePotential(Potential):
         curv = lo - 2.0 * mid + hi
         if curv > 0.0:
             self._slope += 0.0097 * numpy.clip((lo - hi) / curv / 2.0, -1.0, 1.0)
-        self._outside_coeffs = fit(self._slope, self._M)[0]  # shape (M,nterms,2)
+        self._outside_coeffs, A = fit(self._slope, self._M)  # shape (M,nterms,2)
+        # Mismatch of the potential and of r times the forces at the edge
+        mismatch = numpy.einsum("nmt,mtk->nmk", A, self._outside_coeffs) - target
+        mismatch = numpy.amax(numpy.fabs(mismatch)) / largest
+        if mismatch > _MAX_MISMATCH:
+            warnings.warn(
+                "The potential of CylSplinePotential outside of its grid differs by "
+                f"{100.0 * mismatch:.0f}% of its largest value from that inside at the "
+                "edge of the grid; this happens when zmax is much smaller than Rmax or the other way around: "
+                "use a larger grid",
+                galpyWarning,
+            )
         return None
 
     def _outside_basis(self, R, z, dR, dz, slope, M):
