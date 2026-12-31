@@ -1,6 +1,7 @@
 ###############################################################################
 #   CylSplinePotential.py: potential represented by quintic splines in (R,z)
-#                          for each azimuthal harmonic
+#                          for each azimuthal harmonic. The numerical methods
+#                          are explained in doc/source/notes/cylspline.rst
 ###############################################################################
 import functools
 import inspect
