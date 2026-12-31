@@ -797,8 +797,10 @@ class actionAngleSpherical(actionAngle):
                 return (_feff(x + h) - _feff(x - h)) / (2.0 * h)
 
         rc = r
-        for _ in range(6):  # quadratic from within the screen's few per cent
+        for ii in range(6):  # quadratic from within the screen's few per cent
             rc = rc - _feff(rc) / _kappa2(rc)
+            if ii == 3:  # two steps have the first and second derivatives
+                rc = stop_gradient(rc)
         kappa = xp.sqrt(_kappa2(rc))
         dE = 0.5 * vr**2.0 + self._rel_phieff_backend(r, rc, 0.1 * rc, Lc, force)
         dE = xp.where(dE > 0.0, dE, xp.zeros_like(dE))
@@ -849,7 +851,6 @@ class actionAngleSpherical(actionAngle):
         integrated across a window of r for a small orbit. Returns (rperi, rap,
         rad, epi) with rad(x) = 2 [E_rel - Phi_eff,rel(x)] anchored to vanish at
         the turning points, and epi = _epicycle_backend's tuple."""
-        from ..backend._namespaces import stop_gradient
         from ..backend.optimize import brentq as _backend_brentq
         from ..backend.optimize import iterate_to_fixed_point
 
