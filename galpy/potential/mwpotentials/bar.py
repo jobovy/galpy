@@ -7,18 +7,26 @@ from scipy import special
 from ...util import conversion
 from .. import (
     CylSplinePotential,
+    DehnenSmoothWrapperPotential,
     EinastoPotential,
     MultipoleExpansionPotential,
     PlummerPotential,
+    Potential,
     SolidBodyRotationWrapperPotential,
+    evaluatePotentials,
     mwpot_helpers,
 )
+from . import MWPotential2014
 
 __all__ = [
     "Sormani22",
     "Hunter24",
+    "BanikBovy19",
+    "Khalil25",
     "define_sormani22_model",
     "define_hunter24_model",
+    "define_banikbovy19_model",
+    "define_khalil25_model",
 ]
 
 
@@ -336,8 +344,324 @@ def define_hunter24_model(omega=37.5, pa=28.0, spiral=False, omega_spiral=22.5):
     return out
 
 
+################################ Banik & Bovy (2019) ###########################
+# The bar of Wang et al. (2012): lengths in kpc and density in units of its rho_0
+def _banikbovy19_bar(R, z, phi):
+    s2 = R**2 * ((numpy.cos(phi) / 1.49) ** 2 + (numpy.sin(phi) / 0.58) ** 2)
+    return numpy.exp(-numpy.sqrt(s2**2 + (z / 0.4) ** 4) / 2.0)
+
+
+def _banikbovy19_spheroid(R, z):
+    r2 = numpy.hypot(0.6 * R, z) / 0.4
+    return r2**-1.85 * numpy.exp(-r2)
+
+
+@lru_cache(maxsize=None)
+def _banikbovy19_components():
+    """Bar (at rest, along the x axis), its azimuthal average, and the spheroid for a total mass of 1e10 Msun"""
+    ro, vo = 8.0, 220.0  # those of MWPotential2014
+    units = {"ro": ro, "vo": vo}
+    c, w = numpy.polynomial.legendre.leggauss(50)
+    c = (c + 1.0) / 2.0
+    volume = 4.0 * numpy.pi * numpy.sqrt(numpy.pi / 2.0) * 1.49 * 0.58 * 0.4 * (
+        numpy.sum(w / 2.0 * ((1.0 - c**2) ** 2 + c**4) ** -0.75)
+    ) + 4.0 * numpy.pi * 0.4**3 / 0.6**2 * special.gamma(1.15)
+    amp = 10.0 / conversion.dens_in_msolpc3(vo, ro) / volume
+    bar, average = (
+        CylSplinePotential.from_density(
+            lambda R, z, phi: amp * _banikbovy19_bar(ro * R, ro * z, phi),
+            M=M,
+            phisym=True,
+            nR=60,
+            nz=60,
+            Rscale=0.2 / ro,
+            zscale=0.1 / ro,
+            Rmax=20.0,
+            zmax=20.0,
+            **units,
+        )
+        for M in (21, 1)
+    )
+    spheroid = MultipoleExpansionPotential.from_density(
+        lambda R, z: amp * _banikbovy19_spheroid(ro * R, ro * z),
+        L=17,
+        symmetry="axisymmetric",
+        rgrid=numpy.geomspace(1e-5, 10.0, 401),
+        **units,
+    )
+    return bar, average, spheroid
+
+
+def define_banikbovy19_model(mass=1e10, omega=39.0, pa=27.0, age=None):
+    """
+    Set up the barred version of MWPotential2014 of Banik & Bovy (2019).
+
+    The bulge of MWPotential2014 is replaced by the bar of Wang et al. (2012). When the bar is more massive than the bulge (5e9 Msun), the mass of the disk is reduced by the difference.
+
+    Parameters
+    ----------
+    mass : float, optional
+        Mass of the bar in Msun, including its axisymmetric central part.
+    omega : float, optional
+        Pattern speed of the bar in km/s/kpc.
+    pa : float, optional
+        Angle in degrees between the bar and the line from the Galactic center to the Sun at t=0. For positive values, the near end of the bar is at positive Galactic longitude, as in the Milky Way.
+    age : float, optional
+        Age of the bar at t=0 in Gyr. The bar then grows from its azimuthal average over two rotation periods, as in Dehnen (2000). Default: the bar does not change.
+
+    Returns
+    -------
+    CompositePotential
+        Bar (SolidBodyRotationWrapperPotential), axisymmetric central part of the bar (MultipoleExpansionPotential), and the disk and halo of MWPotential2014. If ``age`` is set, the bar is a DehnenSmoothWrapperPotential, and its azimuthal average, which it replaces, is added at the end.
+
+    Notes
+    -----
+    - 2026-12-30 - Written - Bovy (UofT)
+
+    References
+    ----------
+    .. [1] Banik & Bovy (2019), MNRAS, 484, 2009. ADS: https://ui.adsabs.harvard.edu/abs/2019MNRAS.484.2009B.
+    .. [2] Wang et al. (2012), MNRAS, 427, 1429. ADS: https://ui.adsabs.harvard.edu/abs/2012MNRAS.427.1429W.
+
+    """
+    bar, average, spheroid = _banikbovy19_components()
+    ro, vo = bar._ro, bar._vo
+    _, disk, halo = MWPotential2014
+    disk_mass = disk._amp * conversion.mass_in_1010msol(vo, ro)
+    disk = (1.0 - (mass / 1e10 - 0.5) / disk_mass) * disk
+    bar = _rotating(mass / 1e10 * bar, omega, pa)
+    out = (mass / 1e10 * spheroid) + disk + 1.0 * halo  # (copy)
+    if age is not None:
+        times = {
+            "tform": -age / conversion.time_in_Gyr(vo, ro),
+            "tsteady": 4.0 * numpy.pi / bar._omega,
+        }
+        bar = DehnenSmoothWrapperPotential(pot=bar, **times)
+        out = out + DehnenSmoothWrapperPotential(
+            pot=mass / 1e10 * average, decay=True, **times
+        )
+    out = bar + out
+    out.turn_physical_on(ro=ro, vo=vo)
+    return out
+
+
+################################ Khalil et al. (2025) #########################
+# Lengths in kpc and densities in 1e10 Msun/kpc^3. The parameters are those of
+# Tables 1 and 2 of the paper, with the additional digits in the version that its
+# first author distributes with AGAMA, which also adds the bar's dependence on z.
+_KHALIL25_UNITS = {"ro": 8.275, "vo": 241.5}
+
+
+def _khalil25_disk(R, z):
+    """Stellar and gas disk"""
+    return sum(
+        surfdens / 2.0 / hz * numpy.exp(-R / hR - numpy.fabs(z) / hz)
+        for surfdens, hR, hz in ((0.118814, 2.4, 0.3), (0.0071772, 4.8, 0.13))
+    )
+
+
+def _khalil25_bulge(R, z):
+    r = numpy.hypot(R, z)
+    x = r / 8.1581
+    return (
+        0.010834
+        * x**-1.30368
+        * (1.0 + x) ** (1.30368 - 2.9067)
+        * numpy.exp(-((r / 0.83073) ** 2.0))
+    )
+
+
+def _khalil25_halo(R, z):
+    return 0.0456 * numpy.exp(-((numpy.hypot(R, z / 0.8) / 0.65) ** 0.499))
+
+
+def _khalil25_bar(R, z, phi):
+    """Potential of the bar relative to that of the axisymmetric model at z=0"""
+    x = R / 12.0
+    return sum(
+        K
+        * x ** (a - 1.0)
+        * numpy.maximum(1.0 - x, 0.0) ** (b - 1.0)
+        * numpy.cos(m * phi)
+        / (1.0 + (z / (0.45 * R + z0)) ** 2.0)
+        for m, K, a, b, z0 in (
+            (2, 0.25552453, 1.80362025, 5.08270614, 0.05),
+            (4, 8.45479173, 4.08573902, 10.69978858, 0.025),
+            (6, 210.40997238, 5.95902218, 16.06541472, 0.05),
+        )
+    )
+
+
+# m, amplitude, phase, pitch angle, and the position and width of the cutoffs
+_KHALIL25_ARMS = (
+    (2, 0.00148275, 3.9765, 0.1415, 6.6461, 26.404, 0.3),
+    (3, 0.00062510, 1.4261, 0.2386, 7.9695, 19.653, 1.1612),
+)
+
+
+def _khalil25_arms(R, z, phi, m, K, phase, pitch, R1, R2, width):
+    """Potential of spiral arms relative to that of the axisymmetric model at the Sun:
+    that of Cox & Gomez (2002) without its exponential decline"""
+
+    def kh(R):
+        return m * 0.13 / R / numpy.sin(pitch)
+
+    def strength(R):
+        return R * (1.0 + 0.3 * kh(R)) / (1.0 + kh(R) + 0.3 * kh(R) ** 2.0)
+
+    R, ro = numpy.maximum(R, 1e-3), _KHALIL25_UNITS["ro"]
+    beta = kh(R) * (1.0 + 0.4 * kh(R))
+    # sech^beta, which does not overflow
+    x = numpy.fabs(z) * kh(R) / 0.13 / beta
+    vertical = numpy.exp(-beta * (x + numpy.log((1.0 + numpy.exp(-2.0 * x)) / 2.0)))
+    cutoff = (
+        (1.0 + numpy.tanh((R - R1) / width))
+        * (1.0 - numpy.tanh((R - R2) / width))
+        / 4.0
+    )
+    phase = phi - phase + numpy.log(R / ro) / numpy.tan(pitch)
+    return K * strength(R) / strength(ro) * cutoff * vertical * numpy.cos(m * phase)
+
+
+class _FunctionPotential(Potential):
+    """A potential given as a function of (R, z, phi), to represent by splines"""
+
+    def __init__(self, func):
+        Potential.__init__(self, **_KHALIL25_UNITS)
+        self.isNonAxi = True
+        self._func = func
+
+    def _evaluate(self, R, z, phi=0.0, t=0.0):
+        return self._func(R, z, phi)
+
+
+@lru_cache(maxsize=None)
+def _khalil25_axisymmetric():
+    """Disks, bulge, and halo of the Khalil et al. (2025) model"""
+    ro, vo = _KHALIL25_UNITS["ro"], _KHALIL25_UNITS["vo"]
+    amp = 10.0 / conversion.dens_in_msolpc3(vo, ro)
+    disk = CylSplinePotential.from_density(
+        lambda R, z: amp * _khalil25_disk(ro * R, ro * z),
+        nR=60,
+        nz=60,
+        Rscale=0.5 / ro,
+        zscale=0.05 / ro,
+        **_KHALIL25_UNITS,
+    )
+    bulge, halo = (
+        MultipoleExpansionPotential.from_density(
+            lambda R, z, dens=dens: amp * dens(ro * R, ro * z),
+            L=L,
+            symmetry=symmetry,
+            rgrid=numpy.geomspace(*rgrid, 401),
+            **_KHALIL25_UNITS,
+        )
+        for dens, L, symmetry, rgrid in (
+            (_khalil25_bulge, 1, "spherical", (1e-5, 1.0)),
+            (_khalil25_halo, 9, "axisymmetric", (1e-4, 100.0)),
+        )
+    )
+    return disk, bulge, halo
+
+
+@lru_cache(maxsize=None)
+def _khalil25_bar_and_arms():
+    """Bar (at rest, along the x axis) and spiral arms (at rest, at t=0) of the Khalil et al. (2025) model"""
+    ro = _KHALIL25_UNITS["ro"]
+    disk, bulge, halo = _khalil25_axisymmetric()
+    axi = disk + bulge + halo
+
+    def Phi0(R):
+        R, indx = numpy.unique(R, return_inverse=True)
+        return evaluatePotentials(axi, R, 0.0, use_physical=False)[indx]
+
+    bar = CylSplinePotential.from_potential(
+        _FunctionPotential(
+            lambda R, z, phi: Phi0(R) * _khalil25_bar(ro * R, ro * z, phi)
+        ),
+        M=7,
+        phisym=True,
+        nR=120,
+        Rmax=4.0,
+        zmax=4.0,
+        **_KHALIL25_UNITS,
+    )
+    arms = [
+        CylSplinePotential.from_potential(
+            _FunctionPotential(
+                lambda R, z, phi, p=p: (
+                    Phi0(1.0) * _khalil25_arms(ro * R, ro * z, phi, *p)
+                )
+            ),
+            M=p[0] + 1,
+            nR=300,
+            nz=40,
+            Rmax=4.0,
+            zmax=2.0,
+            Rscale=3.0,
+            zscale=0.02,
+            **_KHALIL25_UNITS,
+        )
+        for p in _KHALIL25_ARMS
+    ]
+    return bar, arms
+
+
+def define_khalil25_model(
+    omega=37.0, pa=28.0, spiral=True, omega_spiral=(13.071, 16.406)
+):
+    """
+    Set up the Milky Way model of Khalil et al. (2025).
+
+    This is a model for orbits in the plane of the disk: axisymmetric disks, bulge, and halo, a bar, and two sets of spiral arms, one with two and one with three arms, with parameters found by comparing the velocities of stars near the Sun in Gaia DR3 to the model's.
+
+    Parameters
+    ----------
+    omega : float, optional
+        Pattern speed of the bar in km/s/kpc.
+    pa : float, optional
+        Angle in degrees between the bar and the line from the Galactic center to the Sun at t=0. For positive values, the near end of the bar is at positive Galactic longitude, as in the Milky Way.
+    spiral : bool, optional
+        If False, leave out the spiral arms.
+    omega_spiral : tuple of float, optional
+        Pattern speeds of the two-armed and three-armed spirals in km/s/kpc.
+
+    Returns
+    -------
+    CompositePotential
+        Bar (SolidBodyRotationWrapperPotential), stellar and gas disk (CylSplinePotential), bulge and halo (MultipoleExpansionPotential), and, if requested, two-armed and three-armed spiral (SolidBodyRotationWrapperPotential).
+
+    Notes
+    -----
+    - The bar and the arms are perturbations of the potential, without a net mass, that the paper defines for z=0 only. Their dependence on z is a simple assumption: that of the version of the model that its first author distributes with AGAMA for the bar and that of Cox & Gomez (2002) for the arms. The model is not meant for the vertical structure of the bar, or for its center, where its potential is not smooth.
+    - The arms are cut off smoothly at the inner and outer radii given in the paper, with the widths of the AGAMA version.
+    - In the paper, the bar and the arms grow in time. Use DehnenSmoothWrapperPotential for this.
+    - Wrappers have the potential at rest as their attribute ``_pot``.
+    - 2026-12-30 - Written - Bovy (UofT)
+
+    References
+    ----------
+    .. [1] Khalil et al. (2025), A&A, 699, A263. ADS: https://ui.adsabs.harvard.edu/abs/2025A&A...699A.263K.
+    .. [2] Cox & Gomez (2002), ApJS, 142, 261. ADS: https://ui.adsabs.harvard.edu/abs/2002ApJS..142..261C.
+
+    """
+    bar, arms = _khalil25_bar_and_arms()
+    out = _rotating(bar, omega, pa)
+    for pot in _khalil25_axisymmetric():
+        out = out + pot
+    if spiral:
+        for arm, omega_arm in zip(arms, omega_spiral):
+            out = out + _rotating(arm, omega_arm, 0.0)
+    return out
+
+
 # Set up when they are first used
-_MODELS = {"Sormani22": define_sormani22_model, "Hunter24": define_hunter24_model}
+_MODELS = {
+    "Sormani22": define_sormani22_model,
+    "Hunter24": define_hunter24_model,
+    "BanikBovy19": define_banikbovy19_model,
+    "Khalil25": define_khalil25_model,
+}
 
 
 def __getattr__(name):

@@ -14133,6 +14133,147 @@ def test_Hunter24():
     return None
 
 
+def test_BanikBovy19():
+    from galpy.potential.mwpotentials import MWPotential2014, bar
+    from galpy.potential.mwpotentials.bar import BanikBovy19, define_banikbovy19_model
+    from galpy.util import conversion
+
+    ro, vo, k = 8.0, 220.0, {"use_physical": False}
+    to_msun = conversion.mass_in_msol(vo, ro)
+    assert conversion.get_physical(BanikBovy19) == {"ro": ro, "vo": vo}
+    assert not conversion.get_physical(MWPotential2014, include_set=True)["roSet"]
+
+    def mean(func, pot, *args, **kwargs):
+        phis = numpy.arange(16) * numpy.pi / 16.0
+        return numpy.mean([func(pot, *args, phi=p, **k, **kwargs) for p in phis])
+
+    for mass in (6e9, 1e10, 1.4e10):
+        pot = define_banikbovy19_model(mass=mass)
+        # Mass of the bar, and the same total mass of the baryons
+        bar_mass = -(20.0**2) * mean(
+            potential.evaluateRforces, pot[0] + pot[1], 20.0, 0
+        )
+        assert numpy.fabs(bar_mass * to_msun / mass - 1.0) < 1e-3
+        baryons = pot[2].mass(1e4, **k) * to_msun + mass
+        assert numpy.fabs(baryons / 1e10 - 7.32) < 0.01
+        # Observed values that the paper gives: vc = 218 +/- 6 km/s at the Sun,
+        # Fz = 67 +/- 6 at 1.1 kpc
+        vc = vo * numpy.sqrt(-mean(potential.evaluateRforces, pot, 1.0, 0.0))
+        assert numpy.fabs(vc - 218.0) < 6.0
+        Fz = mean(potential.evaluatezforces, pot, 1.0, 1.1 / ro)
+        Fz *= conversion.force_in_2piGmsolpc2(vo, ro)
+        assert numpy.fabs(Fz + 67.0) < 6.0
+    # The potentials have the densities that they should have, in a constant ratio
+    R, z = numpy.array([0.1, 0.5, 1.0, 2.0]), numpy.array([0.05, 0.3, 0.1, 0.4])
+    p = numpy.array([0.1, 0.7, 0.0, 1.0])
+    dens = [
+        BanikBovy19[1].dens(R / ro, z / ro, **k) / bar._banikbovy19_spheroid(R, z),
+        BanikBovy19[0]._pot.dens(R / ro, z / ro, phi=p, **k)
+        / bar._banikbovy19_bar(R, z, p),
+    ]
+    assert numpy.allclose(dens, dens[0][0], rtol=1e-3)
+    # A bar that grows: axisymmetric at first, with the same mass, the same as the
+    # constant one after two rotation periods
+    age = 2.0
+    pot = define_banikbovy19_model(age=age)
+    start = -age / conversion.time_in_Gyr(vo, ro)
+    period = 2.0 * numpy.pi / (39.0 * ro / vo)
+
+    def force(pot, phi, t):
+        return potential.evaluateRforces(pot, 0.2, 0.02, phi=phi, t=t, **k)
+
+    before = [force(pot, phi, start - 0.1) for phi in (0.0, 0.5, 1.0, 2.0)]
+    assert numpy.ptp(before) < 1e-12
+    average = mean(potential.evaluateRforces, BanikBovy19, 0.2, 0.02)
+    assert numpy.fabs(before[0] / average - 1.0) < 1e-6
+    during, after = start + 1.9 * period, start + 2.01 * period
+    assert numpy.fabs(force(pot, 0.7, during) - force(BanikBovy19, 0.7, during)) > 1e-5
+    assert numpy.fabs(force(pot, 0.7, after) - force(BanikBovy19, 0.7, after)) < 1e-12
+    return None
+
+
+def test_Khalil25():
+    # The masses, densities, and circular velocity in Khalil et al. (2025), and the
+    # potential of the bar and arms in the plane
+    from galpy.orbit import Orbit
+    from galpy.potential.mwpotentials.bar import Khalil25, define_khalil25_model
+    from galpy.util import conversion
+
+    ro, vo = 8.275, 241.5
+    assert conversion.get_physical(Khalil25) == {"ro": ro, "vo": vo}
+    axi = Khalil25[1] + Khalil25[2] + Khalil25[3]
+    disk, bulge, halo = axi
+    baryons = disk.mass(6.0) + bulge.mass(6.0)
+    assert numpy.fabs(baryons / 6e10 - 1.0) < 0.02
+    assert numpy.fabs(halo.mass(50.0) / 3.1e11 - 1.0) < 0.01
+    assert numpy.fabs(sum(p.mass(20.0 / ro) for p in axi) / 2.2e11 - 1.0) < 0.02
+    assert numpy.fabs(halo.dens(1.0, 0.0) / 1.3e-2 - 1.0) < 0.01
+    assert numpy.fabs(potential.vcirc(axi, 1.0) / vo - 1.0) < 1e-3
+    k = {"use_physical": False}
+    Phi0 = lambda R: potential.evaluatePotentials(axi, R, 0.0, **k)
+    # The formulas in the paper, for z=0
+    R = numpy.array([0.2, 0.5, 0.9, 1.0, 1.2, 1.44, 1.6, 2.2])
+    phi = numpy.array([0.3, 1.0, 2.0, 0.0, 4.0, 5.0, 6.0, 0.7])
+    modes = sum(
+        K
+        * (R * ro / 12.0) ** (a - 1.0)
+        * numpy.maximum(1.0 - R * ro / 12.0, 0.0) ** (b - 1.0)
+        * numpy.cos(m * (phi - numpy.radians(28.0)))
+        for m, K, a, b in (
+            (2, 0.2555, 1.8036, 5.0827),
+            (4, 8.4548, 4.0857, 10.6998),
+            (6, 210.41, 5.9590, 16.0654),
+        )
+    )
+    got = Khalil25[0](R, numpy.zeros_like(R), phi=phi, **k)
+    assert numpy.all(numpy.fabs(got / Phi0(R) - modes) < 1e-5)
+
+    def xi(R, m, sinp):
+        R, h = R * ro, 0.13
+        return (R**3 * sinp + 0.3 * m * h * R**2) / (
+            R**2 * sinp**2 + m * h * R * sinp + 0.3 * m**2 * h**2
+        )
+
+    for arm, m, K, phase, p, inside in (
+        (Khalil25[4], 2, 0.00148, 227.8, 0.1415, (R > 0.95) & (R < 3.0)),
+        (Khalil25[5], 3, 0.00063, 81.7, 0.2386, (R > 1.5) & (R < 1.9)),
+    ):
+        ref = K * xi(R, m, numpy.sin(p)) / xi(1.0, m, numpy.sin(p)) * Phi0(1.0)
+        got = arm(R, numpy.zeros_like(R), phi=phi, **k)
+        shape = numpy.cos(
+            m * (phi - numpy.radians(phase) + numpy.log(R) / numpy.tan(p))
+        )
+        assert numpy.all(
+            numpy.fabs(got - ref * shape)[inside] < 0.01 * numpy.fabs(ref[inside])
+        )
+        assert numpy.all(numpy.fabs(got[R < 0.6]) < 0.01 * numpy.fabs(ref[R < 0.6]))
+    # The bar and the arms rotate
+    ts = 0.7
+    for pot, omega in zip(
+        (Khalil25[0], Khalil25[4], Khalil25[5]), (37.0, 13.071, 16.406)
+    ):
+        omega /= conversion.freq_in_kmskpc(vo, ro)
+        assert (
+            numpy.fabs(
+                pot(1.0, 0.1, phi=0.4 + omega * ts, t=ts, **k)
+                - pot(1.0, 0.1, phi=0.4, **k)
+            )
+            < 1e-12
+        )
+    # Without arms, energy in the frame of the bar is conserved; with them, it is not
+    nospiral = define_khalil25_model(spiral=False)
+    assert len(nospiral) == 4
+    ts = numpy.linspace(0.0, 20.0, 101)
+    EJ = []
+    for pot in (nospiral, Khalil25):
+        o = Orbit([0.9, 0.1, 0.95, 0.0, 0.0, 0.2])
+        o.integrate(ts, pot, method="dop853_c")
+        EJ.append(o.E(ts, pot=pot, **k) - Khalil25[0]._omega * o.Lz(ts, **k))
+    assert numpy.ptp(EJ[0]) < 1e-7
+    assert numpy.ptp(EJ[1]) > 1e-4
+    return None
+
+
 def test_diskscf_overflow():
     from galpy.actionAngle import estimateDeltaStaeckel
     from galpy.orbit import Orbit
