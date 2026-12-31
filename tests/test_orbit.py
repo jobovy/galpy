@@ -4818,17 +4818,26 @@ def test_lyapunov_spectrum_henonheiles_chaotic():
     # deviation vectors have different alignment transients, and the deviation
     # vectors enter the adaptive step-size control), so the default-input
     # long-time comparison is loose (both estimates individually sit in the
-    # documented band); the TIGHT consistency check seeds the spectrum with
-    # the SAME initial deviation vector as the largest-exponent-only run, for
-    # which |R_11| accumulation reduces mathematically to single-vector
-    # Benettin on the same vector -- agreement at integrator precision
-    oF2 = Orbit([0.016, 0.0, 0.49974, -numpy.pi / 2.0])
-    lam_max = oF2.lyapunov(ts, pot=hh, method="dop853_c")
-    rel = numpy.fabs(lam[0, -1] - lam_max[-1]) / lam_max[-1]
+    # documented band) and between averages over orbits that start 1e-12 apart,
+    # because round-off changes a single orbit's by up to 30%; the TIGHT
+    # consistency check seeds the spectrum with the SAME initial deviation
+    # vector as the largest-exponent-only run, for which |R_11| accumulation
+    # reduces mathematically to single-vector Benettin on the same vector -- agreement at integrator precision
+    oFs = Orbit(
+        [[0.016 + d, 0.0, 0.49974, -numpy.pi / 2.0] for d in 1e-12 * numpy.arange(8)]
+    )
+    lam1, lam_max = (
+        numpy.mean(as_numpy(x))
+        for x in (
+            oFs.lyapunov(ts, pot=hh, method="dop853_c", spectrum=True)[:, 0, -1],
+            oFs.lyapunov(ts, pot=hh, method="dop853_c")[:, -1],
+        )
+    )
+    rel = numpy.fabs(lam1 - lam_max) / lam_max
     assert rel < 0.3, (
         "Largest exponent of the Lyapunov spectrum of the chaotic "
         "Henon-Heiles orbit differs from the largest-exponent-only estimate "
-        f"by {rel:g} (spectrum: {lam[0, -1]:g}, largest-only: {lam_max[-1]:g})"
+        f"by {rel:g} (spectrum: {lam1:g}, largest-only: {lam_max:g})"
     )
     ts_short = numpy.linspace(0.0, 300.0, 301)
     d0 = numpy.ones(4) / 2.0
