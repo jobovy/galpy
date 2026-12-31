@@ -3,8 +3,11 @@
 import ctypes
 import functools
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy
+
+_HOST_THREADS = 8
 
 # CUdevice_attribute
 _MULTIPROCESSOR_COUNT = 16
@@ -161,8 +164,11 @@ def run(code, kernel, args, out, constants=None, threads=128, blocks=None):
             pointers,
             None,
         )
-        # The first use of new memory takes long; do that while the kernel runs
-        out.fill(0.0)
+        # The first use of new memory takes long: do that while the kernel runs, and
+        # with several threads
+        with ThreadPoolExecutor(_HOST_THREADS) as pool:
+            parts = numpy.array_split(out.reshape(-1), _HOST_THREADS)
+            list(pool.map(lambda part: part.fill(0.0), parts))
         _call("cuCtxSynchronize")
         _call("cuMemcpyDtoH_v2", _pointer(out), values[-1], ctypes.c_size_t(out.nbytes))
     finally:
