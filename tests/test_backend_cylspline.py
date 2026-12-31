@@ -176,11 +176,17 @@ def _models(bk):
     return {
         "density": lambda q: from_dens(_oblate(bk, q), M=1, **SMALL),
         "density-bar": lambda q: from_dens(_oblate(bk, q, eps=0.3), M=3, **SMALL),
+        "density-phisym": lambda q: from_dens(
+            _oblate(bk, q, eps=0.3), M=3, phisym=True, **SMALL
+        ),
         "density-offset": lambda q: from_dens(
             _oblate(bk, q, z0=0.1), M=1, zsym=False, **SMALL
         ),
         "potential": lambda q: from_pot(
             PerfectEllipsoidPotential(a=1.0, b=0.8, c=q), M=3, **SMALL
+        ),
+        "potential-phisym": lambda q: from_pot(
+            PerfectEllipsoidPotential(a=1.0, b=0.8, c=q), M=3, phisym=True, **SMALL
         ),
         "potential-normalize": lambda q: from_pot(
             MiyamotoNagaiPotential(a=q, b=0.1), normalize=1.0, **SMALL
@@ -191,7 +197,15 @@ def _models(bk):
 @both
 @pytest.mark.parametrize(
     "model",
-    ["density", "density-bar", "density-offset", "potential", "potential-normalize"],
+    [
+        "density",
+        "density-bar",
+        "density-phisym",
+        "density-offset",
+        "potential",
+        "potential-phisym",
+        "potential-normalize",
+    ],
 )
 def test_parameter_derivatives(bk, model):
     xp = jnp if bk == "jax" else torch
@@ -223,6 +237,17 @@ def test_parameter_derivatives(bk, model):
     for out in outs:
         assert numpy.allclose(as_numpy(out), ref, rtol=2e-4)
         assert numpy.allclose(as_numpy(out), as_numpy(outs[0]), rtol=1e-8)
+    return None
+
+
+@both
+def test_phisym_error(bk):
+    # A density without the symmetry that depends on a backend parameter
+    dens = _oblate(bk, _arr(bk, 0.7), eps=0.3)
+    with pytest.raises(ValueError, match="phisym=True requires"):
+        CylSplinePotential.from_density(
+            lambda R, z, phi: dens(R, z, phi + 0.3), M=3, phisym=True, **SMALL
+        )
     return None
 
 

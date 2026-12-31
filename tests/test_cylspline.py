@@ -120,6 +120,36 @@ def test_on_the_axis_outside_of_the_grid(zsym):
     return None
 
 
+@pytest.mark.parametrize("zsym", [True, False])
+def test_phisym(zsym):
+    # The same as without assuming the symmetry
+    bar = potential.PerfectEllipsoidPotential(amp=2.0, a=1.0, b=0.7, c=0.5)
+    kwargs = {"nR": 30, "nz": 30, "Rmax": 10.0, "zmax": 10.0, "M": 7, "zsym": zsym}
+    R, z, phi = _points()
+    for name in ("from_potential", "from_density"):
+        func = getattr(CylSplinePotential, name)
+        full = func(bar, phi_order=28, **kwargs)
+        # (rounded up to a multiple of 4)
+        sym = func(bar, phi_order=26, phisym=True, **kwargs)
+        for method in ("__call__", "Rforce", "zforce", "phitorque"):
+            ref = as_numpy(getattr(full, method)(R, z, phi=phi))
+            diff = as_numpy(getattr(sym, method)(R, z, phi=phi)) - ref
+            assert numpy.amax(numpy.fabs(diff)) < 1e-11 * numpy.amax(numpy.fabs(ref))
+        # and by default
+        sym = func(bar, phisym=True, **kwargs)
+        assert abs(sym(1.0, 0.1, phi=0.3) - full(1.0, 0.1, phi=0.3)) < 1e-11
+    return None
+
+
+def test_phisym_error():
+    # A bar that is not aligned with the axes
+    bar = potential.SoftenedNeedleBarPotential(a=0.5, b=0.4, c=0.3, pa=0.4)
+    for name in ("from_potential", "from_density"):
+        with pytest.raises(ValueError, match="phisym=True requires"):
+            getattr(CylSplinePotential, name)(bar, M=5, phisym=True)
+    return None
+
+
 def test_many_harmonics():
     # Roundoff near R=0 is not amplified for large m
     bar = potential.SoftenedNeedleBarPotential(a=0.5, b=0.4, c=0.3, pa=0.4)
