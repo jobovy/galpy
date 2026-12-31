@@ -21697,3 +21697,35 @@ def test_actionAngleSphericalInverse_E_units():
         "E(jr, L) with use_physical=False does not return the internal energy"
     )
     return None
+
+
+def test_cylspline_from_density_units():
+    # A density with units gives a potential with units on
+    from galpy.potential import CylSplinePotential
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    unit = 0.3 * conversion.dens_in_msolpc3(vo, ro) * units.Msun / units.pc**3
+    withunits = CylSplinePotential.from_density(
+        lambda R, z: unit * (1.0 + R**2 + z**2) ** -2.5,
+        nR=10,
+        nz=10,
+        Rmax=10.0 * ro * units.kpc,
+        zmax=10.0 * ro * units.kpc,
+        ro=ro,
+        vo=vo,
+    )
+    ref = CylSplinePotential.from_density(
+        lambda R, z: 0.3 * (1.0 + R**2 + z**2) ** -2.5,
+        nR=10,
+        nz=10,
+        Rmax=10.0,
+        zmax=10.0,
+    )
+    assert withunits._roSet and withunits._voSet
+    for R, z in ((0.5, 0.1), (1.0, 1.0), (5.0, 0.0)):
+        assert (
+            numpy.fabs(float(withunits(R, z, use_physical=False) / ref(R, z)) - 1.0)
+            < 1e-8
+        )
+    return None
