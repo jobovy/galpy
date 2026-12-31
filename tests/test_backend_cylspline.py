@@ -359,7 +359,15 @@ def test_milky_way_bar_models(bk):
         pot = models.define_sormani22_model(*x)
         return evaluateRforces(pot, 0.3, 0.02, phi=0.4, t=0.7, use_physical=False)
 
-    for f, x in ((banikbovy19, [1.0, 39.0, 27.0, 2.0]), (sormani22, [39.0, 28.0])):
+    def khalil25(x):
+        pot = models.define_khalil25_model(x[0], x[1], omega_spiral=(x[2], x[3]))
+        return evaluateRforces(pot, 1.1, 0.02, phi=0.4, t=0.7, use_physical=False)
+
+    for f, x in (
+        (banikbovy19, [1.0, 39.0, 27.0, 2.0]),
+        (sormani22, [39.0, 28.0]),
+        (khalil25, [37.0, 28.0, 13.0, 16.4]),
+    ):
         x = numpy.array(x)
         ref = [float(f(x + h) - f(x - h)) / 2e-5 for h in numpy.diag(1e-5 * x)] / x
         assert numpy.all(numpy.fabs(ref) > 1e-5)
