@@ -4318,6 +4318,18 @@ def test_spherical_grad_circular_orbit(backend):
                 x = torch.tensor(w, requires_grad=True)
                 got = torch.autograd.grad(f(x), x)[0].numpy()
             numpy.testing.assert_allclose(got, ref, **kwargs)
+        # and of everything at once
+        w = [*w, 0.0, 0.0, 1.4]
+
+        def g(x):
+            return sum(q[0] for q in aA.actionsFreqsAngles(*x.reshape(6, 1)))
+
+        if backend == "jax":
+            got = numpy.asarray(jax.grad(g)(jnp.asarray(w)))
+        else:
+            x = torch.tensor(w, requires_grad=True)
+            got = torch.autograd.grad(g(x), x)[0].numpy()
+        assert numpy.all(numpy.isfinite(got)), got
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

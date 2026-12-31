@@ -857,7 +857,7 @@ class actionAngleSpherical(actionAngle):
         xp = get_namespace(r)
         force = self._radial_force()
         epi = self._epicycle_backend(r, vr, L)
-        screen, _, rc, _, _, dE, w = epi
+        screen, isepi, rc, _, _, dE, w = epi
         # a small orbit: harmonic estimate at the point (main's _small_orbit)
         L2 = L**2.0
 
@@ -927,6 +927,10 @@ class actionAngleSpherical(actionAngle):
         # masked or not)
         unbound = f(rend) > 0.0
         rap = xp.where(unbound, 2.0 * r, rap)
+        # nor may the turning points of an epicycle, which the callers do not
+        # use, coincide
+        rperi = xp.where(isepi, 0.5 * r, rperi)
+        rap = xp.where(isepi, 2.0 * r, rap)
         # anchor: the radicand vanishes exactly at the turning points
         pos = rperi > 0.0
         dp = xp.where(pos, f(xp.where(pos, rperi, r)), xp.zeros_like(r))
