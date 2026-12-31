@@ -264,13 +264,18 @@ def cubic_ppoly_knot_derivative(xp, c, h):
     )
 
 
-def cubic_ppoly_cumulative_integral(xp, c, h):
-    """Cumulative integral of a cubic power-basis PPoly ``c`` (4, n-1) at its
-    knots, 0 at the first: each piece integrated exactly over its width."""
+def cubic_ppoly_cumulative_integral(xp, c, h, to_end=False):
+    """Cumulative integral of a cubic power-basis PPoly ``c`` (4, n-1, ...) at its
+    knots, 0 at the first: each piece integrated exactly over its width ``h``
+    (broadcast against ``c[0]``). With ``to_end``, the integral from each knot to
+    the last one, summed from the end."""
     seg = c[0] * h**4 / 4.0 + c[1] * h**3 / 3.0 + c[2] * h**2 / 2.0 + c[3] * h
-    return (getattr(xp, "concat", None) or xp.concatenate)(
-        [xp.zeros((1,), dtype=seg.dtype), xp.cumsum(seg, axis=0)]
-    )
+    concat = getattr(xp, "concat", None) or xp.concatenate
+    zero = xp.zeros_like(seg[:1])
+    if to_end:
+        total = xp.flip(xp.cumsum(xp.flip(seg, axis=0), axis=0), axis=0)
+        return concat([total, zero], axis=0)
+    return concat([zero, xp.cumsum(seg, axis=0)], axis=0)
 
 
 def cubic_spline_coeffs(xp, x, y, bc="natural"):

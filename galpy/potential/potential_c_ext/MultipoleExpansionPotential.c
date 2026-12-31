@@ -726,9 +726,11 @@ double MultipoleExpansionPotentialEval(double R, double Z, double phi, double t,
     cyl_to_spher(R, Z, &r, &theta);
 
     // LCOV_EXCL_START
-    if (r == 0.0 || !isfinite(r))
+    if (!isfinite(r))
         return 0.0;
     // LCOV_EXCL_STOP
+    // At the center: limit of the constant density below the grid
+    r = fmax(r, 1e-10 * d->rmin);
 
     double costheta = cos(theta);
 
