@@ -17528,3 +17528,26 @@ def test_orbit_along_the_axis_c():
     E = as_numpy(o.vz(ts) ** 2.0 / 2.0 + pot(0.0, o.z(ts)))
     assert numpy.amax(numpy.fabs(E - E[0])) < 1e-9
     return None
+
+
+@pytest.mark.parametrize("type", ["staeckel", "adiabatic"])
+def test_actions_large_apocenter(type):
+    # Bound orbits with apocenters beyond 37.5 were unbound for the actions in C
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    vescs = numpy.array([0.9, 0.96, 0.98]) * float(MWPotential2014.vesc(1.0))
+    o = Orbit(numpy.array([[1.0, 0.8 * v, 0.55 * v, 0.0, 0.2 * v, 0.0] for v in vescs]))
+    kwargs = {"pot": MWPotential2014, "type": type}
+    if type == "staeckel":
+        kwargs["delta"] = 0.45
+    assert o[-1].rap(analytic=True, **kwargs) > 100.0
+    actions = [
+        [as_numpy(getattr(o, j)(c=c, **kwargs)) for j in ("jr", "jz")]
+        for c in (True, False)
+    ]
+    assert numpy.all(actions[0][0] < 1000.0)
+    numpy.testing.assert_allclose(actions[0], actions[1], rtol=1e-4)
+    # unbound
+    unbound = Orbit([1.0, 1.1 * vescs[-1], 0.5, 0.0, 0.2, 0.0])
+    assert numpy.isnan(float(unbound.jr(c=True, **kwargs)))
