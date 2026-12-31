@@ -78,6 +78,10 @@ _MIN_DELTA = 1e-4
 _FLAMBDA, _FMU, _FNU = 0.05, 0.3, 0.5
 _NMODEL = 40
 _MODELTOL = 1e-6
+# relative step in the reference values for the derivatives with respect to these, and
+# the relative width of a radial range below which it is treated as very narrow
+_HREF = 3e-3
+_NARROW = 1e-3
 # scan for turning points: largest number of steps between a point and the
 # symmetry plane, size of these, and the number of steps outward in u (~ln r)
 # before an orbit is unbound
@@ -680,6 +684,33 @@ class actionAngleStaeckelTriaxial(actionAngle):
             s["G"].append((E, a, F0, tau0, m, ref, G0, *linear))
         return None
 
+    def _set_reference_partials(self, s):
+        """Set up how the points' Staeckel potentials change from torus to torus, which
+        is part of the derivatives with respect to the actions"""
+        nearby = _nearby_models(s["model"])
+        limits, y = [], self._limits(s)
+        for k in range(3):
+            lo, hi, at_min, at_max = y[k]
+            limits.append((_tau(k, lo, s), _tau(k, hi, s), ~at_min, ~at_max))
+
+        def slope(k, t):
+            E, a, _, _, _, _, _, *linear = s["G"][k]
+            dF = s["model"]._F(k, t[:, None])[1][:, 0]
+            return 2.0 * E * t - a - dF + sum(linear)
+
+        s["dref"] = _reference_partials(
+            limits,
+            (s["Dx"], s["Dy"]),
+            y[2][3],
+            slope,
+            lambda k, t: _F_partials(k, t[:, None], nearby)[..., 0],
+        )
+        # (no derivatives for points without a torus)
+        lost = ~numpy.all(numpy.isfinite(s["dref"]), axis=(1, 2))
+        s["dref"][lost] = 0.0
+        s["nearby"] = nearby
+        return None
+
     def _model_F(self, k, t, s):
         """F_k of the points' Staeckel potentials"""
         tau = t.reshape((t.shape[0], -1))
@@ -789,6 +820,12 @@ class actionAngleStaeckelTriaxial(actionAngle):
         sub["G"] = {k: tuple(arr[indx] for arr in s["G"][k])}
         if "model" in s:
             sub["model"] = s["model"]._select(indx)
+        if "nearby" in s:
+            sub["dref"] = s["dref"][indx]
+            sub["nearby"] = [
+                [(near._select(indx), w[indx]) for near, w in models]
+                for models in s["nearby"]
+            ]
         return sub
 
     def _limits(self, s):
@@ -970,6 +1007,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
         if "points" in s:
             mode = 1 + freqs + angles
             return _mask_bad(s, self._evaluate_c(s, mode, order)[: 3 * mode])
+        if freqs and "model" in s:
+            self._set_reference_partials(s)
         sx, sy, sz = s["signs"]
         # M = d(J_lambda,J_mu,J_nu)/dI, W = d(int p dq)/dI from zero phase, for
         # G = E (tau-Dx) (tau-Dy) + I_2 (tau-Dy) + I_3
@@ -1192,9 +1231,14 @@ class actionAngleStaeckelTriaxial(actionAngle):
                 )
                 / (tau, -tau, Dx - tau)[k]
             )
-            integrand = dt * numpy.array(
+            integrand = numpy.array(
                 [(tau - Dx) * (tau - Dy), tau - Dy, numpy.ones_like(tau)]
             )
+            if "nearby" in s:
+                # the Staeckel potential changes with the integrals
+                dF = _F_partials(k, tau, s["nearby"])
+                integrand = integrand - numpy.einsum("mij,iml->lij", dF, s["dref"])
+            integrand = dt * integrand
         out = numpy.sum(glw * integrand, axis=-1)
         tail = numpy.fabs(numpy.sum(tail1 * integrand, axis=-1)) + numpy.fabs(
             numpy.sum(tail2 * integrand, axis=-1)
@@ -1289,6 +1333,87 @@ def _reference(u, p, q, long_axis):
             numpy.arcsin(numpy.sqrt(_FNU) * numpy.sin(q[1])),
         )[()],
     )
+
+
+def _nearby_models(model):
+    """Models with slightly different reference values of lambda, mu, and nu, from which
+    _F_partials gets derivatives: [(model, weight), ...] for each"""
+    y0 = [
+        numpy.sinh(model._u0) ** 2.0,
+        numpy.sin(model._p0) ** 2.0,
+        numpy.sin(model._q0) ** 2.0,
+    ]
+    out = []
+    for m, scale in enumerate((model._delta1, model._delta1, model._delta2)):
+        step = _HREF * (y0[m] if m == 0 else numpy.minimum(y0[m], 1.0 - y0[m]))
+        out.append([])
+        for n, weight in ((-2, 1.0), (-1, -8.0), (1, 8.0), (2, -1.0)):
+            y = [y0[i] + n * step * (i == m) for i in range(3)]
+            near = copy.copy(model)
+            near._set_reference(
+                numpy.arcsinh(numpy.sqrt(y[0])), *numpy.arcsin(numpy.sqrt(y[1:]))
+            )
+            out[m].append((near, weight / 12.0 / step / scale**2.0))
+    return out
+
+
+def _F_partials(k, tau, nearby):
+    """The derivatives of F_k(tau) with respect to the reference values of lambda, mu, and
+    nu, [3,*tau.shape]"""
+    t = tau.reshape((tau.shape[0], -1))
+    return numpy.array(
+        [
+            sum(w * near._F(k, t, deriv=False)[0] for near, w in models)
+            for models in nearby
+        ]
+    ).reshape((3, *tau.shape))
+
+
+def _reference_partials(limits, foci, long_axis, slope, partials):
+    """The derivatives of the reference values of lambda, mu, and nu of a torus (see
+    _reference) with respect to its integrals (E,I2,I3), [n,3,3], when the Staeckel
+    potential changes with the reference point: the turning points, where
+    G = E (tau-Dx) (tau-Dy) + I2 (tau-Dy) + I3 - F vanishes, then depend on both.
+
+    limits = [(tau_min, tau_max, whether each is a turning point) for lambda, mu, nu],
+    foci = (Dx,Dy), slope(k,tau) = dG/dtau, and partials(k,tau) those of F_k"""
+    Dx, Dy = foci
+    n = len(limits[0][0])
+    # dref = C dI + A dref
+    C, A = numpy.zeros((n, 3, 3)), numpy.zeros((n, 3, 3))
+    basis = lambda t: numpy.array([(t - Dx) * (t - Dy), t - Dy, numpy.ones_like(t)])
+
+    def add(m, weight, dG, b, dF):
+        # tau changes by -(b.dI - dF.dref)/dG and the reference value by weight times that
+        with numpy.errstate(divide="ignore", invalid="ignore"):
+            rate = numpy.where(weight == 0.0, 0.0, weight / dG)
+        C[:, m] -= (rate * b).T
+        A[:, m] += (rate * dF).T
+
+    for k, frac, focus in ((0, _FLAMBDA, Dx), (1, _FMU, Dy)):
+        lo, hi, turn_lo, turn_hi = limits[k]
+        width, total = hi - lo, lo + hi - 2.0 * focus
+        x = width / total
+        # (the two turning points of a narrow range change by much more than its center)
+        narrow = turn_lo & turn_hi & (x < _NARROW)
+        for t, turn, sign in ((lo, turn_lo, -1.0), (hi, turn_hi, 1.0)):
+            weight = 0.5 + (frac - 0.5) * (2.0 * sign * x - x**2.0)
+            weight = numpy.where(turn & ~narrow, weight, 0.0)
+            add(k, weight, slope(k, t), basis(t), partials(k, t))
+        if numpy.any(narrow):
+            t, h = total / 2.0 + focus, 1e-3 * total
+            diff = lambda f: (f(t + h) - f(t - h)) / 2.0 / h
+            add(
+                k,
+                numpy.where(narrow, 1.0, 0.0),
+                diff(lambda t: slope(k, t)),
+                diff(basis),
+                diff(lambda t: partials(k, t)),
+            )
+    t = limits[2][1]
+    weight = numpy.where(limits[2][3] & numpy.logical_not(long_axis), _FNU, 0.0)
+    add(2, weight, slope(2, t), basis(t), partials(2, t))
+    return numpy.linalg.solve(numpy.eye(3) - A, C)
 
 
 def _take(s, indx):

@@ -21851,6 +21851,79 @@ def test_actionAngleStaeckelTriaxialInverse_wrapper():
     return None
 
 
+# Test that tori with given actions make up a canonical transformation, and that
+# from_inverse inverts it, in a potential that is not of Staeckel form
+@pytest.mark.parametrize(
+    "orbit_class,j,tol",
+    [
+        ("box", (0.1, 0.15, 0.1), 1e-5),
+        ("short-axis tube", (0.05, -0.7, 0.05), 1e-5),
+        ("outer long-axis tube", (0.05, 0.1, 0.5), 1e-5),
+        # a very narrow range of lambda, in which its phase is less precise
+        ("short-axis tube", (1e-7, 0.7, 0.05), 1e-3),
+    ],
+)
+def test_actionAngleStaeckelTriaxialInverse_tori_canonical(orbit_class, j, tol):
+    from galpy.actionAngle import (
+        actionAngleStaeckelTriaxial,
+        actionAngleStaeckelTriaxialInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential
+
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.7, core=0.2)
+
+    def setup(j):
+        return actionAngleStaeckelTriaxialInverse(
+            pot=pot,
+            delta1=0.27,
+            delta2=0.38,
+            orbit_class=orbit_class,
+            jrs=j[0],
+            jphis=j[1],
+            jzs=j[2],
+        )
+
+    def canonical(w):
+        # canonical coordinates (R,phi,z,vR,Lz,vz) from w = (angles,actions)
+        R, vR, vT, z, vz, phi = setup(w[3:])(*w[3:], *w[:3])
+        return numpy.array([R, phi, z, vR, R * vT, vz]).ravel()
+
+    w0 = numpy.array([0.7, 1.1, 2.0, *j])
+    jac = numpy.empty((6, 6))
+    steps = numpy.append(numpy.full(3, 1e-3), 2e-3 * numpy.fabs(j))
+    for ii, step in enumerate(steps):
+        dw = step * (numpy.arange(6) == ii)
+        diff = [canonical(w0 + n * dw) - canonical(w0 - n * dw) for n in (1, 2)]
+        for d in diff:
+            d[1] = (d[1] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        jac[:, ii] = (8.0 * diff[0] - diff[1]) / 12.0 / step
+    omega = numpy.kron([[0.0, 1.0], [-1.0, 0.0]], numpy.eye(3))
+    # (relative to the size of the derivatives with respect to a small action)
+    scale = numpy.append(numpy.ones(3), numpy.fabs(j) / numpy.max(numpy.fabs(j)))
+    dev = (jac.T @ omega @ jac - omega) * scale * scale[:, None]
+    assert numpy.all(numpy.fabs(dev) < 1e-6), (
+        f"Tori of the {orbit_class} class are not a canonical transformation"
+    )
+    aAI = setup(j)
+    angles = numpy.random.RandomState(1).uniform(0.0, 2.0 * numpy.pi, size=(3, 20))
+    jfa = numpy.array(
+        actionAngleStaeckelTriaxial.from_inverse(aAI).actionsFreqsAngles(
+            *aAI(*j, *angles)
+        )
+    )
+    dangle = (jfa[6:] - angles + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+    assert numpy.all(numpy.fabs(jfa[:3].T - j) < 1e-7), (
+        "from_inverse does not recover the actions of a torus"
+    )
+    assert numpy.allclose(jfa[3:6].T, aAI.Freqs(*j), rtol=1e-5, atol=0.0), (
+        "from_inverse does not recover the frequencies of a torus"
+    )
+    assert numpy.all(numpy.fabs(dangle) < tol), (
+        "from_inverse does not recover the angles on a torus"
+    )
+    return None
+
+
 # Test tori in a potential that is not of Staeckel form
 def test_actionAngleStaeckelTriaxialInverse_nonstaeckel():
     from galpy.actionAngle import (
