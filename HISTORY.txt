@@ -1030,7 +1030,13 @@ at release.]
 - Fixed the forces of ``MultipoleExpansionPotential`` in ``interpRZPotential`` with
   ``enable_c=True`` when it uses more than one thread.
 
-- [slot 87]
+- ``actionAngleStaeckel``: the focal length can follow the tori without first
+  setting up an ``actionAngleStaeckelInverse`` (``delta='fit'`` or a callable),
+  and ``u0=`` sets a rule for the reference curve of the Staeckel approximation.
+
+- ``actionAngleStaeckel.from_inverse``: fixed ``EccZmaxRperiRap``, which used the
+  wrong focal length for families with ``delta='fit'`` (radii wrong by up to tens
+  of percent) and returned finite values for points that are not on a torus.
 
 - [slot 88]
 

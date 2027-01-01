@@ -3503,44 +3503,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         distance to it and the half-widths as the distance itself"""
         if nE < 4 or nLz < 4 or nI3 < 4:
             raise ValueError("setup_interp=True requires nE, nLz, and nI3 >= 4")
-        if Rinf <= Rmax:
-            raise ValueError(
-                "Rinf has to exceed Rmax: it is the apocentre in the plane of "
-                "the grid's most energetic orbits, beyond every circular orbit "
-                "of the grid"
-            )
-        wrap = self._staeckelwrap
-        Lmin = Rmin * vcirc(wrap, Rmin, use_physical=False)
-        Lmax = Rmax * vcirc(wrap, Rmax, use_physical=False)
-        self._Rinf = Rinf
-        self._Phiinf = float(self._phi_plane(Rinf))
-        self._R0_cache = {}
-        # the grid's box in (L_z, w_E, w_I): the default spans, or the
-        # target's padded range
-        box = ((Lmin, Lmax), (0.0, 1.0), (0.0, 1.0))
-        if self._target is not None:
-            box = self._target_box(Lmin, Lmax)
-        self._box = box
-        self._Lzgrid = _spaced_grid(box[0][0], box[0][1], nLz, Lzspacing)
-        # the energy variable's bottom apocentre is that of the planar orbit
-        # without angular momentum at the circular orbit's energy, which has
-        # to lie inside Rinf for every L_z of the grid: Phi(Rinf, 0) must
-        # exceed the circular energy of the grid's largest |L_z|
-        if self._Phiinf <= self._circular(self._Lzgrid[-1])["Ec"]:
-            raise ValueError(
-                "Rinf is too small: the planar orbit without angular momentum at "
-                "the circular orbit's energy of the grid's largest |L_z| reaches "
-                "beyond Rinf; increase Rinf"
-                + (
-                    ""
-                    if self._target is None
-                    else " or reduce target_pad: the grid's largest |L_z|, "
-                    f"{self._Lzgrid[-1]:g}, is the target's, "
-                    f"{numpy.amax(self._target[0] * numpy.fabs(self._target[2])):g}, "
-                    f"padded by target_pad = {self._target_pad:g} times the "
-                    "target's range of |L_z|"
-                )
-            )
+        self._setup_box(Rmin, Rmax, Rinf, nLz, Lzspacing)
+        box = self._box
         self._wEs = numpy.linspace(box[1][0], box[1][1], nE)
         self._wIs = numpy.linspace(box[2][0], box[2][1], nI3)
         self._ys = numpy.sin(0.5 * numpy.pi * self._wIs) ** 2
@@ -3594,6 +3558,50 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         self._Es = numpy.repeat(self._E_tab[:, None, :], nI3, axis=1).flatten()
         self._Lzs = numpy.tile(self._Lzgrid, nE * nI3)
         self._I3s = I3s.flatten()
+        return None
+
+    def _setup_box(self, Rmin, Rmax, Rinf, nLz, Lzspacing="log"):
+        """The box in (L_z, w_E, w_I) of the grid of a family (_setup_grid)
+        and the grid's angular momenta: the tori for which a focal length is
+        fitted (_setup_delta_fit)"""
+        if Rinf <= Rmax:
+            raise ValueError(
+                "Rinf has to exceed Rmax: it is the apocentre in the plane of "
+                "the grid's most energetic orbits, beyond every circular orbit "
+                "of the grid"
+            )
+        wrap = self._staeckelwrap
+        Lmin = Rmin * vcirc(wrap, Rmin, use_physical=False)
+        Lmax = Rmax * vcirc(wrap, Rmax, use_physical=False)
+        self._Rinf = Rinf
+        self._Phiinf = float(self._phi_plane(Rinf))
+        self._R0_cache = {}
+        # the grid's box in (L_z, w_E, w_I): the default spans, or the
+        # target's padded range
+        box = ((Lmin, Lmax), (0.0, 1.0), (0.0, 1.0))
+        if self._target is not None:
+            box = self._target_box(Lmin, Lmax)
+        self._box = box
+        self._Lzgrid = _spaced_grid(box[0][0], box[0][1], nLz, Lzspacing)
+        # the energy variable's bottom apocentre is that of the planar orbit
+        # without angular momentum at the circular orbit's energy, which has
+        # to lie inside Rinf for every L_z of the grid: Phi(Rinf, 0) must
+        # exceed the circular energy of the grid's largest |L_z|
+        if self._Phiinf <= self._circular(self._Lzgrid[-1])["Ec"]:
+            raise ValueError(
+                "Rinf is too small: the planar orbit without angular momentum at "
+                "the circular orbit's energy of the grid's largest |L_z| reaches "
+                "beyond Rinf; increase Rinf"
+                + (
+                    ""
+                    if self._target is None
+                    else " or reduce target_pad: the grid's largest |L_z|, "
+                    f"{self._Lzgrid[-1]:g}, is the target's, "
+                    f"{numpy.amax(self._target[0] * numpy.fabs(self._target[2])):g}, "
+                    f"padded by target_pad = {self._target_pad:g} times the "
+                    "target's range of |L_z|"
+                )
+            )
         return None
 
     def _rule_of(self, E, ell, f, deriv=True):
@@ -6392,3 +6400,33 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             return (circ["kappa"], numpy.sign(Lz) * circ["Omc"], circ["nu"])
         Om = self._tables(jr, jz, Lz)["Om"]
         return (Om[0], Om[2], Om[1])
+
+
+class _StaeckelRules(actionAngleStaeckelInverse):
+    """The Staeckel models of the tori of a potential without any tori: the rules
+    for the focal length and the reference curve of actionAngleStaeckelInverse,
+    which actionAngleStaeckel(delta=, u0=) transforms phase-space points with"""
+
+    def __init__(self, pot, delta, u0, Rmin, Rmax, Rinf, delta_deg, **kwargs):
+        actionAngleInverse.__init__(self, **kwargs)
+        self._delta_deg, self._interp, self._target = delta_deg, False, None
+        self._circ_cache, self._ush_cache = {}, {}
+        self._ubar_cache, self._reach_cache = {}, {}
+        self._midplane_tab, self._Vref_tab = None, None
+        self._setup_staeckel(pot, delta, u0)
+        if self._delta_rule == "fit":
+            self._setup_box(
+                *(conversion.parse_length(R, ro=self._ro) for R in (Rmin, Rmax, Rinf)),
+                2,
+            )
+            self._setup_delta_fit()
+            # (where the iteration for the focal length of a point starts)
+            self._deltas = numpy.exp(0.5 * numpy.sum(self._delta_fit[1:3]))
+        elif self._delta_rule is not None:
+            self._delta_callable, self._deltas = self._delta_rule, 1.0
+        self._check_consistent_units()
+        return None
+
+    def __getstate__(self):
+        # (without its callables, this could not be used)
+        return self.__dict__

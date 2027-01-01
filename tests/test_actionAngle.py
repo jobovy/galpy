@@ -18197,6 +18197,220 @@ def test_actionAngleStaeckel_inverse_nearaxis():
     return None
 
 
+def test_actionAngleStaeckel_delta_fit():
+    import pickle
+
+    # delta='fit' without an inverse: the same transformation as that of the
+    # inverse of a family with the same fit
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    setup = {"Rmin": 0.85, "Rmax": 1.15, "Rinf": 2.5, "delta_deg": (1, 1, 1)}
+    aAS = actionAngleStaeckel(pot=MWPotential2014, delta="fit", **setup)
+    aAI = actionAngleStaeckelInverse(
+        pot=MWPotential2014,
+        delta="fit",
+        setup_interp=True,
+        nE=4,
+        nLz=4,
+        nI3=4,
+        progressbar=False,
+        **setup,
+    )
+    rng = numpy.random.default_rng(1)
+    x = (
+        numpy.array([1.0, 0.0, 1.0, 0.0, 0.0, 3.0])[:, None]
+        + rng.uniform(-1.0, 1.0, (6, 10))
+        * numpy.array([0.02, 0.1, 0.05, 0.05, 0.1, 3.0])[:, None]
+    )
+    ref = numpy.array(actionAngleStaeckel.from_inverse(aAI).actionsFreqsAngles(*x))
+    for c in (True, False):
+        out = numpy.array(aAS.actionsFreqsAngles(*x, c=c))
+        assert numpy.amax(numpy.fabs(out - ref)) < 1e-6, (
+            "actionAngleStaeckel with delta='fit' does not agree with that of the "
+            f"inverse of a family with the same fit (c={c})"
+        )
+        assert numpy.allclose(aAS(*x[:5], c=c), out[:3], rtol=0.0, atol=1e-8)
+        assert numpy.allclose(aAS.actionsFreqs(*x, c=c), out[:6], rtol=0.0, atol=1e-8)
+    # the family's own rule for the focal length gives the same
+    own = actionAngleStaeckel(pot=MWPotential2014, delta=aAI.delta)
+    assert numpy.amax(numpy.fabs(numpy.array(own.actionsFreqsAngles(*x)) - ref)) < 1e-6
+    # an Orbit as input, and an instance that was pickled
+    orbs = Orbit(x.T)
+    assert numpy.allclose(aAS.actionsFreqsAngles(orbs), ref, rtol=0.0, atol=1e-6)
+    assert numpy.allclose(aAS(orbs), ref[:3], rtol=0.0, atol=1e-6)
+    again = pickle.loads(pickle.dumps(aAS))
+    assert numpy.all(numpy.array(again(*x)) == numpy.array(aAS(*x)))
+    # the actions are better conserved along an orbit than for a single focal length
+    ts = numpy.linspace(0.0, 30.0, 101)
+    o = Orbit([1.0, 0.1, 1.05, 0.05, 0.1, 0.0])
+    o.integrate(ts, MWPotential2014)
+    along = [getattr(o, q)(ts) for q in ("R", "vR", "vT", "z", "vz")]
+    single = actionAngleStaeckel(pot=MWPotential2014, delta=0.45)
+    assert numpy.std(aAS(*along)[0]) < 0.5 * numpy.std(single(*along)[0])
+    # radii follow from the focal length of each point's own torus, also for the
+    # transformation that is set up from the inverse
+    ref = [o.e(), o.zmax(), o.rperi(), o.rap()]
+    for aA in (aAS, actionAngleStaeckel.from_inverse(aAI)):
+        for c in (True, False):
+            ecc = numpy.array(aA.EccZmaxRperiRap(1.0, 0.1, 1.05, 0.05, 0.1, c=c))
+            assert numpy.all(numpy.fabs(ecc[:, 0] - ref) < 0.01)
+    return None
+
+
+@pytest.mark.parametrize(
+    "delta, u0",
+    [
+        (0.45, "torus"),
+        (0.45, "planar"),
+        (0.45, "shell"),
+        (0.45, 1.2),
+        (0.45, lambda E, Lz: 1.1 + 0.1 * Lz),
+        (lambda E, Lz, f: 0.45 + 0.03 * Lz + 0.02 * f, None),
+        (None, "torus"),
+    ],
+)
+def test_actionAngleStaeckel_u0_rules(delta, u0):
+    # rules for the focal length and the reference curve: the actions, frequencies,
+    # and angles are those that actionAngleStaeckelInverse inverts
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import KuzminKutuzovStaeckelPotential, MWPotential2014
+
+    pot = MWPotential2014
+    if delta is None:
+        pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=3.0, Delta=0.6)
+    aAS = actionAngleStaeckel(pot=pot, delta=delta, u0=u0, order=30)
+    J = numpy.array([[0.05, 0.02], [1.0, -0.9], [0.02, 0.05]])
+    angs = numpy.array([[1.0, 4.0], [2.0, 5.0], [3.0, 0.5]])
+    aAI = actionAngleStaeckelInverse(
+        pot=pot,
+        delta=delta,
+        u0=u0,
+        jrs=J[0],
+        Lzs=J[1],
+        jzs=J[2],
+        mm_npt=64,
+        progressbar=False,
+    )
+    x = aAI(*J, *angs)
+    for c in (True, False):
+        out = numpy.array(aAS.actionsFreqsAngles(*x, c=c))
+        assert numpy.amax(numpy.fabs(out[:3] - J)) < 1e-6
+        assert numpy.amax(numpy.fabs(out[3:6] - aAI.Freqs(*J))) < 1e-5
+        dang = (out[6:] - angs + numpy.pi) % (2.0 * numpy.pi) - numpy.pi
+        assert numpy.amax(numpy.fabs(dang)) < 1e-5
+    return None
+
+
+def test_actionAngleStaeckel_rules_nearaxis():
+    # points close to the axis that are on no torus of the rule are transformed
+    # as without a rule, with a warning; unbound points are as without a rule
+    from galpy.actionAngle import (
+        UnboundError,
+        actionAngleStaeckel,
+        actionAngleStaeckelInverse,
+    )
+    from galpy.potential import LogarithmicHaloPotential, MWPotential2014
+
+    pot = LogarithmicHaloPotential(normalize=1.0, q=0.8)
+    aAS = actionAngleStaeckel(pot=pot, delta=0.45, u0="torus")
+    plain = actionAngleStaeckel(pot=pot, delta=0.45)
+    x = (
+        numpy.array([1.0, 0.5, 0.3]),
+        numpy.array([0.1, 0.4, -0.5]),
+        numpy.array([1.0, 0.01, 0.01]),
+        numpy.array([0.1, 0.5, 0.6]),
+        numpy.array([0.1, 0.2, 0.3]),
+        numpy.array([1.0, 2.0, 3.0]),
+    )
+    for c in (True, False):
+        for name in (
+            "__call__",
+            "actionsFreqs",
+            "actionsFreqsAngles",
+            "EccZmaxRperiRap",
+        ):
+            with pytest.warns(
+                galpyWarning, match="2 of the 3 points are not on a torus"
+            ):
+                out = numpy.array(getattr(aAS, name)(*x, c=c))
+            assert numpy.all(numpy.isfinite(out))
+            ref = numpy.array(getattr(plain, name)(*x, c=c))
+            assert numpy.allclose(out[:, 1:], ref[:, 1:], rtol=1e-10, atol=1e-10)
+    # also when the focal length follows the tori
+    fit = actionAngleStaeckel(
+        pot=pot, delta="fit", Rmin=0.1, Rmax=1.2, Rinf=3.0, delta_deg=(1, 1, 1)
+    )
+    near = numpy.array(
+        [
+            [0.305, 0.345, -0.089, -0.44, -0.221],
+            [0.521, 0.368, 0.062, -0.564, 0.017],
+            [0.895, -0.53, 0.007, 0.649, -0.092],
+        ]
+    ).T
+    with pytest.warns(galpyWarning, match="are not on a torus"):
+        assert numpy.all(numpy.isfinite(fit(*near)))
+    # and for points that are unbound in the models of the rule, without C
+    shell = actionAngleStaeckel(pot=pot, delta=0.45, u0="shell", c=False)
+    near = numpy.array(
+        [
+            [1.0, 0.1, 1.0, 0.1, 0.1],
+            [0.293, 0.787, -0.079, 0.608, -0.217],
+            [0.274, 0.167, -0.025, -0.516, -0.416],
+        ]
+    ).T
+    for points in (near, near[:, 1:], near[:, ::-1]):
+        with pytest.warns(galpyWarning, match="2 of the . points are not on a torus"):
+            out = numpy.array(shell(*points))
+        off = numpy.fabs(points[2]) < 0.5
+        assert numpy.allclose(
+            out[:, off],
+            numpy.array(plain(*points[:, off], c=False)),
+            rtol=1e-10,
+            atol=1e-10,
+        )
+    # the inverse of explicit tori returns nan for such points, also for the
+    # eccentricity
+    aAI = actionAngleStaeckelInverse(
+        pot=pot, delta=0.45, u0="torus", jrs=[0.1], Lzs=[0.5], jzs=[0.1]
+    )
+    inv = actionAngleStaeckel.from_inverse(aAI)
+    for c in (True, False):
+        with pytest.warns(galpyWarning, match="2 of the 3 points are not on a torus"):
+            ecc = numpy.array(inv.EccZmaxRperiRap(*x, c=c))
+        assert numpy.all(numpy.isfinite(ecc[:, 0]))
+        assert numpy.all(numpy.isnan(ecc[:, 1:]))
+    # unbound
+    aAS = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, u0="torus")
+    x = (numpy.ones(3), numpy.array([0.1, 0.2, 4.0]), numpy.ones(3))
+    x += (0.1 * numpy.ones(3), 0.1 * numpy.ones(3))
+    out = numpy.array(aAS(*x))
+    assert numpy.all(out[0, :2] < 1.0) and out[0, 2] == 9999.99
+    for points in (x, [a[2:] for a in x]):
+        with pytest.raises(UnboundError):
+            aAS(*points, c=False)
+    return None
+
+
+def test_actionAngleStaeckel_rules_errors():
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import MWPotential2014
+
+    with pytest.raises(OSError, match="Must specify pot="):
+        actionAngleStaeckel(delta="fit")
+    with pytest.raises(ValueError, match="the only string value delta="):
+        actionAngleStaeckel(pot=MWPotential2014, delta="foo")
+    with pytest.raises(TypeError, match="requires a single focal length"):
+        actionAngleStaeckel(pot=MWPotential2014, delta=numpy.ones(2), u0="torus")
+    with pytest.raises(TypeError, match="useu0=True cannot be combined"):
+        actionAngleStaeckel(pot=MWPotential2014, delta=0.45, u0="torus", useu0=True)
+    aAS = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, u0="torus")
+    with pytest.raises(TypeError, match="delta= cannot be given"):
+        aAS(1.0, 0.1, 1.1, 0.1, 0.1, delta=0.5)
+    return None
+
+
 def test_actionAngleStaeckel_inverse_nearaxis_fit():
     # For a family whose focal length follows its tori by the fitted rule,
     # the focal length of the torus through a point is a fixed point of the
