@@ -60,6 +60,7 @@ from ..util._hermite import quintic_hermite_coeffs
 from .actionAngleInverse import actionAngleInverse
 from .actionAngleStaeckelTriaxial import (
     _MIN_DELTA,
+    _focal_lengths_of,
     _parse_rotation,
     _reference,
     _rotate,
@@ -260,6 +261,10 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
             **({"delta1": deltas[0], "delta2": deltas[1]} if fit else {}),
         )
         self._check_consistent_units()
+        if self._interp and "_family" in kwargs:
+            # (see from_forward)
+            self._family = kwargs["_family"]
+            return None
         if self._interp:
             setup = partial(
                 _Family,
@@ -297,6 +302,84 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         if len({torus._class for torus in self._tori}) == 1:
             self._class = self._tori[0]._class
         return None
+
+    @classmethod
+    def from_forward(cls, aA, orbit_class=None, **kwargs):
+        """
+        Set up the transformation (J,theta) -> (x,v) that inverts that of an actionAngleStaeckelTriaxial instance.
+
+        Parameters
+        ----------
+        aA : actionAngleStaeckelTriaxial instance
+            The transformation (x,v) -> (J,theta), which supplies the potential, the focal lengths, and the rotation. All points along a torus have to be transformed in the same Staeckel potential: the instance has to be set up with delta1='fit' and delta2='fit' or with from_inverse, or the potential has to be of Staeckel form with the focal lengths of the instance. Otherwise, the approximation is that at each point itself, such that there are no tori to invert.
+        orbit_class : str, optional
+            Class of the orbits, as for the set-up of an instance. Required for delta1='fit' and delta2='fit', because the focal lengths are fitted for each orbit class.
+        **kwargs
+            Other keywords of actionAngleStaeckelTriaxialInverse. If the instance has a family of tori (from delta1='fit' and delta2='fit' or from the inverse of from_inverse), this family is used, and only maxiter=, ro=, and vo= can be given. Otherwise, these have to include the tori (jrs=, jphis=, and jzs=) or setup_interp=True.
+
+        Returns
+        -------
+        actionAngleStaeckelTriaxialInverse instance
+            Such that aA(x,v) returns (J,theta) for its (x,v) at (J,theta).
+
+        Notes
+        -----
+        - For delta1='fit' and delta2='fit', points that the instance transforms with constant focal lengths, because they are not on a torus of the fit, are not on the tori of the inverse (there is a warning for these points in the forward transformation). A point close to a boundary between classes can also be on a torus of another class.
+        - 2026-12-30 - Written - Bovy (UofT)
+        """
+        if not isinstance(aA, actionAngleStaeckelTriaxial):
+            raise TypeError(
+                "from_forward requires an actionAngleStaeckelTriaxial instance"
+            )
+        family = aA._family if aA._fit is None else aA._fit._family
+        supplied = ("pot", "delta1", "delta2", "rotation")
+        if family is not None:
+            supplied += ("setup_interp", "Rmin", "Rmax", "nR", "nshape")
+            supplied += ("jrs", "jphis", "jzs")
+        for key in supplied:
+            if key in kwargs:
+                raise TypeError(
+                    f"{key}= cannot be given to from_forward: the forward "
+                    "transformation supplies it"
+                )
+        setup = {"delta1": aA._delta1, "delta2": aA._delta2}
+        if aA._fit is not None:
+            if orbit_class not in _MOTIONS:
+                raise ValueError(
+                    "from_forward requires orbit_class= for an instance with "
+                    f"delta1='fit' and delta2='fit': one of {', '.join(_MOTIONS)}"
+                )
+            family = family._get(orbit_class)
+            if isinstance(family, RuntimeError):
+                raise family
+            family.complete()
+        elif family is not None:
+            if orbit_class not in (None, aA._class):
+                raise ValueError(
+                    "orbit_class= is not that of the family of this instance"
+                )
+            orbit_class = aA._class
+        elif aA._model is None and not _uses_own_foci(aA):
+            raise ValueError(
+                "This actionAngleStaeckelTriaxial instance uses a different Staeckel "
+                "potential for each point along an orbit, such that it has no inverse; "
+                "set it up with delta1='fit' and delta2='fit', or set up an "
+                "actionAngleStaeckelTriaxialInverse instance and use "
+                "actionAngleStaeckelTriaxial.from_inverse"
+            )
+        if family is not None:
+            setup.update(setup_interp=True, _family=family)
+        if aA._roSet:
+            kwargs.setdefault("ro", aA._ro)
+        if aA._voSet:
+            kwargs.setdefault("vo", aA._vo)
+        return cls(
+            pot=aA._pot,
+            rotation=aA._rotation,
+            orbit_class=orbit_class,
+            **setup,
+            **kwargs,
+        )
 
     def _possible_classes(self, j):
         """The orbit classes that tori with actions j can have from their signs: only the
@@ -851,9 +934,17 @@ class _Family:
         self._nodes = (x, t["J"], t["dxdJ"])
         self._last = (None, None)
         # (for (x,v) -> (J,theta), the energy is only set up if it is necessary)
+        self._complete = False
         if not forward:
-            self._set_energy()
+            self.complete()
+
+    def complete(self):
+        """Set up the energy and check the frequencies, if this was not done yet"""
+        if not self._complete:
+            if self._energy is None:
+                self._set_energy()
             self._check_grid()
+            self._complete = True
 
     def _set_energy(self):
         """Set up the energy as a function of the labels"""
@@ -2680,6 +2771,16 @@ def _estimate_foci(pot, rotation, Rmin, Rmax):
         delta0=0.05 * Rmin,
         rotation=rotation,
         use_physical=False,
+    )
+
+
+def _uses_own_foci(aA):
+    """Whether an actionAngleStaeckelTriaxial instance uses the focal lengths of a
+    potential of Staeckel form"""
+    own = _focal_lengths_of(aA._pot, aA._rotation is not None)
+    return all(
+        o is not None and numpy.all(numpy.fabs(d - o) <= 1e-14 * numpy.fabs(o))
+        for d, o in zip((aA._delta1, aA._delta2), own)
     )
 
 
