@@ -42,7 +42,7 @@ from .actionAngleStaeckel import (
     _dVddelta,
     _dVdu0,
     _focal_length_of,
-    _staeckel_actions_freqs_angles,
+    _staeckel_generators,
     _staeckel_pot,
     actionAngleStaeckel,
 )
@@ -655,26 +655,9 @@ class actionAngleAdiabaticApprox(actionAngle):
         )
         if len(ok) == 0:
             return out
-        # (the angles with unit derivatives of delta in the radial and of
-        # u0 in the azimuthal angle, scaled down such that they do not wrap)
-        eps = 1e-3
-        zero, one = numpy.zeros(len(ok)), numpy.ones(len(ok))
-        gen = [
-            numpy.array(
-                _staeckel_actions_freqs_angles(
-                    *aux[:, ok],
-                    _staeckel_pot(self._pot),
-                    models[ok, 0],
-                    10,
-                    u0=models[ok, 1],
-                    torus=True,
-                    ddelta=numpy.array([ee * one, zero, zero]),
-                    du0=(zero, zero, ee * one, zero),
-                )[6:8]
-            )
-            for ee in (eps, 0.0)
-        ]
-        gen = ((gen[0] - gen[1] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) / eps
+        gen = _staeckel_generators(
+            *aux[:5, ok], _staeckel_pot(self._pot), models[ok, 0], 10, models[ok, 1]
+        )
         gen = gen + flow[ok].T
         # the derivatives of the Staeckel potential of a torus with respect
         # to its actions, by central differences (one-sided at the edge of
