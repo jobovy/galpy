@@ -1805,9 +1805,9 @@ def test_time_dependent_c_density_dynamical_friction():
     )
 
 
-def test_c_density_below_grid():
-    # Below the grid, the density is that at the innermost radius, also in C,
-    # which only uses the density for dynamical friction
+def test_c_density_outside_grid():
+    # Below the grid, the density is that at the innermost radius, and beyond it, the
+    # density is zero, also in C, which only uses the density for dynamical friction
     from galpy.orbit import Orbit
     from galpy.potential import (
         ChandrasekharDynamicalFrictionForce,
@@ -1831,6 +1831,14 @@ def test_c_density_below_grid():
     assert numpy.amax(numpy.fabs(orbits["dop853_c"] - orbits["dop853"])) < 1e-6
     o.integrate(ts, lp, method="dop853_c")
     assert numpy.fabs(o.r(ts[-1]) - orbits["dop853"][-1]) > 1e-3, "No friction"
+    # Beyond the grid
+    vxvv = [25.0, 0.1, 1.0, 0.1, 0.05, 0.3]
+    for pot in [lp, lp + cdf]:
+        o = Orbit(vxvv)
+        o.integrate(ts, pot, method="dop853_c")
+        assert numpy.all(o.r(ts) > 20.0)
+        orbits[pot is lp] = o.r(ts)
+    numpy.testing.assert_array_equal(orbits[True], orbits[False])
 
 
 def test_finalize_pot_args_trailing_scalars():
