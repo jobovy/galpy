@@ -40,7 +40,9 @@ def check_cuda(pot, dim, t):
     driver.arch()
 
 
-def integrateFullOrbit_cuda(pot, yo, t, int_method="dop853_cuda", rtol=None, atol=None):
+def integrateFullOrbit_cuda(
+    pot, yo, t, int_method="dop853_cuda", rtol=None, atol=None, dt=None
+):
     """
     Integrate 3D orbits on an NVIDIA GPU.
 
@@ -53,11 +55,13 @@ def integrateFullOrbit_cuda(pot, yo, t, int_method="dop853_cuda", rtol=None, ato
     t : numpy.ndarray
         The times at which one wants the result.
     int_method : str, optional
-        Integration method. Currently always 'dop853_cuda'.
+        Integration method: 'dop853_cuda', 'leapfrog_cuda', 'symplec4_cuda', 'symplec6_cuda', 'rk4_cuda', or 'rk6_cuda'.
     rtol : float, optional
         Relative tolerance.
     atol : float, optional
         Absolute tolerance.
+    dt : float, optional
+        Step for the methods with a fixed step; must be an integer divisor of the time between outputs (default: determined from the tolerances for each orbit).
 
     Returns
     -------
@@ -73,15 +77,21 @@ def integrateFullOrbit_cuda(pot, yo, t, int_method="dop853_cuda", rtol=None, ato
     - 2026-12-31 - Written - Bovy (UofT)
     """
     t = numpy.asarray(t, dtype="float64")
+    method = int_method.replace("_cuda", "")
+    kernel = source.kernel_name(method)
     code, args, tables = source.potential_source(pot, t=t)
     program = nvrtc.compile(
-        code + source.kernel_source(int_method.replace("_cuda", "")),
+        code + source.kernel_source(method),
         source.headers(),
         driver.arch(),
     )
     yo = numpy.asarray(yo, dtype="float64")
-    # _parse_tol returns logarithms
-    rtol, atol = (float(numpy.exp(tol)) for tol in _parse_tol(rtol, atol))
+    rtol, atol = (float(tol) for tol in _parse_tol(rtol, atol))  # logarithms
+    if kernel == "fixed_step":
+        # dt must have the sign of the output times; -9999.99 to determine it
+        options = [-9999.99 if dt is None else float(dt), rtol, atol]
+    else:
+        options = [float(numpy.exp(rtol)), float(numpy.exp(atol))]
     # In parts when the orbits don't fit in the memory of the GPU
     orbit_nbytes = 8 * 6 * (len(t) + 1)
     chunk = max(int(0.8 * driver.free_memory()) // orbit_nbytes, 1)
@@ -93,14 +103,13 @@ def integrateFullOrbit_cuda(pot, yo, t, int_method="dop853_cuda", rtol=None, ato
         )
         driver.run(
             program,
-            int_method.replace("_cuda", ""),
+            kernel,
             [
                 len(part),
                 part,
                 len(t),
                 t,
-                rtol,
-                atol,
+                *options,
                 numpy.zeros(1, dtype=numpy.int32),
             ],
             out[start : start + chunk],

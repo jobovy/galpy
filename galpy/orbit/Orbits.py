@@ -328,6 +328,16 @@ except:
     pass
 
 
+_CUDA_METHODS = (
+    "dop853_cuda",
+    "leapfrog_cuda",
+    "symplec4_cuda",
+    "symplec6_cuda",
+    "rk4_cuda",
+    "rk6_cuda",
+)
+
+
 def _refuse_numpy_integrator_on_cuda(method):
     """The numpy (python) integrators read every force on the host, which
     cannot read the CUDA arrays a forced torch backend on a GPU returns; the
@@ -1666,8 +1676,8 @@ class Orbit:
             "rk6_c",
             "dopr54_c",
             "dop853_c",
-            "dop853_cuda",
             "ias15_c",
+            *_CUDA_METHODS,
         ]
         if no_symplec:
             # The pure-Python leapfrog and ias15_c have no variational (dxdv)
@@ -1676,7 +1686,7 @@ class Orbit:
             symplec_methods = [
                 "leapfrog",
                 "ias15_c",  # practically speaking, ias15 has the same limitations as symplectic integrators in galpy
-                "dop853_cuda",  # only integrates orbits
+                *_CUDA_METHODS,  # only integrate orbits
             ]
             if not allow_c_symplec:
                 symplec_methods += ["leapfrog_c", "symplec4_c", "symplec6_c"]
@@ -1712,7 +1722,9 @@ class Orbit:
         # symplectic integration needs forces that derive from a potential, which
         # some dissipative forces do (NonInertialFrameForce without rotation)
         if not _isConservative(pot) and ("leapfrog" in method or "symplec" in method):
-            if "_c" in method:
+            if "_cuda" in method:
+                method = "dop853_cuda"
+            elif "_c" in method:
                 method = "dopr54_c"
             else:
                 method = "odeint"
@@ -2240,7 +2252,7 @@ class Orbit:
         if cuda:
             vxvvs = numpy.pad(self.vxvv, ((0, 0), (0, 6 - self.phasedim())))
             out, msg = integrateFullOrbit_cuda(
-                self._pot, vxvvs, t_for_int, method, rtol=rtol, atol=atol
+                self._pot, vxvvs, t_for_int, method, rtol=rtol, atol=atol, dt=dt
             )
             out = out[:, :, : self.phasedim()]
         # Implementation with parallel_map in Python
@@ -2858,6 +2870,7 @@ class Orbit:
           -  'dop853' for a 8-5-3 Dormand-Prince integrator in Python
           -  'dop853_c' for a 8-5-3 Dormand-Prince integrator in C
           -  'dop853_cuda' for the same integrator on an NVIDIA GPU, for large numbers of three-dimensional orbits. It uses the same C code as 'dop853_c', compiled for the GPU at run time, which requires the NVRTC compiler (``pip install --pre "galpy[cuda]"``). Not all potentials with a C implementation are supported yet (a NotImplementedError names the potential that isn't); all orbits must use the same time array
+          -  'leapfrog_cuda', 'symplec4_cuda', 'symplec6_cuda', 'rk4_cuda', and 'rk6_cuda' for the integrators with a fixed step on an NVIDIA GPU, in the same way
           -  'ias15_c' for an adaptive 15th order integrator using Gauß-Radau quadrature (see IAS15 paper) in C
           -  'diffrax' (jax), 'torchdiffeq' or 'torchode' (torch) for the in-backend differentiable ODE integrators; these require a jax/torch initial condition, and 'torchode' can be compiled with torch.compile. A batch of orbits on one shared time array is integrated under jax as a single diffrax solve with one adaptive step-size controller for the whole batch (its error norm runs over all orbits, so the step sequence is common to them); a per-orbit time array of shape ``orbit.shape + (nt,)`` instead gives each orbit its own solve and its own step-size control (jax.vmap over single-orbit solves), as does a user's own jax.vmap over single-orbit integrations. 'torchode' controls the steps per orbit in either case; 'torchdiffeq' shares one controller like the jax batch
           -  'leapfrog_jax' (jax) or 'leapfrog_torch' (torch) for an in-backend, differentiable kick-drift-kick leapfrog with a constant step (set by inbackend_kwargs={'nsteps': ...} or dt) and one force evaluation per step, for forces that derive from a potential (including a NonInertialFrameForce without rotation); requires a jax or torch initial condition, respectively, and equally-spaced times

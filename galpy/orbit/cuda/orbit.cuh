@@ -1,5 +1,7 @@
 // Parts that the kernels that integrate 3D orbits share
 #include <bovy_coords.h>
+// Points to a flag that the CPU sets to stop early
+__constant__ volatile const int * galpy_interrupted;
 struct galpy_acceleration { double x, y, z; };
 // Not inlined, because the integrators call it at many places
 __device__ __noinline__ galpy_acceleration acceleration(double x,double y,double z,double t
@@ -23,6 +25,17 @@ __device__ __noinline__ galpy_acceleration acceleration(double x,double y,double
   out.y= sinphi*force[0]+1./R*cosphi*force[2];
   out.z= force[1];
   return out;
+}
+static __forceinline__ void rect_force(double t,double * q,double * a,int nargs,
+                                       struct potentialArg * potentialArgs){
+  galpy_acceleration force= acceleration(q[0],q[1],q[2],t
+#if GALPY_VELOCITY
+                                         ,0.,0.,0. // only forces that don't use it get here
+#endif
+                                        );
+  a[0]= force.x;
+  a[1]= force.y;
+  a[2]= force.z;
 }
 static __forceinline__ void rect_deriv(double t,double * q,double * a,int nargs,
                                        struct potentialArg * potentialArgs){
