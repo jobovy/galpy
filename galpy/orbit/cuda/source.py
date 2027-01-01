@@ -78,6 +78,7 @@ def _tables(pot_type, args):
 
 
 _TYPES_WITH_TABLES = (36, -6, -8)
+_SCF = 24
 _TRUNCATED = "TruncatedTwoPowerSphericalPotential"
 
 
@@ -154,11 +155,35 @@ def _truncated_two_power_nargs(args):
     return n + 6 + 2 * (nxi + 1) * (neta + 1) * 3 * (3 if neta else 1)
 
 
+def _scf_workspace(args):
+    """The size of the workspace that SCFPotential.c's forces allocate"""
+    nonaxi, n, l, m, ntimes = (int(arg) for arg in args[1:6])
+    coefficients = (1 + nonaxi) * n * l * m if ntimes > 0 else 0
+    return 4 * n * l + 2 * (l * (l + 1) // 2 if nonaxi else l) + coefficients
+
+
+def _read(path, workspace):
+    """Return a C file, with arrays of a fixed size for the workspace that it allocates"""
+    code = re.sub(
+        r"double \*(\w+) = \(double \*\)malloc\(.*\);",
+        rf"double \1[{workspace}];",
+        path.read_text(),
+    )
+    code = re.sub(r"\bfree\(\w+\);", "", code)
+    return code.replace(
+        "(struct scf_data *)malloc(sizeof(struct scf_data))",
+        "(struct scf_data *)potentialArgs->pot_data",
+    )
+
+
 def _number_of_arguments(expression, args):
     """Evaluate the C code for a number of arguments, which may depend on the arguments"""
     if expression == f"{_TRUNCATED}_nargs(*pot_args)":
         return _truncated_two_power_nargs(args)
-    # *(*pot_args+n) becomes element(0+n)
+    # *(*pot_args+n) becomes element(0+n), and (c ? a : b) becomes (a if c else b)
+    expression = re.sub(
+        r"\(([^?]+)\?([^:]+):(.+)\)", r"((\2) if (\1) else (\3))", expression
+    )
     for c, python in (
         ("(int)", ""),
         ("**pot_args", "element(0)"),
@@ -184,12 +209,12 @@ def _parse_case(pot_type):
     # time, forces that depend on the velocity)
     if (
         not re.fullmatch(
-            rf"(?:\(int\)|(?:{_TRUNCATED}_nargs\()?\*?pot_args|[\d+*()\s])+", nargs
+            rf"(?:\(int\)|(?:{_TRUNCATED}_nargs\()?\*?pot_args|[-\d+*()=?:\s])+", nargs
         )
         or members.get("ntfuncs") != "0"
         or members.get("requiresVelocity") != "false"
         or (
-            pot_type not in _TYPES_WITH_TABLES
+            pot_type not in (*_TYPES_WITH_TABLES, _SCF)
             and (pot_type in _types_with_setup() or re.search(r"\bfor\b|alloc", case))
         )
     ):
@@ -263,6 +288,7 @@ def potential_source(pot, t=None):
     files = {_POTENTIAL_C / "ZeroPotential.c", _UTIL_C / "bovy_coords.c"}
     wrappers, setup, offset, count = [], [], 0, itertools.count()
     args, tables = [], []  # of the GPU's code
+    workspace = 1
 
     def set_up_tables(variable, this_type):
         """Write the code that sets up the splines of a potential; return the members of
@@ -308,7 +334,7 @@ def potential_source(pot, t=None):
     def set_up(npot):
         """Write the code that sets up the next npot potentials; return the name of
         their variable and the functions of their forces"""
-        nonlocal offset
+        nonlocal offset, workspace
         variable = f"pot{next(count)}"
         setup.append(f"  struct potentialArg {variable}[{npot}];\n")
         functions = []
@@ -373,13 +399,27 @@ def potential_source(pot, t=None):
                 f"  {variable}[{ii}].{member}= {value};\n"
                 for member, value in members.items()
             )
+            if this_type == _SCF:
+                # Its data and its cache, which cannot be in the shared arguments
+                workspace = max(workspace, _scf_workspace(these_args))
+                data, cache = f"{variable}_data{ii}", f"{variable}_cache{ii}"
+                setup.append(
+                    f"  struct scf_data {data};\n"
+                    f"  double {cache}[11];\n"
+                    f"  {cache}[0]= 0.;\n"
+                    f"  {variable}[{ii}].pot_data= &{data};\n"
+                    f"  initSCFPotentialArgs({variable}+{ii});\n"
+                    f"  {data}.cached_type= {cache};\n"
+                    f"  {data}.cached_coords= {cache}+1;\n"
+                    f"  {data}.cached_values= {cache}+5;\n"
+                )
         return variable, functions
 
     variable, functions = set_up(npot)
     shared = (_POTENTIAL_C / "galpy_potentials.c").read_text()
     code = "\n".join(
         [
-            *(path.read_text() for path in sorted(files)),
+            *(_read(path, workspace) for path in sorted(files)),
             *(
                 re.search(rf"^void {name}\(.*?^}}", shared, flags=re.M | re.S)[0]
                 for name in _SHARED_FUNCTIONS

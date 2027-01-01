@@ -176,6 +176,7 @@ def _supported_potentials():
         p.PowerSphericalPotentialwCutoff(alpha=-6.0, rc=0.3),
         p.PowerTriaxialPotential(alpha=1.4, b=0.8, c=0.7, pa=0.3),
         p.PseudoIsothermalPotential(a=0.7),
+        *_scf_potentials(),
         p.SoftenedNeedleBarPotential(a=1.3, b=0.2, c=0.3, omegab=1.3, pa=0.4),
         p.SpiralArmsPotential(omega=1.3, Cs=[1.0, 0.3]),
         p.TriaxialGaussianPotential(sigma=1.3, b=0.8, c=0.7),
@@ -193,6 +194,26 @@ def _supported_potentials():
             a=1.3, rc=[3.0, 2.5, 2.0, 1.5], tgrid=[-20.0, 0.0, 10.0, 20.0]
         ),
         *_wrapper_potentials(),
+    ]
+
+
+def _scf_potentials():
+    p = potential
+    rng = numpy.random.default_rng(3)
+    n, l, m = numpy.indices((4, 5, 5))
+    coefficients = rng.normal(size=(2, 4, 5, 5)) * (m <= l) * 0.1 ** (n + l)
+    axi = p.SCFPotential(Acos=coefficients[0][:, :, :1], a=1.3)
+    bar = p.SCFPotential(Acos=coefficients[0], Asin=coefficients[1], a=1.3)
+    return [
+        axi,
+        bar,
+        p.SCFPotential(
+            Acos=coefficients[0] * numpy.array([1.0, 1.1, 0.8])[:, None, None, None],
+            Asin=coefficients[1] * numpy.array([1.0, 0.9, 1.2])[:, None, None, None],
+            a=1.3,
+            tgrid=[-10.0, 0.0, 30.0],
+        ),
+        p.SolidBodyRotationWrapperPotential(pot=bar + axi, omega=1.3),
     ]
 
 
@@ -239,14 +260,18 @@ def _interpolating_potentials(tmax=30.0):
 
 
 # Test that the forces are those of the CPU for all potentials that work on the GPU
-def test_forces(device):
+@pytest.mark.parametrize("part", [0, 1, 2, 3, "sums"])
+def test_forces(device, part):
     rng = numpy.random.default_rng(1)
     R, z = rng.uniform(0.05, 4.0, 200), rng.uniform(-2.0, 2.0, 200)
     phi, t = rng.uniform(0.0, 6.28, 200), rng.uniform(-10.0, 30.0, 200)
-    single = _supported_potentials()
-    # all in one program, then a few of the combinations that one uses
-    combined = potential.MWPotential2014 + single[1]
-    for pot in (*single, sum(single[1:], start=single[0]), combined):
+    pots = _supported_potentials()
+    if part == "sums":
+        # all in one program, and a combination that one uses
+        pots = [sum(pots[1:], start=pots[0]), potential.MWPotential2014 + pots[1]]
+    else:
+        pots = pots[part::4]
+    for pot in pots:
         expected = numpy.array(
             [
                 [func(pot, *point, use_physical=False) for point in zip(R, z, phi, t)]
@@ -314,7 +339,6 @@ def test_forces_shapes(device):
 # Test that potentials that don't work on the GPU (yet) say so
 def test_forces_unsupported():
     for pot, name in (
-        (potential.SCFPotential(), "SCFPotential"),
         (
             potential.OblateStaeckelWrapperPotential(
                 pot=potential.TwoPowerTriaxialPotential(c=0.8), delta=0.4, u0=1.1
@@ -491,9 +515,9 @@ def test_orbit_integrate_errors(device):
         (NotImplementedError, "implemented in C", times, PythonPotential()),
         (
             NotImplementedError,
-            "SCFPotential",
+            "MultipoleExpansionPotential",
             times + 1.0,
-            pot + potential.SCFPotential(),
+            pot + potential.MultipoleExpansionPotential(),
         ),
     ):
         with pytest.raises(error, match=match):
