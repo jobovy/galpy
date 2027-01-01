@@ -18388,6 +18388,15 @@ def test_actionAngleLiftInverse_orbit_start():
     raised = [str(w.message) for w in record if w.category is galpyWarning]
     assert len(raised) == 1 and "lies within the resonance" in raised[0]
     assert (7, -4) in aAL.resonances(jr, lz, jz)
+    # the torus from the orbit is kept when its invariance error is above
+    # the level asked for (here with a very small tol; e.g., in a potential
+    # that is not smooth), with a warning that gives its error
+    with pytest.warns(galpyWarning, match="above 1000 tol"):
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, tol=1e-13
+        )
+    assert 1e-10 < aAL.invariance_error(jr, lz, jz)[-1] < 1e-8
+    assert aAL.resonances(jr, lz, jz) == []
     return None
 
 

@@ -2042,6 +2042,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             return errs[-1] > 1e3 * self._tol and (free or stalled(errs))
 
         torus, K, Om, errs, resonances = lift(False)
+        kept = False
         if prev is not None and not errs[-1] < max(self._tol, 10.0 * prev["floor"]):
             # not converged to the level of the tori that this one descends
             # from (the smallest error among them since the last start
@@ -2082,11 +2083,21 @@ class actionAngleLiftInverse(actionAngleInverse):
                     found = self._orbit_torus(jr, Lz, jz, delta, e)
             if found is not None:
                 torus, K, Om, errs = found
+                kept = True
+                if errs[-1] > 1e3 * self._tol:
+                    # (kept: it follows its orbit; e.g., in a potential
+                    # that is not smooth, whose tori have long series)
+                    warnings.warn(
+                        f"The torus (J_R, L_z, J_z) = ({jr}, {Lz}, {jz}) from the "
+                        f"integrated orbit has an invariance error of {errs[-1]:.1e}"
+                        ", above 1000 tol",
+                        galpyWarning,
+                    )
             elif better:
                 for w in caught:
                     warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
                 return other
-        if prev is None and self._band is None and failed(errs):
+        if prev is None and self._band is None and failed(errs) and not kept:
             # near a resonance there may be no torus to converge to: again
             # without the terms of the resonances that are active
             again = lift(True)
