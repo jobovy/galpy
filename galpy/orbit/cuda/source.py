@@ -63,6 +63,8 @@ def _tables(pot_type, args):
         sizes, ncolumns, start = [int(args[0])], [1], 1
     elif pot_type == -6:  # MovingObjectPotential
         sizes, ncolumns, start = [int(args[0])], [3], 1
+    elif pot_type == -7:  # ChandrasekharDynamicalFrictionForce: velocity dispersion
+        sizes, ncolumns, start = [int(args[0])], [1], 1
     elif pot_type == 45:  # NonInertialFrameForce
         sizes, ncolumns, start = [int(args[1])], [int(args[0])], 2
     else:  # RotateAndTiltWrapperPotential: its center and orientation
@@ -72,6 +74,9 @@ def _tables(pot_type, args):
         if size > 0:
             stop = start + (ncolumn + 1) * size
             x, *columns = numpy.reshape(args[start:stop], (ncolumn + 1, size))
+            if pot_type == -7:  # radius as a fraction of its range
+                rmin, rmax = args[stop + 14 : stop + 16]
+                x = (x - rmin) / (rmax - rmin)
             if pot_type == -6:  # uses the time as a fraction
                 x = (x - x[0]) / (x[-1] - x[0])
             out.append((x, columns))
@@ -79,7 +84,7 @@ def _tables(pot_type, args):
     return out, start
 
 
-_TYPES_WITH_TABLES = (36, 45, -6, -8)
+_TYPES_WITH_TABLES = (36, 45, -6, -7, -8)
 _SCF = 24
 _TRUNCATED = "TruncatedTwoPowerSphericalPotential"
 
@@ -108,6 +113,17 @@ def _wrapper_source(name, files, wrapped):
         )
         + ";\n}\n"
     )
+    if "calcDensity" in code:
+        sums += (
+            "#undef calcDensity\n"
+            f"#define calcDensity(R,z,phi,t,n,args) {name}_density(R,z,phi,t,args)\n"
+            f"double {name}_density(double R,double z,double phi,double t,"
+            "struct potentialArg * args){\n  return "
+            + "+".join(
+                f"{f['dens']}(R,z,phi,t,args+{ii})" for ii, f in enumerate(wrapped)
+            )
+            + ";\n}\n"
+        )
     code = re.sub(r"^#include.*\n", "", code, flags=re.MULTILINE)
     functions = re.findall(
         r"^(?:static )?(?:inline )?(?:double|void) (\w+) *\(", code, flags=re.MULTILINE
@@ -222,12 +238,12 @@ def _parse_case(pot_type):
     velocity = "Velocity" if members["requiresVelocity"] == "true" else ""
     forces = {
         force: members.get(f"{force}{velocity}", "ZeroForce")
-        for force in (*_FORCES, "potentialEval")
+        for force in (*_FORCES, "potentialEval", "dens")
     }
     # Functions that the forces call through the struct
     others = {
         member: members[member]
-        for member in ("psi", "mdens", "revaluate", "rforce")
+        for member in ("psi", "mdens", "revaluate", "rforce", "rdens")
         if member in members
     }
     files = {
