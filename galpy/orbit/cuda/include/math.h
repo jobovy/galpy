@@ -5,3 +5,4 @@
 #define M_SQRT2 1.41421356237309504880
 #define INFINITY (1. / 0.)
 #define NAN (0. / 0.)
+#include "pow.h"

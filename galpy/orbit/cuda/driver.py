@@ -3,8 +3,11 @@
 import ctypes
 import functools
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy
+
+_HOST_THREADS = 8
 
 # CUdevice_attribute
 _MULTIPROCESSOR_COUNT = 16
@@ -73,7 +76,7 @@ def _pointer(array):
     return array.ctypes.data_as(ctypes.c_void_p)
 
 
-def run(code, kernel, args, shape, constants=None, threads=128, blocks=None):
+def run(code, kernel, args, out, constants=None, threads=128, blocks=None):
     """
     Run a kernel.
 
@@ -85,8 +88,8 @@ def run(code, kernel, args, shape, constants=None, threads=128, blocks=None):
         The name of the kernel.
     args : list
         The kernel's arguments: ints, floats, and numpy arrays, which are copied to the GPU. The last argument of the kernel is the output and is not included.
-    shape : tuple of int
-        The shape of the output, an array of doubles.
+    out : numpy.ndarray
+        A contiguous array of doubles that is filled with the output.
     constants : dict, optional
         Values for the code's global variables, {name: numpy.ndarray}.
     threads : int, optional
@@ -97,15 +100,14 @@ def run(code, kernel, args, shape, constants=None, threads=128, blocks=None):
     Returns
     -------
     numpy.ndarray
-        The output.
+        out.
 
     Notes
     -----
     - 2026-12-31 - Written - Bovy (UofT)
     """
     if blocks is None:
-        blocks = -(-shape[-1] // threads)
-    out = numpy.empty(shape)
+        blocks = -(-out.shape[-1] // threads)
     _, context = _context()
     module, function = ctypes.c_void_p(), ctypes.c_void_p()
     buffers = []
@@ -162,6 +164,11 @@ def run(code, kernel, args, shape, constants=None, threads=128, blocks=None):
             pointers,
             None,
         )
+        # The first use of new memory takes long: do that while the kernel runs, and
+        # with several threads
+        with ThreadPoolExecutor(_HOST_THREADS) as pool:
+            parts = numpy.array_split(out.reshape(-1), _HOST_THREADS)
+            list(pool.map(lambda part: part.fill(0.0), parts))
         _call("cuCtxSynchronize")
         _call("cuMemcpyDtoH_v2", _pointer(out), values[-1], ctypes.c_size_t(out.nbytes))
     finally:
