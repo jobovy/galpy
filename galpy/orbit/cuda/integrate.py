@@ -2,11 +2,42 @@
 
 import numpy
 
+from ...potential.Potential import _check_c
 from ..integrateFullOrbit import _parse_tol
 from . import driver, nvrtc, source
 
 _THREADS = 128  # in a block
 _BLOCKS_PER_PROCESSOR = 2  # what fits on a multiprocessor
+
+
+def check_cuda(pot, dim, t):
+    """
+    Check whether orbits can be integrated on a GPU, and raise an error if not.
+
+    Parameters
+    ----------
+    pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+        The potential to integrate the orbits in.
+    dim : int
+        The dimension of the orbits.
+    t : numpy.ndarray
+        The times at which one wants the result.
+
+    Notes
+    -----
+    - 2026-12-31 - Written - Bovy (UofT)
+    """
+    if dim != 3:
+        raise ValueError("Only three-dimensional orbits can be integrated on a GPU")
+    if t.ndim > 1:
+        raise ValueError("Orbits on a GPU must all use the same time array")
+    if not _check_c(pot):
+        raise NotImplementedError(
+            "Orbit integration on a GPU requires potentials that are implemented in C"
+        )
+    source.potential_source(pot)
+    nvrtc._load()
+    driver.arch()
 
 
 def integrateFullOrbit_cuda(pot, yo, t, int_method="dop853_cuda", rtol=None, atol=None):

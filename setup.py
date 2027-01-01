@@ -429,6 +429,8 @@ setup(
             "torchdiffeq>=0.2.5",
             "torchode>=1.0.1",
         ],
+        # The compiler for method='dop853_cuda' of Orbit.integrate
+        "cuda": ["nvidia-cuda-nvrtc-cu12"],
         "docs": [
             "sphinxext-opengraph",
             "sphinx-design",
