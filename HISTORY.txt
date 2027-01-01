@@ -1063,7 +1063,10 @@ at release.]
 - ``constantbetadf`` with a beta that is not a half-integer computes f(E) for
   arrays of energies, and starts sampling, tens of times faster.
 
-- [slot 100]
+- Fixed a crash of Python when integrating an orbit in C on, or very close to, the
+  z axis in a non-axisymmetric SCFPotential, MultipoleExpansionPotential, or
+  DiskMultipoleExpansionPotential. Also made the forces of SCFPotential faster in C, by
+  up to ~1.5 times for axisymmetric expansions (they change by round-off).
 
 - [slot 101]
 

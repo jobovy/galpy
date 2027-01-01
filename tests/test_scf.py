@@ -2084,3 +2084,36 @@ def test_diskscf_tabulated_staeckel_wrapper():
                 f(exact, R, z)
             ), "the tabulated Staeckel wrapper of a DiskSCFPotential is off"
     return None
+
+
+# Test that C can integrate orbits on and very close to the z axis, where GSL
+# aborts when asked for the derivatives of the Legendre functions
+def test_c_orbit_z_axis():
+    from galpy.orbit import Orbit
+
+    times = numpy.linspace(0.0, 1.0, 11)
+    pot = potential.SCFPotential(
+        Acos=numpy.tril(numpy.ones((3, 4, 4))) * 0.3 ** numpy.arange(3)[:, None, None],
+        Asin=numpy.tril(numpy.ones((3, 4, 4)), -1) * 0.1,
+        normalize=1.0,
+    )
+    orbits = []
+    for R in (0.0, 1e-9, 1e-6):
+        orbit = Orbit([R, 0.0, 0.0, 0.5, 0.2, 0.3])
+        orbit.integrate(times, pot, method="dop853_c")
+        orbits.append([orbit.x(times), orbit.y(times), orbit.z(times)])
+    numpy.testing.assert_allclose(orbits[1], orbits[2], atol=1e-5)
+    numpy.testing.assert_allclose(orbits[0], orbits[2], atol=1e-5)
+    orbit = Orbit([1e-9, 0.01, 0.02, 0.5, 0.2, 0.3])
+    dxdv, step = numpy.array([0.0, 0.0, 0.1, 0.0, 0.0, 0.1]), 1e-5
+    orbit.integrate_dxdv(dxdv, times, pot, method="dop853_c", rectIn=True, rectOut=True)
+    ends = []
+    for sign in (1.0, -1.0):  # z and vz
+        shifted = Orbit([1e-9, 0.01, 0.02, 0.5 + sign * step, 0.2 + sign * step, 0.3])
+        shifted.integrate(times, pot, method="dop853_c")
+        ends.append(numpy.array([getattr(shifted, c)(times) for c in ("x", "y", "z")]))
+    numpy.testing.assert_allclose(
+        orbit.getOrbit_dxdv()[:, :3].T,
+        0.1 * (ends[0] - ends[1]) / 2.0 / step,
+        atol=1e-6,
+    )
