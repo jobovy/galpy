@@ -14078,6 +14078,248 @@ def test_potential_Pot_is_positional_linear():
 
 
 # Issue #495
+def test_mwpotentials_lazy_loading():
+    import importlib
+
+    from galpy.potential import mwpotentials
+
+    # In a fresh copy of the module, models are only set up when they are used
+    spec = importlib.util.find_spec("galpy.potential.mwpotentials")
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    assert "Irrgang13I" in dir(fresh) and "bar" in dir(fresh)
+    assert "Irrgang13I" not in vars(fresh)
+    assert fresh.Irrgang13I is mwpotentials.Irrgang13I
+    assert "Irrgang13I" in vars(fresh)
+    assert fresh.bar is importlib.import_module("galpy.potential.mwpotentials.bar")
+    assert "Sormani22" in dir(fresh.bar)
+    for module in (fresh, fresh.bar):
+        with pytest.raises(AttributeError, match="has no attribute 'NotAModel'"):
+            module.NotAModel
+    return None
+
+
+# Test that the Sormani et al. (2022) model is what it's supposed to be
+def test_Sormani22():
+    from galpy.orbit import Orbit
+    from galpy.potential.mwpotentials import bar
+    from galpy.potential.mwpotentials.bar import Sormani22, define_sormani22_model
+    from galpy.util import conversion
+
+    ro, vo = 8.2, 238.0
+    assert conversion.get_physical(Sormani22) == {"ro": ro, "vo": vo}
+    # Masses in 1e10 Msun: the paper gives 1.28, 0.33, and 0.22 for the parts of the
+    # bar, 3.19 for the disk; Portail et al. (2017) give 0.2 for the central mass
+    x, w = numpy.polynomial.legendre.leggauss(200)
+    r = 1e-4 * (60.0 / 1e-4) ** ((x + 1.0) / 2.0)
+    w = w / 2.0 * numpy.log(60.0 / 1e-4) * r
+    phi = (numpy.arange(64) + 0.5) * numpy.pi / 128.0
+    R, z, p = numpy.meshgrid(r, r, phi, indexing="ij")
+
+    def mass(dens):
+        return 4.0 * numpy.pi * numpy.einsum("i,j,ijk->", w * r, w, dens) / 64.0
+
+    xyz = R * numpy.cos(p), R * numpy.sin(p), z
+    masses = [
+        mass(bar._sormani22_xbar(*xyz)),
+        *(mass(bar._sormani22_longbar(*xyz, *b)) for b in bar._SORMANI22_LONGBARS),
+    ]
+    assert numpy.allclose(masses, [1.28, 0.33, 0.22], rtol=0.05)
+    assert numpy.fabs(mass(bar._sormani22_bar(R, z, p)) - sum(masses)) < 1e-10
+    assert numpy.fabs(mass(bar._portail17_center(R, z, p)) - 0.2) < 1e-3
+    assert numpy.fabs(mass(bar._sormani22_disk(R, z)) - 3.19) < 0.01
+    # The potentials have the densities that they should have
+    bar_pot, disk, halo = Sormani22
+    amp = 10.0 / conversion.dens_in_msolpc3(vo, ro)
+    R, z = (
+        numpy.array([0.1, 0.5, 1.0, 2.0, 4.0]),
+        numpy.array([0.05, 0.4, 0.2, 0.3, 0.1]),
+    )
+    p = numpy.array([0.0, 0.4, 1.0, 2.0, 5.0])
+    k = {"use_physical": False}
+    bar_dens = bar._sormani22_bar(R, z, p) + bar._portail17_center(R, z, p)
+    disk_dens = bar._sormani22_disk(R, z)
+    for pot, dens, tol in (
+        (bar_pot._pot, bar_dens, 1e-3 * (bar_dens + disk_dens)),
+        (disk, disk_dens, 1e-4 * (bar_dens + disk_dens)),
+        (halo, bar._sormani22_halo(R, z), 1e-7),
+    ):
+        diff = as_numpy(pot.dens(R / ro, z / ro, phi=p, **k)) / amp - dens
+        assert numpy.all(numpy.fabs(diff) < tol)
+    # Circular velocity at the Sun of Portail et al. (2017)
+    vc = numpy.sqrt(
+        numpy.mean(
+            [
+                -potential.evaluateRforces(Sormani22, 1.0, 0.0, phi=q, **k)
+                for q in numpy.arange(0.0, numpy.pi, 0.1 * numpy.pi)
+            ]
+        )
+    )
+    assert numpy.fabs(vc * vo - 238.0) < 3.0
+    # The bar is at 28 deg from the Sun, the near end at l > 0, and rotates in the
+    # direction of the disk, with 39 km/s/kpc
+    assert Orbit([10.0, 0.0, 5.0, 0.0, 0.0, 0.0], lb=True, ro=ro, vo=vo).phi() > 0.0
+    phis = numpy.linspace(-0.5, 0.5, 1001) * numpy.pi
+    for pot, t, angle in (
+        (Sormani22, 0.0, 28.0),
+        (Sormani22, 0.2, 28.0 + numpy.degrees(0.2 * 39.0 * ro / vo)),
+        (define_sormani22_model(omega=0.0, pa=-10.0), 0.2, -10.0),
+    ):
+        dens = pot[0].dens(3.0 / ro, 0.0, phi=phis, t=t, **k)
+        assert numpy.fabs(numpy.degrees(phis[numpy.argmax(dens)]) - angle) < 0.2
+    # The Jacobi integral is conserved
+    o = Orbit([4.0 / ro, 0.1, 0.8, 0.02, 0.05, 0.3])
+    ts = numpy.linspace(0.0, 60.0, 101)
+    o.integrate(ts, Sormani22, method="dop853_c")
+    J = as_numpy(o.Jacobi(ts, OmegaP=39.0 * ro / vo, pot=Sormani22))
+    assert numpy.all(numpy.fabs(J / J[0] - 1.0) < 1e-7)
+    return None
+
+
+def test_Hunter24():
+    from galpy.potential.mwpotentials import bar
+    from galpy.potential.mwpotentials.bar import Hunter24, define_hunter24_model
+    from galpy.util import conversion
+
+    ro, vo, k = 8.179, 229.0, {"use_physical": False}
+    assert conversion.get_physical(Hunter24) == {"ro": ro, "vo": vo}
+
+    def mean(func, R):
+        phis = numpy.arange(16) * numpy.pi / 16.0
+        R = numpy.full(16, R / ro)
+        return numpy.mean(as_numpy(func(Hunter24, R, 0.0 * R, phi=phis, **k)))
+
+    # Circular velocity at the Sun, and the paper's table of the resonances of the
+    # bar and the spiral arms in kpc (without the inner Lindblad resonance of the
+    # latter, where the axisymmetric curve depends on small details)
+    assert numpy.fabs(vo * numpy.sqrt(-mean(potential.evaluateRforces, ro)) - vo) < 0.5
+    for pattern, ms, radii in (
+        (37.5, (-2, -4, 0, 4, 2), (1.02, 3.45, 6.08, 8.24, 10.14)),
+        (22.5, (-4, 0, 4, 2), (6.50, 10.07, 13.06, 15.89)),
+    ):
+        for m, R in zip(ms, radii):
+
+            def resonance(R):
+                Omega2 = -mean(potential.evaluateRforces, R) / (R / ro)
+                kappa2 = mean(potential.evaluateR2derivs, R) + 3.0 * Omega2
+                freq = numpy.sqrt(Omega2) + (numpy.sqrt(kappa2) / m if m else 0.0)
+                return freq * conversion.freq_in_kmskpc(vo, ro) - pattern
+
+            assert resonance(R - 0.02) * resonance(R + 0.02) < 0.0, (pattern, m)
+    # The potentials have the densities that they should have
+    spiral = define_hunter24_model(spiral=True)
+    assert len(spiral) == len(Hunter24) + 1
+    amp = 10.0 / conversion.dens_in_msolpc3(vo, ro)
+    R = numpy.array([2.0, 6.0, 8.179, 10.0, 15.0])
+    z = numpy.array([0.05, 0.1, 0.3, 0.5, 0.2])
+    p = numpy.array([0.2, 0.3, 1.0, 4.0, 2.0])
+    disk = bar._hunter24_stellar_disk(R, z)
+    for pot, dens, tol in (
+        (Hunter24[1], disk, 1e-4),
+        (Hunter24[2], bar._hunter24_gas_disk(R, z), 1e-3),
+        (spiral[-1]._pot, bar._hunter24_spiral(R, z, p), 3e-3),
+    ):
+        diff = as_numpy(pot.dens(R / ro, z / ro, phi=p, **k)) / amp - dens
+        assert numpy.all(numpy.fabs(diff) < tol * disk)
+    # at the Sun, the spiral arms are 17% of the disk; they do not change the mean
+    # density and never make the density negative
+    phis = 2.0 * numpy.pi * numpy.arange(400) / 400.0
+    for r in (4.0, 8.179, 16.0, 20.0, 30.0):
+        contrast = bar._hunter24_spiral(r, 0.0, phis) / bar._hunter24_stellar_disk(
+            r, 0.0
+        )
+        assert numpy.fabs(numpy.mean(contrast)) < 1e-10
+        assert numpy.amin(contrast) > -1.0
+        if r == 8.179:
+            assert numpy.fabs(numpy.amax(numpy.fabs(contrast)) - 0.17) < 0.01
+    # trailing arms: their azimuth decreases with R (rotation is towards positive phi)
+    step = numpy.log(9.0 / 8.0) / numpy.tan(numpy.radians(12.5))
+    inner, outer, wrong = (
+        bar._hunter24_spiral(r, 0.0, phis + dphi) / bar._hunter24_stellar_disk(r, 0.0)
+        for r, dphi in ((8.0, 0.0), (9.0, -step), (9.0, step))
+    )
+    assert numpy.corrcoef(inner, outer)[0, 1] > 0.99
+    assert numpy.corrcoef(inner, wrong)[0, 1] < 0.5
+    # and they rotate with 22.5 km/s/kpc
+    angle = 0.3 * 22.5 / conversion.freq_in_kmskpc(vo, ro)
+    pots = spiral[-1], define_hunter24_model(spiral=True, omega_spiral=0.0, pa=0.0)[-1]
+    dens = [
+        pot.dens(1.0, 0.0, phi=phi, t=0.3, **k)
+        for pot, phi in zip(pots, (1.0 + numpy.radians(28.0) + angle, 1.0))
+    ]
+    assert numpy.fabs(dens[0] - dens[1]) < 1e-10
+    # Masses of the black hole, and of all of the center [1e10 Msun]
+    center = Hunter24[3] + Hunter24[4]
+    for pot, r, mass in ((Hunter24[3], 0.01, 4.154e-4), (center, 1.0, 0.0712)):
+        enclosed = -((r / ro) ** 2) * potential.evaluateRforces(pot, r / ro, 0.0, **k)
+        enclosed *= conversion.mass_in_1010msol(vo, ro)
+        assert numpy.fabs(enclosed / mass - 1.0) < 0.01
+    # Halo of 1.1e12 Msun of which half is within 96 kpc
+    half = Hunter24[5].mass(96.0 / ro, **k) * conversion.mass_in_1010msol(vo, ro)
+    assert numpy.fabs(half / 55.0 - 1.0) < 1e-3
+    return None
+
+
+def test_BanikBovy19():
+    from galpy.potential.mwpotentials import MWPotential2014, bar
+    from galpy.potential.mwpotentials.bar import BanikBovy19, define_banikbovy19_model
+    from galpy.util import conversion
+
+    ro, vo, k = 8.0, 220.0, {"use_physical": False}
+    to_msun = conversion.mass_in_msol(vo, ro)
+    assert conversion.get_physical(BanikBovy19) == {"ro": ro, "vo": vo}
+    assert not conversion.get_physical(MWPotential2014, include_set=True)["roSet"]
+
+    def mean(func, pot, *args, **kwargs):
+        phis = numpy.arange(16) * numpy.pi / 16.0
+        return numpy.mean([func(pot, *args, phi=p, **k, **kwargs) for p in phis])
+
+    for mass in (6e9, 1e10, 1.4e10):
+        pot = define_banikbovy19_model(mass=mass)
+        # Mass of the bar, and the same total mass of the baryons
+        bar_mass = -(20.0**2) * mean(
+            potential.evaluateRforces, pot[0] + pot[1], 20.0, 0
+        )
+        assert numpy.fabs(bar_mass * to_msun / mass - 1.0) < 1e-3
+        baryons = pot[2].mass(1e4, **k) * to_msun + mass
+        assert numpy.fabs(baryons / 1e10 - 7.32) < 0.01
+        # Observed values that the paper gives: vc = 218 +/- 6 km/s at the Sun,
+        # Fz = 67 +/- 6 at 1.1 kpc
+        vc = vo * numpy.sqrt(-mean(potential.evaluateRforces, pot, 1.0, 0.0))
+        assert numpy.fabs(vc - 218.0) < 6.0
+        Fz = mean(potential.evaluatezforces, pot, 1.0, 1.1 / ro)
+        Fz *= conversion.force_in_2piGmsolpc2(vo, ro)
+        assert numpy.fabs(Fz + 67.0) < 6.0
+    # The potentials have the densities that they should have, in a constant ratio
+    R, z = numpy.array([0.1, 0.5, 1.0, 2.0]), numpy.array([0.05, 0.3, 0.1, 0.4])
+    p = numpy.array([0.1, 0.7, 0.0, 1.0])
+    dens = [
+        BanikBovy19[1].dens(R / ro, z / ro, **k) / bar._banikbovy19_spheroid(R, z),
+        BanikBovy19[0]._pot.dens(R / ro, z / ro, phi=p, **k)
+        / bar._banikbovy19_bar(R, z, p),
+    ]
+    dens = numpy.array([as_numpy(d) for d in dens])
+    assert numpy.allclose(dens, dens[0][0], rtol=1e-3)
+    # A bar that grows: axisymmetric at first, with the same mass, the same as the
+    # constant one after two rotation periods
+    age = 2.0
+    pot = define_banikbovy19_model(age=age)
+    start = -age / conversion.time_in_Gyr(vo, ro)
+    period = 2.0 * numpy.pi / (39.0 * ro / vo)
+
+    def force(pot, phi, t):
+        return potential.evaluateRforces(pot, 0.2, 0.02, phi=phi, t=t, **k)
+
+    before = [force(pot, phi, start - 0.1) for phi in (0.0, 0.5, 1.0, 2.0)]
+    assert numpy.ptp(before) < 1e-12
+    average = mean(potential.evaluateRforces, BanikBovy19, 0.2, 0.02)
+    assert numpy.fabs(before[0] / average - 1.0) < 1e-6
+    during, after = start + 1.9 * period, start + 2.01 * period
+    assert numpy.fabs(force(pot, 0.7, during) - force(BanikBovy19, 0.7, during)) > 1e-5
+    assert numpy.fabs(force(pot, 0.7, after) - force(BanikBovy19, 0.7, after)) < 1e-12
+    return None
+
+
 def test_diskscf_overflow():
     from galpy.actionAngle import estimateDeltaStaeckel
     from galpy.orbit import Orbit
