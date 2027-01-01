@@ -1512,6 +1512,7 @@ def _staeckel_angles(
     torus=False,
     ddelta=None,
     du0=None,
+    generators=False,
 ):
     """Vectorised (angler, anglephi_raw, anglez); the caller folds the azimuth phi
     into anglephi. angler/anglez are in [0, 2pi); circular orbits -> all 0.
@@ -1532,7 +1533,8 @@ def _staeckel_angles(
     and actions, which is the dilation of the point transformation, -(R p_R
     + z p_z)/delta, plus the integrals of the derivatives of p_u and p_v
     with respect to delta along the orbit less the angles times their
-    complete versions."""
+    complete versions. With generators (and torus, ddelta, and du0), only
+    K_delta and K themselves, as [2,M]."""
     sqrt2 = numpy.sqrt(2.0)
     pi = numpy.pi
     Lz = s["Lz"]
@@ -1703,6 +1705,8 @@ def _staeckel_angles(
                 - thr * djrdD
                 - thz * djzdD
             )
+            if generators:
+                return xp.where(circ | planar, 0.0 * KD, xp.stack([KD, K]))
             dEdD = -(Omegar * djrdD + Omegaz * djzdD)
             dI3dD = -(dI3dJR * djrdD + dI3dJz * djzdD)
             feed = rE * dEdD + rI * dI3dD + rD
@@ -1792,6 +1796,22 @@ def _staeckel_actions_freqs_angles(
     outs = (jr, jz, Omegar, Omegaphi, Omegaz, angler, anglephi, anglez)
     Lz, outs = _staeckel_flag_unbound(xp, s, outs)
     return (outs[0], Lz) + outs[1:]
+
+
+def _staeckel_generators(xp, R, vR, vT, z, vz, pot, delta, order, u0):
+    """The derivatives [2,M] of the generating function of the angles with respect to
+    the focal length and the reference curve u0, at fixed position and actions
+    (K_delta and K of _staeckel_angles)"""
+    s, umin, umax, vmin, delta = _staeckel_prep(
+        xp, R, vR, vT, z, vz, pot, delta, False, u0=u0
+    )
+    quads = _staeckel_quads(xp, s, umin, umax, vmin, pot, delta, order)
+    jac = _staeckel_jacobian(xp, s, umin, umax, vmin, delta, quads)
+    zeros = 4 * (xp.zeros_like(umin),)
+    return _staeckel_angles(
+        xp, s, umin, umax, vmin, pot, delta, order, quads, jac,
+        torus=True, ddelta=zeros[:3], du0=zeros, generators=True,
+    )  # fmt: skip
 
 
 def _staeckel_circular_freqs(xp, pot, R, jr, jz, Omegar, Omegaphi, Omegaz):

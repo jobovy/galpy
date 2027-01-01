@@ -71,6 +71,7 @@ from .actionAngleStaeckel import (
     _dVdu0,
     _focal_length_of,
     _staeckel_actions_freqs_angles,
+    _staeckel_generators,
     _staeckel_pot,
     actionAngleStaeckel,
 )
@@ -310,45 +311,14 @@ def _path_flow(pot, models, path, weights, xp=numpy):
     )
 
 
-def _family_generators(xp, pot, aux, models, flow, batch=False):
+def _family_generators(xp, pot, aux, models, flow):
     """The generators [2,M] of the change of the transformation with each
     of (delta, u0) at fixed actions, for the points aux (six rows) with
     their Staeckel potentials (rows of models, all defined) and flow
     (_deform_flow), in namespace xp: flow plus K = dS/d(delta, u0) at a
-    fixed point and actions; batch: K's two evaluations of the angles in
-    one call (a trace stages it once)"""
-    cat = getattr(xp, "concat", None) or xp.concatenate
-
-    def angles(ee, aux, models):
-        zero = xp.zeros_like(models[:, 0])
-        return xp.stack(
-            _staeckel_actions_freqs_angles(
-                xp,
-                *aux,
-                pot,
-                models[:, 0],
-                10,
-                u0=models[:, 1],
-                torus=True,
-                ddelta=xp.stack([ee, zero, zero]),
-                du0=(zero, zero, ee, zero),
-            )[6:8]
-        )
-
-    # (the angles with unit derivatives of delta in the radial and of
-    # u0 in the azimuthal angle, scaled down such that they do not wrap)
-    eps, one, n = 1e-3, xp.ones_like(models[:, 0]), models.shape[0]
-    if batch:
-        both = angles(
-            cat([eps * one, 0.0 * one]),
-            [cat([a, a]) for a in aux],
-            cat([models, models]),
-        )
-        gen = [both[:, :n], both[:, n:]]
-    else:
-        gen = [angles(ee * one, aux, models) for ee in (eps, 0.0)]
-    gen = ((gen[0] - gen[1] + numpy.pi) % (2.0 * numpy.pi) - numpy.pi) / eps
-    return gen + flow.T
+    fixed point and actions"""
+    K = _staeckel_generators(xp, *aux[:5], pot, models[:, 0], 10, models[:, 1])
+    return K + flow.T
 
 
 def _family_model_derivs(xp, act, models, models_of_tori, batch=False):
@@ -1522,9 +1492,6 @@ class actionAngleAdiabaticApprox(actionAngle):
             [pts[:, k] for k in range(6)],
             mods,
             xp.where(ok[:, None], sg(flow), 0.0),
-            # (in one call under a trace, which stages it once; eager jax
-            # compiles each operation anew for the doubled length)
-            batch=under_trace(aux),
         )
         if derivs is None:
             derivs = self._bk_model_derivs(
