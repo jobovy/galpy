@@ -1044,7 +1044,7 @@ at release.]
 - ``actionAngleStaeckel``: interpolate the actions, frequencies, angles, and
   orbital parameters with ``setup_interp=True``, for the range of orbits given by
   ``Rmin``, ``Rmax``, and ``Rinf``. This replaces ``actionAngleStaeckelGrid``,
-  which is deprecated.
+  which is deprecated and will be removed in v1.14.
 
 - ``actionAngleStaeckelTriaxial``: fit the focal lengths for each orbital torus
   with ``delta1='fit', delta2='fit'``.

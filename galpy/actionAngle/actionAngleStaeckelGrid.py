@@ -20,7 +20,7 @@ from ..potential.Potential import (
     _check_potential_list_and_deprecate,
     _evaluatePotentials,
 )
-from ..util import conversion, coords, galpyWarning, multi
+from ..util import conversion, coords, multi
 from . import actionAngleStaeckel, actionAngleStaeckel_c
 from .actionAngle import actionAngle
 from .actionAngleStaeckel_c import _ext_loaded as ext_loaded
@@ -71,14 +71,15 @@ class actionAngleStaeckelGrid(actionAngle):
 
         Notes
         -----
-        - This class is deprecated and will be removed in a future version: use actionAngleStaeckel with setup_interp=True instead.
+        - Deprecated since v1.12.3 and will be removed in v1.14: use actionAngleStaeckel with setup_interp=True instead.
         - 2012-11-29 - Written - Bovy (IAS)
         - 2017-12-15 - Written - Bovy (UofT)
         """
         warnings.warn(
-            "actionAngleStaeckelGrid is deprecated and will be removed in a future "
-            "version of galpy; use actionAngleStaeckel with setup_interp=True instead",
-            galpyWarning,
+            "actionAngleStaeckelGrid is deprecated since v1.12.3 and will be removed "
+            "in v1.14; use actionAngleStaeckel with setup_interp=True instead.",
+            FutureWarning,
+            stacklevel=2,
         )
         actionAngle.__init__(self, ro=kwargs.get("ro", None), vo=kwargs.get("vo", None))
         if pot is None:
