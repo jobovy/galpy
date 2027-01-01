@@ -470,6 +470,39 @@ def test_derivatives_wrt_actions(backend):
     assert numpy.amax(numpy.fabs(g[6:] - hess)) < 1e-9
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_refit_start(backend, monkeypatch):
+    # A torus that does not converge from the focal length along it (here a
+    # bad one): on a backend it starts from the torus that the other starts
+    # give with NumPy, and has the same values, and in torch derivatives with
+    # respect to a parameter of the potential and to an action (jax needs a
+    # focal length or a family to start from when it differentiates a set-up)
+    J, p0 = (0.02, 0.6, 0.01), float(_pot()[1]._amp)
+    LI = _core().actionAngleLiftInverse
+    hosts, host = [], LI._host_torus
+    monkeypatch.setattr(LI, "_torus_delta", lambda *args, **kwargs: 2.0)
+    monkeypatch.setattr(LI, "_host_torus", lambda *args: hosts.append(1) or host(*args))
+
+    def xvOm(p, jr):
+        kw = dict(Lzs=J[1], jzs=J[2], delta=None, nmodes=(32, 48))
+        aA = _lift(pot=_pot(p), jr=jr, **kw)
+        return aA.xvFreqs(jr, *J[1:], *_TH)
+
+    ref = numpy.array(xvOm(p0, J[0]))
+    assert not hosts
+    args = [_arr(backend, x, grad=True) for x in (p0, J[0])]
+    out = xvOm(*args)
+    assert hosts
+    assert numpy.amax(numpy.fabs([float(o) for o in out] - ref)) < 1e-9
+    if backend == "torch":
+        fd = [
+            _fd(lambda p: numpy.array(xvOm(p, J[0])), p0, 3e-3 * p0),
+            _fd(lambda jr: numpy.array(xvOm(p0, jr)), J[0], 3e-3 * J[0]),
+        ]
+        g = [torch.autograd.grad(o, args, retain_graph=True) for o in out]
+        assert numpy.amax(numpy.fabs(numpy.array(g, dtype=float).T - fd)) < 1e-6
+
+
 @pytest.mark.skipif(jax is None, reason="jax not installed")
 def test_jit():
     # The evaluation traces under jax.jit, where actions that are not one
