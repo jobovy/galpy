@@ -157,6 +157,7 @@ def _supported_potentials():
         p.DehnenSphericalPotential(alpha=1.2, a=1.3),
         p.DoubleExponentialDiskPotential(hr=0.4, hz=0.05),
         p.EinastoPotential(h=1.3, n=3.0),
+        p.ExpTruncNFWPotential(a=1.3, rc=2.0),
         p.FlattenedPowerPotential(alpha=0.4, q=0.8, core=0.1),
         p.HernquistPotential(a=1.3),
         p.HomogeneousSpherePotential(R=1.1),
@@ -372,6 +373,28 @@ def test_noninertial_frame(device):
         )
 
 
+# Test dynamical friction, with densities that need more than the forces do
+def test_dynamical_friction(device):
+    times = numpy.linspace(0.0, 10.0, 6)
+    mwp = potential.MWPotential2014
+    halo = potential.TriaxialNFWPotential(a=2.0, b=0.9, c=0.8, normalize=1.0)
+    for pot, kwargs in (
+        (mwp, {"rhm": 0.1, "dens": mwp}),
+        (mwp, {"const_lnLambda": 3.0, "dens": potential.SCFPotential(normalize=1.0)}),
+        (halo, {"dens": halo, "sigmar": lambda r: 0.7}),
+        (mwp, {"dens": potential.ExpTruncNFWPotential(normalize=1.0)}),
+    ):
+        friction = potential.ChandrasekharDynamicalFrictionForce(GMs=0.005, **kwargs)
+        vxvv = _initial_conditions(3) + numpy.array([1.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+        orbits = [Orbit(vxvv) for _ in range(3)]
+        for orbit, method in zip(orbits, ("dop853_cuda", "dop853_c")):
+            orbit.integrate(times, pot + friction, method=method)
+        orbits[2].integrate(times, pot, method="dop853_c")
+        out, expected, without = (orbit.getOrbit() for orbit in orbits)
+        numpy.testing.assert_allclose(out, expected, rtol=1e-9, atol=1e-10)
+        assert numpy.amax(numpy.fabs(expected - without)) > 1e-3
+
+
 # Test that potentials that don't work on the GPU (yet) say so
 def test_forces_unsupported():
     for pot, name in (
@@ -385,6 +408,10 @@ def test_forces_unsupported():
         (
             potential.NonInertialFrameForce(Omega=lambda t: 1.0, cinterp=False),
             "NonInertialFrameForce",
+        ),
+        (
+            potential.FDMDynamicalFrictionForce(dens=potential.NFWPotential()),
+            "FDMDynamicalFrictionForce",
         ),
         (
             potential.DehnenSmoothWrapperPotential(
