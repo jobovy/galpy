@@ -176,6 +176,48 @@ def test_derivatives(backend, orbit_class):
     assert numpy.all(numpy.fabs(as_numpy(out) - ref) < 1e-6 * (1.0 + numpy.fabs(ref)))
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("orbit_class", list(_TORI))
+def test_canonical(backend, orbit_class):
+    # The tori, each with its own Staeckel potential, make up a canonical transformation
+    # also in a potential that is not of Staeckel form, and from_inverse is its inverse
+    def transform(w):
+        aAI = _inverse(w[3:], orbit_class=orbit_class)
+        R, vR, vT, z, vz, phi = aAI(*w[3:], *(w[k : k + 1] for k in range(3)))
+        x = [a.reshape(-1)[0] for a in (R, phi, z, vR, R * vT, vz)]
+        R, phi, z, vR, Lz, vz = x
+        aA = actionAngleStaeckelTriaxial.from_inverse(aAI)
+        out = aA.actionsFreqsAngles(
+            *(a.reshape(1) for a in (R, vR, Lz / R, z, vz, phi)), order=200
+        )
+        # (the coordinates, and the angles and actions of these)
+        return x, [a[0] for a in (*out[6:], *out[:3])]
+
+    w = _arr(backend, numpy.array([0.7, 1.1, 2.0, *_TORI[orbit_class]]))
+    if backend == "jax":
+        jac, back = (
+            numpy.array(a)
+            for a in jax.jit(
+                jax.jacrev(lambda w: tuple(jnp.stack(a) for a in transform(w)))
+            )(w)
+        )
+    else:
+        w = w.requires_grad_(True)
+        jac, back = (
+            numpy.array(
+                [torch.autograd.grad(a, w, retain_graph=True)[0].numpy() for a in out]
+            )
+            for out in transform(w)
+        )
+    omega = numpy.kron([[0.0, 1.0], [-1.0, 0.0]], numpy.eye(3))
+    assert numpy.all(numpy.fabs(jac.T @ omega @ jac - omega) < 1e-7), (
+        f"The tori of the {orbit_class} class are not a canonical transformation"
+    )
+    assert numpy.all(numpy.fabs(back - numpy.eye(6)) < 1e-6), (
+        f"from_inverse is not the inverse for the {orbit_class} class"
+    )
+
+
 @pytest.mark.skipif(jax is None, reason="jax not installed")
 def test_jax_eager_derivative():
     # of tori set up with numpy, with respect to the actions

@@ -16,7 +16,13 @@ from ..backend._namespaces import (
     stop_gradient,
 )
 from . import actionAngleStaeckelTriaxial_backend as _bk
-from .actionAngleStaeckelTriaxialInverse_backend import _inverse3, _iterate, _pick
+from .actionAngleStaeckelTriaxialInverse_backend import (
+    _inverse3,
+    _iterate,
+    _pick,
+    nearby_models,
+    reference_partials,
+)
 
 _HALFPI = numpy.pi / 2.0
 # what the set-up of a point consists of, with the number of columns
@@ -44,14 +50,8 @@ def _unpack(points):
     return out
 
 
-def make_rows(xp, s, model):
-    """The rows for all coordinates of the points s with the Staeckel potentials model,
-    as those of actionAngleStaeckelTriaxial_backend"""
-    Dx, Dy, d1 = (s[key] for key in ("Dx", "Dy", "d1"))
-    (u, p, q), (pu, pp, pq) = s["coords"], s["momenta"]
-    zero = 0.0 * Dx
-    lam, mu = Dx + d1 * xp.sinh(u) ** 2.0, Dy + d1 * xp.sin(p) ** 2.0
-    nu = Dy * xp.sin(q) ** 2.0
+def _rows_of_F(xp, model, zero):
+    """What _F uses of the N Staeckel potentials model, where zero is 0 for each"""
     tile = lambda a: xp.concat([a, a, a])
     column = lambda a: zero + (xp.reshape(a, (-1,)) if numpy.ndim(a) else a)
     # each coordinate varies along a line on which the other two have their reference
@@ -61,11 +61,6 @@ def make_rows(xp, s, model):
     F0 = column(model._F0)
     ends = [[column(c) for c in corr] for corr in model._corr]
     rows = {
-        "base": xp.concat([Dx, Dy, zero]),
-        "scale": xp.concat([d1, d1, Dy]),
-        "Dx": tile(Dx),
-        "Dy": tile(Dy),
-        "x0": xp.concat([u, p, q]),
         "other0": others[0],
         "other1": others[1],
         "fac": xp.concat([zero, F0 / (lam0 - nu0), F0 / (lam0 - mu0)]),
@@ -78,6 +73,26 @@ def make_rows(xp, s, model):
     }
     for ii, slope in enumerate(model._slopes_of_squares(others)):
         rows[f"slope{ii}"] = slope
+    return rows
+
+
+def make_rows(xp, s, model):
+    """The rows for all coordinates of the points s with the Staeckel potentials model,
+    as those of actionAngleStaeckelTriaxial_backend"""
+    Dx, Dy, d1 = (s[key] for key in ("Dx", "Dy", "d1"))
+    (u, p, q), (pu, pp, pq) = s["coords"], s["momenta"]
+    zero = 0.0 * Dx
+    lam, mu = Dx + d1 * xp.sinh(u) ** 2.0, Dy + d1 * xp.sin(p) ** 2.0
+    nu = Dy * xp.sin(q) ** 2.0
+    tile = lambda a: xp.concat([a, a, a])
+    rows = {
+        "base": xp.concat([Dx, Dy, zero]),
+        "scale": xp.concat([d1, d1, Dy]),
+        "Dx": tile(Dx),
+        "Dy": tile(Dy),
+        "x0": xp.concat([u, p, q]),
+        **_rows_of_F(xp, model, zero),
+    }
     rows["is_u"] = _bk.by_coordinate(rows["x0"], [True, False, False])
     rows["is_p"] = _bk.by_coordinate(rows["x0"], [False, True, False])
     # the potential and F at the point and at nu = 0
@@ -119,21 +134,23 @@ def make_rows(xp, s, model):
     }
 
 
-def _F(xp, model, tau, r):
-    """The function F of the coordinate of each row at tau [3N,...], for rows r"""
+def _F(xp, model, tau, r, deriv=False):
+    """The function F of the coordinate of each row at tau [3N,...], for rows r, or its
+    derivative"""
     r = {key: _bk._wide(val, tau) for key, val in r.items()}
-    F, _ = model._on_line(
+    line = model._on_line(
         tau,
         (r["other0"], r["other1"]),
         [r[f"slope{ii}"] for ii in range(3)],
         r["fac"],
-        False,
+        deriv,
     )
     # (tau in the range of mu also where that is not used, for the derivatives)
     mid = model._correct_mu(
-        xp.where(r["is_p"], tau, r["Dy"]), F, None, *(r[f"mid{ii}"] for ii in range(5))
-    )[0]
-    end = model._correct_end(tau, F, None, *(r[f"end{ii}"] for ii in range(5)))[0]
+        xp.where(r["is_p"], tau, r["Dy"]), *line, *(r[f"mid{ii}"] for ii in range(5))
+    )[int(deriv)]
+    end = model._correct_end(tau, *line, *(r[f"end{ii}"] for ii in range(5)))
+    end = end[int(deriv)]
     return xp.where(r["is_p"], mid, end)
 
 
@@ -154,6 +171,55 @@ def momentum2(model, x, rows, round_error=None):
     terms = [r["E"] * t**2.0 for t in (tau, r["tau0"])]
     terms += [r["a"] * t for t in (tau, r["tau0"])] + [F, r["F0"], r["G0"]]
     return weight * G, round_error * xp.abs(weight) * sum(map(xp.abs, terms))
+
+
+def F_partials(model, tau, rows):
+    """The derivatives [3N,3,n] of F at tau [3N,n] with respect to the reference values,
+    for rows with those of nearby models, see add_reference_partials"""
+    xp, n = get_namespace(tau), tau.shape[1]
+    m = rows["near_weight"].shape[1]
+    flat = lambda a: xp.reshape(a, (-1,))
+    # each of the nearby models as a row of its own
+    many = {key[5:]: flat(a) for key, a in rows.items() if key[:5] == "near_"}
+    for key in ("is_p", "Dy"):
+        many[key] = flat(xp.broadcast_to(rows[key][:, None], (len(tau), m)))
+    at = xp.reshape(xp.broadcast_to(tau[:, None], (len(tau), m, n)), (-1, n))
+    out = _F(xp, model, at, many) * many["weight"][:, None]
+    return xp.sum(xp.reshape(out, (len(tau), 3, -1, n)), axis=2)
+
+
+def add_reference_partials(xp, model, rows, limits):
+    """Add the nearby models and the derivatives of the reference values with respect to
+    the integrals to the rows, such that the integrals over the orbit include the change
+    of the Staeckel potential from torus to torus"""
+    n = len(rows["x0"]) // 3
+    near, weights = nearby_models(xp, model)
+    table = lambda a: xp.permute_dims(xp.reshape(a, (3, -1, n)), (0, 2, 1))
+    # (rows are in the order of the coordinates, [3,n], and not that of reference_partials)
+    swap = lambda a: xp.permute_dims(a, (1, 0, *range(2, a.ndim)))
+    by_point = lambda a: swap(xp.reshape(a, (3, n, *a.shape[1:])))
+    by_row = lambda a: xp.reshape(swap(a), (3 * n, *a.shape[2:]))
+    new = _rows_of_F(xp, near, 0.0 * xp.reshape(weights, (-1,)))
+    new["weight"] = xp.tile(xp.reshape(weights, (-1,)), (3,))
+    new = {f"near_{key}": xp.reshape(table(a), (3 * n, -1)) for key, a in new.items()}
+    rows = {**rows, **new}
+    wide = {key: a[:, None] for key, a in rows.items()}
+
+    def slope(tau):
+        G = 2.0 * wide["E"] * tau - wide["a"] + wide["lin0"] + wide["lin1"]
+        return G - _F(xp, model, tau, rows, deriv=True)
+
+    lo, hi, at_min, at_max = limits
+    dref = reference_partials(
+        xp,
+        [by_point(_bk._tau(xp, x, rows)) for x in (lo, hi)],
+        [by_point(~at) for at in (at_min, at_max)],
+        (rows["Dx"][0], rows["Dy"][0]),
+        lambda tau: by_point(slope(by_row(tau))),
+        lambda tau: by_point(F_partials(model, by_row(tau), rows)),
+    )
+    rows["dref"] = xp.tile(xp.reshape(dref, (n, 9)), (3, 1))
+    return rows
 
 
 def _with_reference(model, ref):

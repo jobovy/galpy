@@ -31,7 +31,14 @@ from ..backend._namespaces import (
     under_trace,
 )
 from ..backend.optimize import iterate_to_fixed_point
-from .actionAngleStaeckelTriaxial import _reference
+from .actionAngleStaeckelTriaxial import (
+    _FLAMBDA,
+    _FMU,
+    _FNU,
+    _HREF,
+    _NARROW,
+    _reference,
+)
 
 _HALFPI = numpy.pi / 2.0
 # number of samples of a period under a trace, where it cannot depend on the torus
@@ -61,6 +68,80 @@ def _inverse3(xp, m):
         [xp.stack([cof[j][i] / det for j in range(3)], axis=-1) for i in range(3)],
         axis=-2,
     )
+
+
+def nearby_models(xp, model):
+    """_nearby_models of actionAngleStaeckelTriaxial for n models, as one with 12 n rows,
+    and the weights [12,n] of these"""
+    ref = [xp.reshape(a, (1, -1)) for a in (model._u0, model._p0, model._q0)]
+    y0 = [f(a) ** 2.0 for f, a in zip((xp.sinh, xp.sin, xp.sin), ref)]
+    size = [y0[0], *(xp.minimum(y, 1.0 - y) for y in y0[1:])]
+    shifts = numpy.array([-2.0, -1.0, 1.0, 2.0])[:, None]
+    weights = numpy.array([1.0, -8.0, 8.0, -1.0])[:, None] / 12.0 / _HREF
+    weights = like(y0[0], weights)
+    scales = (model._delta1, model._delta1, model._delta2)
+    weights = [weights / stop_gradient(h) / d**2.0 for h, d in zip(size, scales)]
+    # (the steps are fixed for derivatives)
+    at = [
+        xp.concat(
+            [
+                y + like(y, _HREF * shifts * (i == m)) * stop_gradient(h)
+                for m in range(3)
+            ]
+        )
+        for i, (y, h) in enumerate(zip(y0, size))
+    ]
+    near = copy.copy(model)
+    column = lambda a: xp.reshape(a, (-1, 1))
+    near._set_reference(
+        column(xp.arcsinh(xp.sqrt(at[0]))),
+        *(column(xp.arcsin(xp.sqrt(y))) for y in at[1:]),
+    )
+    return near, xp.concat(weights)
+
+
+def reference_partials(xp, limits, turns, foci, slope, partials):
+    """_reference_partials of actionAngleStaeckelTriaxial [n,3,3], where limits are the
+    lower and upper limits [n,3] of (lambda,mu,nu) and turns whether these are turning
+    points; slope and partials are functions of tau [n,3,m], to [n,3,m] and [n,3,3,m]"""
+    (lo, hi), (turn_lo, turn_hi), (Dx, Dy) = limits, turns, foci
+    n = len(lo)
+    zero = 0.0 * lo[:, 0]
+    focus = xp.stack([zero + Dx, zero + Dy, zero], axis=1)
+    frac = like(lo, numpy.array([_FLAMBDA, _FMU, 0.0]))
+    width, total = hi - lo, lo + hi - 2.0 * focus
+    # (any range for a coordinate without one)
+    fine = total > 0.0
+    total = xp.where(fine, total, 1.0)
+    x = xp.where(fine, width / total, 0.0)
+    radial = like(lo, numpy.array([True, True, False]))
+    narrow = turn_lo & turn_hi & (x < _NARROW) & radial
+    weight = lambda sign: 0.5 + (frac - 0.5) * (2.0 * sign * x - x**2.0)
+    low = xp.where(turn_lo & ~narrow & radial, weight(-1.0), 0.0)
+    high = xp.where(radial, weight(1.0), _FNU)
+    high = xp.where(turn_hi & ~narrow, high, 0.0)
+    # the turning points, or the center of the range where there are none, and, for a
+    # narrow range, two points around its center
+    mid, h = total / 2.0 + focus, 1e-3 * total
+    at = [xp.where(low != 0.0, lo, mid), xp.where(high != 0.0, hi, mid)]
+    some = not concretely_true(~xp.any(narrow))
+    tau = xp.stack(at + ([mid - h, mid + h] if some else []), axis=-1)
+    basis = lambda t: xp.stack([(t - Dx) * (t - Dy), t - Dy, 0.0 * t + 1.0], axis=2)
+    dG, dF, b = slope(tau), partials(tau), basis(tau)
+    # tau changes by -(b.dI - dF.dref)/dG and the reference value by weight times that
+    terms = [(low, lambda a: a[..., 0]), (high, lambda a: a[..., 1])]
+    if some:
+        diff = lambda a: a[..., 3] - a[..., 2]
+        terms.append((xp.where(narrow, 1.0, 0.0), diff))
+    C, A = 0.0, 0.0
+    for w, part in terms:
+        used = (w != 0.0) & (part(dG) != 0.0)
+        rate = xp.where(used, w / xp.where(used, part(dG), 1.0), 0.0)[:, :, None]
+        C, A = C - rate * part(b), A + rate * part(dF)
+    out = _inverse3(xp, like(lo, numpy.eye(3)) - A) @ C
+    # (no derivatives for points without a torus)
+    exists = xp.all(xp.isfinite(xp.reshape(out, (n, 9))), axis=1)
+    return xp.where(exists[:, None, None], out, 0.0)
 
 
 def _finite(xp, a, axis=-1):
@@ -387,27 +468,70 @@ class Tori(_Pickled):
         first = like(labels, numpy.arange(3 * n // 2, step=n // 2))[None, :, None]
         P = xp.reshape(P, (P.shape[0], -1))
         P = xp.reshape(_gather(xp, P, closest + first), tuple(p2.shape))
-        g = ampl[:, :, None, None] / P[:, :, None, :] * basis
+        scale = ampl[:, :, None, None] / P[:, :, None, :]
+        g = scale * basis
         J = sign * ampl * xp.mean(P * cos**2.0, axis=2)
         dJdI = sign[:, :, None] * xp.mean(g, axis=3)
         noise = xp.amax(rounding, axis=1)[:, None] / xp.amax(stop_gradient(p2), axis=2)
         out = {"J": J, "dJdI": dJdI, "exists": exists, "noise": noise}
         if not series:
             return out
+        # the derivatives along the tori, each with its own Staeckel potential
+        along = basis - self._change(labels, rows, model, integrals, y)
+        along = scale * along
+        out["dJdI"] = sign[:, :, None] * xp.mean(along, axis=3)
         # the whole period, from the symmetry about psi = pi/2
         j = numpy.arange(n)
         j = numpy.where(
             j < n // 4, j, numpy.where(j < 3 * n // 4, n // 2 - 1 - j, j - n)
         )
         full = xp.take(
-            xp.concat([g, P[:, :, None, :]], axis=2), like(labels, j + n // 4), axis=3
+            xp.concat([g, P[:, :, None, :], along], axis=2),
+            like(labels, j + n // 4),
+            axis=3,
         )
         shift = numpy.exp(-1j * numpy.arange(n // 2 + 1) * numpy.pi / n) / n
         co = xp.fft.rfft(full, axis=3)
         co = co * xp.asarray(like(labels, shift), dtype=co.dtype)
-        size = xp.amax(xp.abs(co) / xp.abs(co[..., :1]), axis=2)
+        size = xp.amax((xp.abs(co) / xp.abs(co[..., :1]))[:, :, :4], axis=2)
         out["tail"] = stop_gradient(xp.amax(size[..., -(n // 8) :], axis=2))
         return {**out, "series": co[..., :-1], "center": center, "ampl": ampl}
+
+    def _change(self, labels, rows, model, integrals, y):
+        """What the change of the Staeckel potential from torus to torus subtracts
+        [M,3,3,n] from the coefficients of _at at the coordinates y [M,3,n], as
+        _Torus._add_reference_partials"""
+        xp, m = self.xp, len(labels)
+        near, weights = nearby_models(xp, model)
+
+        def partials(tau):
+            many = [xp.tile(tau[:, k], (12, 1)) for k in range(3)]
+            F = xp.stack([f for f, _ in near._F(range(3), many, deriv=False)], axis=1)
+            out = xp.reshape(F * xp.reshape(weights, (-1, 1, 1)), (3, 4, m, 3, -1))
+            return xp.permute_dims(xp.sum(out, axis=1), (1, 2, 0, 3))
+
+        def slope(tau):
+            dF = model._F(range(3), [tau[:, k] for k in range(3)])
+            dF = xp.stack([f for _, f in dF], axis=1)
+            E, I2 = (integrals[:, k, None, None] for k in (0, 1))
+            return E * (2.0 * tau - self.Dx - self.Dy) + I2 - dF
+
+        tau_of = lambda y: [
+            self._tau(k, y[:, k], self.d1, self.Dy)[0] for k in range(3)
+        ]
+        dref = reference_partials(
+            xp,
+            [xp.stack(tau_of(a), axis=1) for a in self._limits(labels, rows)],
+            (rows["radial"] | rows["mirror"], rows["radial"] | rows["plane"]),
+            (self.Dx, self.Dy),
+            slope,
+            partials,
+        )
+        tau = tau_of(y)
+        w = xp.stack(self._weights(tau), axis=1)[:, :, None]
+        return w * (
+            xp.permute_dims(dref, (0, 2, 1))[:, None] @ partials(xp.stack(tau, axis=1))
+        )
 
     # Without a trace, the number of samples is doubled until the series are resolved
     def _measure(self, labels, which, sign, nmax=None):
@@ -801,8 +925,10 @@ class Tori(_Pickled):
         # The integral without its secular part and its first two derivatives, and P and
         # its derivatives, at the nodes
         const = lambda a: xp.asarray(like(labels, a), dtype=co.dtype)
-        g = co[:, :, :3] * const(1.0 * (k > 0))
-        P = co[:, :, 3:]
+        # (the first function is the third integral in the fixed Staeckel potential)
+        co = xp.take(co, like(js, numpy.array([2, 4, 5, 6, 3])), axis=2)
+        g = co[:, :, :4] * const(1.0 * (k > 0))
+        P = co[:, :, 4:]
         grid = int(_grid(n))
         series = xp.concat(
             [
@@ -815,15 +941,15 @@ class Tori(_Pickled):
             axis=2,
         )
         table = xp.fft.irfft(series * grid, n=grid, axis=3)
-        mean = xp.real(co[:, :, :3, 0])
+        mean = xp.real(co[:, :, :4, 0])
         # the integral at the phase at which the contributions to the angles vanish
         start = xp.where(
             rows["radial"][:, :, None],
-            table[:, :, :3, 3 * grid // 4],
-            table[:, :, :3, 0],
+            table[:, :, :4, 3 * grid // 4],
+            table[:, :, :4, 0],
         )
         return {
-            "table": xp.reshape(xp.permute_dims(table, (0, 1, 3, 2)), (-1, 12)),
+            "table": xp.reshape(xp.permute_dims(table, (0, 1, 3, 2)), (-1, 15)),
             "mean": mean,
             "start": start,
             "dIdJ": _inverse3(xp, out["dJdI"]),
@@ -858,8 +984,9 @@ class Tables(_Pickled):
         return out
 
     def _lookup(self, table, r, psi):
-        """The three integrals without their secular parts and P at the phases psi [n,3],
-        and the derivative of the third integral: [n,3,5]"""
+        """The four integrals without their secular parts and P at the phases psi [n,3],
+        and the derivatives of the integrals: [n,3,5] and [n,3,4]. The first is the third
+        in the fixed Staeckel potential of the torus, the others those along the tori"""
         xp = self.xp
         x = psi / (2.0 * numpy.pi)
         x = (x - xp.floor(x)) * r["nodes"][:, None]
@@ -870,12 +997,12 @@ class Tables(_Pickled):
         base = r["first"][:, None] + r["nodes"][:, None] * self._k(i)
         after = xp.where(i + 1 < r["nodes"][:, None], i + 1, 0 * i)
         at = lambda i: xp.reshape(
-            xp.take(table, xp.reshape(base + i, (-1,)), axis=0), (-1, 3, 12)
+            xp.take(table, xp.reshape(base + i, (-1,)), axis=0), (-1, 3, 15)
         )
         v0, v1 = at(i), at(after)
         # (value, first, and second derivative) of the four functions
         cols = lambda v: [
-            xp.concat([v[..., 3 * d : 3 * d + 3], v[..., 9 + d : 10 + d]], axis=-1)
+            xp.concat([v[..., 4 * d : 4 * d + 4], v[..., 12 + d : 13 + d]], axis=-1)
             for d in range(3)
         ]
         (f0, d0, a0), (f1, d1, a1) = cols(v0), cols(v1)
@@ -885,19 +1012,19 @@ class Tables(_Pickled):
         c5 = 6.0 * (f1 - f0) - 3.0 * (d0 + d1) - 0.5 * (a0 - a1)
         value = f0 + s * (d0 + s * (0.5 * a0 + s * (c3 + s * (c4 + s * c5))))
         slope = d0 + s * (a0 + s * (3.0 * c3 + s * (4.0 * c4 + s * 5.0 * c5)))
-        return value, (slope / h)[..., :3]
+        return value, (slope / h)[..., :4]
 
     def _k(self, i):
         return like(i, numpy.arange(3))[None, :]
 
     def _integral(self, table, r, psi):
-        """_Torus._integral for the three coordinates [n,3,3], its derivatives, and P"""
+        """_Torus._integral for the three coordinates [n,3,4], its derivatives, and P"""
         value, slope = self._lookup(table, r, psi)
         turned = (psi - r["zero"])[:, :, None]
         return (
-            r["mean"] * turned + (value[..., :3] - r["start"]),
+            r["mean"] * turned + (value[..., :4] - r["start"]),
             r["mean"] + slope,
-            value[..., 3],
+            value[..., 4],
         )
 
     def _phase(self, table, r, x, psi):
@@ -909,11 +1036,11 @@ class Tables(_Pickled):
         def step(state, data):
             psi, lo, hi, _ = state
             r, x = data
-            mean = r["mean"][..., 2]
+            mean = r["mean"][..., 0]
             value, slope, _ = self._integral(table, r, psi)
-            diff = value[..., 2] / mean - x
+            diff = value[..., 0] / mean - x
             lo, hi = xp.where(diff < 0.0, psi, lo), xp.where(diff < 0.0, hi, psi)
-            new = psi - diff / (slope[..., 2] / mean)
+            new = psi - diff / (slope[..., 0] / mean)
             # (a converged point is at an edge of its bracket)
             new = xp.where((new >= lo) & (new <= hi), new, 0.5 * (lo + hi))
             change = xp.abs(new - psi) / (1.0 + xp.abs(psi))
@@ -925,25 +1052,18 @@ class Tables(_Pickled):
         state = (psi, lo, hi, 0.0 * x[:, 0] + numpy.inf)
         return _iterate(xp, step, state, (r, x), 60, lambda state: state[3] < tol)[0]
 
-    def _matrix(self, r, psi):
-        """The derivatives [n,3,3] of the angles with respect to the x_k of
-        _Torus.__call__"""
-        xp, tori = self.xp, self.tori
-        y = tori._coord(psi[:, :, None], r, r["center"], r["ampl"])[..., 0]
-        columns = []
-        for k in range(3):
-            _, tx, ty = tori._tau(
-                k, y[:, k], stop_gradient(tori.d1), stop_gradient(tori.Dy)
-            )
-            basis = xp.stack([tx * ty, ty, 0.0 * ty + 1.0], axis=-1)
-            columns.append(basis * (r["sign"][:, k] * r["mean"][:, k, 2])[:, None])
-        return xp.permute_dims(r["dIdJ"], (0, 2, 1)) @ xp.stack(columns, axis=-1)
-
     def _angles(self, table, r, psi, theta):
-        """The differences with the angles theta at the phases psi, and P"""
-        value, _, P = self._integral(table, r, psi)
-        total = self.xp.sum(r["sign"][:, :, None] * value, axis=1)
-        return (total[:, None, :] @ r["dIdJ"])[:, 0] - theta, P
+        """The differences with the angles theta at the phases psi, and their derivatives
+        [n,3,3] with respect to the x_k of _Torus.__call__"""
+        xp = self.xp
+        value, slope, _ = self._integral(table, r, psi)
+        total = xp.sum(r["sign"][:, :, None] * value[..., 1:], axis=1)
+        ratio = r["sign"] * r["mean"][..., 0] / slope[..., 0]
+        matrix = (slope[..., 1:] * ratio[:, :, None]) @ r["dIdJ"]
+        return (
+            (total[:, None, :] @ r["dIdJ"])[:, 0] - theta,
+            xp.permute_dims(matrix, (0, 2, 1)),
+        )
 
     def __call__(self, which, theta, maxiter):
         """The coordinates y and momenta p [n,3] at the angles theta [n,3] of the tori
@@ -967,12 +1087,12 @@ class Tables(_Pickled):
             x, psi, res, delta, frac, niter, nhalf, new, _, _ = state
             at = x - frac[:, None] * delta
             here = self._phase(table, held, at, psi)
-            now, _ = self._angles(table, held, here, target)
+            now, matrix = self._angles(table, held, here, target)
             last, size = largest(res), largest(now)
             worse = (new < 0.5) & (size > last) & (last > floor) & (nhalf < 19.5)
             found = ~worse & ((size < tight) | ((size < loose) & (size > 0.5 * last)))
             stop = found | (~worse & (niter > maxiter - 0.5))
-            inverse = _inverse3(xp, self._matrix(held, here))
+            inverse = _inverse3(xp, matrix)
             move = (inverse @ now[:, :, None])[..., 0]
             most = largest(move)
             return (
@@ -999,13 +1119,13 @@ class Tables(_Pickled):
         )
         psi, found = out[1], out[9] > 0.5
         # one step of Newton's method, for the derivatives
-        res, _ = self._angles(self.table, r, psi, theta)
-        inverse = stop_gradient(_inverse3(xp, self._matrix(held, psi)))
+        res, matrix = self._angles(self.table, r, psi, theta)
+        inverse = stop_gradient(_inverse3(xp, matrix))
         _, slope, _ = self._integral(table, held, psi)
-        ratio = held["mean"][..., 2] / slope[..., 2]
+        ratio = held["mean"][..., 0] / slope[..., 0]
         move = -(inverse @ res[:, :, None])[..., 0] * ratio
         psi = psi + (move - stop_gradient(move))
-        P = self._lookup(self.table, r, psi)[0][..., 3]
+        P = self._lookup(self.table, r, psi)[0][..., 4]
         p = r["sign"] * P * xp.where(r["rotation"], 0.0 * psi + 1.0, xp.cos(psi))
         p = xp.where(r["mirror"], -p, p)
         y = self.tori._coord(psi[:, :, None], r, r["center"], r["ampl"])[..., 0]

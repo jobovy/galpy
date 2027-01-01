@@ -686,7 +686,10 @@ at release.]
   new ``actionAngleStaeckelTriaxialInverse.from_forward`` sets up the inverse of
   an instance (#2472, #2473).
 
-- [slot 88]
+- ``actionAngleStaeckelTriaxialInverse``: tori with given actions are a canonical
+  transformation in any potential, also on the jax and PyTorch backends: their
+  angles and frequencies include the change of the Staeckel approximation from
+  torus to torus (#2484).
 
 - [slot 89]
 
