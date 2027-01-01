@@ -212,6 +212,8 @@ static inline double SuTermsStaeckel(double,double,double,double,double,
 static inline double dSuduStaeckel(double,double,double,double,double,double,
 				   int,struct potentialArg *);
 static inline double wdUStaeckel(double,double,struct dJRStaeckelArg *);
+static inline int isPlanarStaeckel(double);
+static inline double planarHalfIntegralStaeckel(struct dJzStaeckelArg *);
 static inline double wdVStaeckel(double,double,struct dJzStaeckelArg *);
 /*
   Actual functions, inlines first
@@ -2041,12 +2043,6 @@ void calcdJzStaeckel(int ndata,
       *(djzdI3+ii)= 9999.99;
       continue;
     }
-    if ( (0.5 * M_PI - *(vmin+ii)) / M_PI * 2. < 0.000001 ){//circular
-      *(djzdE+ii) = 0.;
-      *(djzdLz+ii) = 0.;
-      *(djzdI3+ii) = 0.;
-      continue;
-    }
     //Setup function
     (params+tid)->delta= *(delta+ii*delta_stride);
     (params+tid)->E= *(E+ii);
@@ -2057,6 +2053,13 @@ void calcdJzStaeckel(int ndata,
     (params+tid)->sinh2u0= *(sinh2u0+ii);
     (params+tid)->potupi2= *(potupi2+ii);
     (params+tid)->vmin= *(vmin+ii);
+    if ( isPlanarStaeckel(*(vmin+ii)) ){
+      low[0]= planarHalfIntegralStaeckel(params+tid);
+      *(djzdE+ii)= low[0] * sqrt(2.) * *(delta+ii*delta_stride) / M_PI;
+      *(djzdLz+ii)= - low[0] * *(Lz+ii) * sqrt(2.) / M_PI / *(delta+ii*delta_stride);
+      *(djzdI3+ii)= *(djzdE+ii);
+      continue;
+    }
     //BOVY: pv does not vanish at pi/2, so no need to break up the integral
     glfixed3(&dJzLowStaeckelIntegrands,params+tid,STAECKEL_CHI_MID,T,low);
     glfixed3(&dJzHighStaeckelIntegrands,params+tid,
@@ -2155,6 +2158,7 @@ void calcAnglesStaeckel(int ndata,
   int ii, tid, nthreads;
   double Or1, Or2, I3r1, I3r2,phitmp;
   double mid, midpoint, partial[3];
+  int planar;
 #ifdef _OPENMP
   nthreads = ndata < omp_get_max_threads() ? ndata : omp_get_max_threads();
 #else
@@ -2177,7 +2181,7 @@ void calcAnglesStaeckel(int ndata,
   int delta_stride= ndelta == 1 ? 0 : 1;
   UNUSED int chunk= CHUNKSIZE;
 #pragma omp parallel for num_threads(nthreads) schedule(static,chunk)				\
-  private(tid,ii,mid,midpoint,partial,Or1,Or2,I3r1,I3r2,phitmp)			\
+  private(tid,ii,mid,midpoint,partial,Or1,Or2,I3r1,I3r2,phitmp,planar)			\
   shared(Angler,Anglephi,Anglez,Omegar,Omegaz,dI3dJR,dI3dJz,umin,umax,AngleuInt,AnglevInt,paramsu,paramsv,T,delta,E,Lz,I3U,u0,sinh2u0,v0,sin2v0,potu0v0,vmin,I3V,cosh2u0,potupi2)
   for (ii=0; ii < ndata; ii++){
 #ifdef _OPENMP
@@ -2273,7 +2277,10 @@ void calcAnglesStaeckel(int ndata,
     (AnglevInt+tid)->params = paramsv+tid;
     midpoint= *(vmin+ii)+ 0.5 * ( 0.5 * M_PI - *(vmin+ii) );
     // the integrals between the current v and the turning point or the midplane
-    if ( *(vx+ii) < midpoint || *(vx+ii) > (M_PI - midpoint) ) {
+    planar= isPlanarStaeckel(*(vmin+ii));
+    if ( planar ) // at phase zero of the vertical oscillation
+      partial[0]= partial[1]= partial[2]= 0.;
+    else if ( *(vx+ii) < midpoint || *(vx+ii) > (M_PI - midpoint) ) {
 	// chi of the current v, measured from the vmin turning point along
 	// the full loop [vmin, pi - vmin]; v beyond the midplane mirrors
 	mid = 2. * asin( sqrt( fmin ( fmax ( ( ( *(vx+ii) > 0.5 * M_PI )
@@ -2286,7 +2293,9 @@ void calcAnglesStaeckel(int ndata,
 	mid= sqrt( fabs ( 0.5 * M_PI - *(vx+ii) ) );
 	glfixed3(&dJzHighStaeckelIntegrands,paramsv+tid,mid,T,partial);
     }
-    if ( *(pvx+ii) > 0. ) {
+    if ( planar )
+      Or2= I3r2= phitmp= 0.;
+    else if ( *(pvx+ii) > 0. ) {
       if ( *(vx+ii) < midpoint || *(vx+ii) > (M_PI - midpoint) ) {
 	Or2= partial[0];
 	Or2*= *(delta+ii*delta_stride) / sqrt(2.);
@@ -2399,8 +2408,10 @@ void calcAnglesStaeckel(int ndata,
       (AnglevInt+tid)->function = &dJzdI3HighStaeckelIntegrand;
       dJzdu0+= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
       dJzdu0*= sqrt(2.) * tdelta / M_PI;
-      K= anglevPartialStaeckel(AnglevInt+tid,T,*(vx+ii),*(pvx+ii),*(vmin+ii),
-			       tdelta,dJzdu0)
+      if ( planar ) dJzdu0= 0.; // dV/du0= 0 in the plane
+      K= ( planar ? 0. :
+	   anglevPartialStaeckel(AnglevInt+tid,T,*(vx+ii),*(pvx+ii),*(vmin+ii),
+				 tdelta,dJzdu0) )
 	- ( *(Omegaz+ii) * ( Or1 + Or2 )
 	    + *(dI3dJz+ii) * ( I3r1 + I3r2 ) ) * dJzdu0;
       (paramsv+tid)->wu0= 0;
@@ -2483,8 +2494,11 @@ void calcAnglesStaeckel(int ndata,
 	dJzdD= gsl_integration_glfixed (AnglevInt+tid,0.,STAECKEL_CHI_MID,T);
 	(AnglevInt+tid)->function = &dJzdI3HighStaeckelIntegrand;
 	dJzdD+= gsl_integration_glfixed (AnglevInt+tid,0.,mid,T);
+	if ( planar )
+	  dJzdD= planarHalfIntegralStaeckel(paramsv+tid)
+	    * wdVStaeckel(0.5 * M_PI,0.,paramsv+tid);
 	dJzdD*= sqrt(2.) / M_PI;
-	KD+= anglevPartialStaeckel(AnglevInt+tid,T,*(vx+ii),*(pvx+ii),
+	if ( !planar ) KD+= anglevPartialStaeckel(AnglevInt+tid,T,*(vx+ii),*(pvx+ii),
 				   *(vmin+ii),1.,dJzdD);
 	(paramsv+tid)->wu0= 0;
 	shu= sinh(*(ux+ii));
@@ -2531,6 +2545,7 @@ void calcAnglesStaeckel(int ndata,
       *(Omegaphi+ii)+= dEdu0 * du0[1];
       *(Omegaz+ii)+= dEdu0 * du0[2];
     }
+    if ( planar ) *(Anglez+ii)= 0.; // not defined
   }
   free(AngleuInt);
   free(AnglevInt);
@@ -3291,6 +3306,20 @@ double dJRdI3HighStaeckelIntegrand(double chi,
     * D / sqrt(Q);
 }
 
+// Whether an orbit stays in the plane
+static inline int isPlanarStaeckel(double vmin){
+  return (0.5 * M_PI - vmin) / M_PI * 2. < 0.000001;
+}
+// int_vmin^pi/2 dv / sqrt(S) for planar orbits: the limit of small
+// oscillations, S= k [y_max^2 - (pi/2 - v)^2]; NaN when the plane is unstable
+static inline double planarHalfIntegralStaeckel(struct dJzStaeckelArg * params){
+  double dy= 1.e-6;
+  double k= 0.5 / dy * dSvdvStaeckel(0.5 * M_PI - dy,params->E,
+				     params->Lz22delta,params->delta,
+				     params->u0,params->sinh2u0,params->nargs,
+				     params->actionAngleArgs);
+  return k > 0. ? 0.5 * M_PI / sqrt(k) : NAN;
+}
 // The same for dJz/dE, dJz/dLz, and dJz/dI3
 static void dJzLowStaeckelIntegrands(double chi,void * p,double * out){
   struct dJzStaeckelArg * params= (struct dJzStaeckelArg *) p;

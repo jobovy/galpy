@@ -22133,3 +22133,49 @@ def test_actionAngleStaeckelTriaxialInverse_nonstaeckel():
             numpy.fabs(numpy.median(js, axis=1) - j) < tolj * numpy.sum(j)
         ), f"Actions differ between forward and inverse for the {orbit_class}"
     return None
+
+
+# Test the frequencies and angles of eccentric orbits in the plane
+@pytest.mark.parametrize("c", [True, False])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"delta": 0.45},
+        {"delta": 0.45, "u0": "torus"},
+        {"delta": 0.45, "u0": "planar"},
+        {"delta": 0.45, "u0": "shell"},
+        {"delta": "fit"},
+    ],
+)
+def test_actionAngleStaeckel_planar_eccentric(kwargs, c):
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014, verticalfreq
+
+    aA = actionAngleStaeckel(pot=MWPotential2014, c=c, **kwargs)
+    # The angles increase as the frequencies along the orbits; for orbits in the
+    # plane, the Staeckel approximation is exact in the radial direction
+    o = Orbit([[1.0, 0.1, 1.1, 0.0, 0.0, 0.3], [1.0, 0.4, -0.8, 0.0, 0.0, 1.0]])
+    ts = numpy.linspace(0.0, 20.0, 101)
+    o.integrate(ts, MWPotential2014, method="dop853_c")
+    for ii in range(2):
+        x = [getattr(o, q)(ts)[ii] for q in ("R", "vR", "vT", "z", "vz", "phi")]
+        _, _, jz, Or, Op, Oz, ar, ap, az = aA.actionsFreqsAngles(*x)
+        # (without a rule for u0, the model and its Oz change along the orbit)
+        rule = kwargs != {"delta": 0.45}
+        for freq in (Or, Op, Oz) if rule else (Or, Op):
+            assert numpy.all(numpy.fabs(freq / freq[0] - 1.0) < 1e-6)
+        for angle, freq in ((ar, Or), (ap, Op)):
+            diff = angle - angle[0] - freq[0] * ts
+            assert numpy.amax(numpy.fabs(numpy.sin(diff / 2.0))) < 1e-6
+        assert numpy.all(jz == 0.0) and numpy.all(az == 0.0)
+    # They are the limit of those of orbits close to the plane
+    x = numpy.array([[1.0, 0.1, 1.1], [1.0, 0.4, -0.8]]).T
+    zero = numpy.zeros(2)
+    plane = numpy.array(aA.actionsFreqsAngles(*x, zero, zero, zero))
+    close = numpy.array(aA.actionsFreqsAngles(*x, zero + 1e-3, zero, zero))
+    assert numpy.amax(numpy.fabs(plane[:8] - close[:8])) < 1e-3
+    # and those of a nearly circular orbit are the epicycle frequencies
+    Oz = aA.actionsFreqs(1.0, 1e-3, 1.0, 0.0, 0.0)[5]
+    assert numpy.fabs(Oz / verticalfreq(MWPotential2014, 1.0) - 1.0) < 1e-4
+    return None

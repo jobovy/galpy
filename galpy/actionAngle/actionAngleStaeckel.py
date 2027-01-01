@@ -458,9 +458,45 @@ def _staeckel_prep(R, vR, vT, z, vz, pot, delta, u0=None):
     return s, umin, umax, vmin
 
 
+def _staeckel_isplanar(vmin):
+    """Whether orbits stay in the plane"""
+    return (numpy.pi / 2.0 - vmin) < 1e-7
+
+
+def _staeckel_vwidth(vmin):
+    """The width of the v libration that goes with the quadratures of
+    _staeckel_quads, in which that of planar orbits drops out"""
+    return numpy.where(_staeckel_isplanar(vmin), 1.0, numpy.pi - 2.0 * vmin)
+
+
 def _staeckel_quads(s, umin, umax, vmin, pot, delta, order):
     """The quadratures of _staeckel_chi_quads over the complete u and v
     librations, which the actions, frequencies, and angles share"""
+    quads_v = _staeckel_chi_quads(
+        _JzStaeckelIntegrandSquared,
+        _dJzStaeckelIntegrandSquareddv,
+        _staeckel_jz_args(s, pot, delta),
+        vmin,
+        numpy.pi - 2.0 * vmin,  # the full v loop; the midplane is chi = pi/2
+        order,
+        chimax=numpy.pi / 2.0,
+        vside=True,
+    )
+    planar = _staeckel_isplanar(vmin)
+    if numpy.any(planar):
+        # The limit of small oscillations, S = k [y_max^2 - (pi/2 - v)^2], for
+        # which int f/sqrt(S) dv = f(pi/2) int dchi / sqrt(k)
+        dy = 1e-6
+        k = (
+            0.5
+            / dy
+            * _dJzStaeckelIntegrandSquareddv(
+                numpy.pi / 2.0 - dy, *_staeckel_jz_args(s, pot, delta)
+            )
+        )
+        quads_v[1][planar] = numpy.sqrt(numpy.where(k > 0.0, k, numpy.nan))[
+            planar, None
+        ]
     return (
         _staeckel_chi_quads(
             _JRStaeckelIntegrandSquared,
@@ -470,16 +506,7 @@ def _staeckel_quads(s, umin, umax, vmin, pot, delta, order):
             umax - umin,
             order,
         ),
-        _staeckel_chi_quads(
-            _JzStaeckelIntegrandSquared,
-            _dJzStaeckelIntegrandSquareddv,
-            _staeckel_jz_args(s, pot, delta),
-            vmin,
-            numpy.pi - 2.0 * vmin,  # the full v loop; the midplane is chi = pi/2
-            order,
-            chimax=numpy.pi / 2.0,
-            vside=True,
-        ),
+        quads_v,
     )
 
 
@@ -555,7 +582,7 @@ def _staeckel_jacobian(s, umin, umax, vmin, delta, quads):
     prefz = sqrt2 * delta / numpy.pi
     duE, duI3, duLz = _staeckel_chi_profiles(quads[0], umax - umin, _CHIQUAD_UWEIGHTS)
     dvE, dvI3, dvLz = _staeckel_chi_profiles(
-        quads[1], numpy.pi - 2.0 * vmin, _CHIQUAD_VWEIGHTS
+        quads[1], _staeckel_vwidth(vmin), _CHIQUAD_VWEIGHTS
     )
     djrdE = duE * prefr
     djrdLz = duLz * (-Lz / numpy.pi / sqrt2 / delta)
@@ -569,19 +596,15 @@ def _staeckel_jacobian(s, umin, umax, vmin, delta, quads):
 def _staeckel_freqs(umin, umax, vmin, jac):
     """(Omegar, Omegaphi, Omegaz) from the Leibniz derivatives; NaN for
     circular orbits (the caller substitutes epifreq/omegac/verticalfreq, as
-    the C wrapper does) and, for planar eccentric orbits, NaN Omegar and
-    Omegaphi with an infinite Omegaz (C's 0/0 and x/0)"""
+    the C wrapper does)"""
     djrdE, djrdLz, djrdI3, djzdE, djzdLz, djzdI3 = jac
     detA = djrdE * djzdI3 - djzdE * djrdI3
     circ = (umax - umin) / umax < 1e-6  # circular in R: the J_R panels vanish
-    planar = (numpy.pi / 2.0 - vmin) < 1e-7  # planar: the J_z panels vanish
-    degen = circ | planar
-    detsafe = numpy.where(degen, numpy.ones_like(detA), detA)
+    detsafe = numpy.where(circ, numpy.ones_like(detA), detA)
     nan = numpy.nan * numpy.ones_like(detA)
-    inf = numpy.inf * numpy.ones_like(detA)
-    Omegar = numpy.where(degen, nan, djzdI3 / detsafe)
-    Omegaz = numpy.where(circ, nan, numpy.where(planar, inf, -djrdI3 / detsafe))
-    Omegaphi = numpy.where(degen, nan, (djrdI3 * djzdLz - djzdI3 * djrdLz) / detsafe)
+    Omegar = numpy.where(circ, nan, djzdI3 / detsafe)
+    Omegaz = numpy.where(circ, nan, -djrdI3 / detsafe)
+    Omegaphi = numpy.where(circ, nan, (djrdI3 * djzdLz - djzdI3 * djrdLz) / detsafe)
     return Omegar, Omegaphi, Omegaz
 
 
@@ -822,7 +845,8 @@ def _staeckel_angles(
     du0=None,
 ):
     """(angler, anglephi without the azimuth, anglez); angler and anglez in
-    [0, 2pi), all three zero for circular or planar orbits. With torus, for
+    [0, 2pi), all three zero for circular orbits and anglez zero for planar
+    orbits. With torus, for
     a reference curve that follows the tori (torus 2: u0='torus' of
     actionAngleStaeckelInverse; 3: its u0='planar'): the angles of that family and the
     difference of its frequencies from the model's, in the order
@@ -855,8 +879,8 @@ def _staeckel_angles(
     djrdE, djrdLz, djrdI3, djzdE, djzdLz, djzdI3 = jac
     detA = djrdE * djzdI3 - djzdE * djrdI3
     circ = (umax - umin) / umax < 1e-6
-    planar = (pi / 2.0 - vmin) < 1e-7
-    detsafe = numpy.where(circ | planar, numpy.ones_like(detA), detA)
+    planar = _staeckel_isplanar(vmin)
+    detsafe = numpy.where(circ, numpy.ones_like(detA), detA)
     Omegar = djzdI3 / detsafe
     Omegaz = -djrdI3 / detsafe
     Omegaphi = (djrdI3 * djzdLz - djzdI3 * djrdLz) / detsafe
@@ -939,7 +963,7 @@ def _staeckel_angles(
         Dv,
         vweights,
     )  # fmt: skip
-    half_v = _staeckel_chi_profiles(quads[1], Dv, vweights)
+    half_v = _staeckel_chi_profiles(quads[1], _staeckel_vwidth(vmin), vweights)
     QE, QI, QL, *QV = (
         numpy.where(low_v, pv, numpy.where(above, pv - hv, hv - pv))
         for pv, hv in zip(part_v, half_v)
@@ -961,6 +985,8 @@ def _staeckel_angles(
             pos_v, numpy.where(above, 1.0, -1.0), numpy.where(above, -1.0, 1.0)
         ),
     )
+    # planar orbits are at phase zero of the vertical oscillation
+    K_v, s_v = (numpy.where(planar, 0.0, a) for a in (K_v, s_v))
     Or2 = K_v * djzdE + s_v * (delta / sqrt2) * QE
     I3r2 = K_v * djzdI3 + s_v * (delta / sqrt2) * QI  # no leading minus in v
     phitmp = K_v * djzdLz - s_v * (Lz / delta / sqrt2) * QL
@@ -1051,10 +1077,9 @@ def _staeckel_angles(
     angler = numpy.remainder(angler, 2.0 * pi)
     anglez = numpy.remainder(anglez, 2.0 * pi)
     zeros = numpy.zeros_like(angler)
-    degen = circ | planar  # both degeneracies: C's calcAngles returns 0
-    angler = numpy.where(degen, zeros, angler)
-    anglez = numpy.where(degen, zeros, anglez)
-    anglephi = numpy.where(degen, zeros, anglephi)
+    angler = numpy.where(circ, zeros, angler)
+    anglez = numpy.where(circ | planar, zeros, anglez)
+    anglephi = numpy.where(circ, zeros, anglephi)
     if torus:
         return angler, anglephi, anglez, dOm
     return angler, anglephi, anglez
