@@ -3161,7 +3161,8 @@ def test_misalignment_isotropic_grad_vs_fd(sdf, backend_name):
             float(f(_arr(backend_name, t0 + h))) - float(f(_arr(backend_name, t0 - h)))
         ) / (2.0 * h)
 
-    rich = (4.0 * fd(5e-4) - fd(1e-3)) / 3.0
+    # (at smaller steps, the rounding noise reaches the tolerance)
+    rich = (4.0 * fd(1e-2) - fd(2e-2)) / 3.0
     assert abs(rich) > 1e-3 and abs(ad - rich) < 1e-8 * abs(rich), (ad, rich)
 
 
