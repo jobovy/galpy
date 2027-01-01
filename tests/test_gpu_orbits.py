@@ -183,6 +183,15 @@ def _supported_potentials():
         p.TriaxialJaffePotential(a=1.3, b=0.8, c=0.7),
         p.TriaxialNFWPotential(a=1.3, b=0.8, c=0.7, zvec=[0.1, 0.2, 1.0], pa=0.3),
         p.TwoPowerTriaxialPotential(alpha=0.7, beta=3.5, a=1.3, b=0.8, c=0.7),
+        p.TwoPowerSphericalPotential(alpha=1.3, beta=3.6, a=1.3),
+        p.TwoPowerSphericalPotential(alpha=0.5, beta=2.01, a=1.3),
+        p.TwoPowerSphericalPotential(alpha=0.5, beta=1.0, a=0.3),
+        p.TruncatedNFWPotential(a=1.3, rc=3.0),
+        p.TruncatedTwoPowerSphericalPotential(beta=3.5, a=1.3, rc=3.0),
+        p.TruncatedTwoPowerSphericalPotential(beta=3.5, rc=3.0, interpolate=True),
+        p.TruncatedHernquistPotential(
+            a=1.3, rc=[3.0, 2.5, 2.0, 1.5], tgrid=[-20.0, 0.0, 10.0, 20.0]
+        ),
         *_wrapper_potentials(),
     ]
 
@@ -313,12 +322,11 @@ def test_forces_unsupported():
             "EllipsoidalPotential",
         ),
         (potential.MultipoleExpansionPotential(), "MultipoleExpansionPotential"),
-        (potential.TwoPowerSphericalPotential(alpha=1.3), "TwoPowerSpherical"),
         (
             potential.DehnenSmoothWrapperPotential(
-                pot=potential.TwoPowerSphericalPotential(alpha=1.3)
+                pot=potential.MultipoleExpansionPotential()
             ),
-            "TwoPowerSpherical",
+            "MultipoleExpansionPotential",
         ),
     ):
         with pytest.raises(NotImplementedError, match=name):

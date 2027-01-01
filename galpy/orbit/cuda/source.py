@@ -78,6 +78,7 @@ def _tables(pot_type, args):
 
 
 _TYPES_WITH_TABLES = (36, -6, -8)
+_TRUNCATED = "TruncatedTwoPowerSphericalPotential"
 
 
 def _wrapper_source(name, files, wrapped):
@@ -140,8 +141,23 @@ def _writes_arguments(files):
     )
 
 
+def _truncated_two_power_nargs(args):
+    """TruncatedTwoPowerSphericalPotential_nargs of galpy's C"""
+    ntimes = int(args[4])
+    n = 6 if ntimes == 0 else 5 + ntimes + 4 * (ntimes - 1)
+    if args[2] in (2.0, 3.0):
+        return n
+    n += 3 + 2 * int(args[n + 1])  # the Gauss-Legendre rule
+    if args[n - 1] == 0.0:
+        return n
+    nxi, neta = int(args[n + 2]), int(args[n + 5])  # the tables
+    return n + 6 + 2 * (nxi + 1) * (neta + 1) * 3 * (3 if neta else 1)
+
+
 def _number_of_arguments(expression, args):
     """Evaluate the C code for a number of arguments, which may depend on the arguments"""
+    if expression == f"{_TRUNCATED}_nargs(*pot_args)":
+        return _truncated_two_power_nargs(args)
     # *(*pot_args+n) becomes element(0+n)
     for c, python in (
         ("(int)", ""),
@@ -167,7 +183,9 @@ def _parse_case(pot_type):
     # Anything beyond arguments that are numbers (tables, functions of
     # time, forces that depend on the velocity)
     if (
-        not re.fullmatch(r"(?:\(int\)|pot_args|[\d+*()\s])+", nargs)
+        not re.fullmatch(
+            rf"(?:\(int\)|(?:{_TRUNCATED}_nargs\()?\*?pot_args|[\d+*()\s])+", nargs
+        )
         or members.get("ntfuncs") != "0"
         or members.get("requiresVelocity") != "false"
         or (
@@ -210,6 +228,12 @@ def headers():
         _HERE / "orbit.cuh",
     ):
         out[path.name] = path.read_text()
+    # A header with its functions, because there is nothing to link with
+    name = "incomplete_beta"
+    out[f"{name}.h"] = "#pragma once\n" + "".join(
+        (_UTIL_C / f"{name}{suffix}").read_text().replace(f'#include "{name}.h"', "")
+        for suffix in (".h", ".c")
+    )
     return out
 
 

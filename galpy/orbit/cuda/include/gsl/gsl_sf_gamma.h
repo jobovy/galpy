@@ -7,6 +7,9 @@
 static double gsl_sf_gamma(double a){
   return tgamma(a);
 }
+static double gsl_sf_lnbeta(double a,double b){
+  return lgamma(a) + lgamma(b) - lgamma(a + b);
+}
 static double gamma_inc_D(double a,double x){
   return exp(a * log(x) - x - lgamma(a + 1.));
 }

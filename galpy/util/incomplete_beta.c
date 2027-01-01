@@ -79,14 +79,21 @@ static double ibeta_reflected_smallq(double p, double q, double s1, double s2,
 // negative integer q (beta -> 2, 1, ...), where the antiderivative's
 // 2F1(1, p+q; q+1; v) has a pole, integrated by parts to q + 1 first
 static double ibeta_reflected(double p, double q, double s1, double s2){
-  if ( fabs(q) < IBETA_QSMALL )
-    return ibeta_reflected_smallq(p, q, s1, s2, 0.);
-  double n= round(q);
-  if ( n <= -1. && fabs(q - n) < IBETA_QSMALL )
-    return pow(s2, q) * pow(1. - s2, p) / q - pow(s1, q) * pow(1. - s1, p) / q
-      + (p + q) / q * ibeta_reflected(p, q + 1., s1, s2);
-  return pow(s2, q) * pow(1. - s2, p) / q * galpy_hyp2f1_1(p + q, q + 1., s2)
-    - pow(s1, q) * pow(1. - s1, p) / q * galpy_hyp2f1_1(p + q, q + 1., s1);
+  double qk= q, out;
+  // a loop, because a GPU cannot tell how much memory a recursion needs
+  while ( fabs(qk) >= IBETA_QSMALL && round(qk) <= -1.
+          && fabs(qk - round(qk)) < IBETA_QSMALL ) qk+= 1.;
+  if ( fabs(qk) < IBETA_QSMALL )
+    out= ibeta_reflected_smallq(p, qk, s1, s2, 0.);
+  else
+    out= pow(s2, qk) * pow(1. - s2, p) / qk * galpy_hyp2f1_1(p + qk, qk + 1., s2)
+      - pow(s1, qk) * pow(1. - s1, p) / qk * galpy_hyp2f1_1(p + qk, qk + 1., s1);
+  while ( qk > q ) {
+    qk-= 1.;
+    out= pow(s2, qk) * pow(1. - s2, p) / qk - pow(s1, qk) * pow(1. - s1, p) / qk
+      + (p + qk) / qk * out;
+  }
+  return out;
 }
 // B_z(p, q) for p > 0, q > -1, 0 <= z < 1, given s = 1 - z (exact); split at the
 // integrand's mass centre c = (p+1)/(p+q+2) (at most 0.9): below it the direct
