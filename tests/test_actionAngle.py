@@ -18254,6 +18254,22 @@ def test_actionAngleLiftInverse_setup_errors_and_warning():
         actionAngleLiftInverse(jrs=0.1, Lzs=1.0, jzs=0.1)
     with pytest.raises(OSError, match="Must specify jrs="):
         actionAngleLiftInverse(pot=MWPotential2014, jrs=0.1, Lzs=1.0)
+    # tori with a zero radial or vertical action are not lifted
+    for jr, jz in [(0.0, 0.1), (0.1, 0.0)]:
+        with pytest.raises(ValueError, match="must be positive"):
+            actionAngleLiftInverse(pot=MWPotential2014, jrs=jr, Lzs=1.0, jzs=jz)
+    # a very eccentric torus needs more harmonics in the maps of the Staeckel
+    # approximation that it starts from than their default: no error then
+    from galpy.potential import TriaxialHernquistPotential
+
+    with pytest.warns(galpyWarning, match="did not converge"):
+        actionAngleLiftInverse(
+            pot=TriaxialHernquistPotential(a=1.0, b=1.0, c=0.6, normalize=1.0),
+            jrs=14.0,
+            Lzs=0.05,
+            jzs=0.3,
+            nmodes=(8, 8),
+        )
     # a torus with too few modes to hold it does not converge
     with pytest.warns(galpyWarning, match="did not converge"):
         aAL = actionAngleLiftInverse(
