@@ -5,6 +5,7 @@ from ._repr_utils import (
     _strip_physical_output_info,
 )
 from .DissipativeForce import _isConservative, _isDissipative
+from .Force import _is_number
 from .Potential import _check_c, _isNonAxi
 
 
@@ -113,7 +114,7 @@ class baseCompositePotential:
 
         Parameters
         ----------
-        b : int or float
+        b : int, float, or scalar jax or torch array
             Number to multiply the amplitudes with.
 
         Returns
@@ -123,7 +124,7 @@ class baseCompositePotential:
             multiplied by b.
 
         """
-        if not isinstance(b, (int, float)):
+        if not _is_number(b):
             raise TypeError(
                 f"Can only multiply a {self.__class__.__name__} instance with a number"
             )
@@ -137,7 +138,7 @@ class baseCompositePotential:
 
         Parameters
         ----------
-        b : int or float
+        b : int, float, or scalar jax or torch array
             Number to divide the amplitudes by.
 
         Returns

@@ -31,6 +31,7 @@
 # with G(tau) = E tau^2 - a tau + b + f(tau) in a Staeckel potential.
 import copy
 import functools
+import sys
 import warnings
 
 import numpy
@@ -322,6 +323,16 @@ class actionAngleStaeckelTriaxial(actionAngle):
         if param_grad_array(self._pot) is not None:
             # (no values to check under a trace)
             return None
+        if "jax" in sys.modules:
+            import jax
+
+            # (concrete also in a trace of something else, like the focal lengths)
+            with jax.ensure_compile_time_eval():
+                return self._check_symmetry_values()
+        return self._check_symmetry_values()
+
+    def _check_symmetry_values(self):
+        """_check_symmetry for a potential with concrete parameters"""
         param = _lift_param(self._pot)
         xp = get_namespace() if param is None else namespace_from_arrays((param,))
         signs = numpy.array([[1, 1, 1], [-1, 1, 1], [1, -1, 1], [1, 1, -1]])

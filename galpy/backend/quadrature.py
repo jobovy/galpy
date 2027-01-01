@@ -311,6 +311,53 @@ def fixed_quad(xp, integrand, a, b, *, n=50, device=None, vectorized=True):
     return match_input_dtype(result, a, b)
 
 
+def turning_point_integral(xp, x0, x, speed, slope, weights=(None,), n=6):
+    r"""``int w(x) |dx| / |v(x)|`` between a turning point and a point near it.
+
+    Written in terms of the velocity at the point, such that the derivatives are
+    regular up to and at the turning point, where those of the square root of the
+    distance to the turning point are not.
+
+    Parameters
+    ----------
+    xp : module
+        Array namespace.
+    x0, x, speed : backend array
+        The turning point, the point, and |v| at the point, shape (N,); at v = 0,
+        its derivative is that of v or -v, for the side that the caller is on.
+    slope : callable
+        ``|d v^2 / d x|`` at an array of positions with trailing node axes.
+    weights : tuple of callables, optional
+        The weights ``w(x)``; None for 1.
+    n : int, optional
+        Number of Gauss-Legendre nodes.
+
+    Returns
+    -------
+    list of arrays
+        The integral with each of the weights.
+
+    Notes
+    -----
+    With G(x) the mean of the slope between x0 and x, v^2(x) = |x - x0| G(x), and
+    x = x0 + (x_p - x0) s^2 gives 2 |v_p| / sqrt(G[x_p]) int_0^1 ds w / sqrt(G).
+    """
+    s, w = _gl01_on(xp, n, device_of(x))
+    d = (x - x0)[..., None]
+    # G at the nodes s^2 and at the point; 1 where it is not positive, which is
+    # not near a turning point
+    sq = xp.concat([s**2.0, xp.ones_like(s[:1])])
+    at = x0[..., None, None] + (d * sq)[..., None] * s
+    G = xp.sum(w * slope(at), axis=-1)
+    G = 1.0 / xp.sqrt(xp.where(G > 0.0, G, xp.ones_like(G)))
+    front, G = 2.0 * speed * G[..., -1], w * G[..., :-1]
+    xs = x0[..., None] + d * s**2.0
+    return [
+        front * xp.sum(G if weight is None else G * weight(xs), axis=-1)
+        for weight in weights
+    ]
+
+
 def fixed_quad_semiinfinite(
     xp, integrand, a, *, n=50, kind="recip", scale=None, device=None
 ):

@@ -4234,3 +4234,85 @@ def test_action_angle_rolls_special_functions_on_cpu():
     inv.Freqs(0.1, 1.0, 0.05)
     assert seen == [True] * 7
     assert not _ROLLED_CPU.get()
+
+
+# The angles' derivatives at turning points and in the plane, where (J, angle) are
+# canonical like everywhere else: the Jacobian is symplectic
+_TURNING_POINTS = numpy.array(
+    [
+        (1.007, 0.0, 0.8, 0.1, 0.0, 1.4),  # apocenter, at the largest height
+        (0.8, 0.0, 1.25, -0.05, 0.0, 0.3),  # pericenter, at the largest depth
+        (1.007, 0.0, 0.9, 0.0, 0.1, 1.4),  # apocenter, in the plane
+        (0.8, 0.0, 1.25, 0.0, -0.1, 1.4),  # pericenter, in the plane
+        (1.007, 0.1, 0.96, 0.0, 0.05, 1.4),  # in the plane
+        (1.007, 1e-7, 0.8, -0.1, -1e-7, 1.4),  # next to turning points
+        (0.8, -1e-5, -1.25, 0.05, 1e-5, 0.3),
+        (1.3267254543531808, 0.0, 0.987167835842496, 0.1826, 0.0, 0.5),  # ~circular
+    ]
+)
+
+
+def _batch_jacobian(backend, func, w):
+    """d func(*w.T)[i][n] / d w[n, j] for a function that acts point by point"""
+    if backend == "jax":
+        out, vjp = jax.vjp(lambda *a: jnp.stack(func(*a)), *map(jnp.array, w.T))
+        rows = [vjp(jnp.zeros_like(out).at[i].set(1.0)) for i in range(len(out))]
+        return numpy.array(rows).transpose(2, 0, 1)
+    x = torch.tensor(w, requires_grad=True)
+    rows = [
+        torch.autograd.grad(o.sum(), x, retain_graph=True)[0].numpy()
+        for o in func(*x.T)
+    ]
+    return numpy.array(rows).transpose(1, 0, 2)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_spherical_angle_grad_turning_points(backend):
+    aA = actionAngleSpherical(pot=LogarithmicHaloPotential(normalize=1.0))
+    w = _TURNING_POINTS
+    M = _batch_jacobian(backend, aA.actionsFreqsAngles, w)[:, [6, 7, 8, 0, 1, 2]]
+    unit = numpy.block(
+        [[numpy.zeros((3, 3)), numpy.eye(3)], [-numpy.eye(3), numpy.zeros((3, 3))]]
+    )
+    for m, (R, _, vT, _, _, _) in zip(M, w):
+        # with respect to (R, phi, z, vR, Lz, vz)
+        m = numpy.stack(
+            [m[:, 0] - m[:, 2] * vT / R, m[:, 5], m[:, 3], m[:, 1], m[:, 2] / R, m[:, 4]],
+            axis=1,
+        )  # fmt: skip
+        numpy.testing.assert_allclose(m.T @ unit @ m, unit, atol=1e-6)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_spherical_angles_next_to_turning_point(backend):
+    # the values too: linear in the radial velocity there
+    aA = actionAngleSpherical(pot=LogarithmicHaloPotential(normalize=1.0))
+    vR = numpy.array([-1e-6, -1e-7, 1e-7, 1e-6])
+    for R, vT in ((1.007, 0.8), (0.8, 1.25)):
+        w = [R + 0.0 * vR, vR, vT + 0.0 * vR, 0.0 * vR, 0.2 + 0.0 * vR, 0.0 * vR]
+        ar = as_numpy(aA.actionsFreqsAngles(*(_arr(backend, a) for a in w))[6])
+        ar = (ar + 1.0) % (2.0 * numpy.pi) - 1.0
+        ar -= numpy.pi if vT < 1.0 else 0.0
+        numpy.testing.assert_allclose(ar / vR, ar[-1] / vR[-1], rtol=1e-6)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_vertical_angle_grad_turning_points(backend):
+    aA = actionAngleVertical(pot=toVerticalPotential(MWPotential2014, 1.0))
+    w = numpy.array(
+        [(0.1, 0.0), (-0.1, 0.0), (0.0, 0.1), (0.0, -0.1), (0.1, 1e-7), (-0.1, 1e-4)]
+    )
+    M = _batch_jacobian(backend, aA.actionsFreqsAngles, w)
+    det = M[:, 2, 0] * M[:, 0, 1] - M[:, 2, 1] * M[:, 0, 0]
+    numpy.testing.assert_allclose(det, 1.0, atol=1e-6)
+
+
+@pytest.mark.skipif("torch" not in BACKENDS, reason="needs torch")
+def test_adiabatic_angle_grad_turning_points():
+    # the vertical angle's derivatives are those of the vertical potential at R
+    aA = actionAngleAdiabatic(pot=MWPotential2014, c=False)
+    w = _TURNING_POINTS
+    M = _batch_jacobian("torch", aA.actionsFreqsAngles, w)
+    assert numpy.all(numpy.isfinite(M))
+    det = M[:, 8, 3] * M[:, 2, 4] - M[:, 8, 4] * M[:, 2, 3]
+    numpy.testing.assert_allclose(det, 1.0, atol=1e-6)

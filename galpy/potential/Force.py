@@ -4,8 +4,16 @@
 #
 ###############################################################################
 import copy
+import sys
+import types
 
-from ..backend import backend_input, data_zero, get_namespace, scalar_like
+from ..backend import (
+    backend_input,
+    data_zero,
+    get_namespace,
+    is_backend_array,
+    scalar_like,
+)
 from ..util import config, conversion
 from ..util._optional_deps import _APY_LOADED
 from ..util.conversion import (
@@ -17,6 +25,47 @@ from ._repr_utils import _build_repr
 
 if _APY_LOADED:
     from astropy import units
+
+
+def _is_number(b):
+    """Whether b is a number that amplitudes can be multiplied with, which a scalar
+    jax or torch array is"""
+    return isinstance(b, (int, float)) or (is_backend_array(b) and b.ndim == 0)
+
+
+def _multiply_amp(force, b, name):
+    """A copy of a force or potential with its amplitude multiplied by b"""
+    if not _is_number(b):
+        raise TypeError(f"Can only multiply {name} instance with a number")
+    memo = {}
+    if "torch" in sys.modules:
+        # the copy keeps the tensors: a copied tensor is not connected to the
+        # parameter that is differentiated, or cannot be made
+        _keep_tensors(force, memo, set())
+    out = copy.deepcopy(force, memo)
+    out._amp = out._amp * b
+    return out
+
+
+def _keep_tensors(obj, memo, seen):
+    """Add the torch tensors that obj holds to deepcopy's memo, as their own copy"""
+    import torch
+
+    if isinstance(obj, torch.Tensor):
+        memo[id(obj)] = obj
+        return None
+    if isinstance(obj, (list, tuple)):
+        vals = obj
+    elif isinstance(obj, dict):
+        vals = obj.values()
+    elif isinstance(obj, (type, types.ModuleType)):
+        return None
+    else:
+        vals = getattr(obj, "__dict__", {}).values()
+    if id(obj) not in seen:
+        seen.add(id(obj))
+        for v in vals:
+            _keep_tensors(v, memo, seen)
 
 
 class Force:
@@ -117,7 +166,7 @@ class Force:
 
         Parameters
         ----------
-        b : int or float
+        b : int, float, or scalar jax or torch array
             Number to multiply the amplitude with.
 
         Returns
@@ -130,13 +179,7 @@ class Force:
         - 2019-01-27 - Written - Bovy (UofT)
 
         """
-        if not isinstance(b, (int, float)):
-            raise TypeError(
-                "Can only multiply a Force or Potential instance with a number"
-            )
-        out = copy.deepcopy(self)
-        out._amp *= b
-        return out
+        return _multiply_amp(self, b, "a Force or Potential")
 
     # Similar functions
     __rmul__ = __mul__

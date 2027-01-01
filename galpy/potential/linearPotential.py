@@ -1,4 +1,3 @@
-import copy
 import os
 import os.path
 import pickle
@@ -13,6 +12,7 @@ from ..util.conversion import (
     potential_physical_input,
 )
 from ._repr_utils import _build_repr
+from .Force import _multiply_amp
 from .Potential import (
     PotentialError,
     flatten,
@@ -96,7 +96,7 @@ class linearPotential:
 
         Parameters
         ----------
-        b : int or float
+        b : int, float, or scalar jax or torch array
             Number to multiply the amplitude of the linearPotential instance with.
 
         Returns
@@ -109,13 +109,7 @@ class linearPotential:
         - 2019-01-27 - Written - Bovy (UofT)
 
         """
-        if not isinstance(b, (int, float)):
-            raise TypeError(
-                "Can only multiply a planarPotential instance with a number"
-            )
-        out = copy.deepcopy(self)
-        out._amp *= b
-        return out
+        return _multiply_amp(self, b, "a linearPotential")
 
     # Similar functions
     __rmul__ = __mul__
