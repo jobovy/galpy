@@ -102,7 +102,10 @@ class _SeedOrbit:
             k = numpy.flatnonzero((z[:-1] < 0.0) & (z[1:] >= 0.0))
             k = k[(k > 0) & (k < nt - 2)]
             dt, nt = ts[-1] / max(len(k), 1) / fine, ncross * fine
-        kr = numpy.flatnonzero((vR[:-1] > 0.0) & (vR[1:] <= 0.0))
+        # (the apocenters of the spherical radius: the cylindrical radius of
+        # an orbit that rises far above the plane has further maxima)
+        vr = R * vR + z * vz
+        kr = numpy.flatnonzero((vr[:-1] > 0.0) & (vr[1:] <= 0.0))
         if min(len(k), len(kr)) < ncross // 4:
             return numpy.full(2, numpy.nan)
         # the crossings, from the cubic through the four points around each
@@ -130,7 +133,7 @@ class _SeedOrbit:
         # the frequencies: the crossings and the apocenters are evenly spaced
         n = numpy.arange(len(k))
         Oz = 2.0 * numpy.pi / numpy.polyfit(n, ts[k] + f * ts[1], 1)[0]
-        tr = ts[kr] + ts[1] * vR[kr] / (vR[kr] - vR[kr + 1])
+        tr = ts[kr] + ts[1] * vr[kr] / (vr[kr] - vr[kr + 1])
         rot = 2.0 * numpy.pi / numpy.polyfit(numpy.arange(len(kr)), tr, 1)[0] / Oz
         # (as many modes as the rotation angles of the crossings hold)
         angle = numpy.sort(numpy.mod(n * rot, 1.0))
