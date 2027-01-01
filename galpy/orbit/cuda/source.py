@@ -63,6 +63,8 @@ def _tables(pot_type, args):
         sizes, ncolumns, start = [int(args[0])], [1], 1
     elif pot_type == -6:  # MovingObjectPotential
         sizes, ncolumns, start = [int(args[0])], [3], 1
+    elif pot_type == 45:  # NonInertialFrameForce
+        sizes, ncolumns, start = [int(args[1])], [int(args[0])], 2
     else:  # RotateAndTiltWrapperPotential: its center and orientation
         sizes, ncolumns, start = [int(args[0]), int(args[1])], [3, 4], 2
     out = []
@@ -77,7 +79,7 @@ def _tables(pot_type, args):
     return out, start
 
 
-_TYPES_WITH_TABLES = (36, -6, -8)
+_TYPES_WITH_TABLES = (36, 45, -6, -8)
 _SCF = 24
 _TRUNCATED = "TruncatedTwoPowerSphericalPotential"
 
@@ -170,6 +172,8 @@ def _read(path, workspace):
         path.read_text(),
     )
     code = re.sub(r"\bfree\(\w+\);", "", code)
+    # Functions of time in Python, which _parse_case doesn't allow
+    code = re.sub(r"\(\*\(\*\(potentialArgs->tfuncs \+ \w+\)\)\)\(t\)", "NAN", code)
     return code.replace(
         "(struct scf_data *)malloc(sizeof(struct scf_data))",
         "(struct scf_data *)potentialArgs->pot_data",
@@ -185,6 +189,7 @@ def _number_of_arguments(expression, args):
         r"\(([^?]+)\?([^:]+):(.+)\)", r"((\2) if (\1) else (\3))", expression
     )
     for c, python in (
+        ("\\\n", ""),
         ("(int)", ""),
         ("**pot_args", "element(0)"),
         ("*(*pot_args", "element(0"),
@@ -199,28 +204,25 @@ def _number_of_arguments(expression, args):
 
 
 def _parse_case(pot_type):
-    """Return C's expression for the number of arguments, the functions of the forces, the other
-    functions, and the C files of a type of potential; None when the GPU doesn't
-    support it (yet)"""
+    """Return C's expressions for the number of arguments and of functions of time, the functions of the forces, the other
+    functions, the C files of a type of potential, and whether its forces depend on
+    the velocity; None when the GPU doesn't support it (yet)"""
     case = _cases().get(pot_type, "")
     members = dict(re.findall(r"potentialArgs->(\w+) *= *&?([^;]+);", case))
     nargs = members.get("nargs", "")
     # Anything beyond arguments that are numbers (tables, functions of
     # time, forces that depend on the velocity)
-    if (
-        not re.fullmatch(
-            rf"(?:\(int\)|(?:{_TRUNCATED}_nargs\()?\*?pot_args|[-\d+*()=?:\s])+", nargs
-        )
-        or members.get("ntfuncs") != "0"
-        or members.get("requiresVelocity") != "false"
-        or (
-            pot_type not in (*_TYPES_WITH_TABLES, _SCF)
-            and (pot_type in _types_with_setup() or re.search(r"\bfor\b|alloc", case))
-        )
+    if not re.fullmatch(
+        rf"(?:\(int\)|(?:{_TRUNCATED}_nargs\()?\*?pot_args|[-\d+*()=?:\s])+", nargs
+    ) or (
+        pot_type not in (*_TYPES_WITH_TABLES, _SCF)
+        and (pot_type in _types_with_setup() or re.search(r"\bfor\b|alloc", case))
     ):
         return None
+    velocity = "Velocity" if members["requiresVelocity"] == "true" else ""
     forces = {
-        force: members.get(force, "ZeroForce") for force in (*_FORCES, "potentialEval")
+        force: members.get(f"{force}{velocity}", "ZeroForce")
+        for force in (*_FORCES, "potentialEval")
     }
     # Functions that the forces call through the struct
     others = {
@@ -236,7 +238,7 @@ def _parse_case(pot_type):
     # Files that need a library that the GPU doesn't have (yet)
     if any(name not in headers() for path in files for name in _included(path)):
         return None
-    return nargs, forces, others, files
+    return nargs, members["ntfuncs"], forces, others, files, bool(velocity)
 
 
 @functools.cache
@@ -276,7 +278,7 @@ def potential_source(pot, t=None):
     Returns
     -------
     (str, numpy.ndarray, numpy.ndarray)
-        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, the parameters of the potential, to be copied to the code's variable ``galpy_args``, and the tables that it interpolates, to which the code's variable ``galpy_tables`` needs to point. The code depends only on the types of the potentials and how many parameters they have, not on the values of these or the size of their tables.
+        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, or ``galpy_forces(R,z,phi,t,vR,vT,vz,out)`` and ``GALPY_VELOCITY`` as 1 when a force depends on the velocity, the parameters of the potential, to be copied to the code's variable ``galpy_args``, and the tables that it interpolates, to which the code's variable ``galpy_tables`` needs to point. The code depends only on the types of the potentials and how many parameters they have, not on the values of these or the size of their tables.
 
     Notes
     -----
@@ -341,7 +343,8 @@ def potential_source(pot, t=None):
         for ii in range(npot):
             this_type = next(types)
             parsed = _parse_case(this_type)
-            if parsed is None:
+            # The GPU can't call functions of time that are in Python
+            if parsed is None or _number_of_arguments(parsed[1], pot_args[offset:]):
                 name = re.search(
                     r"&(\w+?)(?:Rforce|Eval)\b", _cases().get(this_type, "")
                 )
@@ -349,7 +352,7 @@ def potential_source(pot, t=None):
                     "Orbit integration on a GPU is not implemented for "
                     + (name.group(1) if name else f"C potential type {this_type}")
                 )
-            nargs, forces, members, these_files = parsed
+            nargs, _, forces, members, these_files, velocity = parsed
             if this_type < 0:  # a wrapper: the number of potentials, these, its own
                 nwrapped, offset = int(pot_args[offset]), offset + 1
                 wrapped, wrapped_forces = set_up(nwrapped)
@@ -375,7 +378,7 @@ def potential_source(pot, t=None):
                 }
             else:
                 files.update(these_files)
-            functions.append(forces)
+            functions.append({**forces, "velocity": ",vR,vT,vz" if velocity else ""})
             members["spline1d"] = "NULL"
             if this_type in _TYPES_WITH_TABLES:
                 members.update(set_up_tables(f"{variable}_{ii}", this_type))
@@ -430,12 +433,13 @@ def potential_source(pot, t=None):
     code += (
         f"\n__constant__ double galpy_args[{max(len(args), 1)}];\n"
         "__constant__ const double * galpy_tables;\n"
-        "__device__ __noinline__ void galpy_forces"
-        "(double R,double z,double phi,double t,double * out){\n"
+        f"#define GALPY_VELOCITY {int(any(f['velocity'] for f in functions))}\n"
+        "__device__ __noinline__ void galpy_forces(double R,double z,double phi,double t,"
+        "\n#if GALPY_VELOCITY\ndouble vR,double vT,double vz,\n#endif\ndouble * out){\n"
         "  out[0]= out[1]= out[2]= 0.;\n"
         + "".join(setup)
         + "".join(
-            f"  out[{jj}]+= {forces[force]}(R,z,phi,t,{variable}+{ii});\n"
+            f"  out[{jj}]+= {forces[force]}(R,z,phi,t,{variable}+{ii}{forces['velocity']});\n"
             for ii, forces in enumerate(functions)
             for jj, force in enumerate(_FORCES)
         )

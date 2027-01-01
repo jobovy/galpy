@@ -336,6 +336,42 @@ def test_forces_shapes(device):
     assert code == code2 and not numpy.array_equal(args, args2)
 
 
+# Test a force that depends on the velocity, with constants and with functions of time
+def test_noninertial_frame(device):
+    frame = potential.NonInertialFrameForce
+    rng = numpy.random.default_rng(1)
+    R, z, phi, t = rng.uniform(0.3, 1.0, (4, 50))
+    v = rng.normal(size=(3, 50))
+    force = frame(
+        Omega=numpy.array([0.1, 0.2, 1.0]), Omegadot=numpy.array([0.01, 0.02, -0.03])
+    )
+    expected = [
+        [func(*p[:2], phi=p[2], t=p[3], v=p[4:]) for p in zip(R, z, phi, t, *v)]
+        for func in (force.Rforce, force.zforce, force.phitorque)
+    ]
+    numpy.testing.assert_allclose(
+        forces.evaluate_forces(force, R, z, phi, t, v), expected, rtol=1e-11
+    )
+    times = numpy.linspace(0.0, 5.0, 6)
+    for force in (
+        frame(Omega=1.1),
+        frame(
+            a0=[lambda t: 0.05 * numpy.sin(t), lambda t: 0.03 * t, lambda t: 0.02],
+            Omega=lambda t: 1.0 + 0.1 * numpy.sin(t),
+            Omegadot=lambda t: 0.1 * numpy.cos(t),
+            x0=[lambda t: 0.1 * t, lambda t: 0.0, lambda t: 0.2],
+            v0=[lambda t: 0.1, lambda t: 0.0, lambda t: 0.0],
+        ),
+    ):
+        pot = potential.MWPotential2014 + force
+        orbits = [Orbit(_initial_conditions(3)) for _ in range(2)]
+        for orbit, method in zip(orbits, ("dop853_cuda", "dop853_c")):
+            orbit.integrate(times, pot, method=method)
+        numpy.testing.assert_allclose(
+            orbits[0].getOrbit(), orbits[1].getOrbit(), rtol=1e-8, atol=1e-9
+        )
+
+
 # Test that potentials that don't work on the GPU (yet) say so
 def test_forces_unsupported():
     for pot, name in (
@@ -346,6 +382,10 @@ def test_forces_unsupported():
             "EllipsoidalPotential",
         ),
         (potential.MultipoleExpansionPotential(), "MultipoleExpansionPotential"),
+        (
+            potential.NonInertialFrameForce(Omega=lambda t: 1.0, cinterp=False),
+            "NonInertialFrameForce",
+        ),
         (
             potential.DehnenSmoothWrapperPotential(
                 pot=potential.MultipoleExpansionPotential()
