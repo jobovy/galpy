@@ -1,0 +1,152 @@
+"""Run compiled code on NVIDIA GPUs (a small ctypes interface to the CUDA driver)."""
+
+import ctypes
+import functools
+import sys
+
+import numpy
+
+# CUdevice_attribute
+_COMPUTE_CAPABILITY_MAJOR, _COMPUTE_CAPABILITY_MINOR = 75, 76
+
+
+@functools.cache
+def _load():
+    """Load the CUDA driver, which comes with the driver of the GPU."""
+    name = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
+    try:
+        return ctypes.CDLL(name)
+    except OSError as error:
+        raise RuntimeError("No NVIDIA driver found to run on a GPU") from error
+
+
+def _call(name, *args):
+    """Call a function of the driver and check whether it succeeded."""
+    status = getattr(_load(), name)(*args)
+    if status:
+        raise RuntimeError(f"{name} failed with CUDA error {status}")
+
+
+@functools.cache
+def _context():
+    """Start using the first GPU (CUDA_VISIBLE_DEVICES selects which one that is)."""
+    device, context = ctypes.c_int(), ctypes.c_void_p()
+    _call("cuInit", 0)
+    _call("cuDeviceGet", ctypes.byref(device), 0)
+    # The context that other libraries in this process, e.g., jax, use as well
+    _call("cuDevicePrimaryCtxRetain", ctypes.byref(context), device)
+    return device, context
+
+
+def arch():
+    """Return the architecture of the GPU, e.g., 'sm_90'."""
+    device, _ = _context()
+    value, out = ctypes.c_int(), "sm_"
+    for attribute in (_COMPUTE_CAPABILITY_MAJOR, _COMPUTE_CAPABILITY_MINOR):
+        _call("cuDeviceGetAttribute", ctypes.byref(value), attribute, device)
+        out += str(value.value)
+    return out
+
+
+def _pointer(array):
+    return array.ctypes.data_as(ctypes.c_void_p)
+
+
+def run(code, kernel, args, shape, constants=None, threads=128, blocks=None):
+    """
+    Run a kernel.
+
+    Parameters
+    ----------
+    code : bytes
+        The compiled code.
+    kernel : str
+        The name of the kernel.
+    args : list
+        The kernel's arguments: ints, floats, and numpy arrays, which are copied to the GPU. The last argument of the kernel is the output and is not included.
+    shape : tuple of int
+        The shape of the output, an array of doubles.
+    constants : dict, optional
+        Values for the code's global variables, {name: numpy.ndarray}.
+    threads : int, optional
+        The number of threads in a block.
+    blocks : int, optional
+        The number of blocks (default: one thread for each element of the last axis of the output).
+
+    Returns
+    -------
+    numpy.ndarray
+        The output.
+
+    Notes
+    -----
+    - 2026-12-31 - Written - Bovy (UofT)
+    """
+    if blocks is None:
+        blocks = -(-shape[-1] // threads)
+    out = numpy.empty(shape)
+    _, context = _context()
+    module, function = ctypes.c_void_p(), ctypes.c_void_p()
+    buffers = []
+
+    def allocate(nbytes):
+        buffer = ctypes.c_uint64()
+        _call("cuMemAlloc_v2", ctypes.byref(buffer), ctypes.c_size_t(max(nbytes, 1)))
+        buffers.append(buffer)
+        return buffer
+
+    def copy_to(address, array):
+        nbytes = ctypes.c_size_t(array.nbytes)
+        _call("cuMemcpyHtoD_v2", address, _pointer(array), nbytes)
+
+    _call("cuCtxPushCurrent_v2", context)
+    try:
+        _call("cuModuleLoadData", ctypes.byref(module), code)
+        _call("cuModuleGetFunction", ctypes.byref(function), module, kernel.encode())
+        for name, value in (constants or {}).items():
+            address, size = ctypes.c_uint64(), ctypes.c_size_t()
+            _call(
+                "cuModuleGetGlobal_v2",
+                ctypes.byref(address),
+                ctypes.byref(size),
+                module,
+                name.encode(),
+            )
+            copy_to(address, value)
+        values = []
+        for arg in args:
+            if isinstance(arg, numpy.ndarray):
+                arg = numpy.ascontiguousarray(arg)
+                values.append(allocate(arg.nbytes))
+                copy_to(values[-1], arg)
+            else:
+                values.append(
+                    (ctypes.c_int if isinstance(arg, int) else ctypes.c_double)(arg)
+                )
+        values.append(allocate(out.nbytes))
+        pointers = (ctypes.c_void_p * len(values))(
+            *[ctypes.addressof(value) for value in values]
+        )
+        _call(
+            "cuLaunchKernel",
+            function,
+            blocks,
+            1,
+            1,
+            threads,
+            1,
+            1,
+            0,
+            None,
+            pointers,
+            None,
+        )
+        _call("cuCtxSynchronize")
+        _call("cuMemcpyDtoH_v2", _pointer(out), values[-1], ctypes.c_size_t(out.nbytes))
+    finally:
+        for buffer in buffers:
+            _load().cuMemFree_v2(buffer)
+        if module:
+            _load().cuModuleUnload(module)
+        _load().cuCtxPopCurrent_v2(ctypes.byref(ctypes.c_void_p()))
+    return out
