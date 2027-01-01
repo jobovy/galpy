@@ -155,6 +155,8 @@ def _supported_potentials():
         p.DehnenBarPotential(omegab=1.3, rb=0.8, Af=0.05, tform=-1.0, tsteady=2.0),
         p.DehnenCoreSphericalPotential(a=1.3),
         p.DehnenSphericalPotential(alpha=1.2, a=1.3),
+        p.DoubleExponentialDiskPotential(hr=0.4, hz=0.05),
+        p.EinastoPotential(h=1.3, n=3.0),
         p.FlattenedPowerPotential(alpha=0.4, q=0.8, core=0.1),
         p.HernquistPotential(a=1.3),
         p.HomogeneousSpherePotential(R=1.1),
@@ -167,12 +169,20 @@ def _supported_potentials():
         p.MN3ExponentialDiskPotential(hr=0.4, hz=0.05),
         p.MiyamotoNagaiPotential(a=0.5, b=0.1),
         p.NFWPotential(a=1.3),
+        p.PerfectEllipsoidPotential(a=1.3, b=0.8, c=0.7),
         p.PlummerPotential(b=0.7),
         p.PowerSphericalPotential(alpha=2.2),
         p.PowerSphericalPotentialwCutoff(alpha=1.8, rc=0.3),
         p.PowerSphericalPotentialwCutoff(alpha=-6.0, rc=0.3),
+        p.PowerTriaxialPotential(alpha=1.4, b=0.8, c=0.7, pa=0.3),
         p.PseudoIsothermalPotential(a=0.7),
         p.SoftenedNeedleBarPotential(a=1.3, b=0.2, c=0.3, omegab=1.3, pa=0.4),
+        p.SpiralArmsPotential(omega=1.3, Cs=[1.0, 0.3]),
+        p.TriaxialGaussianPotential(sigma=1.3, b=0.8, c=0.7),
+        p.TriaxialHernquistPotential(a=1.3, b=0.8, c=0.7),
+        p.TriaxialJaffePotential(a=1.3, b=0.8, c=0.7),
+        p.TriaxialNFWPotential(a=1.3, b=0.8, c=0.7, zvec=[0.1, 0.2, 1.0], pa=0.3),
+        p.TwoPowerTriaxialPotential(alpha=0.7, beta=3.5, a=1.3, b=0.8, c=0.7),
         *_wrapper_potentials(),
     ]
 
@@ -295,8 +305,13 @@ def test_forces_shapes(device):
 # Test that potentials that don't work on the GPU (yet) say so
 def test_forces_unsupported():
     for pot, name in (
-        (potential.DoubleExponentialDiskPotential(), "DoubleExponentialDisk"),
-        (potential.TriaxialNFWPotential(b=0.8), "EllipsoidalPotential"),
+        (potential.SCFPotential(), "SCFPotential"),
+        (
+            potential.OblateStaeckelWrapperPotential(
+                pot=potential.TwoPowerTriaxialPotential(c=0.8), delta=0.4, u0=1.1
+            ),
+            "EllipsoidalPotential",
+        ),
         (potential.MultipoleExpansionPotential(), "MultipoleExpansionPotential"),
         (potential.TwoPowerSphericalPotential(alpha=1.3), "TwoPowerSpherical"),
         (
@@ -468,9 +483,9 @@ def test_orbit_integrate_errors(device):
         (NotImplementedError, "implemented in C", times, PythonPotential()),
         (
             NotImplementedError,
-            "DoubleExponentialDisk",
+            "SCFPotential",
             times + 1.0,
-            pot + potential.DoubleExponentialDiskPotential(),
+            pot + potential.SCFPotential(),
         ),
     ):
         with pytest.raises(error, match=match):
