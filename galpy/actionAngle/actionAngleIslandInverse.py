@@ -199,13 +199,15 @@ class actionAngleIslandInverse(actionAngleInverse):
         self,
         pot=None,
         orbit=None,
-        nmodes=(32, 512),
-        nloops=400,
+        nmodes=None,
+        nloops=None,
         amplitudes=None,
         nnodes=17,
         tol=1e-10,
         maxiter=20,
         cut=1e-3,
+        maxmodes=(256, 1024),
+        mode_tol=1e-7,
         ro=None,
         vo=None,
     ):
@@ -219,9 +221,9 @@ class actionAngleIslandInverse(actionAngleInverse):
         orbit : Orbit
             An orbit that is trapped by a resonance of its radial and vertical motions (a single orbit; it need not be integrated). The instance evaluates the torus that this orbit lies on.
         nmodes : tuple of int, optional
-            Number of Fourier modes of the torus in its two angles: that of the libration around the resonant periodic orbit and that of the loop (the orbit's path in the meridional plane, which nearly closes after a few radial and vertical periods).
+            Number of Fourier modes of the torus in its two angles: that of the libration around the resonant periodic orbit and that of the loop (the orbit's path in the meridional plane, which nearly closes after a few radial and vertical periods). By default, the torus starts with (32, 128) and the number in an angle is doubled until the outer quarter of the torus's modes in that angle falls below mode_tol or maxmodes is reached.
         nloops : int, optional
-            Number of loops of the orbit that the torus is fitted to; at least a few times the number of coefficients in the libration angle, 2 nmodes[0] + 1.
+            Number of loops of the orbit that the torus is fitted to; at least a few times the number of coefficients in the libration angle, 2 nmodes[0] + 1 (default: 12 nmodes[0] + 16).
         amplitudes : tuple of float, optional
             If set, the range (lowest, highest) of a family of tori of the island with the orbit's angular momentum and loop action: libration amplitudes relative to that of the orbit's torus (the libration action is proportional to the amplitude squared), e.g., (0.5, 1.5). The instance then evaluates the tori with libration actions in this range.
         nnodes : int, optional
@@ -232,6 +234,10 @@ class actionAngleIslandInverse(actionAngleInverse):
             Maximum number of Newton steps.
         cut : float, optional
             Fourier modes whose divisor n . Omega is below cut |Omega| are left out of a Newton step.
+        maxmodes : tuple of int, optional
+            Largest number of modes in the two angles that the default nmodes grows to.
+        mode_tol : float, optional
+            Relative amplitude below which the outer quarter of the modes in an angle must fall for the default nmodes to stop growing.
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -249,8 +255,8 @@ class actionAngleIslandInverse(actionAngleInverse):
         if pot is None:
             raise OSError("Must specify pot= for actionAngleIslandInverse")
         self._pot = _check_potential_list_and_deprecate(pot)
-        Ml, Mf = nmodes
-        G = _TorusGrid((Ml, Mf), (4, 4))
+        auto = nmodes is None
+        Ml, Mf = nmodes or (32, 128)
         seed = _SeedOrbit(
             self._pot,
             [
@@ -273,25 +279,43 @@ class actionAngleIslandInverse(actionAngleInverse):
             )
             ** 2.0
         ).sum(axis=1)
-        p0 = numpy.array([w0, _peak(power, 3) / 1024.0 * w0])
+        p = numpy.array([w0, _peak(power, 3) / 1024.0 * w0])
+        while True:
+            # the loop and libration frequencies from nl loops of the orbit
+            nl = nloops or 12 * Ml + 16
 
-        def residual(p):
-            ts, X = seed.sample(p[0], nloops, 4)
-            return _libration_series(ts, X, p[1], min(Ml, 8))[1].ravel()
+            def residual(p, nl=nl, Ml=Ml):
+                ts, X = seed.sample(p[0], nl, 4)
+                return _libration_series(ts, X, p[1], min(Ml, 8))[1].ravel()
 
-        w0, Ol = optimize.least_squares(
-            residual, p0, method="lm", x_scale=p0 / nloops, xtol=1e-14, ftol=1e-14
-        ).x
-        ts, X = seed.sample(w0, nloops, G.Nz)
-        C, _ = _libration_series(ts, X, Ol, Ml)
-        k = numpy.arange(-Ml, Ml + 1)
-        K = numpy.einsum("ckj,lk->clj", C, numpy.exp(1j * G.tr[:, :1] * k)).real
-        LT = _LiftedTorus(self._pot, Lz, G)
-        if LT.actions(K)[0] < 0.0:
-            # the libration angle runs the way that makes its action positive
-            K, Ol = K[:, -numpy.arange(G.Nr)], -Ol
-        K = G.trunc(K)
-        K, Om, errors, _ = LT.lift(K, LT.actions(K), tol, maxiter, cut)
+            p = optimize.least_squares(
+                residual,
+                p,
+                method="lm",
+                x_scale=numpy.fabs(p) / nl,
+                xtol=1e-14,
+                ftol=1e-14,
+            ).x
+            w0, Ol = p
+            G = _TorusGrid((Ml, Mf), (4, 4))
+            ts, X = seed.sample(w0, nl, G.Nz)
+            C, _ = _libration_series(ts, X, Ol, Ml)
+            k = numpy.arange(-Ml, Ml + 1)
+            K = numpy.einsum("ckj,lk->clj", C, numpy.exp(1j * G.tr[:, :1] * k)).real
+            LT = _LiftedTorus(self._pot, Lz, G)
+            if LT.actions(K)[0] < 0.0:
+                # the libration angle runs the way that makes its action positive
+                K, Ol = K[:, -numpy.arange(G.Nr)], -Ol
+            K = G.trunc(K)
+            K, Om, errors, _ = LT.lift(K, LT.actions(K), tol, maxiter, cut)
+            # (by default: more modes in an angle whose series has not ended)
+            more = tuple(
+                min(2 * m, mx) if t > mode_tol else m
+                for m, mx, t in zip((Ml, Mf), maxmodes, G.tails(K))
+            )
+            if not auto or more == (Ml, Mf):
+                break
+            Ml, Mf = more
 
         def offset():
             # the orbit's initial point from the torus's origin, along the
@@ -301,9 +325,11 @@ class actionAngleIslandInverse(actionAngleInverse):
                 numpy.hstack([D[:, :, 0, 0], N[:, :, 0, 0]]), seed.xv0 - K[:, 0, 0]
             ).reshape((2, 2))
 
-        for _ in range(2):
-            # the torus that passes through the orbit's initial point, unless
-            # the step toward it spoils a torus that did not converge
+        for _ in range(3):
+            # the torus that passes through the orbit's initial point, with
+            # its origin moved next to that point, unless the step toward it
+            # spoils a torus that did not converge
+            K = self._shifted(G, K, offset()[0])
             dK, dOm, _ = LT.step(K, Om, LT.actions(K) + offset()[1], cut)
             Kn, Omn = G.trunc(K + dK), Om + dOm
             err = LT.error(Kn, Omn)
@@ -381,6 +407,15 @@ class actionAngleIslandInverse(actionAngleInverse):
         """a^min(|k|, 8) for the libration harmonics k: the size of a
         harmonic as a function of the libration amplitude"""
         return a ** numpy.minimum(numpy.fabs(self._nl), 8.0)[None, :, None]
+
+    @staticmethod
+    def _shifted(G, K, th):
+        """The torus K with its origin moved to the angles th"""
+        F, nl, nf = G.coefficients(K)
+        F = F * numpy.exp(1j * (nl[:, None] * th[0] + nf[None, :] * th[1]))
+        out = numpy.zeros(K.shape, dtype="complex")
+        out[:, nl.astype("int")[:, None], nf.astype("int")[None, :]] = F
+        return numpy.fft.ifft2(out).real * G.Nr * G.Nz
 
     @staticmethod
     def _scaled(G, K, s):
