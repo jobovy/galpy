@@ -86,7 +86,7 @@ def _tables(pot_type, args):
 
 _TYPES_WITH_TABLES = (36, 45, -6, -7, -8)
 _SCF = 24
-_MAX_UNROLLED_SCF = 1000  # terms
+_MAX_UNROLLED_SCF = 100  # terms; more needs too many registers
 _TRUNCATED = "TruncatedTwoPowerSphericalPotential"
 
 
@@ -206,7 +206,7 @@ def _read(path, scf):
         code = code.replace("d->Nt > 0", str(int(varies)))
         for name, value in (("N", n), ("L", l), ("M", m)):
             code = re.sub(rf"d->{name}\b(?! =)", str(value), code)
-    # Unrolling everything takes long to compile for large expansions
+    # Unrolling everything is slower for large expansions
     small = len(scf) == 1 and n * l * m <= _MAX_UNROLLED_SCF
     unroll = '_Pragma("unroll")' if small else ""
     return f"#define SCF_UNROLL_N {unroll}\n#define SCF_UNROLL_LM {unroll}\n{code}"
