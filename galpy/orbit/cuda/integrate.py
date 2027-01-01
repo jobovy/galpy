@@ -35,7 +35,7 @@ def check_cuda(pot, dim, t):
         raise NotImplementedError(
             "Orbit integration on a GPU requires potentials that are implemented in C"
         )
-    source.potential_source(pot)
+    source.potential_source(pot, t=t)
     nvrtc._load()
     driver.arch()
 
@@ -72,14 +72,14 @@ def integrateFullOrbit_cuda(pot, yo, t, int_method="dop853_cuda", rtol=None, ato
     -----
     - 2026-12-31 - Written - Bovy (UofT)
     """
-    code, args = source.potential_source(pot)
+    t = numpy.asarray(t, dtype="float64")
+    code, args, tables = source.potential_source(pot, t=t)
     program = nvrtc.compile(
         code + source.kernel_source(int_method.replace("_cuda", "")),
         source.headers(),
         driver.arch(),
     )
     yo = numpy.asarray(yo, dtype="float64")
-    t = numpy.asarray(t, dtype="float64")
     # _parse_tol returns logarithms
     rtol, atol = (float(numpy.exp(tol)) for tol in _parse_tol(rtol, atol))
     # In parts when the orbits don't fit in the memory of the GPU
@@ -105,6 +105,7 @@ def integrateFullOrbit_cuda(pot, yo, t, int_method="dop853_cuda", rtol=None, ato
             ],
             out[start : start + chunk],
             constants={"galpy_args": args},
+            pointers={"galpy_tables": tables},
             threads=_THREADS,
             blocks=blocks,
         )

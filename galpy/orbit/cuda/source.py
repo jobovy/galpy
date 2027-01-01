@@ -12,6 +12,7 @@ import pathlib
 import re
 
 import numpy
+from scipy.interpolate import CubicSpline
 
 from ..integrateFullOrbit import _parse_pot
 
@@ -21,8 +22,10 @@ _POTENTIAL_C = _HERE.parents[1] / "potential" / "potential_c_ext"
 _UTIL_C = _HERE.parents[1] / "util"
 # Members of struct potentialArg that the forces of these potentials use
 _FORCES = ("Rforce", "zforce", "phitorque")
+# Functions of galpy_potentials.c that wrappers use
+_SHARED_FUNCTIONS = ("rotate", "rotate_force")
 # Standard headers that galpy's files include, but that the GPU doesn't need
-_EMPTY_HEADERS = ("stdbool.h", "stdio.h", "stdlib.h", "string.h")
+_EMPTY_HEADERS = ("gsl/gsl_errno.h", "stdbool.h", "stdio.h", "stdlib.h", "string.h")
 
 
 @functools.cache
@@ -52,27 +55,62 @@ def _types_with_setup():
     }
 
 
+def _tables(pot_type, args):
+    """Return the tables that the C code of a type of potential interpolates with splines,
+    as [(x, [y, ...]), ...], and the number of arguments that hold them. This follows the
+    functions that set up these splines in integrateFullOrbit.c."""
+    if pot_type == 36:  # interpSphericalPotential
+        sizes, ncolumns, start = [int(args[0])], [1], 1
+    elif pot_type == -6:  # MovingObjectPotential
+        sizes, ncolumns, start = [int(args[0])], [3], 1
+    else:  # RotateAndTiltWrapperPotential: its center and orientation
+        sizes, ncolumns, start = [int(args[0]), int(args[1])], [3, 4], 2
+    out = []
+    for size, ncolumn in zip(sizes, ncolumns):
+        if size > 0:
+            stop = start + (ncolumn + 1) * size
+            x, *columns = numpy.reshape(args[start:stop], (ncolumn + 1, size))
+            if pot_type == -6:  # uses the time as a fraction
+                x = (x - x[0]) / (x[-1] - x[0])
+            out.append((x, columns))
+            start = stop
+    return out, start
+
+
+_TYPES_WITH_TABLES = (36, -6, -8)
+
+
 def _wrapper_source(name, files, wrapped):
-    """Return the code of a wrapper as the namespace ``name``, in which the sums over the
-    wrapped potentials, given as a list of their forces, call their functions directly,
-    because calls through pointers are slow on a GPU."""
+    """Return a copy of the code of a wrapper in which its functions start with ``name`` and
+    the sums over the wrapped potentials, given as a list of their forces, call their
+    functions directly, because calls through pointers are slow on a GPU."""
     code = "\n".join(path.read_text() for path in sorted(files))
     includes = re.findall(r"^#include.*\n", code, flags=re.MULTILINE)
     sums = "".join(
         f"#undef calc{force}\n"
-        f"#define calc{force}(R,z,phi,t,n,args) sum_{force}(R,z,phi,t,args)\n"
-        f"double sum_{force}(double R,double z,double phi,double t,"
+        f"#define calc{force}(R,z,phi,t,n,args) {name}_{force}(R,z,phi,t,args)\n"
+        f"double {name}_{force}(double R,double z,double phi,double t,"
         "struct potentialArg * args){\n  return "
         + "+".join(f"{f[force]}(R,z,phi,t,args+{ii})" for ii, f in enumerate(wrapped))
         + ";\n}\n"
         for force in _FORCES
     )
-    return (
-        "".join(includes)
-        + f"namespace {{ namespace {name} {{\n{sums}"
-        + re.sub(r"^#include.*\n", "", code, flags=re.MULTILINE)
-        + "\n}}\n"
+    sums += (
+        "#undef evaluatePotentials\n"
+        f"#define evaluatePotentials(R,z,n,args) {name}_potential(R,z,args)\n"
+        f"double {name}_potential(double R,double z,struct potentialArg * args){{\n  return "
+        + "+".join(
+            f"{f['potentialEval']}(R,z,0.,0.,args+{ii})" for ii, f in enumerate(wrapped)
+        )
+        + ";\n}\n"
     )
+    code = re.sub(r"^#include.*\n", "", code, flags=re.MULTILINE)
+    functions = re.findall(
+        r"^(?:static )?(?:inline )?(?:double|void) (\w+) *\(", code, flags=re.MULTILINE
+    )
+    code = re.sub(rf"\b({'|'.join(functions)})\b", rf"{name}_\1", code)
+    # Without a name, so that functions that aren't used are left out
+    return "".join(includes) + f"namespace {{\n{sums}{code}\n}}\n"
 
 
 def _included(path):
@@ -97,19 +135,23 @@ def _parse_case(pot_type):
     functions, and the C files of a type of potential; None when the GPU doesn't
     support it (yet)"""
     case = _cases().get(pot_type, "")
-    members = dict(re.findall(r"potentialArgs->(\w+)= *&?([^;]+);", case))
+    members = dict(re.findall(r"potentialArgs->(\w+) *= *&?([^;]+);", case))
     nargs = re.fullmatch(r"(?:\(int\) )?(\d+)", members.get("nargs", ""))
     # Anything beyond a fixed number of arguments and functions (tables, functions of
     # time, forces that depend on the velocity)
     if (
         nargs is None
-        or pot_type in _types_with_setup()
         or members.get("ntfuncs") != "0"
         or members.get("requiresVelocity") != "false"
-        or re.search(r"\bfor\b|alloc", case)
+        or (
+            pot_type not in _TYPES_WITH_TABLES
+            and (pot_type in _types_with_setup() or re.search(r"\bfor\b|alloc", case))
+        )
     ):
         return None
-    forces = {force: members.get(force, "ZeroForce") for force in _FORCES}
+    forces = {
+        force: members.get(force, "ZeroForce") for force in (*_FORCES, "potentialEval")
+    }
     # Functions that the forces call through the struct
     others = {
         member: members[member]
@@ -121,12 +163,8 @@ def _parse_case(pot_type):
         for function in (*forces.values(), *others.values())
         if function in _defining_files()
     }
-    # Files that need a library or tables that the GPU doesn't have (yet)
-    if any(
-        "spline1d" in path.read_text()
-        or any(name not in headers() for name in _included(path))
-        for path in files
-    ):
+    # Files that need a library that the GPU doesn't have (yet)
+    if any(name not in headers() for path in files for name in _included(path)):
         return None
     return int(nargs[1]), forces, others, files
 
@@ -148,7 +186,7 @@ def headers():
     return out
 
 
-def potential_source(pot):
+def potential_source(pot, t=None):
     """
     Write the code for the forces of a potential.
 
@@ -156,20 +194,65 @@ def potential_source(pot):
     ----------
     pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         The potential.
+    t : numpy.ndarray, optional
+        The times at which the forces are needed, for potentials that tabulate functions of time.
 
     Returns
     -------
-    (str, numpy.ndarray)
-        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, and the parameters of the potential, to be copied to the code's variable ``galpy_args``. The code depends only on the types of the potentials, not on their parameters.
+    (str, numpy.ndarray, numpy.ndarray)
+        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, the parameters of the potential, to be copied to the code's variable ``galpy_args``, and the tables that it interpolates, to which the code's variable ``galpy_tables`` needs to point. The code depends only on the types of the potentials, not on their parameters or the size of their tables.
 
     Notes
     -----
     - 2026-12-31 - Written - Bovy (UofT)
     """
-    npot, pot_type, pot_args, _ = _parse_pot(pot)
+    npot, pot_type, pot_args, _ = _parse_pot(pot, t=t)
+    pot_args = numpy.asarray(pot_args, dtype="float64")
     types = iter(numpy.atleast_1d(pot_type).astype(int).tolist())
     files = {_POTENTIAL_C / "ZeroPotential.c", _UTIL_C / "bovy_coords.c"}
     wrappers, setup, offset, count = [], [], 0, itertools.count()
+    args, tables = [], []  # of the GPU's code
+
+    def set_up_tables(variable, this_type):
+        """Write the code that sets up the splines of a potential; return the members of
+        its struct"""
+        nonlocal offset
+        these_tables, used = _tables(this_type, pot_args[offset:])
+        offset += used
+        number = sum(len(columns) for _, columns in these_tables)
+        if number == 0:
+            return {"spline1d": "NULL"}
+        setup.append(
+            f"  gsl_spline {variable}_s[{number}];\n"
+            f"  gsl_spline * {variable}_p[{number}];\n"
+            f"  gsl_interp_accel * {variable}_a[{number}];\n"
+        )
+        index = 0
+        for x, columns in these_tables:
+            # The size of the table and where it starts
+            size, start = (
+                f"(int) galpy_args[{len(args)}]",
+                f"galpy_args[{len(args) + 1}]",
+            )
+            args.extend([len(x), sum(map(len, tables))])
+            tables.append(x)
+            for jj, y in enumerate(columns):
+                # Half the second derivatives, as GSL's
+                c = CubicSpline(x, y, bc_type="natural").c[1]
+                tables.extend([y, numpy.append(c, 0.0)])
+                setup.append(
+                    f"  {variable}_s[{index}].size= {size};\n"
+                    f"  {variable}_s[{index}].x= galpy_tables+(int) {start};\n"
+                    + "".join(
+                        f"  {variable}_s[{index}].{member}= {variable}_s[{index}].x"
+                        f"+{2 * jj + kk}*{variable}_s[{index}].size;\n"
+                        for member, kk in (("y", 1), ("c", 2))
+                    )
+                    + f"  {variable}_p[{index}]= {variable}_s+{index};\n"
+                    f"  {variable}_a[{index}]= NULL;\n"
+                )
+                index += 1
+        return {"spline1d": f"{variable}_p", "acc1d": f"{variable}_a"}
 
     def set_up(npot):
         """Write the code that sets up the next npot potentials; return the name of
@@ -193,36 +276,53 @@ def potential_source(pot):
             if this_type < 0:  # a wrapper: the number of potentials, these, its own
                 nwrapped, offset = int(pot_args[offset]), offset + 1
                 wrapped, wrapped_forces = set_up(nwrapped)
-                members = {"nwrapped": nwrapped, "wrappedPotentialArg": wrapped}
+                members = {
+                    **members,
+                    "nwrapped": nwrapped,
+                    "wrappedPotentialArg": wrapped,
+                }
                 name = f"wrapper{len(wrappers)}"
                 wrappers.append(_wrapper_source(name, these_files, wrapped_forces))
                 forces = {
-                    force: function
-                    if function == "ZeroForce"
-                    else f"{name}::{function}"
+                    force: function if function == "ZeroForce" else f"{name}_{function}"
                     for force, function in forces.items()
                 }
             else:
                 files.update(these_files)
             functions.append(forces)
+            members["spline1d"] = "NULL"
+            if this_type in _TYPES_WITH_TABLES:
+                members.update(set_up_tables(f"{variable}_{ii}", this_type))
             # potentials may cache values in args, so each evaluation has its own copy
-            args = f"{variable}_args{ii}"
+            this_args = f"{variable}_args{ii}"
             setup.append(
-                f"  double {args}[{max(nargs, 1)}];\n"
+                f"  double {this_args}[{max(nargs, 1)}];\n"
                 f"  for (int ii=0; ii < {nargs}; ii++)"
-                f" {args}[ii]= galpy_args[{offset}+ii];\n"
+                f" {this_args}[ii]= galpy_args[{len(args)}+ii];\n"
                 + "".join(
                     f"  {variable}[{ii}].{member}= {value};\n"
-                    for member, value in {**members, "args": args}.items()
+                    for member, value in {**members, "args": this_args}.items()
                 )
             )
+            args.extend(pot_args[offset : offset + nargs])
             offset += nargs
         return variable, functions
 
     variable, functions = set_up(npot)
-    code = "\n".join([*(path.read_text() for path in sorted(files)), *wrappers])
+    shared = (_POTENTIAL_C / "galpy_potentials.c").read_text()
+    code = "\n".join(
+        [
+            *(path.read_text() for path in sorted(files)),
+            *(
+                re.search(rf"^void {name}\(.*?^}}", shared, flags=re.M | re.S)[0]
+                for name in _SHARED_FUNCTIONS
+            ),
+            *wrappers,
+        ]
+    )
     code += (
-        f"\n__constant__ double galpy_args[{max(offset, 1)}];\n"
+        f"\n__constant__ double galpy_args[{max(len(args), 1)}];\n"
+        "__constant__ const double * galpy_tables;\n"
         "__device__ __noinline__ void galpy_forces"
         "(double R,double z,double phi,double t,double * out){\n"
         "  out[0]= out[1]= out[2]= 0.;\n"
@@ -234,7 +334,7 @@ def potential_source(pot):
         )
         + "}\n"
     )
-    return code, numpy.asarray(pot_args, dtype="float64")
+    return code, numpy.array(args, dtype="float64"), numpy.concatenate([[], *tables])
 
 
 def kernel_source(name):
