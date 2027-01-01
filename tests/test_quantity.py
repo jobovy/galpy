@@ -13608,26 +13608,31 @@ def test_estimateRotationStaeckelTriaxial_units():
 
 
 def test_actionAngleStaeckel_setup_interp_units():
-    # the range of the grid of tori with units
-    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
-    from galpy.potential import MWPotential2014, vcirc
+    # the range of the interpolation with units
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import MWPotential2014
 
-    aAS = actionAngleStaeckel(
-        pot=MWPotential2014,
-        delta=0.45 * 8.0 * units.kpc,
-        setup_interp=True,
-        Rmin=6.4 * units.kpc,
-        Rmax=9.6 * units.kpc,
-        Rinf=24.0 * units.kpc,
-        ro=8.0,
-        vo=220.0,
+    setup = {
+        "pot": MWPotential2014,
+        "delta": 0.45 * 8.0 * units.kpc,
+        "setup_interp": True,
+        "Rmin": 6.4 * units.kpc,
+        "Rmax": 9.6 * units.kpc,
+        "Rinf": 24.0 * units.kpc,
+        "ro": 8.0,
+        "vo": 220.0,
+    }
+    nounits = actionAngleStaeckel(
+        pot=MWPotential2014, delta=0.45, setup_interp=True, Rmin=0.8, Rmax=1.2, Rinf=3.0
     )
-    # a circular orbit with one of these radii is on the edge of the grid
-    inverse = actionAngleStaeckelInverse.from_forward(aAS)
-    for R, inside, outside in ((0.8, 1.001, 0.999), (1.2, 0.999, 1.001)):
-        Lz = R * vcirc(MWPotential2014, R, use_physical=False)
-        assert inverse.in_domain(1e-3, inside * Lz, 1e-3)
-        assert not inverse.in_domain(1e-3, outside * Lz, 1e-3)
+    aAS = actionAngleStaeckel(**setup)
+    x = (1.0, 0.1, 1.1, 0.1, 0.1, 1.0)
+    for name in ("actionsFreqsAngles", "EccZmaxRperiRap"):
+        assert numpy.allclose(
+            getattr(aAS, name)(*x, use_physical=False),
+            getattr(nounits, name)(*x),
+            rtol=1e-10,
+        )
     return None
 
 

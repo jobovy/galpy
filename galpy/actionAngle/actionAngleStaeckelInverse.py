@@ -879,7 +879,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         aA : actionAngleStaeckel instance
             The transformation (x,v) -> (J,theta), which supplies the potential, the focal length, and the reference curve. All points along a torus have to be transformed in the same Staeckel model: the potential has to be of Staeckel form with the focal length of the instance, or the instance has to be set up with a rule for the reference curve (u0=) or with a focal length that follows the tori (delta='fit' or a callable). Without these, the reference curve of actionAngleStaeckel passes through each point itself, such that there are no tori to invert.
         **kwargs
-            Other keywords of actionAngleStaeckelInverse: the tori (Es=, Lzs=, I3s= or jrs=, Lzs=, jzs=) or setup_interp=True and the grid of a family, for which Rmin=, Rmax=, and Rinf= are by default those of the fit for delta='fit'; pot=, delta=, and u0= cannot be given. For an instance that interpolates (setup_interp=True), the default is the family that it interpolates.
+            Other keywords of actionAngleStaeckelInverse: the tori (Es=, Lzs=, I3s= or jrs=, Lzs=, jzs=) or setup_interp=True and the grid of a family, for which Rmin=, Rmax=, and Rinf= are by default those of the fit for delta='fit'; pot=, delta=, and u0= cannot be given.
 
         Returns
         -------
@@ -898,8 +898,6 @@ class actionAngleStaeckelInverse(actionAngleInverse):
                     f"{key}= cannot be given to from_forward: the forward "
                     "transformation supplies it"
                 )
-        if aA._family is not None and (not kwargs or kwargs == {"setup_interp": True}):
-            return aA._family
         rules = aA._inverse
         if rules is not None:
             setup = {"pot": rules._pot}
