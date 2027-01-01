@@ -130,17 +130,44 @@ def _defining_files():
     }
 
 
+def _writes_arguments(files):
+    """Whether C files store values in the arguments of their potential (a cache)"""
+    return any(
+        re.search(
+            r"^\s*\*\(?\s*(?:args|cache)\b[^=;]*=[^=]", path.read_text(), flags=re.M
+        )
+        for path in files
+    )
+
+
+def _number_of_arguments(expression, args):
+    """Evaluate the C code for a number of arguments, which may depend on the arguments"""
+    # *(*pot_args+n) becomes element(0+n)
+    for c, python in (
+        ("(int)", ""),
+        ("**pot_args", "element(0)"),
+        ("*(*pot_args", "element(0"),
+    ):
+        expression = expression.replace(c, python)
+    return int(
+        eval(
+            " ".join(expression.split()),
+            {"__builtins__": {}, "element": lambda index: args[int(index)]},
+        )
+    )
+
+
 def _parse_case(pot_type):
-    """Return the number of arguments, the functions of the forces, the other
+    """Return C's expression for the number of arguments, the functions of the forces, the other
     functions, and the C files of a type of potential; None when the GPU doesn't
     support it (yet)"""
     case = _cases().get(pot_type, "")
     members = dict(re.findall(r"potentialArgs->(\w+) *= *&?([^;]+);", case))
-    nargs = re.fullmatch(r"(?:\(int\) )?(\d+)", members.get("nargs", ""))
-    # Anything beyond a fixed number of arguments and functions (tables, functions of
+    nargs = members.get("nargs", "")
+    # Anything beyond arguments that are numbers (tables, functions of
     # time, forces that depend on the velocity)
     if (
-        nargs is None
+        not re.fullmatch(r"(?:\(int\)|pot_args|[\d+*()\s])+", nargs)
         or members.get("ntfuncs") != "0"
         or members.get("requiresVelocity") != "false"
         or (
@@ -166,7 +193,7 @@ def _parse_case(pot_type):
     # Files that need a library that the GPU doesn't have (yet)
     if any(name not in headers() for path in files for name in _included(path)):
         return None
-    return int(nargs[1]), forces, others, files
+    return nargs, forces, others, files
 
 
 @functools.cache
@@ -200,7 +227,7 @@ def potential_source(pot, t=None):
     Returns
     -------
     (str, numpy.ndarray, numpy.ndarray)
-        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, the parameters of the potential, to be copied to the code's variable ``galpy_args``, and the tables that it interpolates, to which the code's variable ``galpy_tables`` needs to point. The code depends only on the types of the potentials, not on their parameters or the size of their tables.
+        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, the parameters of the potential, to be copied to the code's variable ``galpy_args``, and the tables that it interpolates, to which the code's variable ``galpy_tables`` needs to point. The code depends only on the types of the potentials and how many parameters they have, not on the values of these or the size of their tables.
 
     Notes
     -----
@@ -276,6 +303,15 @@ def potential_source(pot, t=None):
             if this_type < 0:  # a wrapper: the number of potentials, these, its own
                 nwrapped, offset = int(pot_args[offset]), offset + 1
                 wrapped, wrapped_forces = set_up(nwrapped)
+                # OblateStaeckelWrapperPotential's forces need the potential itself
+                if this_type == -3 and any(
+                    forces["Rforce"] == "EllipsoidalPotentialRforce"
+                    for forces in wrapped_forces
+                ):
+                    raise NotImplementedError(
+                        "Orbit integration on a GPU is not implemented for "
+                        "an EllipsoidalPotential in an OblateStaeckelWrapperPotential"
+                    )
                 members = {
                     **members,
                     "nwrapped": nwrapped,
@@ -293,19 +329,26 @@ def potential_source(pot, t=None):
             members["spline1d"] = "NULL"
             if this_type in _TYPES_WITH_TABLES:
                 members.update(set_up_tables(f"{variable}_{ii}", this_type))
-            # potentials may cache values in args, so each evaluation has its own copy
-            this_args = f"{variable}_args{ii}"
-            setup.append(
-                f"  double {this_args}[{max(nargs, 1)}];\n"
-                f"  for (int ii=0; ii < {nargs}; ii++)"
-                f" {this_args}[ii]= galpy_args[{len(args)}+ii];\n"
-                + "".join(
-                    f"  {variable}[{ii}].{member}= {value};\n"
-                    for member, value in {**members, "args": this_args}.items()
-                )
-            )
-            args.extend(pot_args[offset : offset + nargs])
+            nargs = _number_of_arguments(nargs, pot_args[offset:])
+            these_args = pot_args[offset : offset + nargs]
             offset += nargs
+            if nargs > 64 and not _writes_arguments(these_files):  # use them in place
+                name = f"(double *) galpy_tables+(int) galpy_args[{len(args)}]"
+                args.append(sum(map(len, tables)))
+                tables.append(these_args)
+            else:
+                name = f"{variable}_args{ii}"
+                setup.append(
+                    f"  double {name}[{max(nargs, 1)}];\n"
+                    f"  for (int ii=0; ii < {nargs}; ii++)"
+                    f" {name}[ii]= galpy_args[{len(args)}+ii];\n"
+                )
+                args.extend(these_args)
+            members["args"] = name
+            setup.extend(
+                f"  {variable}[{ii}].{member}= {value};\n"
+                for member, value in members.items()
+            )
         return variable, functions
 
     variable, functions = set_up(npot)
