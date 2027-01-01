@@ -650,6 +650,50 @@ at release.]
   computes by default when the density falls exponentially: it could be lost
   to roundoff at large radii.
 
+- The derivatives of the actions, frequencies, and angles of
+  ``actionAngleSpherical`` and ``actionAngleAdiabatic`` compile about four
+  times faster under ``jax.jit``, and those of the action and frequencies of a
+  circular orbit are finite on jax, where they were NaN.
+
+- ``SoftenedNeedleBarPotential``: positions can be arrays when the time is a
+  single number.
+
+- [slot 83]
+
+- [slot 84]
+
+- [slot 85]
+
+- [slot 86]
+
+- [slot 87]
+
+- [slot 88]
+
+- [slot 89]
+
+- [slot 90]
+
+- [slot 91]
+
+- [slot 92]
+
+- [slot 93]
+
+- [slot 94]
+
+- [slot 95]
+
+- [slot 96]
+
+- [slot 97]
+
+- [slot 98]
+
+- [slot 99]
+
+- [slot 100]
+
 - On the jax and PyTorch backends, the construction of an
   ``actionAngleSphericalInverse`` or ``actionAngleStaeckelInverse`` family no
   longer runs the anomaly matching of all its tori to the 200-step cap when

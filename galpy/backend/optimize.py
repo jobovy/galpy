@@ -699,5 +699,8 @@ def newton_polish(x0, fx0, dfdx, xp):
     guard is on the STEP rather than on the result so that the fallback branch
     never has a nan flowing into it.
     """
-    step = fx0 / nonzero_slope(dfdx, xp)
+    # (no step at a double root: the derivatives of 1 / slope overflow there)
+    flat = xp.abs(dfdx) < 1e-150
+    step = fx0 / nonzero_slope(xp.where(flat, xp.ones_like(dfdx), dfdx), xp)
+    step = xp.where(flat, xp.zeros_like(step), step)
     return x0 - xp.where(xp.isfinite(step), step, xp.zeros_like(step))

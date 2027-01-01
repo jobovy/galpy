@@ -4297,6 +4297,42 @@ def test_spherical_angles_next_to_turning_point(backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_spherical_grad_circular_orbit(backend):
+    # kappa^2 = 2 (L / R^2)^2 for a flat rotation curve, also next to a circular orbit
+    aA = actionAngleSpherical(pot=LogarithmicHaloPotential(normalize=1.0))
+    for w in ([1.0, 0.0, 1.0], [0.8, 0.0, 1.0], [1.0, 0.0, 1.00001]):
+        kwargs = {"rtol": 1e-4, "atol": 1e-4}  # (of the distance to a circular orbit)
+        for ii, ref in (
+            (0, [0.0, 0.0, 0.0]),
+            (3, numpy.array([-1.0 / w[0], 0.0, -1.0]) * 2.0**0.5 / w[0]),
+        ):
+
+            def f(x):
+                zero = 0.0 * x[:1]
+                args = (x[:1], x[1:2], x[2:], zero, zero, zero)
+                return aA.actionsFreqsAngles(*args)[ii][0]
+
+            if backend == "jax":
+                got = numpy.asarray(jax.grad(f)(jnp.asarray(w)))
+            else:
+                x = torch.tensor(w, requires_grad=True)
+                got = torch.autograd.grad(f(x), x)[0].numpy()
+            numpy.testing.assert_allclose(got, ref, **kwargs)
+        # and of everything at once
+        w = [*w, 0.0, 0.0, 1.4]
+
+        def g(x):
+            return sum(q[0] for q in aA.actionsFreqsAngles(*x.reshape(6, 1)))
+
+        if backend == "jax":
+            got = numpy.asarray(jax.grad(g)(jnp.asarray(w)))
+        else:
+            x = torch.tensor(w, requires_grad=True)
+            got = torch.autograd.grad(g(x), x)[0].numpy()
+        assert numpy.all(numpy.isfinite(got)), got
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_vertical_angle_grad_turning_points(backend):
     aA = actionAngleVertical(pot=toVerticalPotential(MWPotential2014, 1.0))
     w = numpy.array(
