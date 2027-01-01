@@ -843,6 +843,7 @@ def _staeckel_angles(
     torus=False,
     ddelta=None,
     du0=None,
+    generators=False,
 ):
     """(angler, anglephi without the azimuth, anglez); angler and anglez in
     [0, 2pi), all three zero for circular orbits and anglez zero for planar
@@ -871,7 +872,9 @@ def _staeckel_angles(
     [vmin, pi-vmin], and chi(pi-v) = pi - chi(v), so the v partials are one
     partial and the integral to the midplane. A reflection constant K and a
     sign, functions of the momentum's sign and the position's quadrant, map
-    each partial onto the full angle (C's calcAnglesStaeckel)."""
+    each partial onto the full angle (C's calcAnglesStaeckel). With
+    generators (and torus, ddelta, and du0), only K_delta and K themselves,
+    as [2,M]."""
     sqrt2 = numpy.sqrt(2.0)
     pi = numpy.pi
     Lz = s["Lz"]
@@ -1040,6 +1043,8 @@ def _staeckel_angles(
                 - thr * djrdD
                 - thz * djzdD
             )
+            if generators:
+                return numpy.where(circ, 0.0, numpy.array([KD, K]))
             dEdD = -(Omegar * djrdD + Omegaz * djzdD)
             dI3dD = -(dI3dJR * djrdD + dI3dJz * djzdD)
             feed = rE * dEdD + rI * dI3dD + rD
@@ -1118,6 +1123,20 @@ def _staeckel_actions_freqs_angles(
         )
     anglephi = numpy.remainder(anglephi + phi, 2.0 * numpy.pi)
     return jr, s["Lz"], jz, Omegar, Omegaphi, Omegaz, angler, anglephi, anglez
+
+
+def _staeckel_generators(R, vR, vT, z, vz, pot, delta, order, u0):
+    """The derivatives [2,M] of the generating function of the angles with respect to
+    the focal length and the reference curve u0, at fixed position and actions
+    (K_delta and K of _staeckel_angles)"""
+    s, umin, umax, vmin = _staeckel_prep(R, vR, vT, z, vz, pot, delta, u0=u0)
+    quads = _staeckel_quads(s, umin, umax, vmin, pot, delta, order)
+    jac = _staeckel_jacobian(s, umin, umax, vmin, delta, quads)
+    zeros = 4 * (numpy.zeros_like(umin),)
+    return _staeckel_angles(
+        s, umin, umax, vmin, pot, delta, order, quads, jac,
+        torus=True, ddelta=zeros[:3], du0=zeros, generators=True,
+    )  # fmt: skip
 
 
 class actionAngleStaeckel(actionAngle):
