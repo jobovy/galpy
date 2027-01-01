@@ -191,12 +191,16 @@ class actionAngleStaeckelTriaxial(actionAngle):
         ----------
         pot : potential or a combined potential formed using addition (pot1+pot2+…) (3D)
             The potential; must be static and symmetric about the planes x=0, y=0, and z=0, or about those of the axes given by rotation.
-        delta1 : float, numpy.ndarray, or Quantity
-            Focal length of the ellipsoidal coordinate system in the (x,y) plane (Delta_1 of Sanders & Binney 2015); zero in the axisymmetric limit. An array gives each phase-space point its own. Not necessary for a potential that supplies its own focal lengths: a TriaxialStaeckelWrapperPotential, a triaxial PerfectEllipsoidPotential, or an axisymmetric potential of Staeckel form, also with other axes if rotation is given.
-        delta2 : float, numpy.ndarray, or Quantity
+        delta1 : float, numpy.ndarray, Quantity, or 'fit'
+            Focal length of the ellipsoidal coordinate system in the (x,y) plane (Delta_1 of Sanders & Binney 2015); zero in the axisymmetric limit. An array gives each phase-space point its own. If delta1 and delta2 are both 'fit', the focal lengths are smooth functions of the orbital torus (see Notes). Not necessary for a potential that supplies its own focal lengths: a TriaxialStaeckelWrapperPotential, a triaxial PerfectEllipsoidPotential, or an axisymmetric potential of Staeckel form, also with other axes if rotation is given.
+        delta2 : float, numpy.ndarray, Quantity, or 'fit'
             Focal length of the ellipsoidal coordinate system in the (y,z) plane (Delta_2 of Sanders & Binney 2015); the delta of actionAngleStaeckel in the axisymmetric limit. An array gives each phase-space point its own. Not necessary in the same cases as delta1.
         rotation : numpy.ndarray or str, optional
             Directions of the axes of the potential, for one with axes that are not (x,y,z): a rotation matrix with the unit vectors along the long, intermediate, and short axis as its rows; estimateRotationStaeckelTriaxial finds these for a given potential. If 'auto', they are those that estimateRotationStaeckelTriaxial gives for its default radius. A potential that is not symmetric about the planes of these axes is allowed, with a warning.
+        Rmin, Rmax : float or Quantity, optional
+            For delta1='fit' and delta2='fit': range of sizes of the orbits for which the focal lengths are fitted, as for actionAngleStaeckelTriaxialInverse. Default is 0.5 and 2.
+        nR, nshape : int, optional
+            For delta1='fit' and delta2='fit': numbers of sizes and shapes of the tori that are set up, as for actionAngleStaeckelTriaxialInverse. Default is 6 and 9.
         order : int, optional
             Number of points to use in the Gauss-Legendre numerical integration of the actions, frequencies, and angles. Default is 20 and the maximum is 1024. Integrals that are not converged automatically use more points; these are mainly those of orbits close to the boundary between two orbit classes.
         c : bool, optional
@@ -214,6 +218,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         - Orbits in the planes x=0 and y=0 are moved out of these by an angle of 1e-4; in a non-axisymmetric potential, this can unbind an orbit whose velocity is within about 1e-10 of the escape velocity.
         - With rotation=, all output is that in the frame of the axes of the potential: for example, the second action of a short-axis tube is that of the rotation around the short axis, and zmax is along that axis.
         - In an axisymmetric potential, J_phi and J_z are those of actionAngleStaeckel, while J_r is only the same in a Staeckel potential: it uses the potential at the point's v, where actionAngleStaeckel uses that in the plane z = 0, and typically varies less along an orbit.
+        - For delta1='fit' and delta2='fit', the focal lengths are fitted for each orbit class to minimize the variation of the Hamiltonian over each orbital torus, and all points on a torus are transformed in the same Staeckel potential, as in actionAngleStaeckelTriaxialInverse. The fit for a class is done when the first point of that class is transformed; it takes up to a few minutes. Points that are not on a torus of the fit, those of orbits with sizes outside of Rmin to Rmax and some close to the boundary between orbit classes, are transformed with constant focal lengths, with a warning. orbit_class always uses these constant focal lengths. In a logarithmic halo and an NFW halo with a disk, the actions of most tubes varied 1.3 to 4 times less along orbits than for constant focal lengths, but those of boxes in the logarithmic halo varied more. With jax/torch, the fitted focal lengths carry no derivative with respect to the parameters of the potential.
         - 2026-12-21 - Started - Bovy (UofT).
         """
         actionAngle.__init__(self, ro=kwargs.get("ro", None), vo=kwargs.get("vo", None))
@@ -223,6 +228,9 @@ class actionAngleStaeckelTriaxial(actionAngle):
         # (as given, for Orbit)
         self._rotation_arg = kwargs.get("rotation", None)
         self._rotation = _parse_rotation(self._rotation_arg, self._pot)
+        self._fit = None
+        if any(isinstance(kwargs.get(name), str) for name in ("delta1", "delta2")):
+            self._setup_fit(kwargs)
         self._delta1, self._delta2 = (
             conversion.parse_length(kwargs.get(name, own), ro=self._ro)
             for name, own in zip(
@@ -238,7 +246,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
             )
         self._order = _parse_order(kwargs.get("order", 20))
         # set by from_inverse
-        self._model, self._family = None, None
+        self._model, self._family, self._warn_missing = None, None, True
         self._vectorized = _accepts_node_array(self._pot, "_evaluate")
         self._check_symmetry()
         self._c = (
@@ -261,6 +269,93 @@ class actionAngleStaeckelTriaxial(actionAngle):
         # Check the units
         self._check_consistent_units()
         return None
+
+    def _setup_fit(self, kwargs):
+        """Set up the transformation with fitted focal lengths, and replace these in
+        kwargs by the constant ones for points that are not on a torus of the fit"""
+        from .actionAngleStaeckelTriaxialInverse import _TriaxialRules
+
+        if [kwargs.get(name) for name in ("delta1", "delta2")] != ["fit", "fit"]:
+            raise ValueError("delta1 and delta2 can only be strings if both are 'fit'")
+        rules = _TriaxialRules(
+            setup_interp=True,
+            **{
+                key: kwargs[key]
+                for key in (
+                    *("pot", "delta1", "delta2", "rotation", "Rmin", "Rmax"),
+                    *("nR", "nshape", "ro", "vo"),
+                )
+                if key in kwargs
+            },
+        )
+        kwargs.update(delta1=rules._aA._delta1, delta2=rules._aA._delta2)
+        self._fit = actionAngleStaeckelTriaxial.from_inverse(
+            rules, **({"c": kwargs["c"]} if "c" in kwargs else {})
+        )
+        # (the warning is that of _with_fit)
+        self._fit._warn_missing = False
+        return None
+
+    @untraceable_setup
+    def _with_fit(self, method, args, kwargs):
+        """Output of the method for fitted focal lengths, with constant ones for points
+        that are not on a torus of the fit"""
+        if "delta1" in kwargs or "delta2" in kwargs:
+            raise TypeError(
+                "delta1= and delta2= cannot be given for an instance set up with "
+                "delta1='fit' and delta2='fit'"
+            )
+        points = self._parse(args, {"delta1": 0.0, "delta2": 0.0})[:6]
+        xp = get_namespace(*points)
+        if xp is not numpy:
+            return self._bk_with_fit(xp, method, points, kwargs)
+        args = numpy.broadcast_arrays(
+            *(numpy.atleast_1d(numpy.asarray(a, dtype="float64")) for a in points)
+        )
+        out = numpy.array(getattr(self._fit, method)(*args, **kwargs))
+        missing = numpy.any(numpy.isnan(out), axis=0)
+        missing &= numpy.all(numpy.isfinite(args), axis=0)
+        if numpy.any(missing):
+            out[:, missing] = getattr(self, method)(
+                *(a[missing] for a in args), _constant=True, **kwargs
+            )
+            self._warn_constant(missing)
+        return tuple(out)
+
+    @staticmethod
+    def _warn_constant(missing):
+        warnings.warn(
+            f"{numpy.sum(missing)} of the {len(missing)} points are not on a torus "
+            "with fitted focal lengths, so these are transformed with constant "
+            "focal lengths",
+            galpyWarning,
+        )
+
+    def _bk_with_fit(self, xp, method, points, kwargs):
+        """_with_fit on jax/torch: under a trace, all points are also transformed
+        with constant focal lengths"""
+        points = xp.broadcast_arrays(
+            *(xp.reshape(a * 1.0, (-1,)) for a in coerce_coords(xp, *points))
+        )
+        out = getattr(self._fit, method)(*points, **kwargs)
+        missing = xp.any(xp.isnan(stop_gradient(xp.stack(tuple(out)))), axis=0)
+        missing = missing & xp.all(
+            xp.isfinite(stop_gradient(xp.stack(tuple(points)))), axis=0
+        )
+        constant = functools.partial(getattr(self, method), _constant=True, **kwargs)
+        if not has_concrete_truth_value(xp.any(missing)):
+            new = constant(*points)
+        else:
+            todo = as_numpy_constant(missing)
+            if not numpy.any(todo):
+                return tuple(out)
+            # (only those points, each back at its own place)
+            rows = like(points[0], numpy.flatnonzero(todo))
+            new = constant(*(xp.take(a, rows, axis=0) for a in points))
+            place = like(points[0], numpy.maximum(numpy.cumsum(todo) - 1, 0))
+            new = [xp.take(a, place, axis=0) for a in new]
+            self._warn_constant(todo)
+        return tuple(xp.where(missing, n, o) for n, o in zip(new, out))
 
     @classmethod
     def from_inverse(cls, aAI, **kwargs):
@@ -667,7 +762,7 @@ class actionAngleStaeckelTriaxial(actionAngle):
         return None
 
     def _warn_lost(self, lost):
-        if numpy.any(lost):
+        if numpy.any(lost) and self._warn_missing:
             warnings.warn(
                 f"No torus of the inverse was found through {numpy.sum(lost)} of "
                 f"the {len(lost)} points, for which the output is NaN",
@@ -1022,6 +1117,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
         -----
         - 2026-12-21 - Written - Bovy (UofT)
         """
+        if self._fit is not None and not kwargs.pop("_constant", False):
+            return self._with_fit("_evaluate", args, kwargs)
         return self._integrate(args, kwargs)
 
     def _actionsFreqs(self, *args, **kwargs):
@@ -1049,6 +1146,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
         - The frequencies are those of the actions in the same order, see the documentation of the class; that of a rotation has the sign of its action.
         - 2026-12-21 - Written - Bovy (UofT)
         """
+        if self._fit is not None and not kwargs.pop("_constant", False):
+            return self._with_fit("_actionsFreqs", args, kwargs)
         return self._integrate(args, kwargs, freqs=True)
 
     def _actionsFreqsAngles(self, *args, **kwargs):
@@ -1076,6 +1175,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
         - All three angles are zero where the motion along each ellipsoidal coordinate is at its origin: pericenter for a radial oscillation, the upward crossing of zero for an oscillation in x, y, or z, and the positive x (y) axis for a rotation around z (x). Each angle depends on the motion along all three coordinates, so a single angle is in general not zero where only its own coordinate is at its origin.
         - 2026-12-21 - Written - Bovy (UofT)
         """
+        if self._fit is not None and not kwargs.pop("_constant", False):
+            return self._with_fit("_actionsFreqsAngles", args, kwargs)
         return self._integrate(args, kwargs, freqs=True, angles=True)
 
     @untraceable_setup
@@ -1128,9 +1229,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
         self._warn_family(numpy.isnan(out[0]))
         return tuple(out)
 
-    @staticmethod
-    def _warn_family(bad):
-        if numpy.any(bad):
+    def _warn_family(self, bad):
+        if numpy.any(bad) and self._warn_missing:
             warnings.warn(
                 f"{numpy.sum(bad)} of the {len(bad)} points are not on a torus of the "
                 "family of the inverse, so the output for these is NaN",
@@ -1407,6 +1507,8 @@ class actionAngleStaeckelTriaxial(actionAngle):
         - rperi and rap are the smallest and largest distance from the center that a non-resonant orbit reaches after a long time; for a box orbit rperi=0 and e=1.
         - 2026-12-22 - Written - Bovy (UofT)
         """
+        if self._fit is not None and not kwargs.pop("_constant", False):
+            return self._with_fit("_EccZmaxRperiRap", args, kwargs)
         self._check_deltas(kwargs)
         out = self._using_c(lambda a, kw: self._EccZmaxRperiRap(*a, **kw), args, kwargs)
         if out is not None:

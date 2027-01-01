@@ -737,15 +737,18 @@ class Family:
     def torus(self, active, point, limits, grid=None):
         """The labels of the tori through the points [n,6], and 1 or 0 for whether there are
         any [n,4], see _Family._find_torus; only for the active rows, starting from the
-        limits, and, if there is no torus, from the grid, or from the grid instead if grid
-        [n] holds"""
+        limits, and, if there is no torus, from the grid (not if grid is False), or from
+        the grid instead if grid [n] holds"""
         xp = self.xp
         point = stop_gradient(point)
         x, found = self._descend(
-            active if grid is None else active & ~grid,
+            active if grid is None or grid is False else active & ~grid,
             point,
             self._fixed._limits_labels(limits).T[:, None, :],
         )
+
+        if grid is False:
+            return xp.concat([x, _flag(xp, found, x[:, 0])[:, None]], axis=1)
 
         # from the tori of the grid that are closest
         def again(active, point):
@@ -857,6 +860,8 @@ _FAMILIES = weakref.WeakKeyDictionary()
 def families(owner, numpy_families, ref, *constants):
     """Families(numpy_families, ref, *constants), under eager jax kept for the instance
     owner: jax compiles again for new ones, and does not free what it compiled"""
+    if hasattr(numpy_families, "backend"):
+        return _on_demand(owner, numpy_families, ref)
     if (
         name_of_namespace(get_namespace(ref)) != "jax"
         or any(
@@ -875,6 +880,25 @@ def families(owner, numpy_families, ref, *constants):
     return kept[2]
 
 
+def _on_demand(owner, numpy_families, ref):
+    """FamiliesOnDemand, kept as in families()"""
+    if (
+        name_of_namespace(get_namespace(ref)) != "jax"
+        or numpy_families._set_up is not None
+        or not eager_memo_applies(None, ref)
+    ):
+        return FamiliesOnDemand(numpy_families, ref)
+    kept, key = _FAMILIES.get(owner), str(device_of(ref))
+    if (
+        kept is None
+        or kept[1] != key
+        or any(under_trace(*f._nodes) for _, f in kept[2]._members())
+    ):
+        kept = (numpy_families, key, FamiliesOnDemand(numpy_families, ref))
+        _FAMILIES[owner] = kept
+    return kept[2]
+
+
 class Families:
     """The families of all orbit classes (_Families), or that of one, on jax/torch"""
 
@@ -884,6 +908,9 @@ class Families:
         self._all = getattr(families, "_families", [families])
         self._families = [Family(f, ref) for f in self._all]
         self._steps = {}
+
+    def _members(self):
+        return enumerate(self._families)
 
     def _staged(self, key, f, *args):
         """f(*args), under eager jax as one step of a loop that is compiled as a whole, for
@@ -1143,7 +1170,7 @@ class Families:
         flat = xp.stack([a for lims in limits for a in lims], axis=1)
         x, number = self._search(stop_gradient(xp.concat([points, flat], axis=1)))
         parts = []
-        for k, family in enumerate(self._families):
+        for k, family in self._members():
 
             def evaluate(active, points, x, family=family):
                 c = points.T
@@ -1156,3 +1183,77 @@ class Families:
         return (
             xp.tile(0.0 * points[:, :1] + numpy.nan, (1, nout)) if out is None else out
         )
+
+
+class FamiliesOnDemand(Families):
+    """_FamiliesOnDemand on jax/torch: under a trace, the families of all classes are set
+    up, because which are necessary is not known"""
+
+    def __init__(self, families, ref):
+        from .actionAngleStaeckelTriaxialInverse import _MOTIONS
+
+        self.xp, self._on_demand, self._ref = get_namespace(ref), families, ref
+        self._classes, self._motions = list(_MOTIONS), list(_MOTIONS.values())
+        self._kept, self._steps = {}, {}
+
+    def _members(self):
+        return [
+            (k, f) for k, f in self._kept.items() if not isinstance(f, RuntimeError)
+        ]
+
+    def _family(self, k):
+        """The family of class k, or the error if the potential does not have it"""
+        if k in self._kept:
+            return self._kept[k]
+        family = self._on_demand.backend(self._classes[k])
+        if not isinstance(family, RuntimeError):
+            family = Family(family, self._ref)
+        self._kept[k] = family
+        return family
+
+    def _search(self, points):
+        """As Families._search, but only from the limits, and for the families of the
+        other classes only for orbits with sizes close to the range of the families
+        (-2 for the others)"""
+        from .actionAngleStaeckelTriaxialInverse import _SIZEMARGIN, _likely
+
+        xp = self.xp
+        finite = xp.all(xp.isfinite(points), axis=1)
+        columns = [points[:, k] for k in range(9, 15)]
+        limits = list(zip(columns[::2], columns[1::2]))
+        x, number = 0.0 * points[:, :3], xp.where(finite, 0.0 * points[:, 0], 0.0) - 1.0
+        for first in (True, False):
+            for k, motions in enumerate(self._motions):
+                likely = _likely(motions, limits)
+                todo = finite & (number == -1.0) & (likely if first else ~likely)
+                if concretely_true(~xp.any(todo)):
+                    continue
+                family = self._family(k)
+                if isinstance(family, RuntimeError):
+                    if first and has_concrete_truth_value(xp.any(todo)):
+                        self._on_demand.warn_failed(self._classes[k], family)
+                    continue
+
+                def search(active, points, family=family):
+                    c = points.T
+                    limits = [(c[9 + 2 * i], c[10 + 2 * i]) for i in range(3)]
+                    size = family._fixed._limits_labels(limits)[0]
+                    lo, hi = (v[0] for v in (family._lo, family._hi))
+                    inside = (size > lo - _SIZEMARGIN) & (size < hi + _SIZEMARGIN)
+                    out = family.torus(
+                        active, family.start(c[:3], c[3:6]), limits, False
+                    )
+                    one = 0.0 * out[:, :1] + 1.0
+                    return xp.concat(
+                        [out[:, :4], xp.where(inside[:, None], one, 0.0 * one)], axis=1
+                    )
+
+                new = self._part(("search", k), todo, search, points)
+                found = new[:, 3] > 0.5
+                x = _pick(xp, found, new[:, :3], x)
+                number = xp.where(found, 0.0 * number + k, number)
+                if first:
+                    number = xp.where(
+                        todo & ~found & (new[:, 4] < 0.5), 0.0 * number - 2.0, number
+                    )
+        return x, number
