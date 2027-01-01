@@ -49,17 +49,8 @@ except ImportError:  # pragma: no cover
 
 AD_BACKENDS = [b for b in BACKENDS if b != "numpy"]
 
-# DoubleExponentialDisk's Ogata/Bessel quadrature nodes+weights are numpy
-# constants computed in __init__ (the j0/j1 Bessel values live inside the
-# precomputed weights); the per-call quadrature sums are elementary ops, so the
-# potential is backend-agnostic without any j0/j1 special-function router entry.
-# _evaluate/_dens/_surfdens are array-capable; the force/2nd-derivative methods
-# are scalar-only (check_potential_inputs_not_arrays) and get dedicated
-# scalar-parity + autodiff-identity tests at the bottom of this module. The
-# default de_n=10000 keeps the quadrature error of the AD identities below
-# machine precision (at de_n=1000 the R-direction identities only hold to the
-# quadrature accuracy ~1e-8, because Phi and Rforce use different - j0 vs j1 -
-# Ogata rules).
+# DoubleExponentialDisk integrates over the wavenumber, on jax and torch with the
+# same nodes as numpy
 _DEXP = DoubleExponentialDiskPotential(amp=1.3, hr=0.4, hz=0.1)
 
 # --- 3D potentials: (R,z) signature ------------------------------------------
@@ -437,9 +428,7 @@ def test_doubleexp_scalar_value_parity(backend_name, method):
 
 @pytest.mark.parametrize("backend_name", BACKENDS)
 def test_doubleexp_evaluate_zero_point(backend_name):
-    # The R == 0, z == 0 point is patched to the analytic _pot_zero through
-    # xp.where (in-place assignment on the numpy path historically); it must be
-    # identical across backends, also as an entry of an array evaluation.
+    # The potential at the center, also as an entry of an array evaluation
     ref = float(_DEXP._evaluate(0.0, 0.0))
     got = float(
         as_numpy(
@@ -461,10 +450,7 @@ def test_doubleexp_evaluate_zero_point(backend_name):
 @pytest.mark.parametrize("backend_name", AD_BACKENDS)
 def test_doubleexp_force_hessian_identities(backend_name):
     # Same identity battery as test_force_hessian_identities_3d, with the
-    # explicit positional phi/t the decorated scalar-only methods require. At
-    # the default de_n=10000 ALL pairs hold to machine precision; this includes
-    # the cross-quadrature ones (AD of the j0-rule Phi vs the j1-rule Rforce),
-    # which are exact only because the quadrature error is < 1e-15 there. A
+    # explicit positional phi/t; ALL pairs hold to machine precision. A
     # negative-z point exercises the +-1.0 odd-in-z factor under autodiff.
     for R0, z0 in [(1.3, 0.4), (1.3, -0.4)]:
         n_checked = 0
@@ -594,7 +580,6 @@ def test_doubleexp_param_grad_vs_finite_difference(mode, par, method, dexp_param
 @pytest.mark.parametrize("par", ["hr", "hz"])
 @pytest.mark.parametrize("mode", _DEXP_PGRAD_MODES)
 def test_doubleexp_param_grad_potential_at_origin(mode, par, dexp_param_fd):
-    # Phi(0, 0) is the constructor's analytic _pot_zero
     numpy.testing.assert_allclose(
         _dexp_param_grad(mode, par, "__call__", 0.0, 0.0),
         dexp_param_fd(par, "__call__", 0.0, 0.0),
@@ -858,3 +843,57 @@ def test_flattenedpower_traced_alpha_zero_is_the_logarithm(backend_name):
         numpy.testing.assert_allclose(
             as_numpy(got), getattr(npot, m)(R, z), rtol=1e-14, err_msg=m
         )
+
+
+_DEXP_METHODS = ["_evaluate", "_Rforce", "_zforce", "_R2deriv", "_z2deriv", "_Rzderiv"]
+
+
+@pytest.mark.parametrize("hr,hz", [(1.0 / 3.0, 1.0 / 16.0), (0.5, 0.5), (0.1, 2.0)])
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+def test_doubleexp_parity_any_position(backend_name, hr, hz):
+    # At the center, on the axis, in the plane, far away, and in between
+    dp = DoubleExponentialDiskPotential(amp=1.3, hr=hr, hz=hz)
+    R = numpy.array([0.0, 0.0, 0.0, 1e-12, 1e-3, 0.02, 1.0, 1.0, 5.0, 40.0, 1e3])
+    z = numpy.array([0.0, 0.1, -3.0, 0.0, 1e-3, -0.4, 0.0, 30.0, -0.01, 0.5, 1e3])
+    for method in _DEXP_METHODS:
+        func, ref = getattr(dp, method), getattr(dp, method)(R, z)
+        args = _asarray(backend_name, R), _asarray(backend_name, z)
+        got = [func(*args)]
+        if backend_name == "jax":  # with the number of nodes for any R
+            got.append(jax.jit(func)(*args))
+        for g in got:
+            numpy.testing.assert_allclose(
+                as_numpy(g), ref, rtol=2e-11, atol=1e-14, err_msg=method
+            )
+
+
+@pytest.mark.parametrize("backend_name", AD_BACKENDS)
+def test_doubleexp_derivatives_center_plane_axis(backend_name):
+    # Automatic derivatives where |z|, the sign of z, or R/|R| have none
+    dp = _DEXP
+    pairs = [
+        ("_evaluate", 0, "_Rforce"),
+        ("_evaluate", 1, "_zforce"),
+        ("_Rforce", 0, "_R2deriv"),
+        ("_zforce", 1, "_z2deriv"),
+        ("_Rforce", 1, "_Rzderiv"),
+        ("_zforce", 0, "_Rzderiv"),
+    ]
+    for R0, z0 in [(0.7, 0.0), (0.0, 0.2), (0.0, 0.0), (0.0, -0.1)]:
+        for lower, argnum, higher in pairs:
+            if R0 == 0.0 and argnum == 0 and lower == "_Rforce":
+                continue  # one-sided: Rforce is that at |R|
+            ad = _grad_wrt(
+                backend_name,
+                lambda R, z, _l=lower: getattr(dp, _l)(R, z, 0.0, 0.0),
+                R0,
+                z0,
+                argnum=argnum,
+            )
+            numpy.testing.assert_allclose(
+                float(ad),
+                -float(getattr(dp, higher)(R0, z0, 0.0, 0.0)),
+                rtol=1e-10,
+                atol=1e-11,
+                err_msg=f"d{lower}/d{argnum} at {R0}, {z0}",
+            )

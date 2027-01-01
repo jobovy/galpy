@@ -164,10 +164,10 @@ def _make_registry():
             "3d",
             ("_surfdens",),
         ),
-        # table-backed (Ogata quadrature nodes/weights)
+        # table-backed (quadrature nodes/weights)
         (
             "DoubleExponentialDisk",
-            DoubleExponentialDiskPotential(amp=1.3, hr=0.4, hz=0.1, de_n=1000),
+            DoubleExponentialDiskPotential(amp=1.3, hr=0.4, hz=0.1),
         ),
         (
             "IsothermalDisk",

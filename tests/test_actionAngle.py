@@ -3968,6 +3968,22 @@ def test_actionAngleStaeckel_angles_order_c():
     return None
 
 
+def _scalar_only_disk(**kwargs):
+    # A double-exponential disk whose forces take scalar coordinates only
+    from galpy.potential import DoubleExponentialDiskPotential
+    from galpy.potential.Potential import check_potential_inputs_not_arrays
+
+    class ScalarOnlyDisk(DoubleExponentialDiskPotential):
+        _Rforce = check_potential_inputs_not_arrays(
+            DoubleExponentialDiskPotential._Rforce
+        )
+        _zforce = check_potential_inputs_not_arrays(
+            DoubleExponentialDiskPotential._zforce
+        )
+
+    return ScalarOnlyDisk(**kwargs)
+
+
 def test_actionAngleStaeckel_python_scalar_only_potential():
     # A potential whose forces take scalar coordinates only is evaluated point
     # by point on the vectorized pure-Python (numpy) path: its actions,
@@ -3976,7 +3992,6 @@ def test_actionAngleStaeckel_python_scalar_only_potential():
     from galpy.backend import use
     from galpy.potential import (
         DehnenSmoothWrapperPotential,
-        DoubleExponentialDiskPotential,
         HernquistPotential,
     )
 
@@ -3991,7 +4006,7 @@ def test_actionAngleStaeckel_python_scalar_only_potential():
     # The potential is set up on numpy too: normalize= under a forced backend
     # makes its amplitude a backend array
     with use("numpy", force=True):
-        pot = DoubleExponentialDiskPotential(
+        pot = _scalar_only_disk(
             normalize=0.6, hr=1.0 / 3.0, hz=1.0 / 27.0
         ) + HernquistPotential(normalize=0.4, a=2.0)
         # also inside (nested) wrappers, here fully grown
