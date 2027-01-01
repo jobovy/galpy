@@ -169,15 +169,26 @@ EXPORT void eval_potential(int nR,
          tfuncs_type_arr pot_tfuncs,
 			   double *out,
 			   int * err){
-  int ii;
+  int ii, tid, nthreads;
+#ifdef _OPENMP
+  nthreads = nR < omp_get_max_threads() ? nR : omp_get_max_threads();
+  if ( nthreads < 1 ) nthreads= 1;
+#else
+  nthreads = 1;
+#endif
   //Set up the potentials
-  struct potentialArg * potentialArgs= (struct potentialArg *) malloc ( npot * sizeof (struct potentialArg) );
-  parse_leapFuncArgs_Full(npot,potentialArgs,&pot_type,&pot_args,&pot_tfuncs);
+  struct potentialArg * potentialArgs= setup_thread_potentials(nthreads,npot,pot_type,pot_args,pot_tfuncs);
   //Run through and evaluate
+#pragma omp parallel for schedule(static) num_threads(nthreads) private(tid)
   for (ii=0; ii < nR; ii++){
-    *(out+ii)= evaluatePotentials(*(R+ii),*(z+ii),npot,potentialArgs);
+#ifdef _OPENMP
+    tid= omp_get_thread_num();
+#else
+    tid = 0;
+#endif
+    *(out+ii)= evaluatePotentials(*(R+ii),*(z+ii),npot,potentialArgs+tid*npot);
   }
-  free_potentialArgs(npot,potentialArgs);
+  free_potentialArgs(nthreads*npot,potentialArgs);
   free(potentialArgs);
 }
 EXPORT void eval_rforce(int nR,
