@@ -2117,3 +2117,61 @@ def test_c_orbit_z_axis():
         0.1 * (ends[0] - ends[1]) / 2.0 / step,
         atol=1e-6,
     )
+
+
+# Test the Legendre functions and their derivatives with respect to the angle, also at
+# the poles, where P_1^1 = -sin(theta) and P_2^2 = 3 sin^2(theta)
+def test_compute_legendre_theta():
+    from galpy.util.special import compute_legendre, compute_legendre_theta
+
+    theta = numpy.array([0.0, 1e-9, 1e-5, 0.3, 2.0, numpy.pi - 1e-7, numpy.pi])
+    s, c = numpy.sin(theta), numpy.cos(theta)
+    out = compute_legendre_theta(theta, 4, 3, deriv=2)
+    assert out.shape == (3, len(theta), 4, 3)
+    for (l, m), expected in {
+        (1, 0): (c, -s, -c),
+        (1, 1): (-s, -c, s),
+        (2, 1): (-3 * s * c, -3 * (c**2 - s**2), 12 * s * c),
+        (2, 2): (3 * s**2, 6 * s * c, 6 * (c**2 - s**2)),
+        (1, 2): (0 * s, 0 * s, 0 * s),
+    }.items():
+        numpy.testing.assert_allclose(out[:, :, l, m], expected, atol=1e-14)
+    numpy.testing.assert_allclose(out[0, 3], compute_legendre(c[3], 4, 3), atol=1e-14)
+    one = compute_legendre_theta(theta[3], 4, 3)
+    assert one.shape == (2, 4, 3)
+    numpy.testing.assert_array_equal(one, out[:2, 3])
+
+
+# Test that the forces and second derivatives are regular on the z axis
+@pytest.mark.parametrize("vectorized", [False, True])
+def test_z_axis(vectorized):
+    Acos = numpy.tril(numpy.ones((2, 4, 4))) * 0.1
+    Acos[0, 0, 0] = 1.0
+    pots = [
+        SCFPotential(Acos=Acos, Asin=0.5 * numpy.tril(Acos, -1)),
+        MultipoleExpansionPotential.from_density(
+            lambda r, theta, phi: (
+                (1.0 + 0.1 * numpy.cos(phi) * numpy.sin(theta)) / (1.0 + r) ** 4.0
+            ),
+            L=3,
+            rgrid=numpy.geomspace(1e-2, 20.0, 101),
+            symmetry=None,
+        ),
+    ]
+    radii = numpy.array([0.0, 1e-9, 1e-7, 1e-5])
+    for pot in pots:
+        for name in ("Rforce", "zforce", "phitorque", "R2deriv", "z2deriv", "Rzderiv"):
+            for z in (0.5, -0.5):
+                func = getattr(pot, name)
+                if vectorized:
+                    values = func(radii, z, phi=0.3)
+                else:
+                    values = [func(R, z, phi=0.3) for R in radii]
+                numpy.testing.assert_allclose(
+                    values, values[-1], atol=1e-4, err_msg=f"{name} at z={z}"
+                )
+        h = 1e-4  # also across the axis
+        across = pot(h, 0.5, phi=0.3) - pot(h, 0.5, phi=0.3 + numpy.pi)
+        numpy.testing.assert_allclose(
+            pot.Rforce(0.0, 0.5, phi=0.3), -across / 2.0 / h, atol=1e-7
+        )

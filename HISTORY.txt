@@ -1068,6 +1068,9 @@ at release.]
   DiskMultipoleExpansionPotential. Also made the forces of SCFPotential faster in C, by
   up to ~1.5 times for axisymmetric expansions (they change by round-off).
 
+- Fixed the forces of a non-axisymmetric SCFPotential or MultipoleExpansionPotential in
+  Python at R = 0, which were NaN, and their second derivatives close to the z axis.
+
 - [slot 101]
 
 - [slot 102]
