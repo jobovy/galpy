@@ -1055,7 +1055,7 @@ double MultipoleExpansionPotentialDens(double R, double Z, double phi, double t,
     double r, theta;
     cyl_to_spher(R, Z, &r, &theta);
 
-    if (r == 0.0 || !isfinite(r) || r > d->rmax)
+    if (!isfinite(r) || r > d->rmax)
         return 0.0;
     if (r < d->rmin)
         r = d->rmin;

@@ -1812,6 +1812,44 @@ def test_time_dependent_c_density_dynamical_friction():
     )
 
 
+def test_c_density_outside_grid():
+    # Below the grid, the density is that at the innermost radius, and beyond it, the
+    # density is zero, also in C, which only uses the density for dynamical friction
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        ChandrasekharDynamicalFrictionForce,
+        LogarithmicHaloPotential,
+    )
+
+    mp = MultipoleExpansionPotential.from_density(
+        dens=HernquistPotential(amp=20.0, a=1.0),
+        symmetry="spherical",
+        rgrid=numpy.geomspace(3.0, 20.0, 51),
+    )
+    lp = LogarithmicHaloPotential(normalize=1.0)
+    cdf = ChandrasekharDynamicalFrictionForce(GMs=0.1, dens=mp, sigmar=lambda r: 0.7)
+    ts = numpy.linspace(0.0, 5.0, 11)
+    orbits = {}
+    for method in ["dop853_c", "dop853"]:
+        o = Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.3])
+        o.integrate(ts, lp + cdf, method=method)
+        orbits[method] = as_numpy(o.r(ts))
+    assert numpy.all(orbits["dop853_c"] < 3.0)
+    assert numpy.amax(numpy.fabs(orbits["dop853_c"] - orbits["dop853"])) < 1e-6
+    o.integrate(ts, lp, method="dop853_c")
+    assert numpy.fabs(as_numpy(o.r(ts[-1])) - orbits["dop853"][-1]) > 1e-3, (
+        "No friction"
+    )
+    # Beyond the grid
+    vxvv = [25.0, 0.1, 1.0, 0.1, 0.05, 0.3]
+    for pot in [lp, lp + cdf]:
+        o = Orbit(vxvv)
+        o.integrate(ts, pot, method="dop853_c")
+        assert numpy.all(as_numpy(o.r(ts)) > 20.0)
+        orbits[pot is lp] = as_numpy(o.r(ts))
+    numpy.testing.assert_array_equal(orbits[True], orbits[False])
+
+
 def test_finalize_pot_args_trailing_scalars():
     """Planar orbit with time-dep MEP + simple potential covers trailing-scalar flush in _finalize_pot_args."""
     from galpy.orbit import Orbit
