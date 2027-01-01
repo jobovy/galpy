@@ -401,9 +401,9 @@ setup(
         "galpy/orbit": ["named_objects.json"],
         # the C code is compiled at run time to integrate orbits on GPUs
         "galpy.orbit": ["orbit_c_ext/*.[ch]"],
-        "galpy.orbit.cuda": ["*.cu", "include/*.h", "include/gsl/*.h"],
+        "galpy.orbit.cuda": ["*.cu", "*.cuh", "include/*.h", "include/gsl/*.h"],
         "galpy.potential": ["potential_c_ext/*.[ch]"],
-        "galpy.util": ["bovy_coords.[ch]"],
+        "galpy.util": ["bovy_coords.[ch]", "dop853_step.h"],
         "galpy/df": ["data/*.sav"],
         "": ["README.md", "README.dev", "LICENSE", "AUTHORS.rst"],
     },

@@ -7,6 +7,7 @@ import sys
 import numpy
 
 # CUdevice_attribute
+_MULTIPROCESSOR_COUNT = 16
 _COMPUTE_CAPABILITY_MAJOR, _COMPUTE_CAPABILITY_MINOR = 75, 76
 
 
@@ -38,14 +39,34 @@ def _context():
     return device, context
 
 
+def _attribute(attribute):
+    device, _ = _context()
+    value = ctypes.c_int()
+    _call("cuDeviceGetAttribute", ctypes.byref(value), attribute, device)
+    return value.value
+
+
 def arch():
     """Return the architecture of the GPU, e.g., 'sm_90'."""
-    device, _ = _context()
-    value, out = ctypes.c_int(), "sm_"
-    for attribute in (_COMPUTE_CAPABILITY_MAJOR, _COMPUTE_CAPABILITY_MINOR):
-        _call("cuDeviceGetAttribute", ctypes.byref(value), attribute, device)
-        out += str(value.value)
-    return out
+    major, minor = map(
+        _attribute, (_COMPUTE_CAPABILITY_MAJOR, _COMPUTE_CAPABILITY_MINOR)
+    )
+    return f"sm_{major}{minor}"
+
+
+def processors():
+    """Return the number of multiprocessors of the GPU."""
+    return _attribute(_MULTIPROCESSOR_COUNT)
+
+
+def free_memory():
+    """Return the free memory of the GPU in bytes."""
+    _, context = _context()
+    free, total = ctypes.c_size_t(), ctypes.c_size_t()
+    _call("cuCtxPushCurrent_v2", context)
+    _call("cuMemGetInfo_v2", ctypes.byref(free), ctypes.byref(total))
+    _call("cuCtxPopCurrent_v2", ctypes.byref(ctypes.c_void_p()))
+    return free.value
 
 
 def _pointer(array):

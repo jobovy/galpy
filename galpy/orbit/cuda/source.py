@@ -17,7 +17,7 @@ from ..integrateFullOrbit import _parse_pot
 _HERE = pathlib.Path(__file__).parent
 _ORBIT_C = _HERE.parent / "orbit_c_ext" / "integrateFullOrbit.c"
 _POTENTIAL_C = _HERE.parents[1] / "potential" / "potential_c_ext"
-_COORDS_C = _HERE.parents[1] / "util" / "bovy_coords.c"
+_UTIL_C = _HERE.parents[1] / "util"
 # Members of struct potentialArg that the forces of these potentials use
 _FORCES = ("Rforce", "zforce", "phitorque")
 # Standard headers that galpy's files include, but that the GPU doesn't need
@@ -96,7 +96,12 @@ def headers():
     include = _HERE / "include"
     for path in include.rglob("*.h"):
         out[path.relative_to(include).as_posix()] = path.read_text()
-    for path in (*_POTENTIAL_C.glob("*.h"), _COORDS_C.with_suffix(".h")):
+    for path in (
+        *_POTENTIAL_C.glob("*.h"),
+        _UTIL_C / "bovy_coords.h",
+        _UTIL_C / "dop853_step.h",
+        _HERE / "orbit.cuh",
+    ):
         out[path.name] = path.read_text()
     return out
 
@@ -120,7 +125,8 @@ def potential_source(pot):
     - 2026-12-31 - Written - Bovy (UofT)
     """
     _, pot_type, pot_args, _ = _parse_pot(pot)
-    files, calls, offset = {_POTENTIAL_C / "ZeroPotential.c"}, [], 0
+    files = {_POTENTIAL_C / "ZeroPotential.c", _UTIL_C / "bovy_coords.c"}
+    calls, offset = [], 0
     for this_type in numpy.atleast_1d(pot_type).astype(int).tolist():
         parsed = _parse_case(this_type)
         if parsed is None:
@@ -144,8 +150,6 @@ def potential_source(pot):
             + "  }\n"
         )
         offset += nargs
-    if any(_COORDS_C.with_suffix(".h").name in _included(path) for path in files):
-        files.add(_COORDS_C)
     code = "\n".join(path.read_text() for path in sorted(files))
     code += (
         f"\n__constant__ double galpy_args[{max(offset, 1)}];\n"

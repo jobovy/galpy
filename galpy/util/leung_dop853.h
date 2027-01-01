@@ -55,23 +55,6 @@ BOOL WINAPI CtrlHandler(DWORD fdwCtrlType);
 #endif
 
 /* Function declarations */
-static inline void save_dop853(
-	int dim,
-	double *y0,
-	double *result)
-{
-	int ii;
-	for (ii = 0; ii < dim; ii++) *result++ = *y0++;
-}
-
-static inline double custom_sign(
-	double x,
-	double y)
-{
-	return (y > 0.0) ? fabs(x) : -fabs(x);
-
-}
-
 void dop853 (
 	void(*func)(double, double *, double *, int, struct potentialArg *),
 	int,
