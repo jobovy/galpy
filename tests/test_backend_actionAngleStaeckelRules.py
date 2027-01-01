@@ -11,6 +11,7 @@ import numpy
 import pytest
 
 from galpy.backend import as_numpy
+from galpy.util import galpyWarning
 
 pytestmark = pytest.mark.backend_managed
 
@@ -227,3 +228,183 @@ def test_jit_float_u0():
     aA = actionAngleStaeckel(pot=_pot(), delta=0.45, u0=1.2)
     out = jax.jit(lambda x: jnp.stack(aA(*x, c=False)))(_X)
     assert numpy.amax(numpy.fabs(out - numpy.array(aA(*_X, c=False)))) < 1e-9
+
+
+###############################################################################
+# Interpolation (setup_interp=True)
+###############################################################################
+_INTERP = {
+    "none": {"delta": 0.45},
+    "torus": {"delta": 0.45, "u0": "torus"},
+    "fit": {"delta": "fit"},
+}
+_X6 = numpy.array(
+    [
+        [1.0, 0.1, 1.05, 0.05, 0.1, 0.3],
+        [0.95, -0.05, -1.0, 0.08, -0.1, 2.0],
+        [1.1, 0.2, 0.9, -0.1, 0.05, 5.0],
+        [1.0, 0.1, 1.0, 0.0, 0.0, 1.0],
+    ]
+).T
+# points outside of the tables: in the angular momentum and in the energy
+_XOUT = numpy.array([[1.0, 0.1, 0.3, 0.1, 0.1, 0.0], [1.0, 1.0, 1.0, 0.1, 0.1, 0.0]]).T
+
+
+@functools.lru_cache(maxsize=None)
+def _interp(rule, **kwargs):
+    from galpy.actionAngle import actionAngleStaeckel
+
+    setup = {"Rmin": 0.7, "Rmax": 1.4, "Rinf": 2.5, **_INTERP[rule], **kwargs}
+    return actionAngleStaeckel(pot=_pot(), setup_interp=True, order=20, **setup)
+
+
+def _all(aA, x):
+    """All outputs of a transformation, with the angles as their sine"""
+    out = aA.actionsFreqsAngles(*(x[i] for i in range(6)))
+    out = tuple(out) + tuple(aA.EccZmaxRperiRap(*(x[i] for i in range(5))))
+    sin = numpy.sin if isinstance(x, numpy.ndarray) else None
+    if sin is None:
+        sin = jnp.sin if jax is not None and isinstance(x, jax.Array) else torch.sin
+    return [sin(o) if 6 <= i < 9 else o for i, o in enumerate(out)]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("rule", list(_INTERP))
+def test_interp_derivatives(backend, rule):
+    # the native evaluation of the tables: values as with numpy and derivatives as
+    # its finite differences, in reverse and forward mode
+    aA = _interp(rule)
+    weights = numpy.linspace(0.3, 1.2, 13)
+
+    def total(x):
+        return sum(w * o for w, o in zip(weights, _all(aA, x)))
+
+    fd = numpy.array(
+        [
+            _fd(lambda h: total(_X6 + h * (numpy.arange(6) == i)[:, None]), 1e-4)
+            for i in range(6)
+        ]
+    )
+    # (the vertical angle and the height have no derivative in the plane)
+    fd[3:5, 3] = 0.0
+    if backend == "jax":
+        x = jnp.asarray(_X6)
+        value, vjp = jax.vjp(total, x)
+        grad = vjp(jnp.ones(4))[0]
+        _, forward = jax.jvp(total, (x,), (jnp.ones_like(x),))
+    else:
+        x = torch.tensor(_X6, requires_grad=True)
+        value = total(x)
+        grad = torch.autograd.grad(value.sum(), x)[0]
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*torch.jit.script")
+            _, forward = torch.func.jvp(
+                total, (x.detach(),), (torch.ones_like(x.detach()),)
+            )
+        value = value.detach()
+    grad, value, forward = (as_numpy(a) for a in (grad, value, forward))
+    assert numpy.allclose(value, total(_X6), rtol=0.0, atol=1e-7)
+    # (numpy's height of an orbit in the plane is the root of a rounding error)
+    tol = numpy.array([1e-6, 1e-6, 1e-6, 3e-4])
+    assert numpy.all(numpy.fabs(grad - fd) < tol * (1.0 + numpy.fabs(fd)))
+    diff = numpy.fabs(forward - numpy.sum(grad, axis=0))
+    assert numpy.all(diff < numpy.array([1e-7, 1e-7, 1e-7, 1e-6]))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_interp_outside(backend):
+    # points outside of the tables are transformed without interpolation, also with
+    # derivatives, and the others are interpolated
+    aA = _interp("none")
+    x = numpy.concatenate((_X6[:, :3], _XOUT), axis=1)
+
+    def jacobian(aA, x):
+        def f(x):
+            return aA.actionsFreqsAngles(*(x[i] for i in range(6)))
+
+        if backend == "jax":  # (C only has reverse-mode derivatives)
+            return numpy.asarray(jax.jacrev(lambda x: jnp.stack(f(x)))(jnp.asarray(x)))
+        return _jac(backend, f, x)
+
+    jac = jacobian(aA, x)
+    out = [jac[:, j, :, j] for j in range(5)]
+    for aA2, sel in ((aA, slice(0, 3)), (aA._exact, slice(3, 5))):
+        jac = jacobian(aA2, x[:, sel])
+        for j, o in enumerate(out[sel]):
+            assert numpy.allclose(o, jac[:, j, :, j], rtol=1e-8, atol=1e-8)
+    # values alone, in single precision, and for one point
+    lift = jnp.asarray if backend == "jax" else torch.tensor
+    out = aA.actionsFreqsAngles(*(lift(a.astype("float32")) for a in x))
+    assert all(o.dtype == lift(x[0].astype("float32")).dtype for o in out)
+    ref = numpy.array(aA.actionsFreqsAngles(*x))
+    assert numpy.allclose([as_numpy(o) for o in out], ref, rtol=1e-4, atol=1e-4)
+    out = aA(*(lift(a) for a in x[:5, 0]))
+    assert numpy.allclose([as_numpy(o)[0] for o in out], ref[:3, 0], rtol=1e-10)
+    # unbound orbits
+    unbound = [lift(a) for a in (1.0, 0.1, 60.0, 0.1, 0.1)]
+    for aA2 in (aA, aA._exact):
+        out = numpy.array([as_numpy(o)[0] for o in aA2.EccZmaxRperiRap(*unbound)])
+        assert not numpy.any(numpy.isfinite(out[:2])) or numpy.all(out < 1e3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_interp_potential_derivative(backend):
+    # tables carry no derivatives with respect to the potential: no interpolation
+    from galpy.actionAngle import actionAngleStaeckel
+
+    def jr(amp, setup_interp=True):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore" if not setup_interp else "default")
+            aA = actionAngleStaeckel(
+                pot=_pot(amp), delta=0.45, setup_interp=setup_interp
+            )
+        return aA(*(amp * 0.0 + float(a) for a in _X[:, 0]))[0][0]
+
+    if backend == "jax":
+        with pytest.warns(galpyWarning, match="without interpolation"):
+            grad = jax.grad(jr)(1.0)
+        ref = jax.grad(lambda amp: jr(amp, False))(1.0)
+    else:
+        amp = torch.tensor(1.0, dtype=torch.float64, requires_grad=True)
+        with pytest.warns(galpyWarning, match="without interpolation"):
+            grad = torch.autograd.grad(jr(amp), amp)[0]
+        ref = torch.autograd.grad(jr(amp, False), amp)[0]
+    assert float(grad) != 0.0 and float(grad) == float(ref)
+
+
+@pytest.mark.skipif(jax is None, reason="jax not installed")
+def test_interp_jit():
+    import pickle
+
+    aA = _interp("none")
+    x = numpy.concatenate((_X6[:, :3], _XOUT), axis=1)
+
+    def f(x):
+        return jnp.stack(aA.actionsFreqsAngles(*(x[i] for i in range(6))))
+
+    for q in (x, _X6[:, :3]):
+        ref = numpy.array(aA.actionsFreqsAngles(*q))
+        assert numpy.allclose(jax.jit(f)(jnp.asarray(q)), ref, rtol=0.0, atol=1e-7)
+    out = jax.vmap(lambda x: f(x[:, None])[:, 0], in_axes=1, out_axes=1)(jnp.asarray(q))
+    assert numpy.allclose(out, ref, rtol=0.0, atol=1e-7)
+    # (an instance pickles also after it was used on a backend)
+    again = pickle.loads(pickle.dumps(aA))
+    assert numpy.array_equal(again.actionsFreqsAngles(*q), ref)
+
+
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+@pytest.mark.filterwarnings("ignore:.*torch.jit.script:DeprecationWarning")
+@pytest.mark.parametrize("rule", ["torus", "fit"])
+def test_torch_forward_mode(rule):
+    # without interpolation, with the derivatives of each torus's model as well
+    aA = _interp(rule)._exact
+    x = torch.tensor(_X6[:, :2], requires_grad=True)
+
+    def f(x):
+        return sum(aA.actionsFreqsAngles(*x, c=False)[:6])
+
+    grad = torch.autograd.grad(f(x).sum(), x)[0].sum(0)
+    x = x.detach()
+    assert torch.allclose(
+        torch.func.jvp(f, (x,), (torch.ones_like(x),))[1], grad, rtol=0.0, atol=1e-7
+    )

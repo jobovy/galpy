@@ -10,6 +10,7 @@
 #             __call__: returns (jr,lz,jz)
 #
 ###############################################################################
+import copy
 import warnings
 from functools import lru_cache
 
@@ -32,6 +33,7 @@ from ..backend import (
 from ..backend._coerce import lazy_cond
 from ..backend._namespaces import (
     as_numpy,
+    at_least_float64,
     eager_memo_applies,
     has_concrete_truth_value,
     host_copy,
@@ -1966,6 +1968,14 @@ def _staeckel_c_grad_ecczmax(pot, delta, R, vR, vT, z, vz, u0, useu0=False):
                 pot, delta_np, Rn, vRn, vTn, zn, vzn, u0=u0_np, useu0=useu0
             )
         )
+        # (unbound orbits as with numpy inputs)
+        unbound = e == 9999.99
+        e, zm, rp, ra = (
+            numpy.where(unbound, value, o)
+            for value, o in zip(
+                (numpy.nan, numpy.inf, -numpy.inf, numpy.inf), (e, zm, rp, ra)
+            )
+        )
         return e, zm, rp, ra, jac
 
     name = name_of_namespace(get_namespace(R, vR, vT, z, vz))
@@ -2157,15 +2167,24 @@ class actionAngleStaeckel(actionAngle):
             Default is the u of each point itself or, for a delta that follows
             the tori, 'torus'.
         Rmin, Rmax : float or Quantity, optional
-            For delta='fit': radii of the circular orbits with the smallest and
-            largest angular momentum for which the focal length is fitted.
-            Default is 0.5 and 2.
+            For delta='fit' and for setup_interp=True: radii of the circular orbits
+            with the smallest and largest angular momentum for which the focal
+            length is fitted and of the interpolation grid. Default is 0.5 and 2.
         Rinf : float or Quantity, optional
-            For delta='fit': largest apocenter in the plane for which the focal
-            length is fitted. Default is 10.
+            For delta='fit' and for setup_interp=True: largest apocenter in the plane
+            for which the focal length is fitted and of the interpolation grid.
+            Default is 10.
         delta_deg : tuple of int, optional
             For delta='fit': degrees of the fitted polynomial in the energy, the
             third integral, and the angular momentum. Default is (3,3,3).
+        setup_interp : bool, optional
+            If True, interpolate the transformation, which is much faster for many
+            points in the same potential: the actions, frequencies, angles, and orbital
+            parameters are computed from tables for the range of orbits given by Rmin,
+            Rmax, and Rinf; points outside of this range are transformed without
+            interpolation. Requires a single focal length or a rule for it, and a
+            potential in which the orbits in this range have a single pericenter and a
+            single apocenter. Default is False.
         useu0 : bool, optional
             Use u0 to calculate dV (not recommended). Default is False.
         c : bool, optional
@@ -2188,6 +2207,15 @@ class actionAngleStaeckel(actionAngle):
         self._polish = kwargs.get("polish", False)
         if self._polish and not (self._inverse is not None and self._inverse._interp):
             raise ValueError("polish= requires a family (setup_interp=True)")
+        # the tables of setup_interp=True
+        self._tables = None
+        setup_interp = kwargs.pop("setup_interp", False)
+        if setup_interp:
+            if self._inverse is not None:
+                raise TypeError("setup_interp= cannot be given to from_inverse")
+            grid = {k: kwargs[k] for k in ("Rmin", "Rmax", "Rinf") if k in kwargs}
+            if kwargs.get("useu0", False):
+                raise TypeError("useu0=True cannot be combined with setup_interp=True")
         # whether the rules for the Staeckel models are those of delta= and u0=
         # themselves (else those of the instance given to from_inverse)
         self._own_rules = self._inverse is None and self._has_rules(kwargs)
@@ -2224,6 +2252,8 @@ class actionAngleStaeckel(actionAngle):
                 )  # pragma: no cover
         else:
             self._c = False
+        # (the interpolation does not need the potential in C)
+        self._c_interp = ext_loaded and bool(kwargs.get("c", True))
         self._useu0 = kwargs.get("useu0", False)
         self._order = kwargs.get("order", 10)
         self._delta = _coerce_delta_arraylike(
@@ -2231,7 +2261,150 @@ class actionAngleStaeckel(actionAngle):
         )
         # Check the units
         self._check_consistent_units()
+        if setup_interp:
+            # the same transformation without interpolation, in internal units
+            self._exact = copy.copy(self)
+            self._exact._roSet, self._exact._voSet = False, False
+            self._setup_tables(**grid)
         return None
+
+    def _setup_tables(self, Rmin=0.5, Rmax=2.0, Rinf=10.0):
+        """Set up the tables that are interpolated with setup_interp=True, always with
+        NumPy"""
+        from .actionAngleStaeckelTables import _StaeckelTables
+
+        if numpy.ndim(self._delta) != 0:
+            raise TypeError(
+                "setup_interp=True requires a single focal length or a rule for it"
+            )
+        if param_grad_array([self._pot, self._delta]) is not None:
+            warnings.warn(
+                "setup_interp=True: the potential or delta carries a derivative, "
+                "which tables cannot; points are transformed without interpolation",
+                galpyWarning,
+            )
+            return None
+        host = self._host()
+        with use("numpy", force=True):
+            self._tables = _StaeckelTables(
+                host._pot if self._c else _staeckel_pot(numpy, host._pot),
+                host._delta,
+                *(
+                    float(as_numpy(conversion.parse_length(R, ro=self._ro)))
+                    for R in (Rmin, Rmax, Rinf)
+                ),
+                c=self._c,
+                rules=host._inverse,
+            )
+        return None
+
+    def _host(self):
+        """A copy of this instance that computes with NumPy and C"""
+        host = host_copy(self)
+        if self._inverse is not None and host._inverse._rule_family is not (
+            host._inverse
+        ):
+            # (the family whose rule this is, with its numpy tables)
+            rules = host_copy(host._inverse._rule_family)
+            rules._bk = None
+            host._inverse._delta_callable = rules.delta
+        return host
+
+    def _interpolated(self, name, *args, **kwargs):
+        """The output of the method called name with setup_interp=True: that of
+        the interpolation or, for points outside of its range, that without"""
+        if "delta" in kwargs:
+            raise TypeError(
+                "delta= cannot be given for a transformation with setup_interp=True"
+            )
+        angles = name == "_actionsFreqsAngles"
+        if len(args) not in (5, 6):
+            self._eval_phi = 0.0
+            self._parse_eval_args(*args)
+            args = [getattr(self, f"_eval_{c}") for c in ("R", "vR", "vT", "z", "vz")]
+            args.append(self._eval_phi)
+        xp = get_namespace(*args)
+        c = self._c_interp and bool(kwargs.get("c", True))
+        if xp is not numpy:
+            if not (c and eager_memo_applies(self._pot, *args)):
+                return self._bk_interpolated(xp, name, *args, **kwargs)
+            # values alone: with C, back on their backend
+            ref, host = coerce_coords(xp, *args)[0] * 1.0, self._host()
+            with use("numpy", force=True):
+                out = host._interpolated(
+                    name, *(numpy.atleast_1d(as_numpy(a)) for a in args), **kwargs
+                )
+            return tuple(xp.astype(like(ref, o), ref.dtype) for o in out)
+        q = [
+            a.copy()
+            for a in numpy.broadcast_arrays(
+                *(numpy.atleast_1d(a) * 1.0 for a in (*args, 0.0)[:6])
+            )
+        ]
+        tori = self._tables(*q, angles=angles or name == "_actionsFreqs", c=c)
+        if name == "_EccZmaxRperiRap":
+            out = numpy.array(_orbit_parameters(numpy, *tori[9:]))
+        else:
+            out = tori[: {"_evaluate": 3, "_actionsFreqs": 6}.get(name, 9)]
+        missing = numpy.isnan(tori[0])
+        if numpy.any(missing):
+            points = [a[missing] for a in q[: 5 + angles]]
+            out[:, missing] = getattr(self._exact, name)(*points, **kwargs)
+        return tuple(out)
+
+    def _bk_interpolated(self, xp, name, *args, **kwargs):
+        """_interpolated on jax/torch, natively"""
+        from .actionAngleStaeckelTables_backend import evaluate
+
+        args = coerce_coords(xp, *args)
+        dtype = (args[0] * 1.0).dtype
+        args = xp.broadcast_arrays(
+            *(xp.reshape(a * 1.0, (-1,)) for a in at_least_float64(*args))
+        )
+        n = args[0].shape[0]
+        if n < 16 and "jax" in name_of_namespace(xp) and not under_jax_trace(*args):
+            # (eager jax compiles for every new number of points, see _bk_polished)
+            args = pad_edge(xp, bucket_size(n), *args)
+        q, phi = args[:5], args[5] if len(args) > 5 else 0.0
+        actions, turning, inside, good = evaluate(
+            self._tables,
+            self._pot,
+            xp,
+            q,
+            phi,
+            angles=name in ("_actionsFreqs", "_actionsFreqsAngles"),
+        )
+        if name == "_EccZmaxRperiRap":
+            out = _orbit_parameters(xp, *turning)
+        else:
+            out = actions[: {"_evaluate": 3, "_actionsFreqs": 6}.get(name, 9)]
+        phi = args[5:] if name == "_actionsFreqsAngles" else ()
+        missing = ~inside
+        some = xp.any(missing)
+        if has_concrete_truth_value(some):
+            # the points that are missing alone
+            idx = numpy.flatnonzero(as_numpy(missing)[:n])
+            if len(idx) > 0:
+                where = numpy.zeros(len(missing), dtype="int64")
+                where[idx] = numpy.arange(len(idx))
+                idx = numpy.append(idx, [idx[-1]] * (bucket_size(len(idx)) - len(idx)))
+                where, idx = like(q[0], where, idx)
+                new = getattr(self._exact, name)(
+                    *(xp.take(a, idx, axis=0) for a in (*q, *phi)), **kwargs
+                )
+                out = [
+                    xp.where(missing, xp.take(a, where, axis=0), o)
+                    for a, o in zip(new, out)
+                ]
+        else:
+
+            def exact():
+                points = [xp.where(missing, a, g) for a, g in zip(q, good)]
+                new = getattr(self._exact, name)(*points, *phi, **kwargs)
+                return tuple(xp.where(missing, a, o) for a, o in zip(new, out))
+
+            out = lazy_cond(xp, some, exact, lambda: tuple(out))
+        return tuple(xp.astype(o[:n], dtype) for o in out)
 
     @staticmethod
     def _has_rules(kwargs):
@@ -3146,12 +3319,7 @@ class actionAngleStaeckel(actionAngle):
                 and eager_memo_applies(self._pot, self._delta, *args)
             ):
                 # values alone: with C, back on their backend
-                ref, host = coerce_coords(xp, *args)[0] * 1.0, host_copy(self)
-                if host._inverse._rule_family is not host._inverse:
-                    # (the family whose rule this is, with its numpy tables)
-                    rules = host_copy(host._inverse._rule_family)
-                    rules._bk = None
-                    host._inverse._delta_callable = rules.delta
+                ref, host = coerce_coords(xp, *args)[0] * 1.0, self._host()
                 with use("numpy", force=True):
                     out = getattr(host, method)(
                         *(numpy.atleast_1d(as_numpy(a)) for a in args), **kwargs
@@ -3326,6 +3494,8 @@ class actionAngleStaeckel(actionAngle):
         - 2012-11-27 - Written - Bovy (IAS)
         - 2017-12-27 - Allowed individual delta for each point - Bovy (UofT)
         """
+        if self._tables is not None:
+            return self._interpolated("_evaluate", *args, **kwargs)
         if self._own_rules and not kwargs.pop("_direct", False):
             return self._evaluate_rules("_evaluate", *args, **kwargs)
         if self._polish and not kwargs.pop("_direct", False):
@@ -3505,6 +3675,8 @@ class actionAngleStaeckel(actionAngle):
         -----
         - 2013-08-28 - Written - Bovy (IAS)
         """
+        if self._tables is not None:
+            return self._interpolated("_actionsFreqs", *args, **kwargs)
         if self._own_rules and not kwargs.pop("_direct", False):
             return self._evaluate_rules("_actionsFreqs", *args, **kwargs)
         if self._polish and not kwargs.pop("_direct", False):
@@ -3721,6 +3893,8 @@ class actionAngleStaeckel(actionAngle):
         -----
         - 2013-08-28 - Written - Bovy (IAS)
         """
+        if self._tables is not None:
+            return self._interpolated("_actionsFreqsAngles", *args, **kwargs)
         if self._own_rules and not kwargs.pop("_direct", False):
             return self._evaluate_rules("_actionsFreqsAngles", *args, **kwargs)
         if self._polish and not kwargs.pop("_direct", False):
@@ -3991,6 +4165,8 @@ class actionAngleStaeckel(actionAngle):
         -----
         - 2017-12-12 - Written - Bovy (UofT)
         """
+        if self._tables is not None:
+            return self._interpolated("_EccZmaxRperiRap", *args, **kwargs)
         if self._own_rules and not kwargs.pop("_direct", False):
             return self._evaluate_rules("_EccZmaxRperiRap", *args, **kwargs)
         delta = _coerce_delta_arraylike(kwargs.get("delta", self._delta))
@@ -4034,11 +4210,7 @@ class actionAngleStaeckel(actionAngle):
         xp = get_namespace(umin) if is_backend_array(umin) else numpy
         if isinstance(delta, numpy.ndarray):  # uv_to_Rz resolves one namespace
             (delta,) = coerce_coords(xp, delta, device=device_of(umin))
-        rperi = coords.uv_to_Rz(umin, numpy.pi / 2.0, delta=delta)[0]
-        rap_tmp, zmax = coords.uv_to_Rz(umax, vmin, delta=delta)
-        rap = xp.sqrt(rap_tmp**2.0 + zmax**2.0)
-        e = (rap - rperi) / (rap + rperi)
-        return (e, zmax, rperi, rap)
+        return _orbit_parameters(xp, umin, umax, vmin, delta)
 
     def _uminumaxvmin(self, *args, **kwargs):
         """
@@ -4172,6 +4344,16 @@ class actionAngleStaeckel(actionAngle):
             if self._inverse is not None:
                 umin, umax, vmin = self._inverse_missing(delta, u0, umin, umax, vmin)
             return (umin, umax, vmin, delta)
+
+
+def _orbit_parameters(xp, umin, umax, vmin, delta):
+    """The eccentricity, maximum height, and peri- and apocenter radii for the
+    turning points of the orbits"""
+    rperi = coords.uv_to_Rz(umin, numpy.pi / 2.0, delta=delta)[0]
+    rap_tmp, zmax = coords.uv_to_Rz(umax, vmin, delta=delta)
+    rap = xp.sqrt(rap_tmp**2.0 + zmax**2.0)
+    e = (rap - rperi) / (rap + rperi)
+    return (e, zmax, rperi, rap)
 
 
 def calcELStaeckel(R, vR, vT, z, vz, pot, vc=1.0, ro=1.0):
