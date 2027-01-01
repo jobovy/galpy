@@ -47,6 +47,7 @@ from ..backend._namespaces import (
     namespace_from_arrays,
     picklable_state,
     requires_backend_grad,
+    resolve_namespace,
     searchsorted,
     stop_gradient,
     under_jax_trace,
@@ -121,7 +122,7 @@ from .actionAngleInverseUtil import (
     _spec_eval_xp,
 )
 from .actionAngleIsochroneInverse import actionAngleIsochroneInverse
-from .actionAngleStaeckel import _focal_length_of
+from .actionAngleStaeckel import _focal_length_of, actionAngleStaeckel
 
 # The points of an array evaluation on a family are grouped by the numbers of
 # harmonics of their cells, and every group is one vectorized pass with a
@@ -865,6 +866,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     # the coefficients of the fitted focal length (delta='fit')
     _delta_fit = None
     _delta_callable = None
+    # the range of tori for which it was fitted
+    _fit_range = None
     _MODEL_STATE = "_delta _ush_cache _reach_cache _u_turning_memo _reach_v".split()
 
     def __getstate__(self):
@@ -1528,6 +1531,77 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             self._delta_callable = self._delta_rule
         self._delta_rule, self._models, self._chart_cache = True, {}, {}
         return None
+
+    @classmethod
+    def from_forward(cls, aA, **kwargs):
+        """
+        Set up the transformation (J,theta) -> (x,v) that inverts that of an actionAngleStaeckel instance.
+
+        Parameters
+        ----------
+        aA : actionAngleStaeckel instance
+            The transformation (x,v) -> (J,theta), which supplies the potential, the focal length, and the reference curve. All points along a torus have to be transformed in the same Staeckel model: the potential has to be of Staeckel form with the focal length of the instance, or the instance has to be set up with a rule for the reference curve (u0=) or with a focal length that follows the tori (delta='fit' or a callable). Without these, the reference curve of actionAngleStaeckel passes through each point itself, such that there are no tori to invert.
+        **kwargs
+            Other keywords of actionAngleStaeckelInverse: the tori (Es=, Lzs=, I3s= or jrs=, Lzs=, jzs=) or setup_interp=True and the grid of a family, for which Rmin=, Rmax=, and Rinf= are by default those of the fit for delta='fit'; pot=, delta=, and u0= cannot be given.
+
+        Returns
+        -------
+        actionAngleStaeckelInverse instance
+            Such that aA(x,v) returns (J,theta) for its (x,v) at (J,theta), for a family up to the error of its interpolation.
+
+        Notes
+        -----
+        - 2026-12-30 - Written - Bovy (UofT)
+        """
+        if not isinstance(aA, actionAngleStaeckel):
+            raise TypeError("from_forward requires an actionAngleStaeckel instance")
+        for key in ("pot", "delta", "u0"):
+            if key in kwargs:
+                raise TypeError(
+                    f"{key}= cannot be given to from_forward: the forward "
+                    "transformation supplies it"
+                )
+        rules = aA._inverse
+        if rules is not None:
+            setup = {"pot": rules._pot}
+            if rules._delta_rule is not None:
+                fam = rules._rule_family
+                # (the fit is not done again)
+                setup["delta"] = (
+                    fam.delta if fam._delta_fit is not None else rules._delta_callable
+                )
+                if setup["delta"] is None:
+                    raise RuntimeError(
+                        "The callable delta= of the tori was not pickled with them"
+                    )
+                if kwargs.get("setup_interp", False) and "target" not in kwargs:
+                    for key, val in (fam._fit_range or {}).items():
+                        kwargs.setdefault(key, val)
+            elif _focal_length_of(rules._pot) is None:
+                setup["delta"] = rules._delta
+            if rules._adaptive:
+                setup["u0"] = rules._u0_rule
+            elif "delta" in setup and rules._delta_rule is None:
+                setup["u0"] = rules._staeckelwrap._u0
+        elif _focal_length_of(aA._pot) is not None and numpy.all(
+            numpy.fabs(
+                as_numpy(stop_gradient(aA._delta / _focal_length_of(aA._pot))) - 1.0
+            )
+            <= 1e-14
+        ):
+            setup = {"pot": aA._pot}
+        else:
+            raise ValueError(
+                "This actionAngleStaeckel instance uses a different Staeckel model for "
+                "each point along an orbit, such that it has no inverse; set it up with "
+                "a rule for the reference curve (for example, u0='torus') or with "
+                "delta='fit'"
+            )
+        if aA._roSet:
+            kwargs.setdefault("ro", aA._ro)
+        if aA._voSet:
+            kwargs.setdefault("vo", aA._vo)
+        return cls(**setup, **kwargs)
 
     def _setup_staeckel(self, pot, delta, u0):
         """The Staeckel model the tori live in: the potential itself when it
@@ -4823,31 +4897,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         distance to it and the half-widths as the distance itself"""
         if nE < 4 or nLz < 4 or nI3 < 4:
             raise ValueError("setup_interp=True requires nE, nLz, and nI3 >= 4")
-        if Rinf <= Rmax:
-            raise ValueError(
-                "Rinf has to exceed Rmax: it is the apocentre in the plane of "
-                "the grid's most energetic orbits, beyond every circular orbit "
-                "of the grid"
-            )
-        wrap = self._staeckelwrap
-        Lmin = Rmin * vcirc(wrap, Rmin, use_physical=False)
-        Lmax = Rmax * vcirc(wrap, Rmax, use_physical=False)
-        self._Rinf = Rinf
-        self._Phiinf = float(self._phi_plane(Rinf))
-        self._R0_cache = {}
-        # the grid's box in (L_z, w_E, w_I): the default spans, or the
-        # target's padded range
-        box = ((Lmin, Lmax), (0.0, 1.0), (0.0, 1.0))
-        if self._target is not None:
-            box = self._target_box(Lmin, Lmax)
-        self._box = box
-        self._Lzgrid = _spaced_grid(box[0][0], box[0][1], nLz, Lzspacing)
-        # the energy variable's bottom apocentre is that of the planar orbit
-        # without angular momentum at the circular orbit's energy, which has
-        # to lie inside Rinf for every L_z of the grid: Phi(Rinf, 0) must
-        # exceed the circular energy of the grid's largest |L_z|
-        if self._Phiinf <= self._circular(self._Lzgrid[-1])["Ec"]:
-            raise _rinf_error(self._Lzgrid[-1], self._target, self._target_pad)
+        self._setup_box(Rmin, Rmax, Rinf, nLz, Lzspacing)
+        box = self._box
         self._wEs = numpy.linspace(box[1][0], box[1][1], nE)
         self._wIs = numpy.linspace(box[2][0], box[2][1], nI3)
         self._ys = numpy.sin(0.5 * numpy.pi * self._wIs) ** 2
@@ -4901,6 +4952,38 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         self._Es = numpy.repeat(self._E_tab[:, None, :], nI3, axis=1).flatten()
         self._Lzs = numpy.tile(self._Lzgrid, nE * nI3)
         self._I3s = I3s.flatten()
+        return None
+
+    def _setup_box(self, Rmin, Rmax, Rinf, nLz, Lzspacing="log"):
+        """The box in (L_z, w_E, w_I) of the grid of a family (_setup_grid)
+        and the grid's angular momenta: the tori for which a focal length is
+        fitted (_setup_delta_fit)"""
+        self._box_radii = {"Rmin": Rmin, "Rmax": Rmax, "Rinf": Rinf}
+        if Rinf <= Rmax:
+            raise ValueError(
+                "Rinf has to exceed Rmax: it is the apocentre in the plane of "
+                "the grid's most energetic orbits, beyond every circular orbit "
+                "of the grid"
+            )
+        wrap = self._staeckelwrap
+        Lmin = Rmin * vcirc(wrap, Rmin, use_physical=False)
+        Lmax = Rmax * vcirc(wrap, Rmax, use_physical=False)
+        self._Rinf = Rinf
+        self._Phiinf = float(self._phi_plane(Rinf))
+        self._R0_cache = {}
+        # the grid's box in (L_z, w_E, w_I): the default spans, or the
+        # target's padded range
+        box = ((Lmin, Lmax), (0.0, 1.0), (0.0, 1.0))
+        if self._target is not None:
+            box = self._target_box(Lmin, Lmax)
+        self._box = box
+        self._Lzgrid = _spaced_grid(box[0][0], box[0][1], nLz, Lzspacing)
+        # the energy variable's bottom apocentre is that of the planar orbit
+        # without angular momentum at the circular orbit's energy, which has
+        # to lie inside Rinf for every L_z of the grid: Phi(Rinf, 0) must
+        # exceed the circular energy of the grid's largest |L_z|
+        if self._Phiinf <= self._circular(self._Lzgrid[-1])["Ec"]:
+            raise _rinf_error(self._Lzgrid[-1], self._target, self._target_pad)
         return None
 
     def _rule_of(self, E, ell, f, deriv=True):
@@ -5343,6 +5426,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         to about the range of their optima (_delta_fitted). The fit is then
         held fixed: the family's nodes and derivative tables are those of
         the limited polynomial (_setup_delta_tab)"""
+        if self._target is None:
+            self._fit_range = self._box_radii
         deg, box = self._delta_deg, self._box
         w, f, L = (
             t.ravel()
@@ -9590,21 +9675,19 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             return _fit_isochrone_vc2(*(numpy.array(as_numpy(t)) for t in (rf, lnvc2)))
         return _fit_isochrone_vc2(rf, lnvc2)
 
-    def _bk_setup_grid(
-        self, xp, f64, concrete, Rmin, Rmax, Rinf, nE, nLz, nI3, Lzspacing="linear"
+    def _bk_setup_box(
+        self, xp, f64, concrete, Rmin, Rmax, Rinf, nLz, Lzspacing="linear"
     ):
-        """_setup_grid on a backend: the grid's relations at every (E, L_z)
-        node, and its tori in (iE, iI, iL) order with the (structural) masks
-        of the degenerate faces"""
-        if nE < 4 or nLz < 4 or nI3 < 4:
-            raise ValueError("setup_interp=True requires nE, nLz, and nI3 >= 4")
+        """_setup_box on a backend -> the box, the grid of angular momenta, and
+        the potential at Rinf"""
+        self._box_radii = {"Rmin": Rmin, "Rmax": Rmax, "Rinf": Rinf}
         if Rinf <= Rmax:
             raise ValueError(
                 "Rinf has to exceed Rmax: it is the apocentre in the plane of "
                 "the grid's most energetic orbits, beyond every circular orbit "
                 "of the grid"
             )
-        plane, d2 = self._bk_plane_pot(), self._bk_dl() ** 2
+        plane = self._bk_plane_pot()
         self._Rinf = Rinf
         RR = f64([Rmin, Rmax])
         LL = RR * vcirc(plane, RR, use_physical=False)
@@ -9616,6 +9699,20 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             box = ((LL[0], LL[1]), (0.0, 1.0), (0.0, 1.0))
             Lmin, Lmax = LL[0], LL[1]
         Lzgrid = _spaced_grid(Lmin, Lmax, nLz, Lzspacing)
+        return box, Lzgrid, Phiinf
+
+    def _bk_setup_grid(
+        self, xp, f64, concrete, Rmin, Rmax, Rinf, nE, nLz, nI3, Lzspacing="linear"
+    ):
+        """_setup_grid on a backend: the grid's relations at every (E, L_z)
+        node, and its tori in (iE, iI, iL) order with the (structural) masks
+        of the degenerate faces"""
+        if nE < 4 or nLz < 4 or nI3 < 4:
+            raise ValueError("setup_interp=True requires nE, nLz, and nI3 >= 4")
+        box, Lzgrid, Phiinf = self._bk_setup_box(
+            xp, f64, concrete, Rmin, Rmax, Rinf, nLz, Lzspacing
+        )
+        plane, d2 = self._bk_plane_pot(), self._bk_dl() ** 2
         wEs = numpy.linspace(box[1][0], box[1][1], nE)
         wIs = numpy.linspace(box[2][0], box[2][1], nI3)
         ys = numpy.sin(0.5 * numpy.pi * wIs) ** 2
@@ -9781,6 +9878,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         their logarithm, twice without the tori whose optimum lies far from
         the fit of the others (rows weighted out, so that the arrays keep
         their shape); frozen (a gauge)"""
+        if self._target is None:
+            self._fit_range = self._box_radii
         sg = stop_gradient
         deg = self._delta_deg
         lo, hi = (sg(t) for t in (Lzgrid[0], Lzgrid[-1]))
@@ -9805,7 +9904,7 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         E = sg(self._bk_grid_energy(xp, w**2, L, sg(Phiinf))[0])
         Rm, Rp = self._bk_planar_radii(xp, E, L, Phiinf)
         D = _focal_fit(self._chart_pot, E, L, f, Rm, Rp, self._u0_rule)
-        F, lnD = self._delta_features(w**2, f, L)[0], xp.log(D)
+        F, lnD = sg(self._delta_features(w**2, f, L)[0]), sg(xp.log(D))
         keep = 1.0 + 0.0 * lnD
         for _ in range(3):
             # (as _setup_delta_fit, on the kept tori)
@@ -13348,3 +13447,72 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         A = self._A_ip.ev4(xp.clip(x, xlo, xhi), xp.clip(y, ylo, yhi), ell)[0]
         J = (xp.where(on_c, 0.0, A[0]), xp.where(on_c, 0.0, A[1]))
         return tuple(match_input_dtype(t, *ins) for t in J)
+
+
+class _StaeckelRules(actionAngleStaeckelInverse):
+    """The Staeckel models of the tori of a potential without any tori: the rules
+    for the focal length and the reference curve of actionAngleStaeckelInverse,
+    which actionAngleStaeckel(delta=, u0=) transforms phase-space points with"""
+
+    def __init__(self, pot, delta, u0, Rmin, Rmax, Rinf, delta_deg, **kwargs):
+        actionAngleInverse.__init__(self, **kwargs)
+        self._delta_deg, self._interp, self._target = delta_deg, False, None
+        self._circ_cache, self._ush_cache = {}, {}
+        self._ubar_cache, self._reach_cache = {}, {}
+        self._midplane_tab, self._Vref_tab = None, None
+        self._setup_staeckel(pot, delta, u0)
+        xp = resolve_namespace()
+        if xp is numpy:
+            xp = _pot_grad_namespace(self._staeckelwrap, any_backend=True)
+        self._bk, self._Phiinf_bk = None, None
+        if self._delta_rule == "fit":
+            radii = (
+                float(as_numpy(conversion.parse_length(R, ro=self._ro)))
+                for R in (Rmin, Rmax, Rinf)
+            )
+            if xp is None or xp is numpy:
+                self._setup_box(*radii, 2)
+                self._setup_delta_fit()
+            else:
+                self._init_backend_fit(xp, *radii)
+            # (where the iteration for the focal length of a point starts)
+            lo, hi = self._delta_fit[1:3]
+            self._deltas = (numpy if isinstance(lo, float) else xp).exp(0.5 * (lo + hi))
+        elif self._delta_rule is not None:
+            self._delta_callable, self._deltas = self._delta_rule, 1.0
+        self._check_consistent_units()
+        return None
+
+    def _bk_grid(self, name):
+        # (the potential at Rinf with its derivative in the potential's parameters)
+        if name == "Phiinf" and self._Phiinf_bk is not None:
+            return self._Phiinf_bk
+        return actionAngleStaeckelInverse._bk_grid(self, name)
+
+    def _init_backend_fit(self, xp, Rmin, Rmax, Rinf):
+        """_setup_box and _setup_delta_fit on a backend, whose fit is held
+        fixed: it carries no derivative in the potential's parameters"""
+        dev = device_of(self._bk_probe(xp))
+
+        def f64(a):
+            return asarray_on_device(xp, numpy.asarray(a, dtype="float"), dev)
+
+        probe = self._bk_probe(xp)
+        concrete = has_concrete_truth_value(probe[0])
+        box, Lzgrid, Phiinf = self._bk_setup_box(
+            xp, f64, concrete, Rmin, Rmax, Rinf, 2, "log"
+        )
+        Lzgrid = stop_gradient(Lzgrid)
+        self._Lzgrid = numpy.array(as_numpy(Lzgrid)) if concrete else Lzgrid
+        self._Phiinf = float(as_numpy(stop_gradient(Phiinf))) if concrete else Phiinf
+        self._Phiinf_bk = Phiinf
+        if concrete and concretely_true(
+            Phiinf <= self._bk_grid_energy(xp, 0.0 * Lzgrid, Lzgrid, Phiinf)[-1][-1]
+        ):
+            raise _rinf_error(float(as_numpy(Lzgrid[-1])), None, None)
+        self._bk_setup_delta_fit(xp, f64, box, Lzgrid, Phiinf)
+        return None
+
+    def __getstate__(self):
+        # (without its callables, this could not be used)
+        return picklable_state(self, drop=("_midplane_tab", "_bk_midtab"))
