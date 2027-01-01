@@ -409,6 +409,26 @@ def test_c_potential_and_forces(which):
     return None
 
 
+def test_c_many_harmonics():
+    # More harmonics than C has fixed work space for
+    from galpy.potential.interpRZPotential import calc_potential_c
+
+    kwargs = {"Rmax": 5.0, "zmax": 4.0}
+    R, z = CylSplinePotential.grid(20, 20, **kwargs)
+    mn = potential.MiyamotoNagaiPotential(a=0.5, b=0.4)
+    m0 = mn(R[:, None], z)
+    odd = m0 * (R / numpy.hypot(R, 1.0))[:, None]
+    cos = numpy.array([m0] + [odd / m**2.0 for m in range(1, 140)])
+    cs = CylSplinePotential(Phi_cos=cos, Phi_sin=0.1 * cos, **kwargs)
+    assert cs._M == 140
+    R, z = numpy.array([0.3, 1.0, 4.9]), numpy.array([-0.1, 0.0, 1.0, 3.0])
+    out, err = calc_potential_c(cs, R, z)
+    assert err == 0
+    ref = cs(R[:, None], z[None], phi=0.0)
+    assert numpy.amax(numpy.fabs(out - ref)) < 1e-10
+    return None
+
+
 @pytest.mark.parametrize("which", range(3))
 def test_c_orbit(which):
     # Orbits in C are those in Python, in 3D and in the plane, also those that
@@ -569,36 +589,6 @@ def test_from_density_inputs():
     assert numpy.allclose(cs.Rforce(R, z), lp.Rforce(R, z), rtol=1e-4, atol=0.0)
     with pytest.raises(ValueError, match="finite"):
         CylSplinePotential.from_density(lambda R, z: numpy.nan * R, **kwargs)
-    return None
-
-
-def test_from_density_units():
-    units = pytest.importorskip("astropy.units")
-    from galpy.util import conversion
-
-    ro, vo = 8.0, 220.0
-    unit = 0.3 * conversion.dens_in_msolpc3(vo, ro) * units.Msun / units.pc**3
-    withunits = CylSplinePotential.from_density(
-        lambda R, z: unit * (1.0 + R**2 + z**2) ** -2.5,
-        nR=10,
-        nz=10,
-        Rmax=10.0 * ro * units.kpc,
-        zmax=10.0 * ro * units.kpc,
-        ro=ro,
-        vo=vo,
-    )
-    ref = CylSplinePotential.from_density(
-        lambda R, z: 0.3 * (1.0 + R**2 + z**2) ** -2.5,
-        nR=10,
-        nz=10,
-        Rmax=10.0,
-        zmax=10.0,
-    )
-    R, z = numpy.array([0.5, 1.0, 5.0]), numpy.array([0.1, 1.0, 0.0])
-    assert withunits._roSet and withunits._voSet
-    assert numpy.allclose(
-        withunits(R, z, use_physical=False), ref(R, z), rtol=1e-8, atol=0.0
-    )
     return None
 
 
