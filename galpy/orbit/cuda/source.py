@@ -86,6 +86,7 @@ def _tables(pot_type, args):
 
 _TYPES_WITH_TABLES = (36, 45, -6, -7, -8)
 _SCF = 24
+_MAX_UNROLLED_SCF = 1000  # terms
 _TRUNCATED = "TruncatedTwoPowerSphericalPotential"
 
 
@@ -173,27 +174,42 @@ def _truncated_two_power_nargs(args):
     return n + 6 + 2 * (nxi + 1) * (neta + 1) * 3 * (3 if neta else 1)
 
 
-def _scf_workspace(args):
-    """The size of the workspace that SCFPotential.c's forces allocate"""
-    nonaxi, n, l, m, ntimes = (int(arg) for arg in args[1:6])
-    coefficients = (1 + nonaxi) * n * l * m if ntimes > 0 else 0
-    return 4 * n * l + 2 * (l * (l + 1) // 2 if nonaxi else l) + coefficients
-
-
-def _read(path, workspace):
-    """Return a C file, with arrays of a fixed size for the workspace that it allocates"""
+def _read(path, scf):
+    """Return a C file without memory allocation and, for SCFPotential.c, with the sizes
+    of the expansions scf = {(nonaxi, N, L, M, time-dependent)} as constants"""
+    code = path.read_text()
+    workspace = max(
+        (
+            4 * n * l
+            + 2 * (l * (l + 1) // 2 if nonaxi else l)
+            + varies * (1 + nonaxi) * n * l * m
+            for nonaxi, n, l, m, varies in scf
+        ),
+        default=1,
+    )
     code = re.sub(
         r"double \*(\w+) = \(double \*\)malloc\(.*\);",
         rf"double \1[{workspace}];",
-        path.read_text(),
+        code,
     )
     code = re.sub(r"\bfree\(\w+\);", "", code)
     # Functions of time in Python, which _parse_case doesn't allow
     code = re.sub(r"\(\*\(\*\(potentialArgs->tfuncs \+ \w+\)\)\)\(t\)", "NAN", code)
-    return code.replace(
+    if path.name != "SCFPotential.c":
+        return code
+    code = code.replace(
         "(struct scf_data *)malloc(sizeof(struct scf_data))",
         "(struct scf_data *)potentialArgs->pot_data",
     )
+    if len(scf) == 1:
+        ((_, n, l, m, varies),) = scf
+        code = code.replace("d->Nt > 0", str(int(varies)))
+        for name, value in (("N", n), ("L", l), ("M", m)):
+            code = re.sub(rf"d->{name}\b(?! =)", str(value), code)
+    # Unrolling everything takes long to compile for large expansions
+    small = len(scf) == 1 and n * l * m <= _MAX_UNROLLED_SCF
+    unroll = '_Pragma("unroll")' if small else ""
+    return f"#define SCF_UNROLL_N {unroll}\n#define SCF_UNROLL_LM {unroll}\n{code}"
 
 
 def _number_of_arguments(expression, args):
@@ -294,7 +310,7 @@ def potential_source(pot, t=None):
     Returns
     -------
     (str, numpy.ndarray, numpy.ndarray)
-        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, or ``galpy_forces(R,z,phi,t,vR,vT,vz,out)`` and ``GALPY_VELOCITY`` as 1 when a force depends on the velocity, the parameters of the potential, to be copied to the code's variable ``galpy_args``, and the tables that it interpolates, to which the code's variable ``galpy_tables`` needs to point. The code depends only on the types of the potentials and how many parameters they have, not on the values of these or the size of their tables.
+        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, or ``galpy_forces(R,z,phi,t,vR,vT,vz,out)`` and ``GALPY_VELOCITY`` as 1 when a force depends on the velocity, the parameters of the potential, to be copied to the code's variable ``galpy_args``, and the tables that it interpolates, to which the code's variable ``galpy_tables`` needs to point. The code depends only on the types of the potentials and how many parameters they have, not on the values of these or the size of their tables. The exception is SCFPotential: the code contains the sizes of its expansion.
 
     Notes
     -----
@@ -306,7 +322,7 @@ def potential_source(pot, t=None):
     files = {_POTENTIAL_C / "ZeroPotential.c", _UTIL_C / "bovy_coords.c"}
     wrappers, setup, offset, count = [], [], 0, itertools.count()
     args, tables = [], []  # of the GPU's code
-    workspace = 1
+    scf = set()  # sizes of the expansions
 
     def set_up_tables(variable, this_type):
         """Write the code that sets up the splines of a potential; return the members of
@@ -352,7 +368,7 @@ def potential_source(pot, t=None):
     def set_up(npot):
         """Write the code that sets up the next npot potentials; return the name of
         their variable and the functions of their forces"""
-        nonlocal offset, workspace
+        nonlocal offset
         variable = f"pot{next(count)}"
         setup.append(f"  struct potentialArg {variable}[{npot}];\n")
         functions = []
@@ -420,7 +436,8 @@ def potential_source(pot, t=None):
             )
             if this_type == _SCF:
                 # Its data and its cache, which cannot be in the shared arguments
-                workspace = max(workspace, _scf_workspace(these_args))
+                nonaxi, n, l, m, ntimes = (int(arg) for arg in these_args[1:6])
+                scf.add((nonaxi, n, l, m, ntimes > 0))
                 data, cache = f"{variable}_data{ii}", f"{variable}_cache{ii}"
                 setup.append(
                     f"  struct scf_data {data};\n"
@@ -438,7 +455,7 @@ def potential_source(pot, t=None):
     shared = (_POTENTIAL_C / "galpy_potentials.c").read_text()
     code = "\n".join(
         [
-            *(_read(path, workspace) for path in sorted(files)),
+            *(_read(path, scf) for path in sorted(files)),
             *(
                 re.search(rf"^void {name}\(.*?^}}", shared, flags=re.M | re.S)[0]
                 for name in _SHARED_FUNCTIONS

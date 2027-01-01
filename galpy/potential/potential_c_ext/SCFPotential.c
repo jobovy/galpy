@@ -25,6 +25,12 @@
 // Cubic polynomial order for time interpolation (cubic spline: 4 coefficients)
 #define TIME_PPOLY_K 4
 
+// For galpy.orbit.cuda, which unrolls the loops
+#ifndef SCF_UNROLL_N
+#define SCF_UNROLL_N
+#define SCF_UNROLL_LM
+#endif
+
 // Keep the time-dependent coefficient reconstruction out-of-line so it does not
 // bloat (and change the register allocation / instruction scheduling of) the
 // hot evaluation functions -- into which the O(N*L*M) summation loops are
@@ -392,45 +398,83 @@ static SCF_NOINLINE double sum_expansion(int N, int L, int M, int isNonAxi,
     return result * sqrt(4.0 * M_PI);
 }
 
-// Sum the spherical force components: dPhi/dr, dPhi/dtheta, dPhi/dphi.
-// F[0] = dPhi/dr, F[1] = dPhi/dtheta, F[2] = dPhi/dphi.
-static SCF_NOINLINE void sum_spher_forces(int N, int L, int M, int isNonAxi,
-                             double *Acos, double *Asin,
-                             double *phiTilde, double *dphiTilde,
-                             double *P, double *dP,
-                             double phi, double sintheta, double *F)
+// The spherical forces: F[0] = -dPhi/dr, F[1] = -dPhi/dtheta, F[2] = -dPhi/dphi.
+// All recursions run inside the sum, without storing the basis functions, which is
+// faster, especially on GPUs. For m > 0, the Legendre functions are recursed without
+// their common factor sin(theta), such that the forces are regular on the z axis.
+static SCF_NOINLINE void sum_spher_forces(int N, int L, int M,
+                             const double *Acos, const double *Asin,
+                             double r, double a, double theta, double phi,
+                             double *F)
 {
+    double ar = a + r, xi = calculateXi(r, a), ratio = a * r / (ar * ar);
+    double x = cos(theta), sintheta = sin(theta);
+    // Legendre function for l = m and radial factors of phiTilde and dphiTilde
+    double Pmm = 1.0, phi_mm = -1.0 / ar, dphi_mm = 1.0 / (r * ar * ar * ar);
     F[0] = F[1] = F[2] = 0.0;
-    if (isNonAxi) {
-        for (int l = 0; l < L; l++) {
-            for (int m = 0; m <= l; m++) {
-                double mcos = cos(m * phi);
-                double msin = sin(m * phi);
-                int pi = legendre_index(l, m, L);
-                for (int n = 0; n < N; n++) {
-                    int ci = n * L * M + l * M + m;
-                    int ri = l * N + n;
-                    double cos_sum = Acos[ci] * mcos + Asin[ci] * msin;
-                    double sin_diff = Acos[ci] * msin - Asin[ci] * mcos;
-                    F[0] -= cos_sum * P[pi] * dphiTilde[ri];
-                    F[1] -= cos_sum * dP[pi] * phiTilde[ri];
-                    F[2] += m * sin_diff * P[pi] * phiTilde[ri];
+    SCF_UNROLL_LM
+    for (int m = 0; m < (Asin ? M : 1); m++) {
+        if (m > 0) {
+            Pmm *= -(2 * m - 1) * (m > 1 ? sintheta : 1.0);
+            phi_mm *= ratio;
+            dphi_mm *= ratio;
+        }
+        double mcos = cos(m * phi), msin = sin(m * phi);
+        double phi_l = phi_mm, dphi_l = dphi_mm;
+        double P = Pmm, P1 = 0.0, dP = 0.0, dP1 = 0.0;
+        SCF_UNROLL_LM
+        for (int l = m; l < L; l++) {
+            if (l > m) {
+                double next = ((2 * l - 1) * x * P - (l + m - 1) * P1)
+                              * (1.0 / (l - m));
+                double dnext = dP1 + (2 * l - 1) * P;  // only used for m = 0
+                P1 = P;
+                P = next;
+                dP1 = dP;
+                dP = dnext;
+                phi_l *= ratio;
+                dphi_l *= ratio;
+            }
+            // dP_l^m / dtheta
+            double dPdtheta = m == 0 ? -sintheta * dP : l * x * P - (l + m) * P1;
+            double Plm = m == 0 ? P : sintheta * P;
+            // dphiTilde / dr = dphi_l * (dC_fac * C_n + dD_fac * D_n), where
+            // D_n = C_{n-1}^{2l+5/2} = dC_n / dxi / (4l+3)
+            double dC_fac = (2 * l + 1) * r * ar - l * ar * ar;
+            double dD_fac = -2.0 * a * r * (4 * l + 3);
+            double inv_lambda = 1.0 / (4 * l + 3);
+            double C = 1.0, C1 = 0.0, D = 0.0;
+            double cos_sum = 0.0, sin_sum = 0.0, dcos_sum = 0.0, dsin_sum = 0.0;
+            SCF_UNROLL_N
+            for (int n = 0; n < N; n++) {
+                if (n > 0) {
+                    double inv = 1.0 / n;
+                    double next = (2.0 * inv * (n + 2 * l + 0.5) * xi) * C
+                                  - (inv * (n + 4 * l + 1)) * C1;
+                    // D_n follows from C_n' = xi C_{n-1}' + (n + 2 lambda - 1) C_{n-1}
+                    // divided by 2 lambda = 4l+3
+                    double dnext = xi * D + (n + 4 * l + 2) * inv_lambda * C;
+                    C1 = C;
+                    C = next;
+                    D = dnext;
+                }
+                double dphiTilde = dC_fac * C + dD_fac * D;
+                int ci = n * L * M + l * M + m;
+                cos_sum += Acos[ci] * C;
+                dcos_sum += Acos[ci] * dphiTilde;
+                if (Asin) {
+                    sin_sum += Asin[ci] * C;
+                    dsin_sum += Asin[ci] * dphiTilde;
                 }
             }
-        }
-    } else {
-        for (int l = 0; l < L; l++) {
-            for (int n = 0; n < N; n++) {
-                int ci = n * L * M + l * M;
-                int ri = l * N + n;
-                F[0] -= Acos[ci] * P[l] * dphiTilde[ri];
-                F[1] -= Acos[ci] * dP[l] * phiTilde[ri];
-            }
+            F[0] -= (dcos_sum * mcos + dsin_sum * msin) * dphi_l * Plm;
+            F[1] -= (cos_sum * mcos + sin_sum * msin) * phi_l * dPdtheta;
+            F[2] += m * (cos_sum * msin - sin_sum * mcos) * phi_l * Plm;
         }
     }
     double sqrt4pi = sqrt(4.0 * M_PI);
     F[0] *= sqrt4pi;
-    F[1] *= sqrt4pi * (-sintheta);
+    F[1] *= sqrt4pi;
     F[2] *= sqrt4pi;
 }
 
@@ -506,41 +550,17 @@ static void compute_spher_forces(struct scf_data *d,
 
     double r, theta;
     cyl_to_spher(R, Z, &r, &theta);
-    double xi = calculateXi(r, d->a);
 
-    int NL = d->N * d->L;
-    int coeff_ws = d->Nt > 0 ? (d->isNonAxi ? 2 * NL * d->M : NL * d->M) : 0;
-    // Allocate workspace per call (thread-safe)
-    double *ws = (double *)malloc((4 * NL + 2 * d->Psize + coeff_ws) * sizeof(double));
-    double *C       = ws;
-    double *dCArr    = ws + NL;
-    double *phiT    = ws + 2 * NL;
-    double *dphiT   = ws + 3 * NL;
-    double *P       = ws + 4 * NL;
-    double *dP      = ws + 4 * NL + d->Psize;
-
-    // Static: use the parsed coefficients directly (no per-eval overhead);
-    // time-dependent: reconstruct the interpolated coefficients at time t.
-    double *Acos = d->Acos, *Asin = d->Asin;
-    if (d->Nt > 0)
-        scf_coeffs_at_t(d, t, ws + 4 * NL + 2 * d->Psize, &Acos, &Asin);
-
-    // Radial part
-    compute_C(xi, d->N, d->L, C);
-    compute_dC(xi, d->N, d->L, dCArr);
-    compute_phiTilde(r, d->a, d->N, d->L, C, phiT);
-    compute_dphiTilde(r, d->a, d->N, d->L, C, dCArr, dphiT);
-
-    // Angular part
-    compute_legendre_deriv(cos(theta), d->L, d->M_eff, P, dP);
-
-    // Sum
-    sum_spher_forces(d->N, d->L, d->M, d->isNonAxi,
-                     Acos, Asin,
-                     phiT, dphiT, P, dP,
-                     phi, sin(theta), F);
-
-    free(ws);
+    // Static: use the parsed coefficients directly; time-dependent: interpolate the
+    // coefficients to time t, in workspace allocated per call (thread-safe)
+    if (d->Nt > 0) {
+        double *ws = (double *)malloc((d->isNonAxi + 1) * d->N * d->L * d->M * sizeof(double));
+        double *Acos, *Asin;
+        scf_coeffs_at_t(d, t, ws, &Acos, &Asin);
+        sum_spher_forces(d->N, d->L, d->M, Acos, Asin, r, d->a, theta, phi, F);
+        free(ws);
+    } else
+        sum_spher_forces(d->N, d->L, d->M, d->Acos, d->Asin, r, d->a, theta, phi, F);
 
     // Update cache
     *d->cached_type = (double)CACHE_FORCE;
