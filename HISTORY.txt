@@ -1041,7 +1041,9 @@ at release.]
 - ``actionAngleStaeckelInverse.from_forward``: set up the inverse of an
   ``actionAngleStaeckel`` instance.
 
-- [slot 89]
+- ``actionAngleStaeckel``: interpolate the actions on a grid with
+  ``setup_interp=True``. This replaces ``actionAngleStaeckelGrid``, which is
+  deprecated.
 
 - [slot 90]
 
