@@ -103,36 +103,32 @@ def test_burkert_small_radius_bitwise():
 
 
 def _second_derivs_ref(p, x, y, z):
-    # the pre-backend Gauss-Legendre loop: `xx += a + b`, i.e. xx + (a + b)
+    # main's sum over the quadrature nodes along a new first axis (all nodes at
+    # once for this number of positions)
     b2, c2 = p._b2, p._c2
-    xx = xy = xz = yy = yz = zz = 0.0
-    x2, y2, z2 = x**2, y**2, z**2
-    for k in range(len(p._glx)):
-        s = p._glx[k]
-        w = p._glw[k]
-        t = 1.0 / s**2 - 1.0
-        inv1t = 1.0 / (1.0 + t)
-        invb2t = 1.0 / (b2 + t)
-        invc2t = 1.0 / (c2 + t)
-        m = numpy.sqrt(x2 * inv1t + y2 * invb2t + z2 * invc2t)
-        denom = numpy.sqrt((1.0 + (b2 - 1.0) * s**2) * (1.0 + (c2 - 1.0) * s**2))
-        w_over_denom = w / denom
-        dens_val = p._mdens(m)
-        dderiv_over_m = p._mdens_deriv(m) / m
-        xi = x * inv1t
-        yi = y * invb2t
-        zi = z * invc2t
-        dd_xi = w_over_denom * dderiv_over_m * xi
-        dd_yi = w_over_denom * dderiv_over_m * yi
-        dd_zi = w_over_denom * dderiv_over_m * zi
-        xx += dd_xi * xi + w_over_denom * dens_val * inv1t
-        xy += dd_xi * yi
-        xz += dd_xi * zi
-        yy += dd_yi * yi + w_over_denom * dens_val * invb2t
-        yz += dd_yi * zi
-        zz += dd_zi * zi + w_over_denom * dens_val * invc2t
-    prefac = 4.0 * numpy.pi * p._b * p._c
-    return tuple(prefac * v for v in (xx, xy, xz, yy, yz, zz))
+    glx, glw = p._gl(x, y, z, second=True)
+    assert len(glx) * x.size <= 30000
+    s2 = glx[:, None, None] ** 2
+    t = 1.0 / s2 - 1.0
+    inv1t, invb2t, invc2t = 1.0 / (1.0 + t), 1.0 / (b2 + t), 1.0 / (c2 + t)
+    m = numpy.sqrt(x**2 * inv1t + y**2 * invb2t + z**2 * invc2t)
+    denom = numpy.sqrt((1.0 + (b2 - 1.0) * s2) * (1.0 + (c2 - 1.0) * s2))
+    w = glw[:, None, None] / denom
+    wdens = w * p._mdens(m)
+    wderiv = w * p._mdens_deriv(m) / m
+    xi, yi, zi = x * inv1t, y * invb2t, z * invc2t
+    fac = 4.0 * numpy.pi * p._b * p._c
+    return [
+        fac * numpy.sum(terms, axis=0)
+        for terms in (
+            wderiv * xi * xi + wdens * inv1t,
+            wderiv * xi * yi,
+            wderiv * xi * zi,
+            wderiv * yi * yi + wdens * invb2t,
+            wderiv * yi * zi,
+            wderiv * zi * zi + wdens * invc2t,
+        )
+    ]
 
 
 def test_ellipsoidal_second_derivatives_bitwise():

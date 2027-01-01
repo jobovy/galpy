@@ -32,6 +32,9 @@ from ..backend.quadrature import quad as bquad
 from ..util import _array_cache_key, _zvec_pa_rotation, conversion
 from .Potential import Potential
 
+# number of (position, quadrature node) pairs that are evaluated at once
+_GLBLOCK = 30000
+
 
 def _anchor_phi(phi, R, xp):
     """Anchor a scalar ``phi`` in the array namespace ``xp``.
@@ -557,6 +560,30 @@ class EllipsoidalPotential(Potential):
         return 0.0
 
 
+def _sum(a):
+    """Sum over the first axis, without a copy if there is only one element"""
+    return a[0] if len(a) == 1 else numpy.sum(a, axis=0)
+
+
+def _gl_blocks(x, y, z, b2, c2, glx, glw):
+    """Quadrature nodes along a new first axis, in blocks: all at once for a few
+    positions, which is much faster than one by one, and one by one for many, which
+    does not need more memory. Yields m at the nodes, 1/(1+t), 1/(b^2+t), and
+    1/(c^2+t) with t = 1/s^2-1, and the weights with the common denominator"""
+    ndim = max(numpy.ndim(a) for a in (x, y, z, b2, c2))
+    size = max(numpy.size(a) for a in (x, y, z, b2, c2))
+    n = max(1, _GLBLOCK // max(size, 1))
+    x2, y2, z2 = x**2, y**2, z**2
+    for k in range(0, len(glx), n):
+        s2 = glx[k : k + n].reshape((-1,) + (1,) * ndim) ** 2
+        w = glw[k : k + n].reshape(s2.shape)
+        t = 1.0 / s2 - 1.0
+        inv1t, invb2t, invc2t = 1.0 / (1.0 + t), 1.0 / (b2 + t), 1.0 / (c2 + t)
+        m = numpy.sqrt(x2 * inv1t + y2 * invb2t + z2 * invc2t)
+        denom = numpy.sqrt((1.0 + (b2 - 1.0) * s2) * (1.0 + (c2 - 1.0) * s2))
+        yield m, inv1t, invb2t, invc2t, w / denom
+
+
 def _gl_nodes(glorder, b, c, inner_slope, maxp=numpy.inf):
     # Nodes and weights for the integrals over s in [0,1], also used in C.
     # Gauss-Legendre in u in [0,1] after the substitution
@@ -655,15 +682,8 @@ def _potInt(x, y, z, psi, b2, c2, xp=numpy, glx=None, glw=None):
         m = xp.sqrt(x2 * inv1t + y2 * invb2t + z2 * invc2t)
         return xp.sum(wfac * psi(m), axis=-1)
     result = 0.0
-    x2 = x**2
-    y2 = y**2
-    z2 = z**2
-    for k in range(len(glx)):
-        s = glx[k]
-        t = 1.0 / s**2 - 1.0
-        denom = numpy.sqrt((1.0 + (b2 - 1.0) * s**2) * (1.0 + (c2 - 1.0) * s**2))
-        m = xp.sqrt(x2 / (1.0 + t) + y2 / (b2 + t) + z2 / (c2 + t))
-        result = result + glw[k] * psi(m) / denom
+    for m, _, _, _, w in _gl_blocks(x, y, z, b2, c2, glx, glw):
+        result += _sum(w * psi(m))
     return result
 
 
@@ -707,22 +727,11 @@ def _forceInt_all(x, y, z, dens, b2, c2, xp=numpy, glx=None, glw=None):
         Fz = xp.sum(common * zb * invc2t, axis=-1)
         return Fx, Fy, Fz
     Fx = Fy = Fz = 0.0
-    x2 = x**2
-    y2 = y**2
-    z2 = z**2
-    for k in range(len(glx)):
-        s = glx[k]
-        w = glw[k]
-        t = 1.0 / s**2 - 1.0
-        inv1t = 1.0 / (1.0 + t)
-        invb2t = 1.0 / (b2 + t)
-        invc2t = 1.0 / (c2 + t)
-        m = xp.sqrt(x2 * inv1t + y2 * invb2t + z2 * invc2t)
-        denom = numpy.sqrt((1.0 + (b2 - 1.0) * s**2) * (1.0 + (c2 - 1.0) * s**2))
-        common = w * dens(m) / denom
-        Fx = Fx + common * x * inv1t
-        Fy = Fy + common * y * invb2t
-        Fz = Fz + common * z * invc2t
+    for m, inv1t, invb2t, invc2t, w in _gl_blocks(x, y, z, b2, c2, glx, glw):
+        common = w * dens(m)
+        Fx += x * _sum(common * inv1t)
+        Fy += y * _sum(common * invb2t)
+        Fz += z * _sum(common * invc2t)
     return Fx, Fy, Fz
 
 
@@ -796,31 +805,14 @@ def _2ndDerivInt_all(x, y, z, dens, densDeriv, b2, c2, xp=numpy, glx=None, glw=N
     # the two-term sums are parenthesized: `xx += a + b` is `xx + (a + b)`,
     # which keeps the numpy result byte-identical to the pre-backend loop
     xx = xy = xz = yy = yz = zz = 0.0
-    x2 = x**2
-    y2 = y**2
-    z2 = z**2
-    for k in range(len(glx)):
-        s = glx[k]
-        w = glw[k]
-        t = 1.0 / s**2 - 1.0
-        inv1t = 1.0 / (1.0 + t)
-        invb2t = 1.0 / (b2 + t)
-        invc2t = 1.0 / (c2 + t)
-        m = xp.sqrt(x2 * inv1t + y2 * invb2t + z2 * invc2t)
-        denom = numpy.sqrt((1.0 + (b2 - 1.0) * s**2) * (1.0 + (c2 - 1.0) * s**2))
-        w_over_denom = w / denom
-        dens_val = dens(m)
-        dderiv_over_m = densDeriv(m) / m
-        xi = x * inv1t
-        yi = y * invb2t
-        zi = z * invc2t
-        dd_xi = w_over_denom * dderiv_over_m * xi
-        dd_yi = w_over_denom * dderiv_over_m * yi
-        dd_zi = w_over_denom * dderiv_over_m * zi
-        xx = xx + (dd_xi * xi + w_over_denom * dens_val * inv1t)
-        xy = xy + dd_xi * yi
-        xz = xz + dd_xi * zi
-        yy = yy + (dd_yi * yi + w_over_denom * dens_val * invb2t)
-        yz = yz + dd_yi * zi
-        zz = zz + (dd_zi * zi + w_over_denom * dens_val * invc2t)
+    for m, inv1t, invb2t, invc2t, w in _gl_blocks(x, y, z, b2, c2, glx, glw):
+        wdens = w * dens(m)
+        wderiv = w * densDeriv(m) / m
+        xi, yi, zi = x * inv1t, y * invb2t, z * invc2t
+        xx += _sum(wderiv * xi * xi + wdens * inv1t)
+        xy += _sum(wderiv * xi * yi)
+        xz += _sum(wderiv * xi * zi)
+        yy += _sum(wderiv * yi * yi + wdens * invb2t)
+        yz += _sum(wderiv * yi * zi)
+        zz += _sum(wderiv * zi * zi + wdens * invc2t)
     return xx, xy, xz, yy, yz, zz

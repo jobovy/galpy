@@ -13,7 +13,7 @@ A spec is a dict:
   "ref:<spec>" (numpy FD of a closed-form twin with the same params/coords);
 * ``grad_params``: the parameters the gradient sweep differentiates (default:
   all of them);
-* ``fdscale``, ``self_fd_h``: FD step controls; ``rtol`` (default 1e-6);
+* ``fdscale``, ``fdscales`` (by key), ``self_fd_h``: FD step controls; ``rtol`` (default 1e-6);
 * ``covers``: the public classes the spec exercises (default: the name up to
   the first "[" or "(").
 """
@@ -1597,8 +1597,10 @@ add_aa(
     {"b": 0.8, "c": 0.6, "delta1": 0.55, "delta2": 0.5},
     afa(),
     diff_coords=["R", "vz"],
-    # larger steps for the quadrature's noise, as for actionAngleStaeckel
+    # larger steps for the quadrature's noise, as for actionAngleStaeckel; the noise in
+    # d ar/d delta2 is still 1e-6 to 3e-6 of its value then
     fdscale=10.0,
+    fdscales={"delta2": 30.0},
 )
 add_aa(
     "actionAngleIsochrone",
