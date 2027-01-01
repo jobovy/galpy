@@ -681,7 +681,10 @@ at release.]
   wrong focal length for families with ``delta='fit'`` (radii wrong by up to tens
   of percent) and returned finite values for points that are not on a torus.
 
-- [slot 87]
+- ``actionAngleStaeckelTriaxial``: fit the focal lengths for each orbital torus
+  with ``delta1='fit', delta2='fit'``, also on the jax and PyTorch backends; the
+  new ``actionAngleStaeckelTriaxialInverse.from_forward`` sets up the inverse of
+  an instance (#2472, #2473).
 
 - [slot 88]
 

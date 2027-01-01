@@ -86,6 +86,7 @@ from . import actionAngleStaeckelTriaxialInverse_backend as _bk
 from .actionAngleInverse import actionAngleInverse
 from .actionAngleStaeckelTriaxial import (
     _MIN_DELTA,
+    _focal_lengths_of,
     _parse_rotation,
     _reference,
     _rotate,
@@ -148,6 +149,8 @@ _NOUTSIZE, _NOUTSHAPE, _NOUTLINE, _OUTTOL = 8, 20, 64, 0.01
 _MAXCROSS = 1e-4
 # number of starting points tried in the search for a torus with given actions
 _NSTART = 4
+# Margin in ln(size^2) around the range of sizes for which tori of other classes are tried
+_SIZEMARGIN = 0.2
 # number of iterations for each orbit class before trying the next one
 _NCLASS = 12
 _SIGNERROR = (
@@ -175,6 +178,9 @@ _FAILURES = (_NoTorus, numpy.linalg.LinAlgError)
 
 class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
     """Inverse action-angle transformation for triaxial potentials in the Staeckel approximation"""
+
+    # whether this is only used for (x,v) -> (J,theta), see _TriaxialRules
+    _forward = False
 
     def __init__(self, *args, **kwargs):
         """
@@ -252,7 +258,7 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
                 "delta1 and delta2 can only be strings if both are 'fit' and "
                 "setup_interp=True"
             )
-        if fit and self._class is None:
+        if fit and self._class is None and not self._forward:
             raise ValueError(
                 "delta1='fit' and delta2='fit' require orbit_class=, because the "
                 "focal lengths are fitted for each orbit class and tori of different "
@@ -285,6 +291,10 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
             **({"delta1": deltas[0], "delta2": deltas[1]} if fit else {}),
         )
         self._check_consistent_units()
+        if self._interp and "_family" in kwargs:
+            # (see from_forward)
+            self._family = kwargs["_family"]
+            return None
         if self._interp:
             if any(
                 is_backend_array(a) and not eager_memo_applies(None, a) for a in size
@@ -359,7 +369,12 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
             )
             return _Families(setup) if self._class is None else setup(self._class)
         aA = host_copy(self._aA)
-        setup = lambda orbit_class: _Family(aA, orbit_class, *grid, fit=fit)
+        setup = lambda orbit_class: _Family(
+            aA, orbit_class, *grid, fit=fit, forward=self._forward
+        )
+        if self._forward:
+            derivs = len(params) > 0 and not eager_memo_applies(None, *params)
+            return _FamiliesOnDemand(setup, set_up if derivs else None)
         with use("numpy", force=True):
             family = _Families(setup) if self._class is None else setup(self._class)
         if params and not eager_memo_applies(None, *params):
@@ -449,6 +464,81 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         )
         ins = [a for a in (*js, *angles) if is_backend_array(a)]
         return tuple(match_input_dtype(a, *ins) for a in out)
+
+    @classmethod
+    def from_forward(cls, aA, orbit_class=None, **kwargs):
+        """
+        Set up the transformation (J,theta) -> (x,v) that inverts that of an actionAngleStaeckelTriaxial instance.
+
+        Parameters
+        ----------
+        aA : actionAngleStaeckelTriaxial instance
+            The transformation (x,v) -> (J,theta), which supplies the potential, the focal lengths, and the rotation. All points along a torus have to be transformed in the same Staeckel potential: the instance has to be set up with delta1='fit' and delta2='fit' or with from_inverse, or the potential has to be of Staeckel form with the focal lengths of the instance. Otherwise, the approximation is that at each point itself, such that there are no tori to invert.
+        orbit_class : str, optional
+            Class of the orbits, as for the set-up of an instance. Required for delta1='fit' and delta2='fit', because the focal lengths are fitted for each orbit class.
+        **kwargs
+            Other keywords of actionAngleStaeckelTriaxialInverse. If the instance has a family of tori (from delta1='fit' and delta2='fit' or from the inverse of from_inverse), this family is used, and only maxiter=, ro=, and vo= can be given. Otherwise, these have to include the tori (jrs=, jphis=, and jzs=) or setup_interp=True.
+
+        Returns
+        -------
+        actionAngleStaeckelTriaxialInverse instance
+            Such that aA(x,v) returns (J,theta) for its (x,v) at (J,theta).
+
+        Notes
+        -----
+        - For delta1='fit' and delta2='fit', points that the instance transforms with constant focal lengths, because they are not on a torus of the fit, are not on the tori of the inverse (there is a warning for these points in the forward transformation). A point close to a boundary between classes can also be on a torus of another class.
+        - 2026-12-30 - Written - Bovy (UofT)
+        """
+        if not isinstance(aA, actionAngleStaeckelTriaxial):
+            raise TypeError(
+                "from_forward requires an actionAngleStaeckelTriaxial instance"
+            )
+        family = aA._family if aA._fit is None else aA._fit._family
+        supplied = ("pot", "delta1", "delta2", "rotation")
+        if family is not None:
+            supplied += ("setup_interp", "Rmin", "Rmax", "nR", "nshape")
+            supplied += ("jrs", "jphis", "jzs")
+        for key in supplied:
+            if key in kwargs:
+                raise TypeError(
+                    f"{key}= cannot be given to from_forward: the forward "
+                    "transformation supplies it"
+                )
+        setup = {"delta1": aA._delta1, "delta2": aA._delta2}
+        if aA._fit is not None:
+            if orbit_class not in _MOTIONS:
+                raise ValueError(
+                    "from_forward requires orbit_class= for an instance with "
+                    f"delta1='fit' and delta2='fit': one of {', '.join(_MOTIONS)}"
+                )
+            family = family.complete(orbit_class)
+        elif family is not None:
+            if orbit_class not in (None, aA._class):
+                raise ValueError(
+                    "orbit_class= is not that of the family of this instance"
+                )
+            orbit_class = aA._class
+        elif aA._model is None and not _uses_own_foci(aA):
+            raise ValueError(
+                "This actionAngleStaeckelTriaxial instance uses a different Staeckel "
+                "potential for each point along an orbit, such that it has no inverse; "
+                "set it up with delta1='fit' and delta2='fit', or set up an "
+                "actionAngleStaeckelTriaxialInverse instance and use "
+                "actionAngleStaeckelTriaxial.from_inverse"
+            )
+        if family is not None:
+            setup.update(setup_interp=True, _family=family)
+        if aA._roSet:
+            kwargs.setdefault("ro", aA._ro)
+        if aA._voSet:
+            kwargs.setdefault("vo", aA._vo)
+        return cls(
+            pot=aA._pot,
+            rotation=aA._rotation,
+            orbit_class=orbit_class,
+            **setup,
+            **kwargs,
+        )
 
     def _possible_classes(self, j):
         """The orbit classes that tori with actions j can have from their signs: only the
@@ -1055,7 +1145,18 @@ class _Family:
     is close to logarithmic above the height over which the potential changes, which can
     be small for disks."""
 
-    def __init__(self, aA, orbit_class, Rmin, Rmax, nR, nshape, fit=False, ref=None):
+    def __init__(
+        self,
+        aA,
+        orbit_class,
+        Rmin,
+        Rmax,
+        nR,
+        nshape,
+        fit=False,
+        ref=None,
+        forward=False,
+    ):
         self._motions = _MOTIONS[orbit_class]
         self._inner = orbit_class == "inner long-axis tube"
         self.Dx, self.Dy, self.d1 = _foci(aA)
@@ -1093,6 +1194,27 @@ class _Family:
                 "focal lengths"
                 + ("" if fit else " (delta1='fit' and delta2='fit' may work)")
             )
+        self._pot, self._energy = aA._pot, None
+        # starting points for the labels of tori with given actions
+        t = self._tori(x)
+        self._nodes = (x, t["J"], t["dxdJ"])
+        self._last = (None, None)
+        # (for (x,v) -> (J,theta), the energy is only set up if it is necessary)
+        self._complete = False
+        if not forward:
+            self.complete()
+
+    def complete(self):
+        """Set up the energy and check the frequencies, if this was not done yet"""
+        if not self._complete:
+            if self._energy is None:
+                self._set_energy()
+            self._check_grid()
+            self._complete = True
+
+    def _set_energy(self):
+        """Set up the energy as a function of the labels"""
+        nR, nshape = self._n[:2]
         # The frequencies are the derivatives of the energy, so it has to be accurate
         # between tori: add the difference between the mean of the Hamiltonian over each
         # torus and the energy of its Staeckel model. This is singular at the
@@ -1100,14 +1222,9 @@ class _Family:
         z = self._grid(self._nenergy)
         self._energy = numpy.linalg.lstsq(
             self._basis(z, self._nenergy)[0],
-            self._energy_differences(aA._pot, z),
+            self._energy_differences(self._pot, z),
             rcond=1e-14,
         )[0]
-        # starting points for the labels of tori with given actions
-        t = self._tori(x)
-        self._nodes = (x, t["J"], t["dxdJ"])
-        self._last = (None, None)
-        self._check_grid()
 
     def _grid(self, n):
         """The labels at the Chebyshev nodes"""
@@ -1773,7 +1890,10 @@ class _Family:
 
     def _frequencies(self, t, energy=None):
         """The derivatives of the energy with respect to the actions"""
-        energy = self._energy if energy is None else energy
+        if energy is None:
+            if self._energy is None:
+                self._set_energy()
+            energy = self._energy
         dEdx = t["dEdx"] + self._basis(t["x"], self._nenergy)[1] @ energy
         return get_namespace(dEdx).einsum("plj,lp->jp", t["dxdJ"], dEdx)
 
@@ -1862,16 +1982,17 @@ class _Family:
 
     # the torus through a point
 
-    def invert(self, y, p, signs, limits, nout=9):
+    def invert(self, y, p, signs, limits, nout=9, search=True):
         """The first nout of (J,Omega,theta), NaN if there is no torus of the family, at coordinates
         (u,p,q) and momenta y and p for a point reflected to x,y,z >= 0 by signs, from
-        the limits of (u,p,q) in a similar potential"""
+        the limits of (u,p,q) in a similar potential; without search, only for tori that
+        are found directly from these limits"""
         # the tori: p_k^2(y_k;x) = p_k^2
         point = numpy.array([y, p])
         if self._foci_rule is not None:
             foci = (self.d1, self.Dy)
             point = numpy.array([_position(y, *foci), _velocity(y, p, *foci)])
-        x, bad = self._find_torus(point, limits)
+        x, bad = self._find_torus(point, limits, search)
         t = self._tori(x, integrals=nout > 3)
         y, p = self._point(point, t["variables"][3:])
         # the coordinates and momenta for the positive sense of rotation
@@ -1987,12 +2108,12 @@ class _Family:
                 dp2 = dp2 + change[:, None] * chain[3 + f]
         return diff, dp2
 
-    def _find_torus(self, point, limits):
+    def _find_torus(self, point, limits, search=True):
         """The labels of the tori through the points, and whether there are none, with
         Newton's method from the labels that correspond to the limits and then from the
         tori of the grid that are closest"""
         x, bad = self._newton_torus(point, self._limits_labels(limits))
-        nodes, todo = self._nodes[0], numpy.flatnonzero(bad)
+        nodes, todo = self._nodes[0], numpy.flatnonzero(bad & search)
         n = nodes.shape[1]
         # (a number of points at a time, to limit the memory)
         for i in range(0, len(todo), 64):
@@ -2412,13 +2533,8 @@ class _Families:
         """_Family.invert, first for the family of the class with the limits, and then
         for the others if this has no torus through a point"""
         out = numpy.full((nout, len(y[0])), numpy.nan)
-        radial, around_x = limits[0][0] > 0.0, limits[2][1] >= _HALFPI
         y, p = numpy.array(y), numpy.array(p)
-        likely = [
-            (radial == (f._motions[0] == "radial"))
-            & (around_x == (f._motions[2] == "rotation"))
-            for f in self._families
-        ]
+        likely = [_likely(f._motions, limits) for f in self._families]
         for first in (True, False):
             for family, this in zip(self._families, likely):
                 idx = numpy.flatnonzero(numpy.isnan(out[0]) & (this == first))
@@ -2431,6 +2547,101 @@ class _Families:
                         nout,
                     )
         return out
+
+
+def _likely(motions, limits):
+    """Whether points with these limits of (u,p,q) are of the class with the motions"""
+    return ((limits[0][0] > 0.0) == (motions[0] == "radial")) & (
+        (limits[2][1] >= _HALFPI) == (motions[2] == "rotation")
+    )
+
+
+class _FamiliesOnDemand:
+    """The families of all orbit classes for (x,v) -> (J,theta), each set up when it is
+    first necessary. The output does not depend on which families are already set up"""
+
+    def __init__(self, setup, set_up=None):
+        # (set_up gives a family derivatives with respect to the parameters of the
+        # potential, on jax/torch)
+        self._setup, self._families = setup, {}
+        self._set_up = set_up
+
+    def _get(self, orbit_class):
+        """The family of a class, or the error if the potential does not have it"""
+        if orbit_class not in self._families:
+            try:
+                with use("numpy", force=True):
+                    self._families[orbit_class] = self._setup(orbit_class)
+            except RuntimeError as err:
+                self._families[orbit_class] = err
+        return self._families[orbit_class]
+
+    def backend(self, orbit_class):
+        """The family of a class for jax/torch, with its energy"""
+        family = self._get(orbit_class)
+        if isinstance(family, RuntimeError):
+            return family
+        with use("numpy", force=True):
+            if family._energy is None:
+                family._set_energy()
+        return family if self._set_up is None else self._set_up(family)
+
+    def complete(self, orbit_class):
+        """The family of a class for (J,theta) -> (x,v)"""
+        family = self._get(orbit_class)
+        if isinstance(family, RuntimeError):
+            raise family
+        with use("numpy", force=True):
+            family.complete()
+        return family if self._set_up is None else self._set_up(family)
+
+    @staticmethod
+    def warn_failed(orbit_class, err):
+        warnings.warn(
+            f"The fit for the {orbit_class} class failed, so its points are "
+            f"transformed with constant focal lengths: {err}",
+            galpyWarning,
+        )
+
+    def invert(self, y, p, signs, limits, nout=9):
+        """_Family.invert, first for the family of the class with the limits, and then
+        for the others if no torus is found through a point: close to a boundary between
+        classes, the class of the limits is often not that of the torus. This is not
+        done for orbits with sizes that are well outside of the range of the families.
+        A slower search that does not start from the limits finds the torus of less than
+        one in a hundred additional points, so it is not used"""
+        out = numpy.full((nout, len(y[0])), numpy.nan)
+        y, p = numpy.array(y), numpy.array(p)
+        likely = {c: _likely(motions, limits) for c, motions in _MOTIONS.items()}
+        inside = numpy.ones(len(y[0]), dtype=bool)
+        for first in (True, False):
+            for orbit_class in _MOTIONS:
+                idx = numpy.flatnonzero(
+                    numpy.isnan(out[0]) & (likely[orbit_class] == first) & inside
+                )
+                if len(idx) == 0:
+                    continue
+                family = self._get(orbit_class)
+                if isinstance(family, RuntimeError):
+                    if first:
+                        self.warn_failed(orbit_class, family)
+                    continue
+                lims = [[lim[idx] for lim in ls] for ls in limits]
+                out[:, idx] = family.invert(
+                    y[:, idx], p[:, idx], signs[:, idx], lims, nout, search=False
+                )
+                if first:
+                    size = family._limits_labels(lims)[0]
+                    inside[idx] = (size > family._lo[0] - _SIZEMARGIN) & (
+                        size < family._hi[0] + _SIZEMARGIN
+                    )
+        return out
+
+
+class _TriaxialRules(actionAngleStaeckelTriaxialInverse):
+    """Fitted focal lengths for actionAngleStaeckelTriaxial"""
+
+    _forward = True
 
 
 class _FociFit:
@@ -2924,6 +3135,17 @@ def _estimate_foci(pot, rotation, Rmin, Rmax):
         delta0=0.05 * Rmin,
         rotation=rotation,
         use_physical=False,
+    )
+
+
+def _uses_own_foci(aA):
+    """Whether an actionAngleStaeckelTriaxial instance uses the focal lengths of a
+    potential of Staeckel form"""
+    own = _focal_lengths_of(aA._pot, aA._rotation is not None)
+    return all(
+        o is not None
+        and numpy.all(numpy.fabs(as_numpy(d) - as_numpy(o)) <= 1e-14 * as_numpy(o))
+        for d, o in zip((aA._delta1, aA._delta2), own)
     )
 
 
