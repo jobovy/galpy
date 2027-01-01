@@ -29,6 +29,8 @@
 #endif
 #include <integrateFullOrbit.h>
 #include <actionAngle.h>
+// Orbits whose turning points lie beyond this are considered unbound
+#define _MAXTURN 1e6
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -3958,6 +3960,12 @@ void calcAnglesStaeckel(int ndata,
   free(paramsv);
   gsl_integration_glfixed_table_free ( T );
 }
+//Factor by which the tolerances at the turning points increase when the terms
+//of the momentum squared are so large that round-off exceeds the tolerances
+static inline double turnScale(double sinx,double tol,double E,double Lz22delta){
+  double sin2x= sinx * sinx;
+  return fmax(1.,tol * ( fabs(E) * sin2x + Lz22delta / sin2x ));
+}
 void calcUminUmax(int ndata,
 		  double * umin,
 		  double * umax,
@@ -3981,7 +3989,7 @@ void calcUminUmax(int ndata,
 #else
   nthreads = 1;
 #endif
-  double peps, meps;
+  double peps, meps, scale, circscale;
   gsl_function * JRRoot= (gsl_function *) malloc ( nthreads * sizeof(gsl_function) );
   struct JRStaeckelArg * params= (struct JRStaeckelArg *) malloc ( nthreads * sizeof (struct JRStaeckelArg) );
   //Setup solver
@@ -4000,7 +4008,7 @@ void calcUminUmax(int ndata,
   UNUSED int chunk= CHUNKSIZE;
   gsl_set_error_handler_off();
 #pragma omp parallel for num_threads(nthreads) schedule(static,chunk)				\
-  private(tid,ii,iter,status,u_lo,u_hi,meps,peps)				\
+  private(tid,ii,iter,status,u_lo,u_hi,meps,peps,scale,circscale)		\
   shared(umin,umax,JRRoot,params,s,ux,delta,E,Lz,I3U,u0,sinh2u0,v0,sin2v0,potu0v0,max_iter)
   for (ii=0; ii < ndata; ii++){
 #ifdef _OPENMP
@@ -4023,7 +4031,10 @@ void calcUminUmax(int ndata,
     //Find starting points for minimum
     peps= GSL_FN_EVAL(JRRoot+tid,*(ux+ii)+0.000001);
     meps= GSL_FN_EVAL(JRRoot+tid,*(ux+ii)-0.000001);
-    if ( fabs(GSL_FN_EVAL(JRRoot+tid,*(ux+ii))) < 0.0000001 && peps*meps < 0. ){ //we are at umin or umax
+    //The terms are proportional to 1/delta^2, and so is their round-off
+    scale= turnScale(sinh(*(ux+ii)),0.00001,(params+tid)->E,(params+tid)->Lz22delta);
+    circscale= turnScale(sinh(*(ux+ii)),0.001,(params+tid)->E,(params+tid)->Lz22delta);
+    if ( fabs(GSL_FN_EVAL(JRRoot+tid,*(ux+ii))) < 0.0000001 * scale && peps*meps < 0. ){ //we are at umin or umax
       if ( peps < 0. && meps > 0. ) {//umax
 	//The point lies within 1e-6 of umax. Adopting the point itself as
 	//the turning point is fine for the actions (an O(eps) endpoint
@@ -4114,7 +4125,7 @@ void calcUminUmax(int ndata,
 	}
 	u_lo= *(ux+ii) + 0.000001;
 	u_hi= 1.1 * (*(ux+ii) + 0.000001);
-	while ( GSL_FN_EVAL(JRRoot+tid,u_hi) >= 0. && u_hi < asinh(37.5/ *(delta+ii*delta_stride))) {
+	while ( GSL_FN_EVAL(JRRoot+tid,u_hi) >= 0. && u_hi < asinh(_MAXTURN/ *(delta+ii*delta_stride))) {
 	  u_lo= u_hi; //this makes sure that brent evaluates using previous
 	  u_hi*= 1.1;
 	}
@@ -4147,7 +4158,7 @@ void calcUminUmax(int ndata,
 	*(umax+ii) = gsl_root_fsolver_root ((s+tid)->s);
       }
     }
-    else if ( fabs(peps) < 0.00000001 && fabs(meps) < 0.00000001 && peps <= 0 && meps <= 0 ) {//circular
+    else if ( fabs(peps) < 0.00000001 * circscale && fabs(meps) < 0.00000001 * circscale && peps <= 0 && meps <= 0 ) {//circular
 	*(umin+ii) = *(ux+ii);
 	*(umax+ii) = *(ux+ii);
     }
@@ -4188,7 +4199,7 @@ void calcUminUmax(int ndata,
       //Find starting points for maximum
       u_lo= *(ux+ii);
       u_hi= 1.1 * *(ux+ii);
-      while ( GSL_FN_EVAL(JRRoot+tid,u_hi) > 0. && u_hi < asinh(37.5/ *(delta+ii*delta_stride))) {
+      while ( GSL_FN_EVAL(JRRoot+tid,u_hi) > 0. && u_hi < asinh(_MAXTURN/ *(delta+ii*delta_stride))) {
 	u_lo= u_hi; //this makes sure that brent evaluates using previous
 	u_hi*= 1.1;
       }
@@ -4298,7 +4309,9 @@ void calcVmin(int ndata,
       //orbits depending on the last bits of the potential.
       *(vmin+ii)= 0.5 * M_PI;
     }
-    else if ( fabs(GSL_FN_EVAL(JzRoot+tid,*(vx+ii))) < 0.0000001
+    else if ( fabs(GSL_FN_EVAL(JzRoot+tid,*(vx+ii)))
+	      < 0.0000001 * turnScale(sin(*(vx+ii)),0.00001,(params+tid)->E,
+				      (params+tid)->Lz22delta)
 	      && GSL_FN_EVAL(JzRoot+tid,
 			     fmax(( ( *(vx+ii) > 0.5 * M_PI ) ?
 				    M_PI - *(vx+ii): *(vx+ii) ) - 0.000001,

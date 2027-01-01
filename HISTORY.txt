@@ -658,7 +658,11 @@ at release.]
 - ``SoftenedNeedleBarPotential``: positions can be arrays when the time is a
   single number.
 
-- [slot 83]
+- The actions, frequencies, and angles that ``actionAngleStaeckel`` and
+  ``actionAngleAdiabatic`` compute in C are correct for bound orbits that go
+  beyond 37.5 times the distance scale ``ro`` (they were those of an unbound
+  orbit) and, for ``actionAngleStaeckel`` with a very small focal length, for
+  orbits that start exactly at a turning point (#2479, #2482).
 
 - [slot 84]
 

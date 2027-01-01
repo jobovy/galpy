@@ -17528,3 +17528,53 @@ def test_orbit_along_the_axis_c():
     E = as_numpy(o.vz(ts) ** 2.0 / 2.0 + pot(0.0, o.z(ts)))
     assert numpy.amax(numpy.fabs(E - E[0])) < 1e-9
     return None
+
+
+@pytest.mark.parametrize("type", ["staeckel", "adiabatic"])
+def test_actions_large_apocenter(type):
+    # Bound orbits with apocenters beyond 37.5 were unbound for the actions in C
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    vescs = numpy.array([0.9, 0.96, 0.98]) * float(MWPotential2014.vesc(1.0))
+    o = Orbit(numpy.array([[1.0, 0.8 * v, 0.55 * v, 0.0, 0.2 * v, 0.0] for v in vescs]))
+    kwargs = {"pot": MWPotential2014, "type": type}
+    if type == "staeckel":
+        kwargs["delta"] = 0.45
+    assert o[-1].rap(analytic=True, **kwargs) > 100.0
+    actions = [
+        [as_numpy(getattr(o, j)(c=c, **kwargs)) for j in ("jr", "jz")]
+        for c in (True, False)
+    ]
+    assert numpy.all(actions[0][0] < 1000.0)
+    numpy.testing.assert_allclose(actions[0], actions[1], rtol=1e-4)
+    # unbound
+    unbound = Orbit([1.0, 1.1 * vescs[-1], 0.5, 0.0, 0.2, 0.0])
+    assert numpy.isnan(float(unbound.jr(c=True, **kwargs)))
+
+
+def test_actions_turning_points_small_delta():
+    # Orbits that start at a radial or vertical turning point, for focal lengths as
+    # small as those that estimateDeltaStaeckel finds for a spherical potential:
+    # round-off gave 9999.99 or wrong actions
+    from galpy.actionAngle import actionAngleIsochrone, actionAngleStaeckel
+    from galpy.potential import IsochronePotential
+
+    ip = IsochronePotential(amp=1.0, b=0.7)
+    R = numpy.geomspace(0.01, 30.0, 301)
+    zero = numpy.zeros_like(R)
+    vc = numpy.array([float(ip.vcirc(r)) for r in R])
+    for vR, vT, z, vz in (
+        (zero, 0.8 * vc, zero, 0.3 * vc),  # apocenter
+        (zero, 1.1 * vc, zero, 0.3 * vc),  # pericenter
+        (0.3 * vc, 0.5 * vc, 0.5 * R, -0.15 * vc),  # largest height
+        (zero, vc, zero, zero),  # circular
+        (zero, 0.6 * vc, zero, 0.8 * vc),  # inclined circular
+    ):
+        true = actionAngleIsochrone(ip=ip)(R, vR, vT, z, vz)
+        for delta in (1e-6, 1e-4):
+            aAS = actionAngleStaeckel(pot=ip, delta=delta, c=True)
+            for j, jtrue in zip(aAS(R, vR, vT, z, vz), true):
+                numpy.testing.assert_allclose(
+                    as_numpy(j) / R / vc, as_numpy(jtrue) / R / vc, atol=1e-4
+                )
