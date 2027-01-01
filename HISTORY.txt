@@ -484,7 +484,11 @@ at release.]
   method on the invariance equation, started from the torus of the Staeckel
   approximation (actionAngleStaeckelInverse, with a focal length that is
   estimated, given, a rule delta(E, Lz, f), or fitted for a family with
-  delta='fit'). Also on the jax and PyTorch
+  delta='fit'; a torus that does not converge from the estimated focal
+  length starts again from that at which the energy varies least over the
+  start, and then from the fitted torus of the integrated orbit with the
+  actions asked for, which is announced with a warning and skipped with
+  orbit_start=False). Also on the jax and PyTorch
   backends, with derivatives with respect to the actions, the angles, and the
   potential's parameters. Actions within a resonance's island, where the
   potential has no such torus, give the torus of the potential without the

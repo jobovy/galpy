@@ -15,6 +15,7 @@
 #   vertical angle and in a Kepler-like anomaly of the radial angle, in
 #   which the series of an eccentric torus is short.
 ###############################################################################
+import contextlib
 import copy
 import math
 import warnings
@@ -22,7 +23,7 @@ from math import gcd
 
 import numpy
 from numpy.polynomial import chebyshev
-from scipy import integrate, interpolate
+from scipy import integrate, interpolate, linalg, optimize
 
 from ..backend import (
     as_numpy,
@@ -63,7 +64,7 @@ from ..potential.Potential import (
     _pot_data_namespace,
     _pot_grad_namespace,
 )
-from ..util import conversion, galpyWarning
+from ..util import conversion, galpyWarning, galpyWarningVerbose
 from .actionAngleInverse import actionAngleInverse
 from .actionAngleStaeckel import _focal_length_of, estimateDeltaStaeckel
 from .actionAngleStaeckelInverse import actionAngleStaeckelInverse
@@ -111,6 +112,85 @@ def _resonances_of(modes):
     bases = sorted({(n // gcd(n, abs(m)), m // gcd(n, abs(m))) for n, m in modes})
     k = range(len(bases))
     return bases, [(b, c) for b in k for c in k[b + 1 :]]
+
+
+def _fit_orbit(orbit, e, shear, maxmodes, tol=1e-6):
+    """The torus of an orbit (a _SeedOrbit that starts at a pericenter in
+    the plane z = 0, moving up) as a Fourier series in the radial anomaly
+    tau and the sheared vertical angle zeta = theta_z - g(tau) -> the
+    frequencies (Omega_R, Omega_z), the coefficients [4, radial modes,
+    vertical modes] of (R, z, p_R, p_z), the mode numbers of both, and the
+    rms residual of the fit; None when the orbit does not cross the lines
+    of the fit in turn. The frequencies are those of the largest lines of r(t) and z(t), which are located next
+    to the mean rates of the apocenters and of the upward crossings of the
+    plane; the series is a least-squares fit in tau on each of a set of
+    lines of constant zeta, which the orbit crosses once per vertical
+    period, and a Fourier transform over the lines. The modes of each
+    angle are doubled, up to maxmodes, while the outer quarter of them is
+    above tol relative to the largest"""
+    tc = orbit.section(2048)[0]
+    ts = numpy.linspace(0.0, tc[-1], 64 * len(tc) + 1)
+    X = orbit._xv(ts)
+    r = numpy.hypot(X[0], X[1])
+    ka = numpy.flatnonzero((r[1:-1] > r[:-2]) & (r[1:-1] >= r[2:])) + 1
+    win = numpy.sin(numpy.pi * numpy.arange(len(ts)) / (len(ts) - 1)) ** 4
+
+    def line(x, period):
+        x = (x - x.mean()) * win
+        om = 2.0 * numpy.pi / period
+        return optimize.minimize_scalar(
+            lambda o: -numpy.abs((x * numpy.exp(-1j * o * ts)).sum()),
+            bounds=(om - 6.0 / ts[-1], om + 6.0 / ts[-1]),
+            method="bounded",
+            options=dict(xatol=1e-13 * om),
+        ).x
+
+    Oz = line(X[1], numpy.polyfit(numpy.arange(len(tc)), tc, 1)[0])
+    Or = line(r, numpy.polyfit(numpy.arange(len(ka)), ts[ka], 1)[0])
+    bound = numpy.fabs(_shear(shear, numpy.linspace(0.0, 2.0 * numpy.pi, 257))).max()
+    Mr, Np = 32, 64
+    while True:
+        # the times at which the orbit is on the lines zeta = 2 pi j / Np,
+        # over enough vertical periods to cover the radial anomaly
+        nl = int(4 * (2 * Mr + 1) / max(1.0 - e, 0.25))
+        target = (
+            2.0 * numpy.pi * numpy.add.outer(numpy.arange(nl), numpy.arange(Np) / Np)
+        )
+        t = target / Oz
+        for _ in range(8):
+            tau = _anomaly(e, Or * t)
+            t = t - (Oz * t - _shear(shear, tau) - target) / (
+                Oz - _shear(shear, tau, deriv=True) * Or / (1.0 - e * numpy.cos(tau))
+            )
+        if not numpy.fabs(Oz * t - target).max() < 2.0 * bound + 1e-8:
+            # the orbit does not cross the lines one after the other (the
+            # iteration for the times then runs away)
+            return None
+        X = orbit._xv(t.ravel()).reshape((4,) + t.shape)
+        k = numpy.arange(-Mr, Mr + 1)
+        C = numpy.empty((4, 2 * Mr + 1, Np), dtype="complex")
+        res = numpy.empty(X.shape)
+        for j in range(Np):
+            A = numpy.exp(1j * numpy.outer(_anomaly(e, Or * t[:, j]), k))
+            C[:, :, j] = linalg.lstsq(
+                A, X[:, :, j].T.astype("complex"), lapack_driver="gelsy"
+            )[0].T
+            res[:, :, j] = (numpy.einsum("lk,ck->cl", A, C[:, :, j]) - X[:, :, j]).real
+        res = numpy.sqrt((res**2).mean())
+        c = numpy.fft.fft(C, axis=2) / Np
+        m = numpy.fft.fftfreq(Np, 1.0 / Np)
+        a = numpy.abs(c)
+        tails = (
+            a[:, numpy.fabs(k) > 0.75 * Mr].max() / a.max(),
+            a[:, :, numpy.fabs(m) > 0.375 * Np].max() / a.max(),
+        )
+        new = tuple(
+            min(2 * n, mx) if tail > tol else n
+            for n, mx, tail in zip((Mr, Np), (maxmodes[0], 4 * maxmodes[1]), tails)
+        )
+        if new == (Mr, Np):
+            return numpy.array([Or, Oz]), c, k, m, res
+        Mr, Np = new
 
 
 class _TorusGrid:
@@ -1954,6 +2034,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         maxiter=20,
         cut=1e-3,
         resonance_band=None,
+        orbit_start=True,
         ro=None,
         vo=None,
     ):
@@ -1994,6 +2075,8 @@ class actionAngleLiftInverse(actionAngleInverse):
             Fourier modes whose divisor n . Omega is smaller than cut times the size of the frequencies are left out of a Newton step.
         resonance_band : float, optional
             If set, a torus is set up at any actions, also at a resonance: a Fourier mode whose divisor d = n . Omega is within resonance_band times the size of the frequencies of zero is tied to that mode of the torus of the Staeckel approximation, smoothly and fully at d = 0, and no mode is left out (cut is not used). The modes outside the band obey the invariance equation itself, so that away from resonances the torus is that of the potential to within the modes inside the band that it holds; near a resonance it is a torus close to the orbits, and invariance_error tells how far it is from one of the potential; the iteration stops when a step changes the torus by less than ten times tol. Derivatives (hessianFreqs and those of jax/torch) hold the tied modes fixed. For tori from start="staeckel", without resonant_terms unless setup_interp. With setup_interp, the modes (n_R, n_z) up to n_R = 16 whose divisor comes within 2.5 resonance_band of zero at any node are tied at all nodes (resonances returns them), so that the family is smooth across the resonances in its box; its tori are then those of the potential without the terms of these resonances. With setup_interp and resonant_terms as well, each node's torus is taken further, to the torus that satisfies the invariance equation apart from the terms of all multiples of the tied resonances and of those of resonant_terms: on the family's tori the Hamiltonian is then a function of the resonant angles of these resonances alone, to within the interpolation between the nodes, the tied modes are not restored, and a node counts as converged by its invariance error without these terms (nmodes should resolve the vertical angle well; resonances returns the resonances).
+        orbit_start : bool, optional
+            If True (default), a torus that does not converge from the Staeckel approximation (with automatic modes) is set up from the torus of an integrated orbit, fitted and moved to the actions asked for; this can take minutes for a torus and is announced with a warning. If False, this is skipped and such a torus is returned with the warning of the earlier starts.
         ro : float or Quantity, optional
             Distance scale for translation into internal units (default from configuration file).
         vo : float or Quantity, optional
@@ -2003,6 +2086,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         -----
         - 2026-12-06 - Written - Bovy (UofT)
         - 2026-12-22 - Added resonance_band - Bovy (UofT)
+        - 2026-12-28 - Added orbit_start - Bovy (UofT)
         """
         actionAngleInverse.__init__(self, ro=ro, vo=vo)
         if pot is None:
@@ -2020,7 +2104,8 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._nmodes, self._oversample, self._shear = nmodes, oversample, shear
         self._maxmodes, self._mode_tol = maxmodes, mode_tol
         self._tol, self._maxiter, self._cut = tol, maxiter, cut
-        self._band, self._pinned = resonance_band, ()
+        self._band, self._orbit_start = resonance_band, orbit_start
+        self._pinned = ()
         self._charts = {}
         if resonance_band is not None and (
             start != "staeckel" or (resonant_terms and not setup_interp)
@@ -2071,9 +2156,20 @@ class actionAngleLiftInverse(actionAngleInverse):
         self._jrs, self._Lzs, self._jzs = (
             numpy.array(t, dtype="float").ravel() for t in (jrs, Lzs, jzs)
         )
+        self._check_positive(self._jrs, self._jzs)
         self._tori = self._setup_tori(
             self._jrs, self._Lzs, self._jzs, delta, start, order
         )
+
+    @staticmethod
+    def _check_positive(jrs, jzs):
+        """Raise an error for J_R or J_z that are not positive (where known)"""
+        if any(concretely_true((t <= 0.0).any()) for t in (jrs, jzs)):
+            raise ValueError(
+                "jrs= and jzs= must be positive: tori with J_R = 0 or J_z = 0 "
+                "have fewer angles and are not lifted; use a small action "
+                "instead (e.g., 1e-6 of L_z)"
+            )
 
     def _parse_delta(self, delta, n):
         """The focal length that each of n tori starts from (None, a rule, and
@@ -2881,6 +2977,189 @@ class actionAngleLiftInverse(actionAngleInverse):
             self._start_pot(), xp.reshape(K[0], (-1,)), xp.reshape(K[1], (-1,))
         )
 
+    def _orbit_torus(self, jr, Lz, jz, delta, e):
+        """The torus with these actions from that of an orbit: the pericenter
+        in the plane whose orbit has these actions is searched for from
+        that of the torus of the Staeckel approximation, with the actions of
+        integrated orbits (_SeedOrbit.actions); the torus of that orbit is
+        fitted (_fit_orbit), made a solution of the invariance equation at
+        its own actions, and moved to the actions asked for, started from
+        its displacement along its normal vectors -> the iteration, the
+        torus, its frequencies, and the errors of the iterates, or None
+        when no orbit has these actions (inside a resonance), the orbit has
+        no torus, or the actions are not reached"""
+        # (imported here: that module imports this one)
+        from .actionAngleIslandInverse import _SeedOrbit
+
+        J = numpy.array([jr, jz])
+
+        def more(G, K, tol):
+            return tuple(
+                min(2 * n, mx) if t > tol else n
+                for n, mx, t in zip((G.Mr, G.Mz), self._maxmodes, G.tails(K))
+            )
+
+        def refine(torus, K, J, limit):
+            # the iteration at each number of modes, while it gets below limit
+            errs = numpy.empty(0)
+            while True:
+                K, Om, err, _ = torus.lift(K, J, self._tol, self._maxiter, self._cut)
+                errs = numpy.append(errs, err)
+                new = more(torus.G, K, self._mode_tol)
+                if new == (torus.G.Mr, torus.G.Mz) or not err[-1] < limit:
+                    return torus, K, Om, errs
+                G = _TorusGrid(new, self._oversample, *e)
+                torus, K = _LiftedTorus(self._pot, Lz, G), torus.G.resample(K, G)
+
+        def seed(x0):
+            # the torus of the orbit through the pericenter x0 = (R, p_z) in
+            # the plane -> the iteration, the torus, its frequencies, and
+            # the errors of the iterates, or None when the orbit has none
+            fit = _fit_orbit(
+                _SeedOrbit(self._pot, [x0[0], 0.0, Lz / x0[0], 0.0, x0[1]]),
+                *e,
+                self._maxmodes,
+            )
+            if fit is None:
+                return None
+            Om, c, k, m, _ = fit
+            # the fitted series on the grid, with modes that hold it: those whose
+            # outer quarter is below a hundred times the tolerance of the modes
+            a = numpy.abs(c).max(axis=0)
+            big = a > 100.0 * self._mode_tol * a.max()
+            modes = tuple(
+                int(min(mx, 32 * 2 ** max(numpy.ceil(numpy.log2(n / 24.0)), 0)))
+                for n, mx in zip(
+                    (
+                        numpy.fabs(k)[big.any(axis=1)].max(),
+                        numpy.fabs(m)[big.any(axis=0)].max(),
+                    ),
+                    self._maxmodes,
+                )
+            )
+            G = _TorusGrid(modes, self._oversample, *e)
+            keep = numpy.fabs(m) < min(G.Nz, len(m)) / 2.0
+            K = numpy.zeros((4, G.Nr, G.Nz), dtype="complex")
+            K[:, :, m[keep].astype("int")] = numpy.einsum(
+                "ik,ckm->cim",
+                numpy.exp(2j * numpy.pi * numpy.outer(numpy.arange(G.Nr), k) / G.Nr),
+                c[:, :, keep],
+            )
+            K = G.trunc(numpy.fft.ifft(K, axis=2).real * G.Nz)
+            torus = _LiftedTorus(self._pot, Lz, G)
+            return refine(torus, K, torus.actions(K), numpy.inf)
+
+        def march(torus, K, Om, errs):
+            # the torus moved toward the actions asked for -> the last torus
+            # and whether it is there
+            J0 = torus.actions(K)
+            # (a step is accepted at the level of the orbit's torus)
+            accept = max(1e-7, 2.0 * errs[-1])
+            f, h = 0.0, 1.0
+            while f < 1.0 and h > 0.1:
+                Jn = J0 + (J - J0) * min(f + h, 1.0)
+                tn, Kn, Omn, err = refine(
+                    torus,
+                    torus.G.trunc(
+                        K
+                        + numpy.einsum(
+                            "cj...,j->c...",
+                            torus.torsion(K, Om)[1],
+                            Jn - torus.actions(K),
+                        )
+                    ),
+                    Jn,
+                    accept,
+                )
+                if err[-1] < accept:
+                    torus, K, Om, errs = tn, Kn, Omn, numpy.append(errs, err)
+                    f, h = min(f + h, 1.0), 2.0 * h
+                else:
+                    h = 0.5 * h
+            return (torus, K, Om, errs), f >= 1.0
+
+        def search(x0):
+            # the pericenter whose orbit has the actions asked for, from the
+            # actions of integrated orbits (damped Broyden steps, each
+            # accepted when the actions move as predicted: they jump across
+            # a resonance) -> the pericenter, or None when there is none
+            def actions(x):
+                if not x[0] > 0.0:
+                    return numpy.full(2, numpy.nan)
+                return _SeedOrbit(
+                    self._pot, [x[0], 0.0, Lz / x[0], 0.0, x[1]]
+                ).actions()
+
+            for nudge in ((1.0, 1.0), (1.0, 1.02), (1.0, 0.98), (1.02, 1.0)):
+                x = x0 * numpy.array(nudge)
+                Jx = actions(x)
+                if numpy.isfinite(Jx).all():
+                    break
+            # (a probe or a step that lands on a narrow resonance, where an
+            # orbit has no actions, is replaced by one of another length)
+            B = numpy.empty((2, 2))
+            for i in range(2):
+                for h in (0.02, -0.02, 0.01, -0.01, 0.04):
+                    d = h * x * numpy.eye(2)[i]
+                    B[:, i] = (actions(x + d) - Jx) / d[i]
+                    if numpy.isfinite(B[:, i]).all():
+                        break
+            for _ in range(25):
+                if numpy.fabs(Jx - J).max() < 2e-5:
+                    break
+                dx = numpy.linalg.solve(B, J - Jx)
+                full = dx * min(1.0, 0.2 / numpy.fabs(dx / x).max())
+                for h in (1.0, 0.5, 1.5, 0.25, 2.0, 0.125, 0.0625, 0.03125):
+                    dx = h * full
+                    Jn, moved = actions(x + dx), B @ dx
+                    if (
+                        numpy.fabs(Jn - Jx - moved).max()
+                        < 0.5 * numpy.fabs(moved).max() + 1e-4
+                    ):
+                        break
+                else:
+                    break
+                B += numpy.outer(Jn - Jx - moved, dx) / (dx @ dx)
+                x, Jx = x + dx, Jn
+            # (near enough for the steps from the orbit's torus)
+            return x if numpy.fabs(Jx - J).max() < 2e-4 else None
+
+        x0 = self._staeckel_torus(jr, Lz, jz, delta, _TorusGrid((8, 4), (4, 4), *e))
+        x0 = search(x0[::3, 0, 0])
+        if x0 is None:
+            return None
+        found = seed(x0)
+        if found is not None and found[3][-1] < 5e-6:
+            found, there = march(*found)
+            if there:
+                return found
+        return None
+
+    def _refit_delta(self, jr, Lz, jz):
+        """The focal length at which the energy varies least over the torus
+        of the Staeckel approximation, among focal lengths between a
+        twentieth of and three times the radius of the circular orbit"""
+        G = _TorusGrid((8, 4), (4, 4))
+
+        def spread(lnd):
+            K = self._staeckel_torus(jr, Lz, jz, numpy.exp(lnd), G)
+            E = (
+                evaluatePotentials(self._pot, K[0], K[1], use_physical=False)
+                + 0.5 * (K[2] ** 2 + K[3] ** 2)
+                + 0.5 * Lz**2 / K[0] ** 2
+            )
+            return E.std()
+
+        Rc = rl(self._pot, numpy.fabs(Lz), use_physical=False)
+        return numpy.exp(
+            optimize.minimize_scalar(
+                spread,
+                bounds=numpy.log(Rc * numpy.array([0.05, 3.0])),
+                method="bounded",
+                options=dict(xatol=0.02),
+            ).x
+        )
+
     def _fit_delta(self, jrs, Lzs, jzs, xp, dev):
         """The rule delta(E, Lz, f) of the focal lengths fitted to the tori
         of the Staeckel approximation (actionAngleStaeckelInverse with
@@ -2926,14 +3205,20 @@ class actionAngleLiftInverse(actionAngleInverse):
         with warnings.catch_warnings():
             # the start need not be a converged torus of the approximation
             warnings.simplefilter("ignore", galpyWarning)
-            return actionAngleStaeckelInverse(
-                pot=pot,
-                **({} if delta is None else dict(delta=delta, u0="torus")),
-                jrs=jr,
-                Lzs=xp.abs(Lz),
-                jzs=jz,
-                progressbar=False,
-            )
+            for npt in (32, 64, 128, 256, 512):
+                # (a very eccentric torus needs more harmonics in the maps
+                # of the approximation than their default: its error for too
+                # few of them is only raised for the last number)
+                with contextlib.suppress(*((RuntimeError,) if npt < 512 else ())):
+                    return actionAngleStaeckelInverse(
+                        pot=pot,
+                        **({} if delta is None else dict(delta=delta, u0="torus")),
+                        jrs=jr,
+                        Lzs=xp.abs(Lz),
+                        jzs=jz,
+                        mm_npt=npt,
+                        progressbar=False,
+                    )
 
     def _staeckel_torus(self, jr, Lz, jz, delta, grid, aAI=None):
         """The torus of the Staeckel approximation of focal length delta
@@ -2979,6 +3264,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         of a family)"""
         fixed = nmodes or self._nmodes
         auto, modes = fixed is None, fixed or (32, 32)
+        free = auto and tuple(self._maxmodes) != modes
 
         def more(tails, tol):
             # the modes after doubling those of an angle whose tail is above tol
@@ -2993,7 +3279,7 @@ class actionAngleLiftInverse(actionAngleInverse):
 
         if auto and under_jax_trace(jr, Lz, jz):
             raise ValueError("Tori set up under jax.jit need their modes: set nmodes=")
-        efam = e
+        efam, refit = e, delta is None and not self._staeckel
         if prev is None:
             if xp is numpy:
                 delta, *e = self._start_parameters(jr, Lz, jz, delta)
@@ -3030,11 +3316,11 @@ class actionAngleLiftInverse(actionAngleInverse):
         if self._interp and band is not None:
             band = 0.5 * band if self._terms else self._cut
 
-        def lift(detect):
+        def lift(detect, drop=self._terms):
             # the iteration at each number of modes -> the grid, the torus,
             # its frequencies, the errors of all iterates, the terms left out
             nonlocal modes, converged
-            G, K, errs, drop = G0, K0, None, self._terms
+            G, K, errs = G0, K0, None
             modes = (G0.Mr, G0.Mz)
             while True:
                 torus = _LiftedTorus(self._pot, Lz, G)
@@ -3080,14 +3366,23 @@ class actionAngleLiftInverse(actionAngleInverse):
                 G = _TorusGrid(modes, self._oversample, *e, xp=xp, dev=dev)
                 K = coarse.resample(K, G)
 
-        def failed(errs):
+        def stalled(errs):
             # (not known under a trace)
-            return has_concrete_truth_value(errs[-1]) and concretely_true(
+            return concretely_true(
                 (errs[-1] > 1e3 * self._tol) & (errs[-1] > 0.03 * errs[0])
+            )
+
+        def failed(errs):
+            # (with the modes set by hand, or no more of them allowed than
+            # the torus starts with, a torus that ends at the level of its
+            # truncation is not one that failed)
+            return stalled(errs) or (
+                free and concretely_true(errs[-1] > 1e3 * self._tol)
             )
 
         jrf, Lzf, jzf = (t if xp is numpy else _no_grad(t) for t in (jr, Lz, jz))
         torus, K, Om, errs, resonances = lift(False)
+        kept = False
         if (
             prev is not None
             and has_concrete_truth_value(errs[-1])
@@ -3101,11 +3396,67 @@ class actionAngleLiftInverse(actionAngleInverse):
             other = self._setup_torus(jr, Lz, jz, delta, xp, dev, e=efam, nmodes=nmodes)
             if not errs[-1] < other[0]["errors"][-1]:
                 return other
-        if prev is None and band is None and failed(errs):
+        if prev is None and band is None and failed(errs) and refit and xp is numpy:
+            # the focal length that the potential has along the torus may be
+            # far from that at which the Staeckel approximation is closest
+            # to the torus (e.g., in a potential with very thin disks): then
+            # also from the focal length at which the energy varies least
+            # over the torus of the Staeckel approximation, and the better
+            # of the two
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                other = self._setup_torus(
+                    jr, Lz, jz, self._refit_delta(jr, Lz, jz), e=efam, nmodes=nmodes
+                )
+            caught = [w for w in caught if issubclass(w.category, galpyWarning)]
+            better = other[0]["errors"][-1] < errs[-1]
+            if better and not caught:
+                return other
+            # and then from the torus of an orbit, moved to these actions
+            found = None
+            if auto and self._orbit_start:
+                warnings.warn(
+                    f"The torus (J_R, L_z, J_z) = ({jr}, {Lz}, {jz}) does not "
+                    "converge from the Staeckel approximation: it is now set up "
+                    "from an integrated orbit, which can take minutes "
+                    "(orbit_start=False skips this)",
+                    galpyWarning,
+                )
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", galpyWarningVerbose)
+                    found = self._orbit_torus(jr, Lz, jz, delta, e)
+            if found is not None:
+                torus, K, Om, errs = found
+                kept = True
+                if errs[-1] > 1e3 * self._tol:
+                    # (kept: it follows its orbit; e.g., in a potential
+                    # that is not smooth, whose tori have long series)
+                    warnings.warn(
+                        f"The torus (J_R, L_z, J_z) = ({jr}, {Lz}, {jz}) from the "
+                        f"integrated orbit has an invariance error of {errs[-1]:.1e}"
+                        ", above 1000 tol",
+                        galpyWarning,
+                    )
+            elif better:
+                for w in caught:
+                    warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+                return other
+        elif prev is None and band is None and failed(errs) and refit:
+            # in jax/torch, these starts are made with NumPy: a start carries
+            # no derivative
+            host, state = self._host_torus(jr, Lz, jz, efam, nmodes)
+            e = (state["G"].e, state["G"].shear)
+            G0 = _TorusGrid(
+                (state["G"].Mr, state["G"].Mz), self._oversample, *e, xp=xp, dev=dev
+            )
+            K0 = asarray_on_device(xp, state["K"], dev)
+            torus, K, Om, errs, resonances = lift(False, tuple(host["resonances"]))
+            kept = True
+        if prev is None and band is None and failed(errs) and not kept:
             # near a resonance there may be no torus to converge to: again
             # without the terms of the resonances that are active
             again = lift(True)
-            if set(again[4]) - set(self._terms) and not failed(again[3]):
+            if set(again[4]) - set(self._terms) and not stalled(again[3]):
                 torus, K, Om, errs, resonances = again
                 warnings.warn(
                     f"The torus (J_R, L_z, J_z) = ({jrf}, {Lzf}, {jzf}) lies within the "
@@ -3180,6 +3531,18 @@ class actionAngleLiftInverse(actionAngleInverse):
             and not (prev is None and failed(errs)),
         )
 
+    def _host_torus(self, jr, Lz, jz, e, nmodes):
+        """_setup_torus with NumPy, for a torus with jax/torch actions"""
+        host = copy.copy(self)
+        host._pot = host_copy(self._pot)
+        with use("numpy", force=True):
+            return host._setup_torus(
+                *(_no_grad(t) for t in (jr, Lz, jz)),
+                None,
+                e=None if e is None else (_no_grad(e[0]), tuple(map(_no_grad, e[1]))),
+                nmodes=nmodes,
+            )
+
     def _start_pot(self):
         """The potential of the start (and of its focal length) on a
         backend, which carries no derivative: a host copy of a potential
@@ -3247,6 +3610,7 @@ class actionAngleLiftInverse(actionAngleInverse):
         jrs, Lzs, jzs = (
             xp.reshape(t, (-1,)) for t in xp.broadcast_arrays(jrs, Lzs, jzs)
         )
+        self._check_positive(jrs, jzs)
         tori = self._setup_tori(jrs, Lzs, jzs, delta, start, order, xp, device_of(jrs))
         self._bk = {
             "xp": xp,

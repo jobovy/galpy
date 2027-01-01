@@ -19301,6 +19301,10 @@ def test_actionAngleLiftInverse_setup_errors():
         actionAngleLiftInverse(jrs=0.1, Lzs=1.0, jzs=0.1)
     with pytest.raises(OSError, match="Must specify jrs="):
         actionAngleLiftInverse(pot=MWPotential2014, jrs=0.1, Lzs=1.0)
+    # tori with a zero radial or vertical action are not lifted
+    for jr, jz in [(0.0, 0.1), (0.1, 0.0)]:
+        with pytest.raises(ValueError, match="must be positive"):
+            actionAngleLiftInverse(pot=MWPotential2014, jrs=jr, Lzs=1.0, jzs=jz)
     return None
 
 
@@ -19323,6 +19327,25 @@ def test_actionAngleLiftInverse_unconverged():
     )
     assert numpy.ptp(H) > 1e-4 * numpy.fabs(numpy.mean(H))
     assert aAL.resonances(0.3, 0.6, 0.2) == []
+    return None
+
+
+def test_actionAngleLiftInverse_unconverged_eccentric():
+    # A very eccentric torus needs more harmonics in the maps of the Staeckel
+    # approximation that it starts from than their default: no error then
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import TriaxialHernquistPotential
+    from galpy.util import galpyWarning
+
+    with pytest.warns(galpyWarning, match="did not converge"):
+        actionAngleLiftInverse(
+            pot=TriaxialHernquistPotential(a=1.0, b=1.0, c=0.6, normalize=1.0),
+            jrs=14.0,
+            Lzs=0.05,
+            jzs=0.3,
+            delta=2.2,
+            nmodes=(8, 8),
+        )
     return None
 
 
@@ -19381,6 +19404,190 @@ def test_actionAngleLiftInverse_resonance():
 def _lift_np(out):
     # the outputs of a lifted torus as one numpy array
     return numpy.array([as_numpy(x) for x in out])
+
+
+def test_actionAngleLiftInverse_refit_delta():
+    # A halo torus that does not converge from the torus of the Staeckel
+    # approximation with the focal length estimated along it: the iteration
+    # starts again from the focal length at which the energy varies least
+    # over the torus of the Staeckel approximation, and converges
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    # (whether the first start converges is sensitive to the actions)
+    jr, lz, jz = 0.3243240074211364, 0.1523556301191823, 0.3323965596097079
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        aAL = actionAngleLiftInverse(pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz)
+    assert aAL.invariance_error(jr, lz, jz)[-1] < 1e-6
+    Or, _, Oz = (as_numpy(o) for o in aAL.Freqs(jr, lz, jz))
+    ts = numpy.linspace(0.0, 20.0 * numpy.pi / Or, 1001)
+    o = Orbit([float(x) for x in aAL(jr, lz, jz, 0.3, 0.0, 1.0)])
+    o.integrate(ts, MWPotential2014, method="dop853_c", rtol=1e-12, atol=1e-12)
+    R, _, _, z, _, _ = (
+        as_numpy(x) for x in aAL(jr, lz, jz, 0.3 + Or * ts, 0.0, 1.0 + Oz * ts)
+    )
+    assert numpy.hypot(as_numpy(o.R(ts)) - R, as_numpy(o.z(ts)) - z).max() < 1e-5
+    return None
+
+
+@pytest.mark.parametrize(
+    "potential,J",
+    [
+        ("mw", (0.1004, 0.0598, 0.0001)),
+        # (a torus that needs more radial modes than the first fit holds)
+        ("log", (0.3825, 0.0733, 0.0014)),
+    ],
+)
+def test_actionAngleLiftInverse_orbit_start(potential, J):
+    # Tori that converge neither from the torus of the Staeckel
+    # approximation nor from that with the focal length of least energy
+    # spread: the torus of the orbit through the pericenter of the Staeckel
+    # torus is fitted, made a solution of the invariance equation, and moved
+    # to the actions asked for; orbits then follow the torus
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import LogarithmicHaloPotential, MWPotential2014
+
+    pot, (jr, lz, jz) = (
+        (
+            MWPotential2014
+            if potential == "mw"
+            else LogarithmicHaloPotential(normalize=1.0, q=0.85, core=0.2)
+        ),
+        J,
+    )
+    # (the only warning is the one that announces the orbit)
+    with pytest.warns(galpyWarning) as record:
+        aAL = actionAngleLiftInverse(pot=pot, jrs=jr, Lzs=lz, jzs=jz)
+    raised = [str(w.message) for w in record if w.category is galpyWarning]
+    assert len(raised) == 1 and "from an integrated orbit" in raised[0]
+    assert aAL.invariance_error(jr, lz, jz)[-1] < 1e-8
+    Or, _, Oz = (as_numpy(o) for o in aAL.Freqs(jr, lz, jz))
+    ts = numpy.linspace(0.0, 20.0 * numpy.pi / Or, 1001)
+    o = Orbit([float(x) for x in aAL(jr, lz, jz, 0.3, 0.0, 1.0)])
+    o.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
+    R, _, _, z, _, _ = (
+        as_numpy(x) for x in aAL(jr, lz, jz, 0.3 + Or * ts, 0.0, 1.0 + Oz * ts)
+    )
+    assert numpy.hypot(as_numpy(o.R(ts)) - R, as_numpy(o.z(ts)) - z).max() < 1e-7
+    return None
+
+
+def test_actionAngleLiftInverse_orbit_start_off_and_kept():
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import MWPotential2014
+
+    # with orbit_start=False the orbit is skipped: the torus is then the one
+    # of the earlier starts, with its warning alone
+    jr, lz, jz = 0.1004, 0.0598, 0.0001
+    with pytest.warns(galpyWarning) as record:
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, orbit_start=False
+        )
+    raised = [str(w.message) for w in record if w.category is galpyWarning]
+    assert len(raised) == 1 and "lies within the resonance" in raised[0]
+    assert (7, -4) in aAL.resonances(jr, lz, jz)
+    # the torus from the orbit is kept when its invariance error is above
+    # the level asked for (here with a very small tol; e.g., in a potential
+    # that is not smooth), with a warning that gives its error
+    with pytest.warns(galpyWarning, match="above 1000 tol"):
+        aAL = actionAngleLiftInverse(
+            pot=MWPotential2014, jrs=jr, Lzs=lz, jzs=jz, tol=1e-13
+        )
+    assert 1e-10 < aAL.invariance_error(jr, lz, jz)[-1] < 1e-8
+    assert aAL.resonances(jr, lz, jz) == []
+    return None
+
+
+@pytest.mark.parametrize(
+    "J",
+    [
+        (0.7229, 0.6563, 0.0284),
+        # (a torus that is reached from that of the orbit in more than one step)
+        (0.0823487107084741, 0.04692231947390686, 4.166500767566708e-08),
+    ],
+)
+def test_actionAngleLiftInverse_orbit_start_reseed(J):
+    # A torus that fails from the Staeckel starts and for which the orbit of
+    # the Staeckel torus lies on the other side of a resonance (here 8:7 in
+    # an oblate Hernquist potential): the search for the orbit with the
+    # actions asked for steps over the resonance
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import TriaxialHernquistPotential
+
+    pot = TriaxialHernquistPotential(a=1.0, b=1.0, c=0.6, normalize=1.0)
+    jr, lz, jz = J
+    with pytest.warns(galpyWarning) as record:
+        aAL = actionAngleLiftInverse(pot=pot, jrs=jr, Lzs=lz, jzs=jz)
+    raised = [str(w.message) for w in record if w.category is galpyWarning]
+    assert len(raised) == 1 and "from an integrated orbit" in raised[0]
+    assert aAL.invariance_error(jr, lz, jz)[-1] < 1e-8
+    Om = numpy.array([float(o) for o in aAL.Freqs(jr, lz, jz)])
+    ts = numpy.linspace(0.0, 20.0 * numpy.pi / Om[0], 501)
+    xv = [
+        as_numpy(x)
+        for x in aAL(
+            jr, lz, jz, *(numpy.array([0.3, 0.0, 1.0])[:, None] + Om[:, None] * ts)
+        )
+    ]
+    o = Orbit([float(x[0]) for x in xv])
+    o.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
+    assert (
+        numpy.hypot(as_numpy(o.R(ts)) - xv[0], as_numpy(o.z(ts)) - xv[3]).max() < 1e-7
+    )
+    return None
+
+
+@pytest.mark.parametrize(
+    "pot,J,resonance",
+    [
+        # inside the island of the 4:3 resonance: the torus of the orbit
+        # cannot be moved to these actions
+        ("log", (0.377, 0.3349, 0.2206), (3, -4)),
+        # inside that of the 1:1 resonance: the orbit is trapped and has no
+        # series in the angles of the torus at all
+        ("mw", (0.097, 0.983, 0.0475), (2, -2)),
+        # an orbit close to the plane that passes close to the center does not
+        # cross the lines of constant vertical angle of the fit in turn
+        ("hernquist", (0.3898, 0.074, 0.0013), None),
+        # orbits with commensurate frequencies (40:37) do not trace a curve in
+        # the surface of section: no orbit with these actions
+        ("mw", (0.21530550638526422, 0.04521685424140886, 0.044678166910062135), None),
+        # a chaotic orbit has no series
+        ("mw", (0.09191989973695203, 0.05004819553253653, 0.03345637453842054), None),
+        # for a weakly bound torus the search meets orbits that do not return
+        # to the plane, which have no actions
+        ("hernquist", (8.0, 0.05, 0.5), None),
+    ],
+)
+def test_actionAngleLiftInverse_orbit_start_notorus(pot, J, resonance):
+    # Actions without a torus from an integrated orbit: the torus returned is
+    # the one without the resonant terms, or the last one, with its warning
+    from galpy.actionAngle import actionAngleLiftInverse
+    from galpy.potential import (
+        LogarithmicHaloPotential,
+        MWPotential2014,
+        TriaxialHernquistPotential,
+    )
+
+    pot = {
+        "log": LogarithmicHaloPotential(normalize=1.0, q=0.85, core=0.2),
+        "mw": MWPotential2014,
+        "hernquist": TriaxialHernquistPotential(a=1.0, b=1.0, c=0.6, normalize=1.0),
+    }[pot]
+    # (fewer modes than by default: none of these converges)
+    with pytest.warns(
+        galpyWarning,
+        match="lies within the resonance" if resonance else "did not converge",
+    ):
+        aAL = actionAngleLiftInverse(
+            pot=pot, jrs=J[0], Lzs=J[1], jzs=J[2], maxmodes=(64, 64)
+        )
+    assert resonance is None or resonance in aAL.resonances(*J)
+    return None
 
 
 def test_actionAngleLiftInverse_resonance_band():
