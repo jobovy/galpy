@@ -1569,14 +1569,8 @@ def test_staeckel_turningpoint_parity(backend):
 
 
 # Exactly-planar orbits (z=vz=0, so J_z=0): the vertical turning point snaps to
-# v=pi/2, the J_z derivative panels collapse to zero width, and the frequency
-# determinant det(A)=0. The C path then returns Omegar,Omegaphi=NaN and
-# Omegaz=Inf (IEEE 0/0 and x/0); the vectorised path must reproduce this EXACTLY
-# and deterministically across numpy/jax/torch (the vmin->pi/2 snap makes det(A)
-# identically zero rather than a tiny round-off value that would yield finite
-# garbage). Omegaz=Inf (not NaN) is load-bearing: it keeps the J_z<1e-3
-# frequency substitution from firing, so Omegar stays NaN for the genuinely
-# eccentric radial motion instead of being wrongly overwritten with epifreq.
+# v=pi/2 and the vertical oscillation is that in the limit of small amplitudes, which
+# gives finite frequencies and angles and their derivatives
 def _staeckel_planar_grid():
     Rg = numpy.array([0.7, 0.9, 1.1, 1.3])
     vRg = numpy.array([-0.2, 0.1, 0.25])
@@ -1589,24 +1583,15 @@ def _staeckel_planar_grid():
 _STK_PLANAR = _staeckel_planar_grid()
 
 
-def _kind(x):  # 0=NaN, 1=Inf, 2=finite -- the degeneracy class of a value
-    return numpy.where(numpy.isnan(x), 0, numpy.where(numpy.isinf(x), 1, 2))
-
-
-def test_staeckel_planar_freqs_degenerate_vs_c():
-    # actions stay finite & correct; the degenerate frequencies match the C path
-    # class-for-class (NaN/Inf), and the finite ones agree numerically.
+def test_staeckel_planar_vs_c():
     aF = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=False)
     aC = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=True)
-    jr_f, lz_f, jz_f, Or_f, Op_f, Oz_f = aF.actionsFreqs(*_STK_PLANAR)
-    jr_c, lz_c, jz_c, Or_c, Op_c, Oz_c = aC.actionsFreqs(*_STK_PLANAR)
-    numpy.testing.assert_allclose(jr_f, jr_c, rtol=1e-7, atol=1e-9)
-    assert numpy.all(jz_f == 0.0)
-    for o_f, o_c in ((Or_f, Or_c), (Op_f, Op_c), (Oz_f, Oz_c)):
-        numpy.testing.assert_array_equal(_kind(o_f), _kind(o_c))  # same NaN/Inf/finite
-        fin = numpy.isfinite(o_f) & numpy.isfinite(o_c)
-        if numpy.any(fin):
-            numpy.testing.assert_allclose(o_f[fin], o_c[fin], rtol=1e-6, atol=1e-7)
+    phi = numpy.linspace(0.1, 6.0, len(_STK_PLANAR[0]))
+    out_f = aF.actionsFreqsAngles(*_STK_PLANAR, phi)
+    out_c = aC.actionsFreqsAngles(*_STK_PLANAR, phi)
+    assert numpy.all(out_f[2] == 0.0) and numpy.all(out_f[8] == 0.0)
+    for f, c in zip(out_f, out_c):
+        numpy.testing.assert_allclose(f, c, rtol=1e-7, atol=1e-8)
 
 
 # Near-axis / purely-radial orbits: small or zero Lz (vT~0). The J_R turning point
@@ -1657,20 +1642,44 @@ def test_staeckel_nearaxis_parity(backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_staeckel_planar_freqs_degenerate_parity(backend):
-    # the NaN/Inf degeneracy is identical across numpy and the backends (so the
-    # vmin->pi/2 snap is genuinely backend-deterministic, not round-off-dependent).
+def test_staeckel_planar_parity(backend):
     aF = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=False)
-    ref = aF.actionsFreqs(*_STK_PLANAR)
-    got = aF.actionsFreqs(*[_arr(backend, v) for v in _STK_PLANAR])
+    phi = numpy.linspace(0.1, 6.0, len(_STK_PLANAR[0]))
+    ref = aF.actionsFreqsAngles(*_STK_PLANAR, phi)
+    got = aF.actionsFreqsAngles(*[_arr(backend, v) for v in (*_STK_PLANAR, phi)])
     for r, g in zip(ref, got):
         assert _is_backend_array(backend, g)
-        numpy.testing.assert_array_equal(_kind(numpy.asarray(r)), _kind(as_numpy(g)))
-        fin = numpy.isfinite(numpy.asarray(r)) & numpy.isfinite(as_numpy(g))
-        if numpy.any(fin):
-            numpy.testing.assert_allclose(
-                as_numpy(g)[fin], numpy.asarray(r)[fin], rtol=1e-8, atol=1e-9
-            )
+        numpy.testing.assert_allclose(as_numpy(g), r, rtol=1e-8, atol=1e-9)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("c", [True, False])
+@pytest.mark.parametrize("kwargs", [{}, {"useu0": True}, {"u0": "torus"}])
+def test_staeckel_planar_derivatives(backend, c, kwargs):
+    # one planar orbit and, for the same shapes, one that is not
+    aA = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=c, **kwargs)
+    # (the tolerance of C's u0 gives noise in the differences for useu0)
+    h, tol = (4e-3, 1e-5) if "useu0" in kwargs else (1e-3, 2e-6)
+    x = numpy.array([[1.0, 0.9], [0.2, -0.1], [0.9, 1.1], [0.0, 0.1], [0.0, 0.05]])
+    weights = numpy.array([0.3, 0.7, -0.4, 0.9, 1.3, 0.6, -0.8, 1.1, 0.5])
+
+    def total(x):
+        out = aA.actionsFreqsAngles(*x, 0.0 * x[0] + 2.0)
+        return sum(w * o for w, o in zip(weights, out))
+
+    if backend == "jax":
+        grad = jax.grad(lambda x: jnp.sum(total(x)))(jnp.asarray(x))
+    else:
+        tx = torch.tensor(x, requires_grad=True)
+        grad = torch.autograd.grad(torch.sum(total(tx)), tx)[0]
+    grad = as_numpy(grad)
+    for ii in range(3):
+        dx = h * (numpy.arange(5) == ii)[:, None]
+        diff = [total(x + n * dx) - total(x - n * dx) for n in (1, 2)]
+        fd = (8.0 * diff[0] - diff[1]) / (12.0 * h)
+        assert numpy.all(numpy.fabs(grad[ii] - fd) < tol * (1.0 + numpy.fabs(fd)))
+    # symmetric in z and vz
+    assert numpy.all(numpy.fabs(grad[3:, 0]) < 1e-8)
 
 
 # Angles: the vectorized actionsFreqsAngles quadrant tree (4 leaves in u, 8 in v)

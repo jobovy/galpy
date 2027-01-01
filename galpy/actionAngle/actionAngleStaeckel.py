@@ -939,9 +939,7 @@ def _staeckel_prep(xp, R, vR, vT, z, vz, pot, delta, flag_unbound=False, u0=None
         raise UnboundError("Orbit seems to be unbound")
     vmin = _staeckel_vmin(xp, s, pot, delta)
     # Planar orbit (jz=0): snap vmin to exactly pi/2 (the bisection lands ~1e-8
-    # off). Shared by actions (jz->0), freqs (zero-width J_z panels -> det(A)=0
-    # exactly, deterministic NaN/Inf across backends, matching C) and EccZmax
-    # (zmax=0 exactly).
+    # off), such that _staeckel_isplanar is true and zmax=0 exactly
     vmin = xp.where(
         (numpy.pi / 2.0 - vmin) < 1e-7, numpy.pi / 2.0 * xp.ones_like(vmin), vmin
     )
@@ -963,9 +961,54 @@ def _staeckel_jz_args(s, pot, delta):
             s["sinh2u0v"], s["potupi2"], pot)  # fmt: skip
 
 
+def _staeckel_isplanar(vmin):
+    """Whether orbits stay in the plane"""
+    return (numpy.pi / 2.0 - vmin) < 1e-7
+
+
+def _staeckel_vwidth(xp, vmin):
+    """The width of the v libration that goes with the quadratures of
+    _staeckel_quads, in which that of planar orbits drops out"""
+    return xp.where(_staeckel_isplanar(vmin), 1.0, numpy.pi - 2.0 * vmin)
+
+
+def _staeckel_vregular(xp, vmin):
+    """vmin, or any other value for planar orbits, for quadratures that these do not
+    use: without a width, their derivatives would be NaN"""
+    return xp.where(_staeckel_isplanar(vmin), numpy.pi / 4.0, vmin)
+
+
 def _staeckel_quads(xp, s, umin, umax, vmin, pot, delta, order):
     """The quadratures of _staeckel_chi_quads over the complete u and v librations,
     which the actions, frequencies, and angles share"""
+    jz_args, low = _staeckel_jz_args(s, pot, delta), _staeckel_vregular(xp, vmin)
+    quads_v = _staeckel_chi_quads(
+        xp,
+        _JzStaeckelIntegrandSquared,
+        _dJzStaeckelIntegrandSquareddv,
+        jz_args,
+        low,
+        numpy.pi - 2.0 * low,  # the FULL v loop; midplane is chi = pi/2
+        order,
+        chimax=numpy.pi / 2.0,
+        vside=True,
+    )
+    planar = _staeckel_isplanar(vmin)
+    if not concretely_true(~xp.any(planar)):
+        # The limit of small oscillations, S = k [y_max^2 - (pi/2 - v)^2], for which
+        # int f/sqrt(S) dv = f(pi/2) int dchi / sqrt(k); NaN when the plane is unstable
+        dy = 1e-6
+        v = (numpy.pi / 2.0 - dy) * xp.ones_like(vmin)
+        k = 0.5 / dy * _dJzStaeckelIntegrandSquareddv(v, *jz_args)
+        root = xp.sqrt(xp.where(k > 0.0, k, 1.0))
+        root = xp.where(k > 0.0, root, numpy.nan)
+        action, sqQ, q, wts = quads_v
+        quads_v = (
+            xp.where(planar, 0.0, action),
+            xp.where(planar[..., None], root[..., None], sqQ),
+            xp.where(planar[..., None], numpy.pi / 2.0, q),
+            wts,
+        )
     return (
         _staeckel_chi_quads(
             xp,
@@ -976,17 +1019,7 @@ def _staeckel_quads(xp, s, umin, umax, vmin, pot, delta, order):
             umax - umin,
             order,
         ),
-        _staeckel_chi_quads(
-            xp,
-            _JzStaeckelIntegrandSquared,
-            _dJzStaeckelIntegrandSquareddv,
-            _staeckel_jz_args(s, pot, delta),
-            vmin,
-            numpy.pi - 2.0 * vmin,  # the FULL v loop; midplane is chi = pi/2
-            order,
-            chimax=numpy.pi / 2.0,
-            vside=True,
-        ),
+        quads_v,
     )
 
 
@@ -1076,7 +1109,7 @@ def _staeckel_jacobian(xp, s, umin, umax, vmin, delta, quads):
         xp, quads[0], umax - umin, _CHIQUAD_UWEIGHTS
     )
     dvE, dvI3, dvLz = _staeckel_chi_profiles(
-        xp, quads[1], numpy.pi - 2.0 * vmin, _CHIQUAD_VWEIGHTS
+        xp, quads[1], _staeckel_vwidth(xp, vmin), _CHIQUAD_VWEIGHTS
     )
     djrdE = duE * prefr
     djrdLz = duLz * (-Lz / numpy.pi / sqrt2 / delta)
@@ -1095,19 +1128,11 @@ def _staeckel_freqs(xp, s, umin, umax, vmin, pot, delta, order, jac):
     djrdE, djrdLz, djrdI3, djzdE, djzdLz, djzdI3 = jac
     detA = djrdE * djzdI3 - djzdE * djrdI3
     circ = (umax - umin) / umax < 1e-6  # circular in R: det(A)=0 (J_R panels ->0)
-    planar = (numpy.pi / 2.0 - vmin) < 1e-7  # planar (J_z=0): det(A)=0 (J_z panels ->0)
-    degen = circ | planar
-    detsafe = xp.where(degen, xp.ones_like(detA), detA)  # avoid the 0/0 division
+    detsafe = xp.where(circ, xp.ones_like(detA), detA)  # avoid the 0/0 division
     nan = numpy.nan * xp.ones_like(detA)
-    inf = numpy.inf * xp.ones_like(detA)
-    # circular -> all NaN (caller substitutes epifreq/omegac/verticalfreq, since
-    # jr,jz<1e-3). planar-but-radially-eccentric -> Omegar,Omegaphi=NaN and
-    # Omegaz=Inf (NOT NaN): this reproduces the C 0/0 & x/0 IEEE result and, crucially,
-    # keeps the Omegaz<1e-3-substitution from firing -- so Omegar stays NaN for the
-    # genuinely eccentric radial motion rather than being wrongly set to epifreq.
-    Omegar = xp.where(degen, nan, djzdI3 / detsafe)
-    Omegaz = xp.where(circ, nan, xp.where(planar, inf, -djrdI3 / detsafe))
-    Omegaphi = xp.where(degen, nan, (djrdI3 * djzdLz - djzdI3 * djrdLz) / detsafe)
+    Omegar = xp.where(circ, nan, djzdI3 / detsafe)
+    Omegaz = xp.where(circ, nan, -djrdI3 / detsafe)
+    Omegaphi = xp.where(circ, nan, (djrdI3 * djzdLz - djzdI3 * djrdLz) / detsafe)
     return Omegar, Omegaphi, Omegaz
 
 
@@ -1541,7 +1566,8 @@ def _staeckel_angles(
     generators=False,
 ):
     """Vectorised (angler, anglephi_raw, anglez); the caller folds the azimuth phi
-    into anglephi. angler/anglez are in [0, 2pi); circular orbits -> all 0.
+    into anglephi. angler/anglez are in [0, 2pi); circular orbits -> all 0, and
+    planar orbits -> anglez 0.
     `jac` = the _staeckel_jacobian 6-tuple, computed once by the caller and shared
     with the freqs. With torus, for a reference curve that follows the tori
     (torus 2: u0='torus' of actionAngleStaeckelInverse; 3: its u0='planar'):
@@ -1568,8 +1594,8 @@ def _staeckel_angles(
     djrdE, djrdLz, djrdI3, djzdE, djzdLz, djzdI3 = jac
     detA = djrdE * djzdI3 - djzdE * djrdI3
     circ = (umax - umin) / umax < 1e-6
-    planar = (pi / 2.0 - vmin) < 1e-7
-    detsafe = xp.where(circ | planar, xp.ones_like(detA), detA)
+    planar = _staeckel_isplanar(vmin)
+    detsafe = xp.where(circ, xp.ones_like(detA), detA)
     Omegar = djzdI3 / detsafe
     Omegaz = -djrdI3 / detsafe
     Omegaphi = (djrdI3 * djzdLz - djzdI3 * djrdLz) / detsafe
@@ -1625,12 +1651,12 @@ def _staeckel_angles(
     # ---- v-branch: the v anomaly spans the FULL loop [vmin, pi-vmin], and
     # chi(pi-v) = pi - chi(v), so the eight t^2 leaves collapse to one partial
     # plus the to-midplane integral (chi = pi/2).
-    Dv = numpy.pi - 2.0 * vmin
-    Dv_safe = xp.where(Dv > 0.0, Dv, xp.ones_like(Dv))
+    low = _staeckel_vregular(xp, vmin)
+    Dv = numpy.pi - 2.0 * low
     chi_vx = _staeckel_chi(
-        xp, _dJzStaeckelIntegrandSquareddv, jz_args, vx, vmin, Dv_safe, pvx, delta, pot
+        xp, _dJzStaeckelIntegrandSquareddv, jz_args, vx, low, Dv, pvx, delta, pot
     )
-    mid_v_pt = vmin + 0.5 * (pi / 2.0 - vmin)
+    mid_v_pt = low + 0.5 * (pi / 2.0 - low)
     low_v = (vx < mid_v_pt) | (vx > (pi - mid_v_pt))
     above = vx > pi / 2.0
     # low_v panels integrate from the vmin turning point; by the pi/2 symmetry the
@@ -1658,11 +1684,11 @@ def _staeckel_angles(
             ),
         )
     part_v = _staeckel_chi_quads(
-        xp, JZsq, _dJzStaeckelIntegrandSquareddv, jz_args, vmin, Dv, order,
+        xp, JZsq, _dJzStaeckelIntegrandSquareddv, jz_args, low, Dv, order,
         chimax=chimax_v[..., None], vside=True,
     )  # fmt: skip
     part_v = _staeckel_chi_profiles(xp, part_v, Dv, vweights)
-    half_v = _staeckel_chi_profiles(xp, quads[1], Dv, vweights)
+    half_v = _staeckel_chi_profiles(xp, quads[1], _staeckel_vwidth(xp, vmin), vweights)
     QE, QI, QL, *QV = (
         xp.where(low_v, pv, xp.where(above, pv - hv, hv - pv))
         for pv, hv in zip(part_v, half_v)
@@ -1678,6 +1704,8 @@ def _staeckel_angles(
         xp.where(pos_v, xp.where(above, -1.0, 1.0), xp.where(above, 1.0, -1.0)),
         xp.where(pos_v, xp.where(above, 1.0, -1.0), xp.where(above, -1.0, 1.0)),
     )
+    # planar orbits are at phase zero of the vertical oscillation
+    K_v, s_v = (xp.where(planar, 0.0, a) for a in (K_v, s_v))
     Or2 = K_v * djzdE + s_v * (delta / sqrt2) * QE
     I3r2 = K_v * djzdI3 + s_v * (delta / sqrt2) * QI  # v-branch I3: NO leading minus
     phitmp = K_v * djzdLz - s_v * (Lz / delta / sqrt2) * QL
@@ -1732,7 +1760,7 @@ def _staeckel_angles(
                 - thz * djzdD
             )
             if generators:
-                return xp.where(circ | planar, 0.0 * KD, xp.stack([KD, K]))
+                return xp.where(circ, 0.0 * KD, xp.stack([KD, K]))
             dEdD = -(Omegar * djrdD + Omegaz * djzdD)
             dI3dD = -(dI3dJR * djrdD + dI3dJz * djzdD)
             feed = rE * dEdD + rI * dI3dD + rD
@@ -1770,10 +1798,9 @@ def _staeckel_angles(
     angler = xp.remainder(angler, 2.0 * pi)  # fmod + non-negative wrap == remainder
     anglez = xp.remainder(anglez, 2.0 * pi)
     zeros = xp.zeros_like(angler)
-    circ_full = circ | planar  # both degeneracies -> C calcAngles returns 0
-    angler = xp.where(circ_full, zeros, angler)
-    anglez = xp.where(circ_full, zeros, anglez)
-    anglephi = xp.where(circ_full, zeros, anglephi)
+    angler = xp.where(circ, zeros, angler)
+    anglez = xp.where(circ | planar, zeros, anglez)
+    anglephi = xp.where(circ, zeros, anglephi)
     if torus:
         return angler, anglephi, anglez, dOm
     return angler, anglephi, anglez
@@ -1960,7 +1987,7 @@ def _staeckel_c_grad_actionsfreqs(pot, delta, R, vR, vT, z, vz, u0, order, useu0
     Staeckel Jacobian (actionsFreqsJac_c): the jr,jz rows are the #1051 action
     Jacobian; the Omega rows are the analytic action-Hessian composition (#131).
     One C pass (setup + turning points + derivative integrals shared). numpy never
-    reaches here. First-order only; close-to-circular/planar frequency VALUES get
+    reaches here. First-order only; close-to-circular frequency VALUES get
     the epifreq/omegac/verticalfreq substitution (host) with their Jacobian rows
     zeroed in C."""
     from ..orbit.integrateFullOrbit import _parse_pot
@@ -2014,8 +2041,8 @@ def _staeckel_c_grad_actionsfreqsangles(
     are #1051/#131-PR-A; the angle rows compose the action Hessians through the SAME
     dP/dcoord chain PLUS the current-position boundary term (#131 PR-B). phi enters
     analytically (d anglephi/dphi==1) via the backend tie. numpy never reaches here.
-    First-order only; the angle rows of close-to-circular and planar orbits, which
-    have no radial or vertical angle, are zeroed in C."""
+    First-order only; the angle rows of close-to-circular orbits and that of the
+    vertical angle of planar orbits, which are not defined, are zeroed in C."""
     from ..orbit.integrateFullOrbit import _parse_pot
 
     _parse_pot(
