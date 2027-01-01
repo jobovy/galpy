@@ -13607,6 +13607,30 @@ def test_estimateRotationStaeckelTriaxial_units():
     return None
 
 
+def test_actionAngleStaeckel_setup_interp_units():
+    # the range of the grid of tori with units
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014, vcirc
+
+    aAS = actionAngleStaeckel(
+        pot=MWPotential2014,
+        delta=0.45 * 8.0 * units.kpc,
+        setup_interp=True,
+        Rmin=6.4 * units.kpc,
+        Rmax=9.6 * units.kpc,
+        Rinf=24.0 * units.kpc,
+        ro=8.0,
+        vo=220.0,
+    )
+    # a circular orbit with one of these radii is on the edge of the grid
+    inverse = actionAngleStaeckelInverse.from_forward(aAS)
+    for R, inside, outside in ((0.8, 1.001, 0.999), (1.2, 0.999, 1.001)):
+        Lz = R * vcirc(MWPotential2014, R, use_physical=False)
+        assert inverse.in_domain(1e-3, inside * Lz, 1e-3)
+        assert not inverse.in_domain(1e-3, outside * Lz, 1e-3)
+    return None
+
+
 def test_actionAngleStaeckelGrid_setup_delta_units():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.potential import MWPotential

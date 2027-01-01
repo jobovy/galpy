@@ -28,8 +28,8 @@ from .actionAngleStaeckel_c import _ext_loaded as ext_loaded
 _PRINTOUTSIDEGRID = False
 
 
-class _StaeckelGrid(actionAngle):
-    """Interpolation of the actions of an actionAngleStaeckel instance with a single focal length (setup_interp=True) on a grid in angular momentum, energy, and an angle for the third integral"""
+class actionAngleStaeckelGrid(actionAngle):
+    """Action-angle formalism for axisymmetric potentials using Binney (2012)'s Staeckel approximation, grid-based interpolation (deprecated: use actionAngleStaeckel with setup_interp=True)"""
 
     def __init__(
         self,
@@ -41,11 +41,45 @@ class _StaeckelGrid(actionAngle):
         nLz=30,
         numcores=1,
         interpecc=False,
-        aA=None,
         **kwargs,
     ):
-        # aA= the instance to interpolate, by default a new one; for the other
-        # parameters, see actionAngleStaeckel and actionAngleStaeckelGrid
+        """
+        Initialize an actionAngleStaeckelGrid object
+
+        Parameters
+        ----------
+        pot : Potential or a combined potential formed using addition (pot1+pot2+…)
+            The potential or a combined potential formed using addition (pot1+pot2+…) to use for the actionAngleStaeckelGrid object.
+        delta : float or Quantity
+            The focal length of the confocal coordinate system.
+        Rmax : float
+            The maximum R to consider (natural units).
+        nE : int
+            The number of grid points in energy.
+        npsi : int
+            The number of grid points in psi.
+        nLz : int
+            The number of grid points in Lz.
+        numcores : int
+            The number of cores to use for multi-processing.
+        interpecc : bool
+            If True, also interpolate the approximate eccentricity, zmax, rperi, and rapo (if False, EccZmaxRperiRap computes them with actionAngleStaeckel).
+        ro : float or Quantity, optional
+            Distance scale for translation into internal units (default from configuration file).
+        vo : float or Quantity, optional
+            Velocity scale for translation into internal units (default from configuration file).
+
+        Notes
+        -----
+        - This class is deprecated and will be removed in a future version: use actionAngleStaeckel with setup_interp=True instead.
+        - 2012-11-29 - Written - Bovy (IAS)
+        - 2017-12-15 - Written - Bovy (UofT)
+        """
+        warnings.warn(
+            "actionAngleStaeckelGrid is deprecated and will be removed in a future "
+            "version of galpy; use actionAngleStaeckel with setup_interp=True instead",
+            galpyWarning,
+        )
         actionAngle.__init__(self, ro=kwargs.get("ro", None), vo=kwargs.get("vo", None))
         if pot is None:
             raise OSError("Must specify pot= for actionAngleStaeckelGrid")
@@ -60,12 +94,8 @@ class _StaeckelGrid(actionAngle):
         self._Rmax = Rmax
         self._Rmin = 0.01
         # Set up the actionAngleStaeckel object that we will use to interpolate
-        self._aA = (
-            actionAngleStaeckel.actionAngleStaeckel(
-                pot=self._pot, delta=self._delta, c=self._c
-            )
-            if aA is None
-            else aA
+        self._aA = actionAngleStaeckel.actionAngleStaeckel(
+            pot=self._pot, delta=self._delta, c=self._c
         )
         self._interpecc = interpecc
         # Build grid
@@ -906,70 +936,3 @@ def _invEfunc(Ef, *args):
     """Inverse of Efunc"""
     #    return Ef**2.+args[0]
     return numpy.exp(Ef) + args[0] - 10.0**-10.0
-
-
-class actionAngleStaeckelGrid(_StaeckelGrid):
-    """Action-angle formalism for axisymmetric potentials using Binney (2012)'s Staeckel approximation, grid-based interpolation (deprecated: use actionAngleStaeckel with setup_interp=True)"""
-
-    def __init__(
-        self,
-        pot=None,
-        delta=None,
-        Rmax=5.0,
-        nE=25,
-        npsi=25,
-        nLz=30,
-        numcores=1,
-        interpecc=False,
-        **kwargs,
-    ):
-        """
-        Initialize an actionAngleStaeckelGrid object
-
-        Parameters
-        ----------
-        pot : Potential or a combined potential formed using addition (pot1+pot2+…)
-            The potential or a combined potential formed using addition (pot1+pot2+…) to use for the actionAngleStaeckelGrid object.
-        delta : float or Quantity
-            The focal length of the confocal coordinate system.
-        Rmax : float
-            The maximum R to consider (natural units).
-        nE : int
-            The number of grid points in energy.
-        npsi : int
-            The number of grid points in psi.
-        nLz : int
-            The number of grid points in Lz.
-        numcores : int
-            The number of cores to use for multi-processing.
-        interpecc : bool
-            If True, also interpolate the approximate eccentricity, zmax, rperi, and rapo (if False, EccZmaxRperiRap computes them with actionAngleStaeckel).
-        ro : float or Quantity, optional
-            Distance scale for translation into internal units (default from configuration file).
-        vo : float or Quantity, optional
-            Velocity scale for translation into internal units (default from configuration file).
-
-        Notes
-        -----
-        - This class is deprecated and will be removed in a future version: use actionAngleStaeckel with setup_interp=True instead.
-        - 2012-11-29 - Written - Bovy (IAS)
-        - 2017-12-15 - Written - Bovy (UofT)
-        """
-        warnings.warn(
-            "actionAngleStaeckelGrid is deprecated and will be removed in a future "
-            "version of galpy; use actionAngleStaeckel with setup_interp=True instead",
-            galpyWarning,
-        )
-        _StaeckelGrid.__init__(
-            self,
-            pot=pot,
-            delta=delta,
-            Rmax=Rmax,
-            nE=nE,
-            npsi=npsi,
-            nLz=nLz,
-            numcores=numcores,
-            interpecc=interpecc,
-            **kwargs,
-        )
-        return None
