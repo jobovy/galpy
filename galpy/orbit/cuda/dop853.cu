@@ -2,8 +2,6 @@
 // next when it is done with one, such that no thread waits for the longest orbit
 #include "orbit.cuh"
 #include "dop853_step.h"
-// Points to a flag that the CPU sets to stop early
-__constant__ volatile const int * galpy_interrupted;
 extern "C" __global__ void dop853(int norbits,const double * vxvv,int nt,const double * t,
                                   double rtol,double atol,int * next,double * out){
   struct dop853_state state;

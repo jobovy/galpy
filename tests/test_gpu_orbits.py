@@ -18,6 +18,7 @@ from galpy.orbit import Orbit
 from galpy.orbit.cuda import driver, forces, integrate, nvrtc, source
 from galpy.orbit.integrateFullOrbit import integrateFullOrbit_c
 from galpy.potential.interpRZPotential import eval_force_c
+from galpy.util import galpyWarning
 
 try:
     nvrtc._load()
@@ -42,7 +43,8 @@ _SYSTEM_HEADERS = ("math.h", "stdbool.h", "stdio.h", "stdlib.h", "string.h")
 _INT, _DOUBLE, _POINTER = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
 _KERNEL_ARGTYPES = {
     "forces": (_INT, _POINTER, _POINTER),
-    "dop853": (_INT, _POINTER, _INT, _POINTER, _DOUBLE, _DOUBLE, _POINTER, _POINTER),
+    "dop853": (_INT, _POINTER, _INT, _POINTER, *[_DOUBLE] * 2, _POINTER, _POINTER),
+    "fixed_step": (_INT, _POINTER, _INT, _POINTER, *[_DOUBLE] * 3, _POINTER, _POINTER),
 }
 
 
@@ -613,6 +615,42 @@ def test_orbit_integrate(device):
                 atol=1e-8,
             )
         numpy.testing.assert_allclose(orbits.E(times), expected.E(times), rtol=1e-9)
+
+
+# Test the integrators with a fixed step: steps set by the tolerances and by the user
+# (few and many per output), backward in time, and forces with GALPY_VELOCITY
+@pytest.mark.parametrize("method", ["leapfrog", "symplec4", "symplec6", "rk4", "rk6"])
+def test_fixed_step(device, method):
+    vxvv = _initial_conditions(5)
+    pot = potential.MWPotential2014
+    accelerated = pot + potential.NonInertialFrameForce(
+        a0=[lambda t: 0.05 * numpy.sin(t), lambda t: 0.03 * t, lambda t: 0.02]
+    )
+    times = numpy.linspace(0.0, 2.0, 11)
+    for this_pot, this_times, kwargs in (
+        (pot, times, {"rtol": 1e-7, "atol": 1e-7}),
+        (pot, -times, {"rtol": 1e-7, "atol": 1e-7}),
+        (pot, times, {"dt": 0.1}),
+        (pot, times, {"dt": 0.01}),
+        (accelerated, times, {"dt": 0.01}),
+    ):
+        orbits = [Orbit(vxvv) for _ in range(2)]
+        for orbit, where in zip(orbits, ("cuda", "c")):
+            orbit.integrate(this_times, this_pot, method=f"{method}_{where}", **kwargs)
+        numpy.testing.assert_allclose(
+            orbits[0].getOrbit(), orbits[1].getOrbit(), rtol=1e-11, atol=1e-11
+        )
+
+
+# Test that symplectic integrators aren't used for forces without a potential
+def test_symplectic_dissipative(device):
+    times = numpy.linspace(0.0, 1.0, 3)
+    pot = potential.MWPotential2014 + potential.NonInertialFrameForce(Omega=1.0)
+    orbits = [Orbit(_initial_conditions(2)) for _ in range(2)]
+    with pytest.warns(galpyWarning, match="dop853_cuda instead"):
+        orbits[0].integrate(times, pot, method="leapfrog_cuda")
+    orbits[1].integrate(times, pot, method="dop853_cuda")
+    assert numpy.array_equal(orbits[0].getOrbit(), orbits[1].getOrbit())
 
 
 # Test that what doesn't work on the GPU raises an error, without changing the orbit
