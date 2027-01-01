@@ -3248,6 +3248,8 @@ class actionAngleStaeckel(actionAngle):
         )
         good = (R0, 0.1 * vc, vc, 0.0, 0.1 * vc)
         out = direct([xp.where(missing, g, a) for g, a in zip(good, args)])
+        # (and the points with a model by that point here)
+        args = [xp.where(missing, a, g) for g, a in zip(good, args)]
         if self._inverse._delta_rule is not None:
             E, Lz = calcELStaeckel(*args, _staeckel_pot(xp, self._pot))
             half = 0.5 + 0.0 * E
@@ -3256,7 +3258,6 @@ class actionAngleStaeckel(actionAngle):
                 if rules._delta_fit is not None
                 else _bk_host_linearized(_rule_host(rules), (E, Lz, half))
             )
-        # (and the points with a model by that point here)
         plain = actionAngleStaeckel(
             pot=self._pot, delta=self._delta, c=self._c, order=self._order
         )
