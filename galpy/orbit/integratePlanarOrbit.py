@@ -219,7 +219,7 @@ def _parse_pot(pot, t=None):
             p._Pot, potential.PowerSphericalPotentialwCutoff
         ):
             pot_type.append(15)
-            pot_args.extend([p._Pot._amp, p._Pot.alpha, p._Pot.rc])
+            pot_args.extend([p._Pot._amp, *p._Pot._c_args()])
         elif isinstance(p, planarPotentialFromRZPotential) and isinstance(
             p._Pot, potential.MN3ExponentialDiskPotential
         ):
