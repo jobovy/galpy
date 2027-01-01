@@ -60,9 +60,12 @@ from ..util._hermite import quintic_hermite_coeffs
 from .actionAngleInverse import actionAngleInverse
 from .actionAngleStaeckelTriaxial import (
     _MIN_DELTA,
+    _F_partials,
     _focal_lengths_of,
+    _nearby_models,
     _parse_rotation,
     _reference,
+    _reference_partials,
     _rotate,
     actionAngleStaeckelTriaxial,
     estimateDeltaStaeckelTriaxial,
@@ -194,9 +197,9 @@ class actionAngleStaeckelTriaxialInverse(actionAngleInverse):
         Notes
         -----
         - The actions and angles are those of actionAngleStaeckelTriaxial. In a Staeckel potential, for which delta1 and delta2 are its focal lengths, the transformation is exact. In other potentials, every torus is that of a TriaxialStaeckelWrapperPotential of the potential, with a reference point that follows the torus. The actions are then not exactly those that actionAngleStaeckelTriaxial(pot=...) gives, because its approximation is that at each phase-space point: there can be no torus with such actions, especially for inner long-axis tubes, for which the range of possible actions is small. Actions for which there is a torus are those of actionAngleStaeckelTriaxial.from_inverse, which are exactly those of this class.
-        - Tori with given actions reproduce actionAngleStaeckelTriaxial point by point, each in its own approximation of the potential. Outside Staeckel potentials, the transformation is therefore not canonical across tori. That of a family (setup_interp=True) is canonical in any potential, with the frequencies the derivatives of the mean energy of its tori, but its angles and frequencies then differ from those of actionAngleStaeckelTriaxial.
-        - A family with delta1='fit' and delta2='fit' is also canonical. Neighboring tori cross if the focal lengths vary too fast from torus to torus, so their dependence on the shape of the torus is reduced until fewer than 1 in 10,000 points are on tori that cross, or until they only depend on the size. The latter is often so for inner long-axis tubes, for which the fit improves little; some tori very close to a boundary can then still cross. In a logarithmic halo and in an NFW halo with a disk, the variation of the Hamiltonian over tori of the other classes was typically 1.5 to 2.5 times smaller than for constant focal lengths, but larger for up to about 10% of the tori. The set-up takes about a minute or more.
-        - The frequencies of tori with given actions are those of each torus's own fixed Staeckel potential, like those of actionAngleStaeckelTriaxial, so outside Staeckel potentials they have the error of this approximation: a few percent for the vertical frequency in a disk and a halo. Those of a family are much closer to the frequencies of orbits, so use a family to follow orbits with the angles.
+        - The transformation is canonical in any potential, both for tori with given actions and for a family (setup_interp=True): each torus is a torus of its own Staeckel approximation of the potential, and the angles and frequencies include how the approximation changes from torus to torus. Outside Staeckel potentials, they therefore differ from those of actionAngleStaeckelTriaxial(pot=...), but are those of actionAngleStaeckelTriaxial.from_inverse.
+        - For a family with delta1='fit' and delta2='fit', neighboring tori cross if the focal lengths vary too fast from torus to torus, so their dependence on the shape of the torus is reduced until fewer than 1 in 10,000 points are on tori that cross, or until they only depend on the size. The latter is often so for inner long-axis tubes, for which the fit improves little; some tori very close to a boundary can then still cross. In a logarithmic halo and in an NFW halo with a disk, the variation of the Hamiltonian over tori of the other classes was typically 1.5 to 2.5 times smaller than for constant focal lengths, but larger for up to about 10% of the tori. The set-up takes about a minute or more.
+        - The frequencies of tori with given actions are the derivatives with respect to the actions of the energy of each torus in its own Staeckel approximation, so outside Staeckel potentials they have the error of this energy: typically a few percent, but up to about 20% for the radial frequency of some long-axis tubes. Those of a family are the derivatives of the mean energy of its tori and are much closer to the frequencies of orbits, so use a family to follow orbits with the angles.
         - Points for which the solution for the phases does not converge in maxiter iterations are NaN, with a warning.
         - Points on tori of a family that are very close to the boundary with another class can be on orbits of that class because of the error of the interpolation. In a test in a Staeckel potential with the default grid, this was so for 2% to 6% of the points for labels of the shape within 0.001 of a boundary and for none farther away, except for inner long-axis tubes: 14% within 0.001 and 6% between 0.001 and 0.01. This does not happen for tori with given actions, except for those that are so close to a boundary (typically within a relative distance of 1e-6 to 1e-7) that their Fourier series do not converge, for which there is a warning.
         - For the families of all orbit classes (setup_interp=True without orbit_class), the class of each torus is found from the ranges of the actions of the families, which takes a fraction of a millisecond for most tori and a few milliseconds close to a boundary between classes. In potentials other than Staeckel potentials, the ranges of different classes overlap slightly or have small gaps between them: actions in a gap have no torus, for which there is an error, as for all actions outside the range of the families. The focal lengths have to be constant then: if they are fitted for each class, tori of different classes overlap.
@@ -737,6 +740,7 @@ class _Torus:
     def _tabulate(self):
         """Tables of int_0^psi dpsi dp_k/dI dy_k/dpsi, less its secular part,
         and of P for every coordinate, from their Fourier series"""
+        self._add_reference_partials()
         self._int, self._intzero, self._P, self._start = [], [], [], []
         for k in range(3):
             co = self._series[k]
@@ -752,14 +756,14 @@ class _Torus:
                 ).T
             )
             coeffs = lambda *d: quintic_hermite_coeffs(numpy, *d, numpy.diff(psi))
-            g = co[:3].copy()
+            g = co[[0, 1, 2, 4, 5, 6]]
             g[:, 0] = 0.0
             G = g / (1j * numpy.maximum(n, 1))
             self._int.append(
                 _Periodic(coeffs(on_grid(G), on_grid(g), on_grid(1j * n * g)))
             )
             self._intzero.append(self._int[k](self._zero(k)))
-            P = co[3:]
+            P = co[3:4]
             self._P.append(
                 _Periodic(
                     coeffs(on_grid(P), on_grid(1j * n * P), on_grid(-(n**2.0) * P))
@@ -772,14 +776,64 @@ class _Torus:
             )
         return None
 
+    def _add_reference_partials(self):
+        """Add dp_k/dI dy_k/dpsi with the change of the Staeckel potential from torus to
+        torus to the series: only with this are the angles those of a canonical
+        transformation, and the frequencies the derivatives of the energy of the tori"""
+        model, col = copy.copy(self._model), lambda x: numpy.array([[x]])
+        model._set_reference(*map(col, (model._u0, model._p0, model._q0)))
+        nearby = _nearby_models(model)
+        partials = lambda k, t: _F_partials(k, t[None], nearby)[:, 0]
+        limits = []
+        for k, motion in enumerate(self._motions):
+            c, a = self._ca[k]
+            lo, hi = {
+                "plane": (0.0, a),
+                "mirror": (_HALFPI - a, _HALFPI),
+                "radial": (c - a, c + a),
+                "rotation": (0.0, _HALFPI),
+            }[motion]
+            limits.append(
+                (
+                    *(numpy.atleast_1d(self._tau(k, y)[0]) for y in (lo, hi)),
+                    numpy.array([motion in ("mirror", "radial")]),
+                    numpy.array([motion in ("plane", "radial")]),
+                )
+            )
+
+        def slope(k, t):
+            E, I2, _ = self._I
+            return E * (2.0 * t - self.Dx - self.Dy) + I2 - model._F(k, t[None])[1][0]
+
+        dref = _reference_partials(
+            limits, (self.Dx, self.Dy), self._long_axis, slope, partials
+        )[0]
+        for k, co in enumerate(self._series):
+            N = 2 * co.shape[1]
+            psi = 2.0 * numpy.pi * (numpy.arange(N) + 0.5) / N
+            y = self._coord(k, psi)
+            t = self._tau(k, y)[0]
+            cos = 1.0 if self._motions[k] == "rotation" else numpy.fabs(numpy.cos(psi))
+            P = numpy.sqrt(self._p2(k, y)) / cos
+            change = -self._ca[k][1] / P * self._w(k, t) * (dref.T @ partials(k, t))
+            n = numpy.arange(co.shape[1])
+            change = numpy.fft.rfft(change, axis=1)[:, :-1] / N
+            change = change * numpy.exp(-1j * n * numpy.pi / N)
+            self._series[k] = numpy.vstack((co, co[:3] + change))
+            self._dJdI[k] += self._sign[k] * change[:, 0].real
+        self._dIdJ = numpy.linalg.inv(self._dJdI)
+        self.Omega = self._dIdJ[0]
+        return None
+
     def _zero(self, k):
         """The phase of y_k at which its contribution to the angles vanishes"""
         return -_HALFPI if self._motions[k] == "radial" else 0.0
 
     def _integral(self, k, psi):
-        """int dpsi dp_k/dI dy_k/dpsi from _zero to psi"""
+        """int dpsi dp_k/dI dy_k/dpsi from _zero to psi, in the fixed Staeckel potential
+        of the torus and along the tori, each with its own"""
         return (
-            self._series[k][:3, :1].real * (psi - self._zero(k))
+            self._series[k][[0, 1, 2, 4, 5, 6], :1].real * (psi - self._zero(k))
             + (self._int[k](psi) - self._intzero[k]).T
         )
 
@@ -820,7 +874,7 @@ class _Torus:
         def residual(x):
             psi = [self._phase(k, x[k]) for k in range(3)]
             total = sum(self._sign[k] * self._integral(k, psi[k]) for k in range(3))
-            return psi, self._dIdJ.T @ total - theta
+            return psi, self._dIdJ.T @ total[3:] - theta
 
         x = self._sign[:, None] * theta
         psi, res = residual(x)
@@ -835,12 +889,15 @@ class _Torus:
                 break
             matrix = []
             for k in range(3):
-                _, tx, ty = self._tau(k, self._coord(k, psi[k]))
+                slope = [
+                    self._series[k][m, 0].real + self._int[k].component(l, psi[k])[1]
+                    for m, l in ((2, 2), (4, 3), (5, 4), (6, 5))
+                ]
                 matrix.append(
                     self._sign[k]
                     * mean[k]
                     * self._dIdJ.T
-                    @ numpy.array([tx * ty, ty, numpy.ones_like(ty)])
+                    @ (numpy.array(slope[1:]) / slope[0])
                 )
             step = numpy.linalg.solve(
                 numpy.array(matrix).transpose(2, 1, 0), res.T[:, :, None]

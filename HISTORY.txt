@@ -1068,7 +1068,9 @@ at release.]
   density-derivative hooks that it needs to CompositePotential (forwarded
   to its potentials) and to TriaxialGaussianPotential with b = c = 1.
 
-- [slot 95]
+- ``actionAngleStaeckelTriaxialInverse``: tori with given actions are a canonical
+  transformation in any potential: their angles and frequencies include the
+  change of the Staeckel approximation from torus to torus.
 
 - [slot 96]
 
