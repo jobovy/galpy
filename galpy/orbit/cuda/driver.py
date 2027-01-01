@@ -3,11 +3,14 @@
 import ctypes
 import functools
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy
 
 _HOST_THREADS = 8
+_NOT_READY = 600  # CUresult
+_HOSTALLOC_DEVICEMAP = 2
 
 # CUdevice_attribute
 _MULTIPROCESSOR_COUNT = 16
@@ -76,6 +79,14 @@ def _pointer(array):
     return array.ctypes.data_as(ctypes.c_void_p)
 
 
+def _wait():
+    """Wait for the kernel, without blocking CTRL-C."""
+    while (status := _load().cuStreamQuery(None)) == _NOT_READY:
+        time.sleep(5e-4)
+    if status:
+        raise RuntimeError(f"Running on the GPU failed with CUDA error {status}")
+
+
 def run(
     code,
     kernel,
@@ -85,6 +96,7 @@ def run(
     pointers=None,
     threads=128,
     blocks=None,
+    interruptible=False,
 ):
     """
     Run a kernel.
@@ -107,6 +119,8 @@ def run(
         The number of threads in a block.
     blocks : int, optional
         The number of blocks (default: one thread for each element of the last axis of the output).
+    interruptible : bool, optional
+        True for kernels that stop when what their global pointer galpy_interrupted points to becomes non-zero, which CTRL-C then does.
 
     Returns
     -------
@@ -122,6 +136,7 @@ def run(
     _, context = _context()
     module, function = ctypes.c_void_p(), ctypes.c_void_p()
     buffers = []
+    flag = ctypes.c_void_p()  # in the CPU's memory, readable by the GPU
 
     def allocate(nbytes):
         buffer = ctypes.c_uint64()
@@ -138,6 +153,19 @@ def run(
         _call("cuModuleLoadData", ctypes.byref(module), code)
         _call("cuModuleGetFunction", ctypes.byref(function), module, kernel.encode())
         constants = dict(constants or {})
+        if interruptible:
+            _call(
+                "cuMemHostAlloc",
+                ctypes.byref(flag),
+                ctypes.c_size_t(ctypes.sizeof(ctypes.c_int)),
+                _HOSTALLOC_DEVICEMAP,
+            )
+            ctypes.c_int.from_address(flag.value).value = 0
+            address = ctypes.c_uint64()
+            _call("cuMemHostGetDevicePointer_v2", ctypes.byref(address), flag, 0)
+            constants["galpy_interrupted"] = numpy.array(
+                [address.value], dtype=numpy.uint64
+            )
         for name, value in (pointers or {}).items():
             if value.size > 0:
                 buffer = allocate(value.nbytes)
@@ -167,28 +195,36 @@ def run(
         addresses = (ctypes.c_void_p * len(values))(
             *[ctypes.addressof(value) for value in values]
         )
-        _call(
-            "cuLaunchKernel",
-            function,
-            blocks,
-            1,
-            1,
-            threads,
-            1,
-            1,
-            0,
-            None,
-            addresses,
-            None,
-        )
-        # The first use of new memory takes long: do that while the kernel runs, and
-        # with several threads
-        with ThreadPoolExecutor(_HOST_THREADS) as pool:
-            parts = numpy.array_split(out.reshape(-1), _HOST_THREADS)
-            list(pool.map(lambda part: part.fill(0.0), parts))
-        _call("cuCtxSynchronize")
+        try:
+            _call(
+                "cuLaunchKernel",
+                function,
+                blocks,
+                1,
+                1,
+                threads,
+                1,
+                1,
+                0,
+                None,
+                addresses,
+                None,
+            )
+            # The first use of new memory takes long: do that while the kernel runs,
+            # and with several threads
+            with ThreadPoolExecutor(_HOST_THREADS) as pool:
+                parts = numpy.array_split(out.reshape(-1), _HOST_THREADS)
+                list(pool.map(lambda part: part.fill(0.0), parts))
+            _wait()
+        except KeyboardInterrupt:
+            if interruptible:
+                ctypes.c_int.from_address(flag.value).value = 1
+            _load().cuCtxSynchronize()
+            raise
         _call("cuMemcpyDtoH_v2", _pointer(out), values[-1], ctypes.c_size_t(out.nbytes))
     finally:
+        if flag:
+            _load().cuMemFreeHost(flag)
         for buffer in buffers:
             _load().cuMemFree_v2(buffer)
         if module:

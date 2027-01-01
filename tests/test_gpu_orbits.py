@@ -7,6 +7,7 @@ import importlib.util
 import re
 import shutil
 import subprocess
+import time
 import types
 
 import numpy
@@ -50,6 +51,7 @@ class CPUDriver:
 
     def __init__(self):
         self.memory = {}
+        self.interrupted = 0  # what a kernel finds
 
     def __getattr__(self, name):  # anything without an effect here
         if not name.startswith("cu"):
@@ -73,6 +75,17 @@ class CPUDriver:
     def cuMemFree_v2(self, address):
         del self.memory[address.value]
         return 0
+
+    def cuMemHostAlloc(self, address, nbytes, flags):
+        return self.cuMemAlloc_v2(address, nbytes)
+
+    def cuMemHostGetDevicePointer_v2(self, device_address, address, flags):
+        device_address._obj.value = address.value
+        self.flag = ctypes.c_int.from_address(address.value)
+        return 0
+
+    def cuMemFreeHost(self, address):
+        return self.cuMemFree_v2(address)
 
     def cuMemcpyHtoD_v2(self, address, array, nbytes):
         ctypes.memmove(address.value, array, nbytes.value)
@@ -98,6 +111,8 @@ class CPUDriver:
         return 0
 
     def cuLaunchKernel(self, function, blocks, _y, _z, threads, *args):
+        if self.interrupted:
+            self.flag.value = 1
         argtypes = _KERNEL_ARGTYPES[self.kernel]
         values = [kind.from_address(p) for kind, p in zip(argtypes, args[4])]
         index = {
@@ -393,6 +408,41 @@ def test_dynamical_friction(device):
         out, expected, without = (orbit.getOrbit() for orbit in orbits)
         numpy.testing.assert_allclose(out, expected, rtol=1e-9, atol=1e-10)
         assert numpy.amax(numpy.fabs(expected - without)) > 1e-3
+
+
+# Test that CTRL-C stops an integration that would take very long, both while the
+# kernel runs and when it was just launched
+@pytest.mark.parametrize("when", ["cuLaunchKernel", "cuStreamQuery"])
+def test_interrupt(device, monkeypatch, when):
+    cuda = driver._load()
+    if device == "cpu":
+        cuda.interrupted = 1
+    call = getattr(cuda, when)
+
+    def interrupt(*args):
+        call(*args)
+        if when == "cuStreamQuery":  # let the kernel run for a bit
+            time.sleep(1.0)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cuda, when, interrupt, raising=False)
+    yo = _initial_conditions(3)
+    with pytest.raises(KeyboardInterrupt):
+        integrate.integrateFullOrbit_cuda(
+            potential.MWPotential2014, yo, numpy.array([0.0, 1e9])
+        )
+
+
+# Test that an error while running on the GPU is reported
+def test_run_error(device, monkeypatch):
+    if device == "gpu":
+        pytest.skip("Would make the GPU unusable for the other tests")
+    status = iter([600, 700])
+    monkeypatch.setattr(
+        driver._load(), "cuStreamQuery", lambda stream: next(status), raising=False
+    )
+    with pytest.raises(RuntimeError, match="700"):
+        forces.evaluate_forces(potential.NFWPotential(), 1.0, 0.1)
 
 
 # Test that potentials that don't work on the GPU (yet) say so
