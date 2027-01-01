@@ -66,11 +66,8 @@ def _fit_orbit(orbit, e, shear, maxmodes, tol=1e-6):
     tau and the sheared vertical angle zeta = theta_z - g(tau) -> the
     frequencies (Omega_R, Omega_z), the coefficients [4, radial modes,
     vertical modes] of (R, z, p_R, p_z), the mode numbers of both, and the
-    rms residual of the fit; None when the orbit has no such series (the
-    residual stays large: a chaotic or a trapped orbit) and False when its
-    frequencies are too close to commensurate, at a high order, for the
-    fit. The frequencies
-    are those of the largest lines of r(t) and z(t), which are located next
+    rms residual of the fit; None when the orbit does not cross the lines
+    of the fit in turn. The frequencies are those of the largest lines of r(t) and z(t), which are located next
     to the mean rates of the apocenters and of the upward crossings of the
     plane; the series is a least-squares fit in tau on each of a set of
     lines of constant zeta, which the orbit crosses once per vertical
@@ -102,14 +99,6 @@ def _fit_orbit(orbit, e, shear, maxmodes, tol=1e-6):
         # the times at which the orbit is on the lines zeta = 2 pi j / Np,
         # over enough vertical periods to cover the radial anomaly
         nl = int(4 * (2 * Mr + 1) / max(1.0 - e, 0.25))
-        thr = numpy.sort(numpy.mod(numpy.arange(nl) * Or / Oz, 1.0))
-        gap = numpy.diff(thr, append=thr[0] + 1.0).max()
-        if gap > 0.25 / Mr:
-            # the orbit returns to a line at radial angles that do not
-            # cover the circle (its frequencies are close to commensurate):
-            # no fit of these modes in tau on the lines; at a low order
-            # the orbit is trapped by the resonance and has no such series
-            return None if gap > 0.1 else False
         target = (
             2.0 * numpy.pi * numpy.add.outer(numpy.arange(nl), numpy.arange(Np) / Np)
         )
@@ -134,8 +123,6 @@ def _fit_orbit(orbit, e, shear, maxmodes, tol=1e-6):
             )[0].T
             res[:, :, j] = (numpy.einsum("lk,ck->cl", A, C[:, :, j]) - X[:, :, j]).real
         res = numpy.sqrt((res**2).mean())
-        if res > 0.02 * r.max():
-            return None
         c = numpy.fft.fft(C, axis=2) / Np
         m = numpy.fft.fftfreq(Np, 1.0 / Np)
         a = numpy.abs(c)
@@ -1689,17 +1676,16 @@ class actionAngleLiftInverse(actionAngleInverse):
         )
 
     def _orbit_torus(self, jr, Lz, jz, delta, e):
-        """The torus with these actions from that of an orbit: the orbit
-        through the pericenter in the plane of the torus of the Staeckel
-        approximation is integrated and its torus fitted (_fit_orbit) and
-        made a solution of the invariance equation at its own actions; this
-        torus is then moved to the actions asked for in steps, each started
-        from the torus before it displaced along its normal vectors, that
-        are halved when one fails and doubled when one succeeds; when the
-        steps stall (at a resonance), a new orbit is seeded on its far side
-        from the stalled torus, and so on -> the iteration, the torus, its
-        frequencies, and the errors of the iterates, or None when the orbit
-        has no torus or the actions are not reached (inside a resonance)"""
+        """The torus with these actions from that of an orbit: the pericenter
+        in the plane whose orbit has these actions is searched for from
+        that of the torus of the Staeckel approximation, with the actions of
+        integrated orbits (_SeedOrbit.actions); the torus of that orbit is
+        fitted (_fit_orbit), made a solution of the invariance equation at
+        its own actions, and moved to the actions asked for, started from
+        its displacement along its normal vectors -> the iteration, the
+        torus, its frequencies, and the errors of the iterates, or None
+        when no orbit has these actions (inside a resonance), the orbit has
+        no torus, or the actions are not reached"""
         # (imported here: that module imports this one)
         from .actionAngleIslandInverse import _SeedOrbit
 
@@ -1732,8 +1718,8 @@ class actionAngleLiftInverse(actionAngleInverse):
                 *e,
                 self._maxmodes,
             )
-            if not fit:
-                return fit
+            if fit is None:
+                return None
             Om, c, k, m, _ = fit
             # the fitted series on the grid, with modes that hold it: those whose
             # outer quarter is below a hundred times the tolerance of the modes
@@ -1768,7 +1754,7 @@ class actionAngleLiftInverse(actionAngleInverse):
             # (a step is accepted at the level of the orbit's torus)
             accept = max(1e-7, 2.0 * errs[-1])
             f, h = 0.0, 1.0
-            while f < 1.0 and h > 1e-3:
+            while f < 1.0 and h > 0.1:
                 Jn = J0 + (J - J0) * min(f + h, 1.0)
                 tn, Kn, Omn, err = refine(
                     torus,
@@ -1790,46 +1776,61 @@ class actionAngleLiftInverse(actionAngleInverse):
                     h = 0.5 * h
             return (torus, K, Om, errs), f >= 1.0
 
+        def search(x0):
+            # the pericenter whose orbit has the actions asked for, from the
+            # actions of integrated orbits (damped Broyden steps, each
+            # accepted when the actions move as predicted: they jump across
+            # a resonance) -> the pericenter, or None when there is none
+            def actions(x):
+                if not x[0] > 0.0:
+                    return numpy.full(2, numpy.nan)
+                return _SeedOrbit(
+                    self._pot, [x[0], 0.0, Lz / x[0], 0.0, x[1]]
+                ).actions()
+
+            for nudge in ((1.0, 1.0), (1.0, 1.02), (1.0, 0.98), (1.02, 1.0)):
+                x = x0 * numpy.array(nudge)
+                Jx = actions(x)
+                if numpy.isfinite(Jx).all():
+                    break
+            # (a probe or a step that lands on a narrow resonance, where an
+            # orbit has no actions, is replaced by one of another length)
+            B = numpy.empty((2, 2))
+            for i in range(2):
+                for h in (0.02, -0.02, 0.01, -0.01, 0.04):
+                    d = h * x * numpy.eye(2)[i]
+                    B[:, i] = (actions(x + d) - Jx) / d[i]
+                    if numpy.isfinite(B[:, i]).all():
+                        break
+            for _ in range(25):
+                if numpy.fabs(Jx - J).max() < 2e-5:
+                    break
+                dx = numpy.linalg.solve(B, J - Jx)
+                full = dx * min(1.0, 0.2 / numpy.fabs(dx / x).max())
+                for h in (1.0, 0.5, 1.5, 0.25, 2.0, 0.125, 0.0625, 0.03125):
+                    dx = h * full
+                    Jn, moved = actions(x + dx), B @ dx
+                    if (
+                        numpy.fabs(Jn - Jx - moved).max()
+                        < 0.5 * numpy.fabs(moved).max() + 1e-4
+                    ):
+                        break
+                else:
+                    break
+                B += numpy.outer(Jn - Jx - moved, dx) / (dx @ dx)
+                x, Jx = x + dx, Jn
+            # (near enough for the steps from the orbit's torus)
+            return x if numpy.fabs(Jx - J).max() < 2e-4 else None
+
         x0 = self._staeckel_torus(jr, Lz, jz, delta, _TorusGrid((8, 4), (4, 4), *e))
-        x0, stall, step, moved = x0[::3, 0, 0], None, 1.0, False
-        for _ in range(4):
-            found = seed(x0)
-            # (a new orbit counts when its torus is good and nearer to the
-            # actions asked for than the torus that it was seeded from)
-            if (
-                found
-                and found[3][-1] < 5e-6
-                and (
-                    stall is None
-                    or numpy.linalg.norm(found[0].actions(found[1]) - J)
-                    < 0.9 * numpy.linalg.norm(stall[2] - J)
-                )
-            ):
-                found, there = march(*found)
-                if there:
-                    return found
-                # stalled (at a resonance): on from a new orbit, seeded at
-                # the pericenter of the stalled torus displaced along its
-                # normal vectors to the actions asked for, which lies on the
-                # far side of the resonance
-                torus, K, Om, _ = found
-                stall = (
-                    K[::3, 0, 0],
-                    torus.torsion(K, Om)[1][::3, :, 0, 0],
-                    torus.actions(K),
-                )
-                step = 1.0
-            elif stall is None and found is False and not moved:
-                # the orbit's frequencies are commensurate (it may be
-                # trapped by a narrow resonance of high order): its neighbor
-                x0, moved = x0 * numpy.array([1.0, 1.02]), True
-                continue
-            elif stall is None:
-                return None
-            else:
-                # (the displacement is linear in the actions: less far)
-                step = 0.5 * step
-            x0 = stall[0] + step * stall[1] @ (J - stall[2])
+        x0 = search(x0[::3, 0, 0])
+        if x0 is None:
+            return None
+        found = seed(x0)
+        if found is not None and found[3][-1] < 5e-6:
+            found, there = march(*found)
+            if there:
+                return found
         return None
 
     def _refit_delta(self, jr, Lz, jz):

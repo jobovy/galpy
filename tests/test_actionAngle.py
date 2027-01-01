@@ -18376,27 +18376,33 @@ def test_actionAngleLiftInverse_orbit_start():
 
 
 def test_actionAngleLiftInverse_orbit_start_reseed():
-    # A torus that fails from the Staeckel starts and whose orbit's torus
-    # lies on the other side of a resonance (here 8:7 in an oblate Hernquist
-    # potential), where the steps to the actions asked for stall: a new
-    # orbit is seeded on the far side from the stalled torus
+    # A torus that fails from the Staeckel starts and for which the orbit of
+    # the Staeckel torus lies on the other side of a resonance (here 8:7 in
+    # an oblate Hernquist potential): the search for the orbit with the
+    # actions asked for steps over the resonance
     from galpy.actionAngle import actionAngleLiftInverse
     from galpy.orbit import Orbit
     from galpy.potential import TriaxialHernquistPotential
 
     pot = TriaxialHernquistPotential(a=1.0, b=1.0, c=0.6, normalize=1.0)
-    jr, lz, jz = 0.7229, 0.6563, 0.0284
-    with pytest.warns(galpyWarning) as record:
-        aAL = actionAngleLiftInverse(pot=pot, jrs=jr, Lzs=lz, jzs=jz)
-    raised = [str(w.message) for w in record if w.category is galpyWarning]
-    assert len(raised) == 1 and "from an integrated orbit" in raised[0]
-    assert aAL.invariance_error(jr, lz, jz)[-1] < 1e-8
-    Om = numpy.array(aAL.Freqs(jr, lz, jz))
-    ts = numpy.linspace(0.0, 20.0 * numpy.pi / Om[0], 501)
-    xv = aAL(jr, lz, jz, *(numpy.array([0.3, 0.0, 1.0])[:, None] + Om[:, None] * ts))
-    o = Orbit([float(x[0]) for x in xv])
-    o.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
-    assert numpy.hypot(o.R(ts) - xv[0], o.z(ts) - xv[3]).max() < 1e-7
+    for jr, lz, jz in [
+        (0.7229, 0.6563, 0.0284),
+        # (a torus that is reached from that of the orbit in more than one step)
+        (0.0823487107084741, 0.04692231947390686, 4.166500767566708e-08),
+    ]:
+        with pytest.warns(galpyWarning) as record:
+            aAL = actionAngleLiftInverse(pot=pot, jrs=jr, Lzs=lz, jzs=jz)
+        raised = [str(w.message) for w in record if w.category is galpyWarning]
+        assert len(raised) == 1 and "from an integrated orbit" in raised[0]
+        assert aAL.invariance_error(jr, lz, jz)[-1] < 1e-8
+        Om = numpy.array(aAL.Freqs(jr, lz, jz))
+        ts = numpy.linspace(0.0, 20.0 * numpy.pi / Om[0], 501)
+        xv = aAL(
+            jr, lz, jz, *(numpy.array([0.3, 0.0, 1.0])[:, None] + Om[:, None] * ts)
+        )
+        o = Orbit([float(x[0]) for x in xv])
+        o.integrate(ts, pot, method="dop853_c", rtol=1e-12, atol=1e-12)
+        assert numpy.hypot(o.R(ts) - xv[0], o.z(ts) - xv[3]).max() < 1e-7
     return None
 
 
@@ -18428,9 +18434,8 @@ def test_actionAngleLiftInverse_orbit_start_resonance():
     pot = TriaxialHernquistPotential(a=1.0, b=1.0, c=0.6, normalize=1.0)
     with pytest.warns(galpyWarning, match="did not converge"):
         actionAngleLiftInverse(pot=pot, jrs=0.3898, Lzs=0.074, jzs=0.0013)
-    # and an orbit whose frequencies are commensurate at a high order (here
-    # 40:37) returns to the lines of the fit at radial angles that do not
-    # cover the circle: no fit, and here none of its neighbor either
+    # and orbits whose frequencies are commensurate (here 40:37) do not
+    # trace a curve in the surface of section: no orbit with these actions
     with pytest.warns(galpyWarning, match="did not converge"):
         actionAngleLiftInverse(
             pot=MWPotential2014,
@@ -18446,6 +18451,10 @@ def test_actionAngleLiftInverse_orbit_start_resonance():
             Lzs=0.05004819553253653,
             jzs=0.03345637453842054,
         )
+    # and for a weakly bound torus the search meets orbits that do not
+    # return to the plane, which have no actions
+    with pytest.warns(galpyWarning, match="did not converge"):
+        actionAngleLiftInverse(pot=pot, jrs=8.0, Lzs=0.05, jzs=0.5)
     return None
 
 
