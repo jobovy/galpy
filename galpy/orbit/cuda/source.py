@@ -134,11 +134,6 @@ def _wrapper_source(name, files, wrapped):
     return "".join(includes) + f"namespace {{\n{sums}{code}\n}}\n"
 
 
-def _included(path):
-    """Return the names of the headers that a file includes."""
-    return re.findall(r"^#include [<\"](.+)[>\"]", path.read_text(), flags=re.MULTILINE)
-
-
 @functools.cache
 def _defining_files():
     """Return the file in which each function of the C potentials is, {name: path}."""
@@ -267,9 +262,6 @@ def _parse_case(pot_type):
         for function in (*forces.values(), *others.values())
         if function in _defining_files()
     }
-    # Files that need a library that the GPU doesn't have (yet)
-    if any(name not in headers() for path in files for name in _included(path)):
-        return None
     return nargs, members["ntfuncs"], forces, others, files, bool(velocity)
 
 
