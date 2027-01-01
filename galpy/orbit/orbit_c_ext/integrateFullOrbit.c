@@ -19,6 +19,8 @@
 #include <integrateFullOrbit.h>
 //Potentials
 #include <galpy_potentials.h>
+// Forces on the R=0 axis are evaluated at this R (phi=0), to avoid dividing by zero
+#define _R_ON_AXIS 1e-12
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -1502,6 +1504,7 @@ void evalRectForce(double t, double *q, double *a,
   y= *(q+1);
   z= *(q+2);
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= acos(x/R);
   sinphi= y/R;
   cosphi= x/R;
@@ -1526,6 +1529,7 @@ void evalRectDeriv(double t, double *q, double *a,
   y= *(q+1);
   z= *(q+2);
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= acos(x/R);
   sinphi= y/R;
   cosphi= x/R;
@@ -1556,6 +1560,7 @@ void evalSOSDeriv(double psi, double *q, double *a,
   y= *(q+1);
   z= *(q+4) * sinpsi;
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= atan2( y ,x );
   sinphi= y/R;
   cosphi= x/R;
@@ -1752,6 +1757,7 @@ void evalRectDeriv_dxdv(double t, double *q, double *a,
   y= *(q+1);
   z= *(q+2);
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= acos(x/R);
   sinphi= y/R;
   cosphi= x/R;
@@ -1862,6 +1868,7 @@ void evalRectForce_dxdv(double t, double *q, double *a,
   y= *(q+1);
   z= *(q+2);
   R= sqrt(x*x+y*y);
+  if ( R == 0. ) x= R= _R_ON_AXIS;
   phi= acos(x/R);
   sinphi= y/R;
   cosphi= x/R;

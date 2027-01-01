@@ -615,9 +615,12 @@ at release.]
   C, including orbit integration, and, for up to about a thousand positions, in
   Python.
 
-- [slot 76]
+- Fixed orbits without angular momentum that pass through R=0 in the "dop853" and
+  "odeint" integrators (wrong signs and pi added to vz instead of phi), and orbits that
+  start exactly at R=0 in the C integrators (NaN or never finished).
 
-- [slot 77]
+- Fixed the forces of ``MultipoleExpansionPotential`` in ``interpRZPotential`` with
+  ``enable_c=True`` when it uses more than one thread.
 
 - [slot 78]
 
