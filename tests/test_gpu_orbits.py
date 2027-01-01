@@ -16,6 +16,7 @@ from galpy import potential
 from galpy.orbit import Orbit
 from galpy.orbit.cuda import driver, forces, integrate, nvrtc, source
 from galpy.orbit.integrateFullOrbit import integrateFullOrbit_c
+from galpy.potential.interpRZPotential import eval_force_c
 
 try:
     nvrtc._load()
@@ -197,6 +198,27 @@ def _wrapper_potentials():
     ]
 
 
+def _interpolating_potentials(tmax=30.0):
+    p = potential
+    disk = p.MiyamotoNagaiPotential(a=0.5, b=0.1)
+    satellite = Orbit([1.5, 0.1, 1.0, 0.3, 0.1, 0.5])
+    satellite.integrate(
+        numpy.linspace(0.0, tmax, 301), p.MWPotential2014, method="dop853_c"
+    )
+    interpolated = p.interpSphericalPotential(
+        rforce=p.NFWPotential(a=1.3), rgrid=numpy.geomspace(0.01, 20.0, 201)
+    )
+    rotated = p.RotateAndTiltWrapperPotential
+    return [
+        interpolated,
+        p.MovingObjectPotential(satellite, pot=p.PlummerPotential(b=0.1)),
+        rotated(pot=disk, zvec=[0.3, 0.1, 1.0], galaxy_pa=0.3, offset=[0.1, 0.0, 0.2]),
+        rotated(pot=disk + interpolated, center=satellite),
+        # the potential of the interpolation is integrated in this one's forces
+        p.OblateStaeckelWrapperPotential(pot=interpolated + disk, delta=0.4, u0=1.1),
+    ]
+
+
 # Test that the forces are those of the CPU for all potentials that work on the GPU
 def test_forces(device):
     rng = numpy.random.default_rng(1)
@@ -231,14 +253,42 @@ def test_forces(device):
         )
 
 
+# Test the forces of potentials that interpolate against those in C and, less
+# precisely because it uses other splines, in Python
+def test_forces_tables(device):
+    rng = numpy.random.default_rng(3)
+    R, z = rng.uniform(0.15, 4.0, 200), rng.uniform(-2.0, 2.0, 200)
+    phi, t = rng.uniform(0.0, 6.28, 200), rng.uniform(0.0, 30.0, 200)
+    for pot in _interpolating_potentials():
+        for zforce in (False, True):
+            expected, err = eval_force_c(pot, R, z, zforce=zforce)
+            assert err == 0
+            numpy.testing.assert_allclose(
+                forces.evaluate_forces(pot, R, z)[int(zforce)],
+                expected,
+                rtol=1e-10,
+                atol=1e-12,
+                err_msg=type(pot).__name__,
+            )
+        numpy.testing.assert_allclose(
+            forces.evaluate_forces(pot, R, z, phi, t)[0],
+            [
+                potential.evaluateRforces(pot, *point[:2], phi=point[2], t=point[3])
+                for point in zip(R, z, phi, t)
+            ],
+            atol=3e-4,
+            err_msg=type(pot).__name__,
+        )
+
+
 # Test the shapes of the output and that only the parameters change between calls
 def test_forces_shapes(device):
     R = numpy.linspace(0.5, 1.5, 6).reshape((2, 3))
     out = forces.evaluate_forces(potential.NFWPotential(a=2.0), R, 0.1)
     assert out.shape == (3, 2, 3)
     assert forces.evaluate_forces(potential.NFWPotential(a=2.0), 1.0, 0.1).shape == (3,)
-    code, args = source.potential_source(potential.NFWPotential(a=2.0))
-    code2, args2 = source.potential_source(potential.NFWPotential(a=3.0))
+    code, args, _ = source.potential_source(potential.NFWPotential(a=2.0))
+    code2, args2, _ = source.potential_source(potential.NFWPotential(a=3.0))
     assert code == code2 and not numpy.array_equal(args, args2)
 
 
@@ -254,12 +304,6 @@ def test_forces_unsupported():
                 pot=potential.TwoPowerSphericalPotential(alpha=1.3)
             ),
             "TwoPowerSpherical",
-        ),
-        (
-            potential.RotateAndTiltWrapperPotential(
-                pot=potential.NFWPotential(), offset=[0.1, 0.0, 0.0]
-            ),
-            "RotateAndTiltWrapper",
         ),
     ):
         with pytest.raises(NotImplementedError, match=name):
@@ -284,6 +328,7 @@ def _initial_conditions(n):
 def test_dop853(device):
     bar = potential.DehnenBarPotential(tform=-1.0, tsteady=2.0)
     yo = _initial_conditions(150)
+    nfw = potential.NFWPotential(a=2.0)
     needle = potential.SoftenedNeedleBarPotential(
         amp=0.1, a=0.5, b=0.1, c=0.1, omegab=0.0
     )
@@ -298,6 +343,19 @@ def test_dop853(device):
         (potential.MWPotential2014 + bar, numpy.array([0.0, 0.01, 0.5, 3.0, 5.0])),
         (potential.LogarithmicHaloPotential(q=0.8, core=0.1), numpy.array([0.0, 5.0])),
         (potential.MWPotential2014 + wrapped_bar, numpy.linspace(0.0, 8.0, 5)),
+        *(
+            (nfw + pot, numpy.linspace(0.0, 8.0, 5))
+            for pot in _interpolating_potentials(8.0)
+        ),
+        (
+            # C tabulates these functions of time over the range of the times
+            potential.RotateAndTiltWrapperPotential(
+                pot=potential.MWPotential2014,
+                center=lambda t: numpy.array([0.01 * t, 0.1 * numpy.sin(t), 0.0]),
+                zvec=lambda t: numpy.array([0.1 * numpy.sin(t), 0.0, 1.0]),
+            ),
+            numpy.linspace(0.0, 8.0, 5),
+        ),
     ):
         orbits, err = integrate.integrateFullOrbit_cuda(
             pot, yo, t, rtol=1e-12, atol=1e-12

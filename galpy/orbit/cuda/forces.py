@@ -32,7 +32,7 @@ def evaluate_forces(pot, R, z, phi=0.0, t=0.0):
     - 2026-12-31 - Written - Bovy (UofT)
     """
     points = numpy.stack(numpy.broadcast_arrays(R, z, phi, t)).astype("float64")
-    code, args = source.potential_source(pot)
+    code, args, tables = source.potential_source(pot, t=points[3])
     program = nvrtc.compile(
         code + source.kernel_source("forces"), source.headers(), driver.arch()
     )
@@ -42,5 +42,6 @@ def evaluate_forces(pot, R, z, phi=0.0, t=0.0):
         [points[0].size, points],
         numpy.empty((3, points[0].size)),
         constants={"galpy_args": args},
+        pointers={"galpy_tables": tables},
     )
     return out.reshape((3, *points.shape[1:]))
