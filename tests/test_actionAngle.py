@@ -23092,10 +23092,12 @@ def test_actionAngleStaeckel_interp():
     ).T
     for name in ("__call__", "actionsFreqs", "actionsFreqsAngles", "EccZmaxRperiRap"):
         args = rest if name == "actionsFreqsAngles" else rest[:5]
-        assert numpy.array_equal(
-            numpy.array(getattr(interp, name)(*args)),
-            numpy.array(getattr(direct, name)(*args)),
-            equal_nan=True,
+        out, ref = (getattr(aA, name)(*args) for aA in (interp, direct))
+        # (on jax and torch, direct computes the last ones entirely in C, whose sinh
+        # and cosh are not exactly those of NumPy on every processor)
+        exact = isinstance(ref[0], numpy.ndarray) or name != "EccZmaxRperiRap"
+        numpy.testing.assert_allclose(
+            numpy.array(out), numpy.array(ref), rtol=0.0 if exact else 1e-13, atol=0.0
         )
     assert numpy.array_equal(interp(*rest[:5, 0]), direct(*rest[:5, 0]))
     # as without interpolation, there is no inverse
