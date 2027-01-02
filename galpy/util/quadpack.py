@@ -170,6 +170,56 @@ def quadrature(
     return val, err
 
 
+def quadrature_many(func, a, b, tol=1.49e-8, rtol=1.49e-8, maxiter=50):
+    """
+    Compute many definite integrals at once with the fixed-tolerance Gaussian quadrature of quadrature.
+
+    Parameters
+    ----------
+    func : function
+        Function func(x, i) of the points x and of the indices i of the integrals that they belong to (equal shapes (number of integrals, number of points)).
+    a : float or numpy.ndarray
+        Lower limits of integration.
+    b : numpy.ndarray
+        Upper limits of integration.
+    tol, rtol : float, optional
+        Iteration stops for an integral when the error between its last two iterates is less than `tol` OR the relative change is less than `rtol`.
+    maxiter : int, optional
+        Maximum order of Gaussian quadrature.
+
+    Returns
+    -------
+    numpy.ndarray
+        Gaussian quadrature approximations (within tolerance) to the integrals.
+
+    Notes
+    -----
+    - 2026-12-31 - Written - Bovy (UofT)
+
+    """
+    b = numpy.asarray(b, dtype=float)
+    a = numpy.broadcast_to(numpy.asarray(a, dtype=float), b.shape)
+    val = numpy.full(b.shape, numpy.inf)
+    todo = numpy.arange(len(b))
+    for n in range(1, maxiter + 1):
+        x, w = numpy.polynomial.legendre.leggauss(n)
+        ta, tb = a[todo, None], b[todo, None]
+        points = (tb - ta) * (x + 1.0) / 2.0 + ta
+        index = numpy.broadcast_to(todo[:, None], points.shape)
+        newval = (b[todo] - a[todo]) / 2.0 * numpy.sum(w * func(points, index), axis=1)
+        err = numpy.fabs(newval - val[todo])
+        val[todo] = newval
+        todo = todo[~((err < tol) | (err < rtol * numpy.fabs(newval)))]
+        if len(todo) == 0:
+            break
+    else:
+        warnings.warn(
+            f"maxiter ({maxiter}) exceeded for {len(todo)} integrals",
+            AccuracyWarning,
+        )
+    return val
+
+
 # scipy Romberg quadrature that was deprecated in 1.12.0 and associated
 # functions; same BSD-3 license as galpy
 def _difftrap(function, interval, numtraps):

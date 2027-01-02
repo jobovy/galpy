@@ -403,44 +403,21 @@ class constantbetadf(_constantbetadf):
             # Now need to integrate to get fE
             # Split integral at twice the lower limit to deal with divergence
             # at the lower end and infinity at the upper end
-            out[indx] = numpy.array(
-                [
-                    quadpack.quadrature(
-                        lambda t: _fEintegrand_smallr(
-                            t,
-                            self._pot,
-                            tE,
-                            self._gradfunc,
-                            self._alpha,
-                            self._rphi(tE),
-                        ),
-                        10.0 ** self._logstartt(tE),
-                        self._rphi(tE) ** (1.0 - self._alpha),
-                    )[0]
-                    for tE in Eint[indx]
-                ]
+            Eb = Eint[indx]
+            rE, startt = self._rphi(Eb), 10.0 ** self._logstartt(Eb)
+            args = (self._gradfunc, self._alpha)
+            out[indx] = quadpack.quadrature_many(
+                lambda t, i: _fEintegrand_smallr(t, self._pot, Eb[i], *args, rE[i]),
+                startt,
+                rE ** (1.0 - self._alpha),
             )
             # Add constant part at the beginning
-            out[indx] += 10.0 ** self._logstartt(Eint[indx]) * _fEintegrand_smallr(
-                10.0 ** self._logstartt(Eint[indx]),
-                self._pot,
-                Eint[indx],
-                self._gradfunc,
-                self._alpha,
-                self._rphi(Eint[indx]),
-            )
+            out[indx] += startt * _fEintegrand_smallr(startt, self._pot, Eb, *args, rE)
             # 2nd half of the integral
-            out[indx] += numpy.array(
-                [
-                    quadpack.quadrature(
-                        lambda t: _fEintegrand_larger(
-                            t, self._pot, tE, self._gradfunc, self._alpha
-                        ),
-                        0.0,
-                        0.5 / self._rphi(tE),
-                    )[0]
-                    for tE in Eint[indx]
-                ]
+            out[indx] += quadpack.quadrature_many(
+                lambda t, i: _fEintegrand_larger(t, self._pot, Eb[i], *args),
+                0.0,
+                0.5 / rE,
             )
             return -out.reshape(E.shape) * self._fE_prefactor
 

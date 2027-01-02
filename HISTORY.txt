@@ -1093,7 +1093,8 @@ at release.]
   Also fixed round-off in the forces and, mainly, second derivatives of expansions of
   flattened densities with more than ~8 harmonics, far outside of their scale length.
 
-- [slot 99]
+- ``constantbetadf`` with a beta that is not a half-integer computes f(E) for
+  arrays of energies, and starts sampling, tens of times faster.
 
 - [slot 100]
 
