@@ -1106,7 +1106,11 @@ at release.]
 
 - [slot 101]
 
-- [slot 102]
+- Fixed the frequencies and angles of actionAngleStaeckel for shell orbits (orbits
+  without radial motion that leave the plane): C returned infinite or NaN frequencies
+  and Python those of the circular orbit in the plane. Also made the frequencies of
+  nearly circular orbits accurate; those of orbits in the plane with delta='fit' could
+  be wrong by any amount.
 
 - [slot 103]
 
