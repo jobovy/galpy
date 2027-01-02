@@ -14768,9 +14768,9 @@ def test_einasto_potential_rm2_definition():
 
 # Test that amp is the density at rs / rm2 in the rs= and rm2= definitions
 def test_einasto_potential_rs_rm2_amp():
-    from galpy.potential import EinastoPotential
-
     from scipy.integrate import quad
+
+    from galpy.potential import EinastoPotential
 
     r0 = 2.5
     for n, amp in [(1.0, 0.3), (1.5, 2.0), (2.0, 0.3), (4.0, 5.0), (6.0, 0.3)]:
