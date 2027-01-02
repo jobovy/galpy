@@ -4277,6 +4277,25 @@ _ELLIPTICAL_NFW_POTENTIAL_REFERENCE = [
 ]
 
 
+def test_elliptical_nfw_potential_very_flat():
+    # The sum of dilogarithms for very small projected axis ratios, where the
+    # logarithms in the series used near the center are largest (in the lens
+    # itself, rounding of the axis ratio is a larger error); values from mpmath
+    from galpy.lensing import ellipsoidal
+
+    for q, x, y, value in (
+        (0.01, 0.00277, 0.09928, 0.22976780430147103),
+        (0.01, 0.02825, 0.09686, 0.22502814336138055),
+        (0.01, 0.00313, 0.030164, 0.05831353817574295),
+        (0.02, 0.00691, 0.09447, 0.19011149458641513),
+        (0.02, 0.04229, 0.060987, 0.1166154757018961),
+    ):
+        args = numpy.array([[x], [y], [q]])
+        xp = get_namespace(args)
+        out = ellipsoidal._nfw_potential_bracket(*(xp.asarray(a) for a in args))
+        numpy.testing.assert_allclose(as_numpy(out), value, rtol=5e-13)
+
+
 def test_elliptical_nfw_potential_closed_form():
     # The lensing potential of the elliptical NFW lens in closed form (three
     # dilogarithms; a cancellation-free form near the center), against

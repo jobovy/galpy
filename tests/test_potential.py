@@ -4937,7 +4937,8 @@ def test_DehnenBar_special():
     # Test that array input works
     dp = potential.DehnenBarPotential()
     # Test from rs < rb through to rs > rb
-    rs = numpy.linspace(0.1 * dp._rb, 2.11 * dp._rb)
+    rb = float(dp._rb)
+    rs = numpy.linspace(0.1 * rb, 2.11 * rb)
     zs = numpy.ones_like(rs) * 0.1
     phis = numpy.ones_like(rs) * 0.1
     # Potential itself

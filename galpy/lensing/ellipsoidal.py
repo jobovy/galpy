@@ -164,6 +164,7 @@ from ..backend import (
 from ..backend import special as _bspecial
 from ..backend._coerce import (
     branch_where,
+    computed_once,
     lazy_cond,
     map_bucketed_rows,
     under_jax_trace,
@@ -1859,8 +1860,36 @@ def _dilog(z):
     return xp.where(big, -(math.pi**2.0) / 6.0 - 0.5 * logm * logm - out, out)
 
 
-# Number of nodes of the short step of _nfw_potential_bracket, the |Y| below
-# which it is used, and the coefficients of -d (ln[1-t] / t) / dt
+# B_2k / (2k+1)! again, for the larger |u| < 2 pi of _dilog_step
+_KD = numpy.arange(1.0, 61.0)
+_DILOG_STEP_COEFFS = (
+    -2.0
+    * (-1.0) ** _KD
+    * special.zeta(2.0 * _KD)
+    / (2.0 * _KD + 1.0)
+    / (2.0 * math.pi) ** (2.0 * _KD)
+)
+
+
+def _dilog_step(z, d):
+    # Li2(z) - Li2(z + d) without cancellation for small d: the difference of
+    # the series of _dilog at u and u + du, where du = -ln(1 - d / [1-z]),
+    # times du. 60 terms leave 1e-15 for |ln(1-z)|, |ln(1-z-d)| < 4.6, the
+    # largest in _nfw_potential_bracket for q >= 0.01
+    du = _clog1p(-d / (1.0 - z))
+    u0 = -_clog1p(-z)
+    u1 = u0 - du
+    s0, s1 = u0 * u0, u1 * u1
+    value, slope = 0.0 * u0, 0.0 * u0
+    for c in _DILOG_STEP_COEFFS[::-1].tolist():
+        slope = slope * s1 + value
+        value = value * s0 + c
+    return du * (1.0 + s0 * value + (u0 + u1) * (u1 * (value + s1 * slope) - 0.25))
+
+
+# Number of nodes of the short step of _nfw_potential_dq, the |Y| below which
+# a short step is used there and in _nfw_potential_bracket, and the
+# coefficients of -d (ln[1-t] / t) / dt
 _NFW_POTENTIAL_NODES = 12
 _NFW_POTENTIAL_SMALL = 0.1
 _NFW_POTENTIAL_STEP_COEFFS = numpy.arange(1.0, 29.0) / numpy.arange(2.0, 30.0)
@@ -1886,30 +1915,23 @@ def _nfw_potential_bracket(x1, x2, q):
     Y = m * (m / (1.0 + w)) * zd
     small = xp.abs(Y) < _NFW_POTENTIAL_SMALL
 
-    def near(u0, Y):
-        nodes, weights = (
-            as_backend_constant(xp, v, x1)
-            for v in gauss_legendre_01(_NFW_POTENTIAL_NODES)
-        )
-        t = u0[..., None] + Y[..., None] * nodes
-        step = Y * xp.sum(weights * _clog1p(-t) / t, axis=-1)
-        return (step + _dilog(Y) + _clog(Y) * _clog1p(-Y)).real
-
-    def far(u0, Y, rest):
-        # (rest: 1 - Y without the cancellation)
-        return (math.pi**2.0 / 6.0 + _dilog(u0) - _dilog(u0 + Y) - _dilog(rest)).real
-
-    rest = (r + w) * zd
+    rest = (r + w) * zd  # 1 - Y without the cancellation
+    pi26 = math.pi**2.0 / 6.0
     if xp is numpy:
-        out, small = numpy.empty(numpy.shape(Y)), numpy.asarray(small)
-        out[small] = near(u0[small], Y[small])
-        out[~small] = far(u0[~small], Y[~small], rest[~small])
+        small = numpy.asarray(small)
+        out = numpy.empty(numpy.shape(Y))
+        u, v = u0[small], Y[small]
+        out[small] = (_dilog_step(u, v) + _dilog(v) + _clog(v) * _clog1p(-v)).real
+        u, v = u0[~small], Y[~small]
+        out[~small] = (pi26 + _dilog(u) - _dilog(u + v) - _dilog(rest[~small])).real
         return out
-    return branch_where(
-        xp,
+    # (one dilogarithm for both: jax.jit evaluates both at every position)
+    v = xp.where(small, Y, 0.05 + 0.0 * Y)
+    last = _dilog(xp.where(small, v, rest))
+    return xp.where(
         small,
-        lambda: near(u0, xp.where(small, Y, 0.05 + 0.0 * Y)),
-        lambda: far(u0, Y, rest),
+        (_dilog_step(u0, v) + last + _clog(v) * _clog1p(-v)).real,
+        (pi26 + _dilog(u0) - _dilog(u0 + Y) - last).real,
     )
 
 
@@ -1990,9 +2012,9 @@ def _elliptical_nfw_potential(pot, x, y):
 
     pi^2/6 - Li2(1 - Y) = Li2(Y) + ln(Y) ln(1 - Y) ,  Li2(u0) - Li2(u0 + Y) = int_0^Y ln(1 - u0 - t) / (u0 + t) dt
 
-    is used, with the short integral from a 12-point Gauss-Legendre rule (its integrand is smooth: |u0| <= 1 and the logarithm is that of a number near one when the denominator is small).
+    is used, with the short integral, which is a difference of two dilogarithms, from the series in u = -ln(1-z) of _dilog: the difference of its powers of u at the two ends is a multiple of the difference of u, which is a logarithm of a number near one.
 
-    Checks: the formula agrees with the one-dimensional integral over the projected mass (see _potential_integral) evaluated at 50 digits, to the precision of that reference, for axis ratios 0.3 to 0.95 and radii from 1e-3 to 1e3 scale radii, including the foci and the ellipse m = 1. This implementation agrees with the formula in arbitrary precision (raised towards the center) to 3e-15 for axis ratios from 0.3 to 1 - 1e-12 and to 1.2e-14 for an axis ratio of 0.05, at radii from 1e-150 to 1e30 scale radii, and with _potential_integral to its accuracy (1e-13) for rotated and inclined shapes (tests: test_elliptical_nfw_potential_closed_form).
+    Checks: the formula agrees with the one-dimensional integral over the projected mass (see _potential_integral) evaluated at 50 digits, to the precision of that reference, for axis ratios 0.3 to 0.95 and radii from 1e-3 to 1e3 scale radii, including the foci and the ellipse m = 1. This implementation agrees with the formula in arbitrary precision (raised towards the center) to 3e-15 for axis ratios from 0.3 to 1 - 1e-12 and to 1.2e-14 for an axis ratio of 0.05 (4e-13 for 0.01), at radii from 1e-150 to 1e30 scale radii, and with _potential_integral to its accuracy (1e-13) for rotated and inclined shapes (tests: test_elliptical_nfw_potential_closed_form).
 
     The derivatives of the sum of dilogarithms G that JAX and PyTorch are given are the deflection alpha of _elliptical in x1 and x2 and, at fixed (x1, x2), with r = zeta / z and for the deflection in units of kappa_s,
 
@@ -2010,7 +2032,9 @@ def _elliptical_nfw_potential(pot, x, y):
     z = xp.where(unused, 1.0 + 0.0 * z, z)
     sign1, sign2 = (xp.where(v < 0.0, -1.0, 1.0) for v in (z.real, z.imag))
     x1, x2 = sign1 * z.real, sign2 * z.imag
-    psi = _nfw_potential_bracket(*(stop_gradient(v) for v in (x1, x2, q)))
+    psi = computed_once(
+        _nfw_potential_bracket(*(stop_gradient(v) for v in (x1, x2, q)))
+    )
     if xp is not numpy:
         unit = copy.copy(pot)
         unit._amp = 1.0
@@ -2834,7 +2858,11 @@ def _closed_or_integrated(pot, x, y, closed, integrated):
     if any(map(is_backend_array, P)):
         e2 = 1.0 - _gaussian_shape([stop_gradient(p) for p in P])[2]
         out = lazy_cond(
-            xp, e2 >= _ELLIPTICAL_MIN, lambda: closed(x, y), lambda: integrated(x, y)
+            xp,
+            e2 >= _ELLIPTICAL_MIN,
+            lambda: closed(x, y),
+            lambda: integrated(x, y),
+            recompute=True,
         )
     else:
         out = closed(x, y)
