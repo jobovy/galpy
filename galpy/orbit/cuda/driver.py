@@ -76,7 +76,16 @@ def _pointer(array):
     return array.ctypes.data_as(ctypes.c_void_p)
 
 
-def run(code, kernel, args, out, constants=None, threads=128, blocks=None):
+def run(
+    code,
+    kernel,
+    args,
+    out,
+    constants=None,
+    pointers=None,
+    threads=128,
+    blocks=None,
+):
     """
     Run a kernel.
 
@@ -92,6 +101,8 @@ def run(code, kernel, args, out, constants=None, threads=128, blocks=None):
         A contiguous array of doubles that is filled with the output.
     constants : dict, optional
         Values for the code's global variables, {name: numpy.ndarray}.
+    pointers : dict, optional
+        Values for the memory that the code's global pointers point to, {name: numpy.ndarray}. Empty arrays are skipped.
     threads : int, optional
         The number of threads in a block.
     blocks : int, optional
@@ -126,7 +137,13 @@ def run(code, kernel, args, out, constants=None, threads=128, blocks=None):
     try:
         _call("cuModuleLoadData", ctypes.byref(module), code)
         _call("cuModuleGetFunction", ctypes.byref(function), module, kernel.encode())
-        for name, value in (constants or {}).items():
+        constants = dict(constants or {})
+        for name, value in (pointers or {}).items():
+            if value.size > 0:
+                buffer = allocate(value.nbytes)
+                copy_to(buffer, value)
+                constants[name] = numpy.array([buffer.value], dtype=numpy.uint64)
+        for name, value in constants.items():
             address, size = ctypes.c_uint64(), ctypes.c_size_t()
             _call(
                 "cuModuleGetGlobal_v2",
@@ -147,7 +164,7 @@ def run(code, kernel, args, out, constants=None, threads=128, blocks=None):
                     (ctypes.c_int if isinstance(arg, int) else ctypes.c_double)(arg)
                 )
         values.append(allocate(out.nbytes))
-        pointers = (ctypes.c_void_p * len(values))(
+        addresses = (ctypes.c_void_p * len(values))(
             *[ctypes.addressof(value) for value in values]
         )
         _call(
@@ -161,7 +178,7 @@ def run(code, kernel, args, out, constants=None, threads=128, blocks=None):
             1,
             0,
             None,
-            pointers,
+            addresses,
             None,
         )
         # The first use of new memory takes long: do that while the kernel runs, and

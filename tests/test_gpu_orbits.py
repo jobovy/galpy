@@ -16,6 +16,7 @@ from galpy import potential
 from galpy.orbit import Orbit
 from galpy.orbit.cuda import driver, forces, integrate, nvrtc, source
 from galpy.orbit.integrateFullOrbit import integrateFullOrbit_c
+from galpy.potential.interpRZPotential import eval_force_c
 
 try:
     nvrtc._load()
@@ -154,6 +155,8 @@ def _supported_potentials():
         p.DehnenBarPotential(omegab=1.3, rb=0.8, Af=0.05, tform=-1.0, tsteady=2.0),
         p.DehnenCoreSphericalPotential(a=1.3),
         p.DehnenSphericalPotential(alpha=1.2, a=1.3),
+        p.DoubleExponentialDiskPotential(hr=0.4, hz=0.05),
+        p.EinastoPotential(h=1.3, n=3.0),
         p.FlattenedPowerPotential(alpha=0.4, q=0.8, core=0.1),
         p.HernquistPotential(a=1.3),
         p.HomogeneousSpherePotential(R=1.1),
@@ -166,12 +169,72 @@ def _supported_potentials():
         p.MN3ExponentialDiskPotential(hr=0.4, hz=0.05),
         p.MiyamotoNagaiPotential(a=0.5, b=0.1),
         p.NFWPotential(a=1.3),
+        p.PerfectEllipsoidPotential(a=1.3, b=0.8, c=0.7),
         p.PlummerPotential(b=0.7),
         p.PowerSphericalPotential(alpha=2.2),
         p.PowerSphericalPotentialwCutoff(alpha=1.8, rc=0.3),
         p.PowerSphericalPotentialwCutoff(alpha=-6.0, rc=0.3),
+        p.PowerTriaxialPotential(alpha=1.4, b=0.8, c=0.7, pa=0.3),
         p.PseudoIsothermalPotential(a=0.7),
         p.SoftenedNeedleBarPotential(a=1.3, b=0.2, c=0.3, omegab=1.3, pa=0.4),
+        p.SpiralArmsPotential(omega=1.3, Cs=[1.0, 0.3]),
+        p.TriaxialGaussianPotential(sigma=1.3, b=0.8, c=0.7),
+        p.TriaxialHernquistPotential(a=1.3, b=0.8, c=0.7),
+        p.TriaxialJaffePotential(a=1.3, b=0.8, c=0.7),
+        p.TriaxialNFWPotential(a=1.3, b=0.8, c=0.7, zvec=[0.1, 0.2, 1.0], pa=0.3),
+        p.TwoPowerTriaxialPotential(alpha=0.7, beta=3.5, a=1.3, b=0.8, c=0.7),
+        p.TwoPowerSphericalPotential(alpha=1.3, beta=3.6, a=1.3),
+        p.TwoPowerSphericalPotential(alpha=0.5, beta=2.01, a=1.3),
+        p.TwoPowerSphericalPotential(alpha=0.5, beta=1.0, a=0.3),
+        p.TruncatedNFWPotential(a=1.3, rc=3.0),
+        p.TruncatedTwoPowerSphericalPotential(beta=3.5, a=1.3, rc=3.0),
+        p.TruncatedTwoPowerSphericalPotential(beta=3.5, rc=3.0, interpolate=True),
+        p.TruncatedHernquistPotential(
+            a=1.3, rc=[3.0, 2.5, 2.0, 1.5], tgrid=[-20.0, 0.0, 10.0, 20.0]
+        ),
+        *_wrapper_potentials(),
+    ]
+
+
+def _wrapper_potentials():
+    p = potential
+    bar = p.SoftenedNeedleBarPotential(a=1.3, b=0.2, c=0.3, omegab=0.0)
+    disk = p.MiyamotoNagaiPotential(a=0.5, b=0.1)
+    return [
+        p.CorotatingRotationWrapperPotential(pot=bar, vpo=1.1, beta=-0.2, to=3.0),
+        p.CylindricallySeparablePotentialWrapper(pot=disk, Rp=1.1),
+        p.DehnenSmoothWrapperPotential(pot=bar, tform=-5.0, tsteady=20.0),
+        p.GaussianAmplitudeWrapperPotential(pot=bar + disk, to=3.0, sigma=8.0),
+        p.KuzminLikeWrapperPotential(pot=p.LogarithmicHaloPotential(), a=0.4, b=0.1),
+        p.SolidBodyRotationWrapperPotential(pot=bar + disk, omega=1.3, pa=0.4),
+        # a wrapper in a wrapper, next to a potential that isn't a wrapper
+        p.DehnenSmoothWrapperPotential(
+            pot=p.SolidBodyRotationWrapperPotential(pot=bar + disk, omega=1.3) + disk,
+            tform=-5.0,
+            tsteady=20.0,
+            decay=True,
+        ),
+    ]
+
+
+def _interpolating_potentials(tmax=30.0):
+    p = potential
+    disk = p.MiyamotoNagaiPotential(a=0.5, b=0.1)
+    satellite = Orbit([1.5, 0.1, 1.0, 0.3, 0.1, 0.5])
+    satellite.integrate(
+        numpy.linspace(0.0, tmax, 301), p.MWPotential2014, method="dop853_c"
+    )
+    interpolated = p.interpSphericalPotential(
+        rforce=p.NFWPotential(a=1.3), rgrid=numpy.geomspace(0.01, 20.0, 201)
+    )
+    rotated = p.RotateAndTiltWrapperPotential
+    return [
+        interpolated,
+        p.MovingObjectPotential(satellite, pot=p.PlummerPotential(b=0.1)),
+        rotated(pot=disk, zvec=[0.3, 0.1, 1.0], galaxy_pa=0.3, offset=[0.1, 0.0, 0.2]),
+        rotated(pot=disk + interpolated, center=satellite),
+        # the potential of the interpolation is integrated in this one's forces
+        p.OblateStaeckelWrapperPotential(pot=interpolated + disk, delta=0.4, u0=1.1),
     ]
 
 
@@ -209,27 +272,61 @@ def test_forces(device):
         )
 
 
+# Test the forces of potentials that interpolate against those in C and, less
+# precisely because it uses other splines, in Python
+def test_forces_tables(device):
+    rng = numpy.random.default_rng(3)
+    R, z = rng.uniform(0.15, 4.0, 200), rng.uniform(-2.0, 2.0, 200)
+    phi, t = rng.uniform(0.0, 6.28, 200), rng.uniform(0.0, 30.0, 200)
+    for pot in _interpolating_potentials():
+        for zforce in (False, True):
+            expected, err = eval_force_c(pot, R, z, zforce=zforce)
+            assert err == 0
+            numpy.testing.assert_allclose(
+                forces.evaluate_forces(pot, R, z)[int(zforce)],
+                expected,
+                rtol=1e-10,
+                atol=1e-12,
+                err_msg=type(pot).__name__,
+            )
+        numpy.testing.assert_allclose(
+            forces.evaluate_forces(pot, R, z, phi, t)[0],
+            [
+                potential.evaluateRforces(pot, *point[:2], phi=point[2], t=point[3])
+                for point in zip(R, z, phi, t)
+            ],
+            atol=3e-4,
+            err_msg=type(pot).__name__,
+        )
+
+
 # Test the shapes of the output and that only the parameters change between calls
 def test_forces_shapes(device):
     R = numpy.linspace(0.5, 1.5, 6).reshape((2, 3))
     out = forces.evaluate_forces(potential.NFWPotential(a=2.0), R, 0.1)
     assert out.shape == (3, 2, 3)
     assert forces.evaluate_forces(potential.NFWPotential(a=2.0), 1.0, 0.1).shape == (3,)
-    code, args = source.potential_source(potential.NFWPotential(a=2.0))
-    code2, args2 = source.potential_source(potential.NFWPotential(a=3.0))
+    code, args, _ = source.potential_source(potential.NFWPotential(a=2.0))
+    code2, args2, _ = source.potential_source(potential.NFWPotential(a=3.0))
     assert code == code2 and not numpy.array_equal(args, args2)
 
 
 # Test that potentials that don't work on the GPU (yet) say so
 def test_forces_unsupported():
     for pot, name in (
-        (potential.DoubleExponentialDiskPotential(), "DoubleExponentialDisk"),
-        (potential.TriaxialNFWPotential(b=0.8), "EllipsoidalPotential"),
-        (potential.MultipoleExpansionPotential(), "MultipoleExpansionPotential"),
-        (potential.TwoPowerSphericalPotential(alpha=1.3), "TwoPowerSpherical"),
+        (potential.SCFPotential(), "SCFPotential"),
         (
-            potential.DehnenSmoothWrapperPotential(pot=potential.NFWPotential()),
-            "DehnenSmoothWrapper",
+            potential.OblateStaeckelWrapperPotential(
+                pot=potential.TwoPowerTriaxialPotential(c=0.8), delta=0.4, u0=1.1
+            ),
+            "EllipsoidalPotential",
+        ),
+        (potential.MultipoleExpansionPotential(), "MultipoleExpansionPotential"),
+        (
+            potential.DehnenSmoothWrapperPotential(
+                pot=potential.MultipoleExpansionPotential()
+            ),
+            "MultipoleExpansionPotential",
         ),
     ):
         with pytest.raises(NotImplementedError, match=name):
@@ -254,11 +351,34 @@ def _initial_conditions(n):
 def test_dop853(device):
     bar = potential.DehnenBarPotential(tform=-1.0, tsteady=2.0)
     yo = _initial_conditions(150)
+    nfw = potential.NFWPotential(a=2.0)
+    needle = potential.SoftenedNeedleBarPotential(
+        amp=0.1, a=0.5, b=0.1, c=0.1, omegab=0.0
+    )
+    wrapped_bar = potential.DehnenSmoothWrapperPotential(
+        pot=potential.SolidBodyRotationWrapperPotential(pot=needle, omega=1.3),
+        tform=1.0,
+        tsteady=3.0,
+    )
     for pot, t in (
         (potential.MWPotential2014, numpy.linspace(0.0, 10.0, 101)),
         (potential.MWPotential2014, numpy.linspace(0.0, -10.0, 11)),
         (potential.MWPotential2014 + bar, numpy.array([0.0, 0.01, 0.5, 3.0, 5.0])),
         (potential.LogarithmicHaloPotential(q=0.8, core=0.1), numpy.array([0.0, 5.0])),
+        (potential.MWPotential2014 + wrapped_bar, numpy.linspace(0.0, 8.0, 5)),
+        *(
+            (nfw + pot, numpy.linspace(0.0, 8.0, 5))
+            for pot in _interpolating_potentials(8.0)
+        ),
+        (
+            # C tabulates these functions of time over the range of the times
+            potential.RotateAndTiltWrapperPotential(
+                pot=potential.MWPotential2014,
+                center=lambda t: numpy.array([0.01 * t, 0.1 * numpy.sin(t), 0.0]),
+                zvec=lambda t: numpy.array([0.1 * numpy.sin(t), 0.0, 1.0]),
+            ),
+            numpy.linspace(0.0, 8.0, 5),
+        ),
     ):
         orbits, err = integrate.integrateFullOrbit_cuda(
             pot, yo, t, rtol=1e-12, atol=1e-12
@@ -371,9 +491,9 @@ def test_orbit_integrate_errors(device):
         (NotImplementedError, "implemented in C", times, PythonPotential()),
         (
             NotImplementedError,
-            "DoubleExponentialDisk",
+            "SCFPotential",
             times + 1.0,
-            pot + potential.DoubleExponentialDiskPotential(),
+            pot + potential.SCFPotential(),
         ),
     ):
         with pytest.raises(error, match=match):

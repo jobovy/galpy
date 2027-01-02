@@ -7,10 +7,12 @@ potential with a C implementation works on the GPU without more code.
 """
 
 import functools
+import itertools
 import pathlib
 import re
 
 import numpy
+from scipy.interpolate import CubicSpline
 
 from ..integrateFullOrbit import _parse_pot
 
@@ -20,8 +22,10 @@ _POTENTIAL_C = _HERE.parents[1] / "potential" / "potential_c_ext"
 _UTIL_C = _HERE.parents[1] / "util"
 # Members of struct potentialArg that the forces of these potentials use
 _FORCES = ("Rforce", "zforce", "phitorque")
+# Functions of galpy_potentials.c that wrappers use
+_SHARED_FUNCTIONS = ("rotate", "rotate_force")
 # Standard headers that galpy's files include, but that the GPU doesn't need
-_EMPTY_HEADERS = ("stdbool.h", "stdio.h", "stdlib.h", "string.h")
+_EMPTY_HEADERS = ("gsl/gsl_errno.h", "stdbool.h", "stdio.h", "stdlib.h", "string.h")
 
 
 @functools.cache
@@ -36,6 +40,78 @@ def _cases():
             r"\n    case (-?\d+):(.*?)\n      break;", code, flags=re.DOTALL
         )
     }
+
+
+@functools.cache
+def _types_with_setup():
+    """Return the types of potentials that galpy's C sets up further after its switch."""
+    code = _ORBIT_C.read_text()
+    code = code[code.index("void parse_leapFuncArgs_Full(") :]
+    return {
+        int(number)
+        for number in re.findall(
+            r"\*\(\*pot_type-1\) == (-?\d+)", code[: code.index("\n}\n")]
+        )
+    }
+
+
+def _tables(pot_type, args):
+    """Return the tables that the C code of a type of potential interpolates with splines,
+    as [(x, [y, ...]), ...], and the number of arguments that hold them. This follows the
+    functions that set up these splines in integrateFullOrbit.c."""
+    if pot_type == 36:  # interpSphericalPotential
+        sizes, ncolumns, start = [int(args[0])], [1], 1
+    elif pot_type == -6:  # MovingObjectPotential
+        sizes, ncolumns, start = [int(args[0])], [3], 1
+    else:  # RotateAndTiltWrapperPotential: its center and orientation
+        sizes, ncolumns, start = [int(args[0]), int(args[1])], [3, 4], 2
+    out = []
+    for size, ncolumn in zip(sizes, ncolumns):
+        if size > 0:
+            stop = start + (ncolumn + 1) * size
+            x, *columns = numpy.reshape(args[start:stop], (ncolumn + 1, size))
+            if pot_type == -6:  # uses the time as a fraction
+                x = (x - x[0]) / (x[-1] - x[0])
+            out.append((x, columns))
+            start = stop
+    return out, start
+
+
+_TYPES_WITH_TABLES = (36, -6, -8)
+_TRUNCATED = "TruncatedTwoPowerSphericalPotential"
+
+
+def _wrapper_source(name, files, wrapped):
+    """Return a copy of the code of a wrapper in which its functions start with ``name`` and
+    the sums over the wrapped potentials, given as a list of their forces, call their
+    functions directly, because calls through pointers are slow on a GPU."""
+    code = "\n".join(path.read_text() for path in sorted(files))
+    includes = re.findall(r"^#include.*\n", code, flags=re.MULTILINE)
+    sums = "".join(
+        f"#undef calc{force}\n"
+        f"#define calc{force}(R,z,phi,t,n,args) {name}_{force}(R,z,phi,t,args)\n"
+        f"double {name}_{force}(double R,double z,double phi,double t,"
+        "struct potentialArg * args){\n  return "
+        + "+".join(f"{f[force]}(R,z,phi,t,args+{ii})" for ii, f in enumerate(wrapped))
+        + ";\n}\n"
+        for force in _FORCES
+    )
+    sums += (
+        "#undef evaluatePotentials\n"
+        f"#define evaluatePotentials(R,z,n,args) {name}_potential(R,z,args)\n"
+        f"double {name}_potential(double R,double z,struct potentialArg * args){{\n  return "
+        + "+".join(
+            f"{f['potentialEval']}(R,z,0.,0.,args+{ii})" for ii, f in enumerate(wrapped)
+        )
+        + ";\n}\n"
+    )
+    code = re.sub(r"^#include.*\n", "", code, flags=re.MULTILINE)
+    functions = re.findall(
+        r"^(?:static )?(?:inline )?(?:double|void) (\w+) *\(", code, flags=re.MULTILINE
+    )
+    code = re.sub(rf"\b({'|'.join(functions)})\b", rf"{name}_\1", code)
+    # Without a name, so that functions that aren't used are left out
+    return "".join(includes) + f"namespace {{\n{sums}{code}\n}}\n"
 
 
 def _included(path):
@@ -55,23 +131,72 @@ def _defining_files():
     }
 
 
+def _writes_arguments(files):
+    """Whether C files store values in the arguments of their potential (a cache)"""
+    return any(
+        re.search(
+            r"^\s*\*\(?\s*(?:args|cache)\b[^=;]*=[^=]", path.read_text(), flags=re.M
+        )
+        for path in files
+    )
+
+
+def _truncated_two_power_nargs(args):
+    """TruncatedTwoPowerSphericalPotential_nargs of galpy's C"""
+    ntimes = int(args[4])
+    n = 6 if ntimes == 0 else 5 + ntimes + 4 * (ntimes - 1)
+    if args[2] in (2.0, 3.0):
+        return n
+    n += 3 + 2 * int(args[n + 1])  # the Gauss-Legendre rule
+    if args[n - 1] == 0.0:
+        return n
+    nxi, neta = int(args[n + 2]), int(args[n + 5])  # the tables
+    return n + 6 + 2 * (nxi + 1) * (neta + 1) * 3 * (3 if neta else 1)
+
+
+def _number_of_arguments(expression, args):
+    """Evaluate the C code for a number of arguments, which may depend on the arguments"""
+    if expression == f"{_TRUNCATED}_nargs(*pot_args)":
+        return _truncated_two_power_nargs(args)
+    # *(*pot_args+n) becomes element(0+n)
+    for c, python in (
+        ("(int)", ""),
+        ("**pot_args", "element(0)"),
+        ("*(*pot_args", "element(0"),
+    ):
+        expression = expression.replace(c, python)
+    return int(
+        eval(
+            " ".join(expression.split()),
+            {"__builtins__": {}, "element": lambda index: args[int(index)]},
+        )
+    )
+
+
 def _parse_case(pot_type):
-    """Return the number of arguments, the functions of the forces, the other
+    """Return C's expression for the number of arguments, the functions of the forces, the other
     functions, and the C files of a type of potential; None when the GPU doesn't
     support it (yet)"""
     case = _cases().get(pot_type, "")
-    members = dict(re.findall(r"potentialArgs->(\w+)= *&?([^;]+);", case))
-    # Wrappers (< 0) and anything beyond a fixed number of arguments and functions (tables,
-    # functions of time, forces that depend on the velocity)
+    members = dict(re.findall(r"potentialArgs->(\w+) *= *&?([^;]+);", case))
+    nargs = members.get("nargs", "")
+    # Anything beyond arguments that are numbers (tables, functions of
+    # time, forces that depend on the velocity)
     if (
-        pot_type < 0
-        or not members.get("nargs", "").isdigit()
+        not re.fullmatch(
+            rf"(?:\(int\)|(?:{_TRUNCATED}_nargs\()?\*?pot_args|[\d+*()\s])+", nargs
+        )
         or members.get("ntfuncs") != "0"
         or members.get("requiresVelocity") != "false"
-        or re.search(r"\bfor\b|alloc|wrapped", case)
+        or (
+            pot_type not in _TYPES_WITH_TABLES
+            and (pot_type in _types_with_setup() or re.search(r"\bfor\b|alloc", case))
+        )
     ):
         return None
-    forces = {force: members.get(force, "ZeroForce") for force in _FORCES}
+    forces = {
+        force: members.get(force, "ZeroForce") for force in (*_FORCES, "potentialEval")
+    }
     # Functions that the forces call through the struct
     others = {
         member: members[member]
@@ -86,7 +211,7 @@ def _parse_case(pot_type):
     # Files that need a library that the GPU doesn't have (yet)
     if any(name not in headers() for path in files for name in _included(path)):
         return None
-    return int(members["nargs"]), forces, others, files
+    return nargs, forces, others, files
 
 
 @functools.cache
@@ -103,10 +228,16 @@ def headers():
         _HERE / "orbit.cuh",
     ):
         out[path.name] = path.read_text()
+    # A header with its functions, because there is nothing to link with
+    name = "incomplete_beta"
+    out[f"{name}.h"] = "#pragma once\n" + "".join(
+        (_UTIL_C / f"{name}{suffix}").read_text().replace(f'#include "{name}.h"', "")
+        for suffix in (".h", ".c")
+    )
     return out
 
 
-def potential_source(pot):
+def potential_source(pot, t=None):
     """
     Write the code for the forces of a potential.
 
@@ -114,50 +245,163 @@ def potential_source(pot):
     ----------
     pot : Potential or a combined potential formed using addition (pot1+pot2+…)
         The potential.
+    t : numpy.ndarray, optional
+        The times at which the forces are needed, for potentials that tabulate functions of time.
 
     Returns
     -------
-    (str, numpy.ndarray)
-        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, and the parameters of the potential, to be copied to the code's variable ``galpy_args``. The code depends only on the types of the potentials, not on their parameters.
+    (str, numpy.ndarray, numpy.ndarray)
+        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, the parameters of the potential, to be copied to the code's variable ``galpy_args``, and the tables that it interpolates, to which the code's variable ``galpy_tables`` needs to point. The code depends only on the types of the potentials and how many parameters they have, not on the values of these or the size of their tables.
 
     Notes
     -----
     - 2026-12-31 - Written - Bovy (UofT)
     """
-    _, pot_type, pot_args, _ = _parse_pot(pot)
+    npot, pot_type, pot_args, _ = _parse_pot(pot, t=t)
+    pot_args = numpy.asarray(pot_args, dtype="float64")
+    types = iter(numpy.atleast_1d(pot_type).astype(int).tolist())
     files = {_POTENTIAL_C / "ZeroPotential.c", _UTIL_C / "bovy_coords.c"}
-    calls, offset = [], 0
-    for this_type in numpy.atleast_1d(pot_type).astype(int).tolist():
-        parsed = _parse_case(this_type)
-        if parsed is None:
-            name = re.search(r"&(\w+?)(?:Rforce|Eval)\b", _cases().get(this_type, ""))
-            raise NotImplementedError(
-                "Orbit integration on a GPU is not implemented for "
-                + (name.group(1) if name else f"C potential type {this_type}")
-            )
-        nargs, forces, others, these_files = parsed
-        files |= these_files
-        # potentials may cache values in args, so each evaluation has its own copy
-        calls.append(
-            f"  {{\n    double args[{max(nargs, 1)}];\n"
-            f"    for (int ii=0; ii < {nargs}; ii++) args[ii]= galpy_args[{offset}+ii];\n"
-            "    struct potentialArg potentialArgs;\n    potentialArgs.args= args;\n"
-            + "".join(f"    potentialArgs.{m}= {f};\n" for m, f in others.items())
-            + "".join(
-                f"    out[{jj}]+= {forces[force]}(R,z,phi,t,&potentialArgs);\n"
-                for jj, force in enumerate(_FORCES)
-            )
-            + "  }\n"
+    wrappers, setup, offset, count = [], [], 0, itertools.count()
+    args, tables = [], []  # of the GPU's code
+
+    def set_up_tables(variable, this_type):
+        """Write the code that sets up the splines of a potential; return the members of
+        its struct"""
+        nonlocal offset
+        these_tables, used = _tables(this_type, pot_args[offset:])
+        offset += used
+        number = sum(len(columns) for _, columns in these_tables)
+        if number == 0:
+            return {"spline1d": "NULL"}
+        setup.append(
+            f"  gsl_spline {variable}_s[{number}];\n"
+            f"  gsl_spline * {variable}_p[{number}];\n"
+            f"  gsl_interp_accel * {variable}_a[{number}];\n"
         )
-        offset += nargs
-    code = "\n".join(path.read_text() for path in sorted(files))
+        index = 0
+        for x, columns in these_tables:
+            # The size of the table and where it starts
+            size, start = (
+                f"(int) galpy_args[{len(args)}]",
+                f"galpy_args[{len(args) + 1}]",
+            )
+            args.extend([len(x), sum(map(len, tables))])
+            tables.append(x)
+            for jj, y in enumerate(columns):
+                # Half the second derivatives, as GSL's
+                c = CubicSpline(x, y, bc_type="natural").c[1]
+                tables.extend([y, numpy.append(c, 0.0)])
+                setup.append(
+                    f"  {variable}_s[{index}].size= {size};\n"
+                    f"  {variable}_s[{index}].x= galpy_tables+(int) {start};\n"
+                    + "".join(
+                        f"  {variable}_s[{index}].{member}= {variable}_s[{index}].x"
+                        f"+{2 * jj + kk}*{variable}_s[{index}].size;\n"
+                        for member, kk in (("y", 1), ("c", 2))
+                    )
+                    + f"  {variable}_p[{index}]= {variable}_s+{index};\n"
+                    f"  {variable}_a[{index}]= NULL;\n"
+                )
+                index += 1
+        return {"spline1d": f"{variable}_p", "acc1d": f"{variable}_a"}
+
+    def set_up(npot):
+        """Write the code that sets up the next npot potentials; return the name of
+        their variable and the functions of their forces"""
+        nonlocal offset
+        variable = f"pot{next(count)}"
+        setup.append(f"  struct potentialArg {variable}[{npot}];\n")
+        functions = []
+        for ii in range(npot):
+            this_type = next(types)
+            parsed = _parse_case(this_type)
+            if parsed is None:
+                name = re.search(
+                    r"&(\w+?)(?:Rforce|Eval)\b", _cases().get(this_type, "")
+                )
+                raise NotImplementedError(
+                    "Orbit integration on a GPU is not implemented for "
+                    + (name.group(1) if name else f"C potential type {this_type}")
+                )
+            nargs, forces, members, these_files = parsed
+            if this_type < 0:  # a wrapper: the number of potentials, these, its own
+                nwrapped, offset = int(pot_args[offset]), offset + 1
+                wrapped, wrapped_forces = set_up(nwrapped)
+                # OblateStaeckelWrapperPotential's forces need the potential itself
+                if this_type == -3 and any(
+                    forces["Rforce"] == "EllipsoidalPotentialRforce"
+                    for forces in wrapped_forces
+                ):
+                    raise NotImplementedError(
+                        "Orbit integration on a GPU is not implemented for "
+                        "an EllipsoidalPotential in an OblateStaeckelWrapperPotential"
+                    )
+                members = {
+                    **members,
+                    "nwrapped": nwrapped,
+                    "wrappedPotentialArg": wrapped,
+                }
+                name = f"wrapper{len(wrappers)}"
+                wrappers.append(_wrapper_source(name, these_files, wrapped_forces))
+                forces = {
+                    force: function if function == "ZeroForce" else f"{name}_{function}"
+                    for force, function in forces.items()
+                }
+            else:
+                files.update(these_files)
+            functions.append(forces)
+            members["spline1d"] = "NULL"
+            if this_type in _TYPES_WITH_TABLES:
+                members.update(set_up_tables(f"{variable}_{ii}", this_type))
+            nargs = _number_of_arguments(nargs, pot_args[offset:])
+            these_args = pot_args[offset : offset + nargs]
+            offset += nargs
+            if nargs > 64 and not _writes_arguments(these_files):  # use them in place
+                name = f"(double *) galpy_tables+(int) galpy_args[{len(args)}]"
+                args.append(sum(map(len, tables)))
+                tables.append(these_args)
+            else:
+                name = f"{variable}_args{ii}"
+                setup.append(
+                    f"  double {name}[{max(nargs, 1)}];\n"
+                    f"  for (int ii=0; ii < {nargs}; ii++)"
+                    f" {name}[ii]= galpy_args[{len(args)}+ii];\n"
+                )
+                args.extend(these_args)
+            members["args"] = name
+            setup.extend(
+                f"  {variable}[{ii}].{member}= {value};\n"
+                for member, value in members.items()
+            )
+        return variable, functions
+
+    variable, functions = set_up(npot)
+    shared = (_POTENTIAL_C / "galpy_potentials.c").read_text()
+    code = "\n".join(
+        [
+            *(path.read_text() for path in sorted(files)),
+            *(
+                re.search(rf"^void {name}\(.*?^}}", shared, flags=re.M | re.S)[0]
+                for name in _SHARED_FUNCTIONS
+            ),
+            *wrappers,
+        ]
+    )
     code += (
-        f"\n__constant__ double galpy_args[{max(offset, 1)}];\n"
+        f"\n__constant__ double galpy_args[{max(len(args), 1)}];\n"
+        "__constant__ const double * galpy_tables;\n"
         "__device__ __noinline__ void galpy_forces"
         "(double R,double z,double phi,double t,double * out){\n"
-        "  out[0]= out[1]= out[2]= 0.;\n" + "".join(calls) + "}\n"
+        "  out[0]= out[1]= out[2]= 0.;\n"
+        + "".join(setup)
+        + "".join(
+            f"  out[{jj}]+= {forces[force]}(R,z,phi,t,{variable}+{ii});\n"
+            for ii, forces in enumerate(functions)
+            for jj, force in enumerate(_FORCES)
+        )
+        + "}\n"
     )
-    return code, numpy.asarray(pot_args, dtype="float64")
+    return code, numpy.array(args, dtype="float64"), numpy.concatenate([[], *tables])
 
 
 def kernel_source(name):
