@@ -695,7 +695,13 @@ at release.]
   mainly, second derivatives of expansions of flattened densities with more than ~8
   harmonics, far outside of their scale length (#2491).
 
-- [slot 95]
+- Fixed a crash of Python when integrating an orbit in C on, or very close to, the z axis
+  in a non-axisymmetric SCFPotential, MultipoleExpansionPotential, or
+  DiskMultipoleExpansionPotential. Also made the forces of SCFPotential faster in C, by up
+  to ~1.5 times for axisymmetric expansions (they change by round-off). In Python, the
+  forces of a non-axisymmetric SCFPotential or MultipoleExpansionPotential were NaN at
+  R = 0, and so were their second derivatives or their derivatives close to the z axis;
+  this is fixed with NumPy, jax, and PyTorch (#2515).
 
 - [slot 96]
 
