@@ -1083,7 +1083,8 @@ at release.]
   that lie exactly in the plane (z = vz = 0): they were NaN or infinite, and are
   now the limit of those of orbits that are slightly inclined.
 
-- [slot 97]
+- ``MultipoleExpansionPotential`` evaluates arrays of points at once in Python, 20 to 60
+  times faster for a few hundred points.
 
 - [slot 98]
 
