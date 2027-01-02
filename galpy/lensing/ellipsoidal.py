@@ -1226,7 +1226,7 @@ def _elliptical_nfw_potential(pot, x, y):
 
     pi^2/6 - Li2(1 - Y) = Li2(Y) + ln(Y) ln(1 - Y) ,  Li2(u0) - Li2(u0 + Y) = int_0^Y ln(1 - u0 - t) / (u0 + t) dt
 
-    is used, with the short integral from a 12-point Gauss-Legendre rule (its integrand is smooth: |u0| <= 1 and the logarithm is that of a number near one when the denominator is small).
+    is used, with the short integral, which equals Li2(u0) - Li2(u0 + Y), from the series of _dilog in u = -ln(1 - z) taken as a difference between the two arguments (_dilog_step), so that two nearly equal dilogarithms are not subtracted.
 
     Checks: the formula agrees with the one-dimensional integral over the projected mass (see _potential_integral) evaluated at 50 digits, to the precision of that reference, for axis ratios 0.3 to 0.95 and radii from 1e-3 to 1e3 scale radii, including the foci and the ellipse m = 1. This implementation agrees with the formula in arbitrary precision (raised towards the center) to 3e-15 for axis ratios from 0.3 to 1 - 1e-12 and to 1.2e-14 for an axis ratio of 0.05, at radii from 1e-150 to 1e30 scale radii, and with _potential_integral to its accuracy (1e-13) for rotated and inclined shapes (tests: test_elliptical_nfw_potential_closed_form).
 
