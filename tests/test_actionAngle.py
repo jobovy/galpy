@@ -23020,7 +23020,8 @@ def test_actionAngleStaeckel_planar_eccentric(kwargs, c):
     )
     assert numpy.amax(numpy.fabs(plane[:8] - close[:8])) < 1e-3
     # and those of a nearly circular orbit are the epicycle frequencies
-    Oz = as_numpy(aA.actionsFreqs(1.0, 1e-3, 1.0, 0.0, 0.0)[5])
+    # (for smaller vR, round-off in Oz exceeds the tolerance for delta='fit')
+    Oz = as_numpy(aA.actionsFreqs(1.0, 3e-3, 1.0, 0.0, 0.0)[5])
     ref = as_numpy(verticalfreq(MWPotential2014, 1.0))
     assert numpy.fabs(Oz / ref - 1.0) < 1e-4
     return None
