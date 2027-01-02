@@ -134,11 +134,6 @@ def _wrapper_source(name, files, wrapped):
     return "".join(includes) + f"namespace {{\n{sums}{code}\n}}\n"
 
 
-def _included(path):
-    """Return the names of the headers that a file includes."""
-    return re.findall(r"^#include [<\"](.+)[>\"]", path.read_text(), flags=re.MULTILINE)
-
-
 @functools.cache
 def _defining_files():
     """Return the file in which each function of the C potentials is, {name: path}."""
@@ -267,9 +262,6 @@ def _parse_case(pot_type):
         for function in (*forces.values(), *others.values())
         if function in _defining_files()
     }
-    # Files that need a library that the GPU doesn't have (yet)
-    if any(name not in headers() for path in files for name in _included(path)):
-        return None
     return nargs, members["ntfuncs"], forces, others, files, bool(velocity)
 
 
@@ -481,6 +473,49 @@ def potential_source(pot, t=None):
     return code, numpy.array(args, dtype="float64"), numpy.concatenate([[], *tables])
 
 
+# The file, the function, and the dimension of the integrators with a fixed step
+_FIXED_STEP = {
+    "leapfrog": ("bovy_symplecticode", "leapfrog", 3),
+    "symplec4": ("bovy_symplecticode", "symplec4", 3),
+    "symplec6": ("bovy_symplecticode", "symplec6", 3),
+    "rk4": ("bovy_rk", "bovy_rk4", 6),
+    "rk6": ("bovy_rk", "bovy_rk6", 6),
+}
+
+
+def kernel_name(method):
+    """Return the name of the kernel for an integration method."""
+    return "fixed_step" if method in _FIXED_STEP else method
+
+
 def kernel_source(name):
-    """Return the source code of the kernel in the file ``name``.cu."""
-    return (_HERE / f"{name}.cu").read_text()
+    """Return the source code of the kernel in the file ``name``.cu, or of that for an integration method."""
+    kernel = (_HERE / f"{kernel_name(name)}.cu").read_text()
+    if name not in _FIXED_STEP:
+        return kernel
+    file, function, dim = _FIXED_STEP[name]
+    code = "".join((_UTIL_C / f"{file}{suffix}").read_text() for suffix in (".h", ".c"))
+    # Without the handling of signals, and with arrays of a fixed size
+    for start in ("ifdef __cplusplus", "ifndef _WIN32", "ifdef USING_COVERAGE"):
+        code = re.sub(rf"^#{start}\n.*?^#endif", "", code, flags=re.M | re.S)
+    code = re.sub(r"^#include.*$|^.*sig_atomic_t interrupted.*$", "", code, flags=re.M)
+    code = code.replace("interrupted= 0;", "").replace(
+        "( interrupted )", "( *galpy_interrupted )"
+    )
+    code = re.sub(r"\bfree\(\w+\);", "", code)
+    code = re.sub(
+        r"double \*(\w+)= \(double \*\) malloc \(.*\);",
+        r"double \1_array[12]; double *\1= \1_array;",
+        code,
+    )
+    # NVRTC 12.6 gives wrong results when it unrolls the loop over the steps of leapfrog
+    code, nloops = re.subn(
+        r"(for \(jj=0; jj < \(ndt-1\); jj\+\+\))", r'_Pragma("unroll 1")\n\1', code
+    )
+    assert nloops > 0
+    include = '#include "orbit.cuh"\n'
+    return kernel.replace(
+        include,
+        f"#define INTEGRATOR {function}\n#define INTEGRATOR_DIM {dim}\n"
+        f"{include}namespace {{\n{code}\n}}\n",
+    )
