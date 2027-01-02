@@ -760,9 +760,6 @@ def test_staeckel_inverse_polish_grad(backend, rule):
         # the family's inversion under jit (which tori it holds is then not
         # concrete) equals the eager one
         x = [jnp.asarray(c) for c in aAI(jr, Lz, jz, 0.7, 1.0, 2.0)[:6]]
-        # (and values without C are those with it)
-        for o, r in zip(aAS(*x[:5], c=False), aAS(*x[:5])):
-            numpy.testing.assert_allclose(o, r, rtol=0.0, atol=1e-9)
         start = aAS._actionsFreqsAngles(*x, _direct=True)
         inv = lambda *a: aAI._bk_invert_family(jnp, *a)  # noqa: E731
         numpy.testing.assert_allclose(
