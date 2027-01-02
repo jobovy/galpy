@@ -123,6 +123,7 @@ from .actionAngleInverseUtil import (
 )
 from .actionAngleIsochroneInverse import actionAngleIsochroneInverse
 from .actionAngleStaeckel import _focal_length_of, actionAngleStaeckel
+from .actionAngleStaeckelInterp_c import actionAngleStaeckelInterp_c
 
 # The points of an array evaluation on a family are grouped by the numbers of
 # harmonics of their cells, and every group is one vectorized pass with a
@@ -863,6 +864,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
     # the rule for a focal length that follows the tori (None: a single
     # one), and what of a Staeckel model goes with its focal length
     _delta_rule = None
+    _edges_tab = None  # (see _edges_table)
+    _host_family = None  # (see _on_host)
     # the coefficients of the fitted focal length (delta='fit')
     _delta_fit = None
     _delta_callable = None
@@ -7450,6 +7453,18 @@ class actionAngleStaeckelInverse(actionAngleInverse):
             Om[1],
         )
 
+    def _on_host(self):
+        """A copy of a family that computes with NumPy and C, kept: one built on a
+        backend with its interpolants from the concrete values of its tables"""
+        if self._host_family is None:
+            host = host_copy(self)
+            with use("numpy", force=True):
+                if getattr(self, "_bk", None) is not None:
+                    host._bk = None
+                    host._rebuild_interp()
+            self._host_family = host
+        return self._host_family
+
     def _check_folds(self, m=16, cells=512):
         """Warn when tori that the family interpolates between its nodes
         have folded angle maps: the Jacobian determinant of (tau_u, tau_v)
@@ -7464,11 +7479,8 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         if getattr(self, "_bk", None) is not None:
             if not hasattr(self, "_A_tab"):
                 return None
-            host = host_copy(self)
-            host._bk = None
             with use("numpy", force=True):
-                host._rebuild_interp()
-                return host._check_folds(m=m, cells=cells)
+                return self._on_host()._check_folds(m=m, cells=cells)
         wc = 0.5 * (self._wEs[1:] + self._wEs[:-1])
         yc = 0.5 * (self._ys[1:] + self._ys[:-1])
         lc = 0.5 * (self._Lzgrid[1:] + self._Lzgrid[:-1])
@@ -7789,6 +7801,70 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         if more is not None:
             out[:, solved] = more[:, solved]
         return out
+
+    def _edges_table(self):
+        """The logarithms of the two apocentres between which the energy variable
+        x of each |L_z| runs (_energy_edges_array) tabulated in |L_z| with their
+        exact slopes, and the potential in the plane with ln R over their range"""
+        if self._edges_tab is None:
+            ell = numpy.geomspace(self._Lzgrid[0], self._Lzgrid[-1], 1000)
+            ell[0], ell[-1] = self._Lzgrid[0], self._Lzgrid[-1]
+            Rc, R0c, R0m, phi, dphi = self._energy_edges_array(ell)
+            lnR = numpy.linspace(numpy.log(R0c.min()), numpy.log(R0m.max()), 500)
+            self._edges_tab = (
+                _hermite_table(ell, numpy.log(R0c), ell / Rc**2 / (R0c * dphi(R0c))),
+                _hermite_table(
+                    ell, numpy.log(R0m), ell / self._Rinf**2 / (R0m * dphi(R0m))
+                ),
+                (phi(numpy.exp(lnR)), lnR),
+            )
+        return self._edges_tab
+
+    def _points_family(self, points, E):
+        """The tori of a family through the points (columns (R, v_R, v_T, z, v_z,
+        phi); E: their energies) with C, by Newton's method for the actions of the
+        torus for which both of the momenta (p_u, p_v) at the point's (u, v) are the
+        point's own. Returns the array (J_R, L_z, J_z, Omega_R, Omega_phi, Omega_z,
+        theta_R, theta_phi, theta_z, u_min, u_max, v_min, delta), nan for the points
+        that are not on a torus of the grid or for which one of the actions is so
+        small that the tables lose their precision"""
+        Lz = points[:, 0] * points[:, 2]
+        ell = numpy.clip(numpy.fabs(Lz), self._Lzgrid[0], self._Lzgrid[-1])
+        edge_c, edge_m, start = self._edges_table()
+        lnR0c, dlnR0c = _hermite_eval(edge_c, ell, deriv=True)
+        lnR0m, dlnR0m = _hermite_eval(edge_m, ell, deriv=True)
+        # start from the torus of this energy in the potential itself
+        x0 = (numpy.interp(E, *start) - lnR0c) / (lnR0m - lnR0c)
+        tori = actionAngleStaeckelInterp_c(
+            (self._A_ip, self._U_ip, self._V_ip),
+            (self._nharm_cell_u, self._nharm_cell_v),
+            (self._GM, self._b, 1.0 if self._delta_rule else self._delta),
+            numpy.column_stack((points, numpy.clip(x0, 1e-4, 0.999))),
+        ).T
+        jr, jz, angler, anglephi, anglez, x, _, uc, wu, wv, delta = tori[:11]
+        tori[:, (jr < 1e-8) | (jz < 1e-8)] = numpy.nan
+        # E is the potential in the plane at R (see _E_of_xL_array)
+        R = numpy.exp((1.0 - x) * lnR0c + x * lnR0m)
+        g = R * self._phi_plane(R, 1)
+        OmR, Omz, Omphi = g * (lnR0m - lnR0c) * tori[11:]
+        dL = g * ((1.0 - x) * dlnR0c + x * dlnR0m)
+        return numpy.array(
+            [
+                jr,
+                numpy.where(numpy.isnan(jr), numpy.nan, Lz),
+                jz,
+                OmR,
+                Omphi + numpy.sign(Lz) * dL,
+                Omz,
+                angler % (2.0 * numpy.pi),
+                anglephi % (2.0 * numpy.pi),
+                anglez % (2.0 * numpy.pi),
+                uc - wu,
+                uc + wu,
+                0.5 * numpy.pi - wv,
+                delta,
+            ]
+        )
 
     def _point_jacobian(self, T, aux, chains_u, chains_v, tu, tv, x, delta):
         """d(z, R, v_z, v_R)/d(J_R, J_z, tau_u, tau_v) of the points x =

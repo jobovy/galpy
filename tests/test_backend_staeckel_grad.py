@@ -685,6 +685,29 @@ def test_staeckel_inverse_delta_rule_in_backend(backend):
         numpy.testing.assert_allclose(N(g)[ok], (sign * gref)[ok], rtol=0.0, atol=1e-10)
 
 
+@pytest.mark.skipif(torch is None, reason="torch not installed")
+def test_staeckel_inverse_polish_backend_family():
+    # polish=True with a family that was set up on a backend: values from C, as for
+    # one that was set up with numpy
+    from galpy.actionAngle import actionAngleStaeckelInverse
+    from galpy.backend import use
+    from galpy.potential import MWPotential2014
+
+    kw = dict(pot=MWPotential2014, delta=0.45, setup_interp=True, progressbar=False)
+    kw.update(Rmin=0.7, Rmax=1.5, Rinf=4.0, nE=4, nLz=4, nI3=4, mm_npt=32)
+    x = numpy.array([[1.0, 0.1, 1.0, 0.05, 0.1, 1.0], [0.9, -0.1, 1.1, 0.1, 0.05, 2.0]])
+    ref = actionAngleStaeckel.from_inverse(
+        actionAngleStaeckelInverse(**kw), polish=True
+    ).actionsFreqsAngles(*x.T)
+    with use("torch", force=True):
+        aAI = actionAngleStaeckelInverse(**kw)
+    out = actionAngleStaeckel.from_inverse(aAI, polish=True).actionsFreqsAngles(
+        *torch.tensor(x.T)
+    )
+    for o, r in zip(out, ref):
+        numpy.testing.assert_allclose(o.numpy(), r, rtol=0.0, atol=1e-10)
+
+
 @pytest.mark.parametrize(
     "backend,rule",
     [(bk, rule) for bk in BACKENDS for rule in ("const", "fit")],
@@ -712,10 +735,14 @@ def test_staeckel_inverse_polish_grad(backend, rule):
     xp = jnp if backend == "jax" else torch
     xb = xp.asarray(numpy.array([1.0, 0.9, 1.0, 0.0, 2.0, 0.0]))
     aAS = actionAngleStaeckel.from_inverse(aAI, polish=True)
-    with pytest.warns(galpyWarning, match="not on a torus of the inverse"):
-        off = aAS.actionsFreqsAngles(*[xb[i : i + 1] for i in range(6)])
-    off = numpy.array([float(o[0]) for o in off])
-    assert numpy.all(numpy.isnan(off[[0, 2, 3, 4, 5, 6, 7, 8]])) and off[1] == 1.0
+    points = [[xb[i : i + 1] for i in range(6)]]
+    if backend == "torch":  # (with derivatives: natively)
+        points.append([p.clone().requires_grad_(True) for p in points[0]])
+    for point in points:
+        with pytest.warns(galpyWarning, match="not on a torus of the inverse"):
+            off = aAS.actionsFreqsAngles(*point)
+        off = numpy.array([float(o[0]) for o in off])
+        assert numpy.all(numpy.isnan(off[[0, 2, 3, 4, 5, 6, 7, 8]])) and off[1] == 1.0
     if backend == "torch":
         # with a point that it holds: that point's torus, the other's nan
         # (the backends' shared code, which eager jax would compile anew)
@@ -723,7 +750,9 @@ def test_staeckel_inverse_polish_grad(backend, rule):
         both = [numpy.array([c, u]) for c, u in zip([*x0, 0.0], unb)]
         ref = numpy.array(aAS.actionsFreqsAngles(*[b[:1] for b in both]))[:, 0]
         with pytest.warns(galpyWarning, match="not on a torus of the inverse"):
-            mixed = aAS.actionsFreqsAngles(*[torch.tensor(b) for b in both])
+            mixed = aAS.actionsFreqsAngles(
+                *[torch.tensor(b, requires_grad=True) for b in both]
+            )
         mixed = numpy.array([o.detach().numpy() for o in mixed])
         numpy.testing.assert_allclose(mixed[:, 0], ref, rtol=0.0, atol=1e-9)
         assert numpy.all(numpy.isnan(mixed[[0, 2, 3, 4, 5, 6, 7, 8], 1]))
@@ -731,6 +760,9 @@ def test_staeckel_inverse_polish_grad(backend, rule):
         # the family's inversion under jit (which tori it holds is then not
         # concrete) equals the eager one
         x = [jnp.asarray(c) for c in aAI(jr, Lz, jz, 0.7, 1.0, 2.0)[:6]]
+        # (and values without C are those with it)
+        for o, r in zip(aAS(*x[:5], c=False), aAS(*x[:5])):
+            numpy.testing.assert_allclose(o, r, rtol=0.0, atol=1e-9)
         start = aAS._actionsFreqsAngles(*x, _direct=True)
         inv = lambda *a: aAI._bk_invert_family(jnp, *a)  # noqa: E731
         numpy.testing.assert_allclose(
