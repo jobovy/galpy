@@ -944,7 +944,9 @@ def test_integrals_across_the_grid(backend_name, tdep):
         for p in (pot, ref):
             out = as_numpy(getattr(p, name)(Rb[s], zb[s], **kwargs))
             rtol = 1e-6 if "2deriv" in name else 1e-9
-            numpy.testing.assert_allclose(out, expected, rtol=rtol, atol=1e-12)
+            # (the round-off of the tables over the 5e-5 between the first radii)
+            atol = 1e-10 if "force" in name else 1e-12
+            numpy.testing.assert_allclose(out, expected, rtol=rtol, atol=atol)
     # The derivative with respect to the amplitude is the potential over the amplitude
     if backend_name == "jax":
         grad = jax.grad(lambda a: build(a)(1.0001e-3, 1e-5))(1.3)
