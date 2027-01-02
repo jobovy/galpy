@@ -573,7 +573,68 @@ def _staeckel_chi_profiles(quads, D, weight_fns):
     return [D * numpy.sum(wts * f(q) / sqQ, axis=-1) for f in weight_fns]
 
 
-def _staeckel_jacobian(s, umin, umax, vmin, delta, quads):
+def _staeckel_subset(idx, s, *args):
+    """The setup quantities s and args at the points idx"""
+    on = lambda a: a[idx] if numpy.ndim(a) else a
+    return ({k: on(v) for k, v in s.items()}, *(on(a) for a in args))
+
+
+def _staeckel_narrow_center(args, umin, umax):
+    """(u_c, M, k, p, q) of S = M - k (x^2 - p x^3 - q x^4), x = u - u_c, around its
+    maximum between the turning points of a nearly circular orbit"""
+    uc = 0.5 * (umin + umax)
+    h = 2e-3 * numpy.minimum(uc, 1.0)
+
+    def around(u):  # dS/du at u - 2h, u - h, u + h, and u + 2h, and -d^2S/du^2 / 2
+        d = [_dJRStaeckelIntegrandSquareddu(u + n * h, *args) for n in (-2, -1, 1, 2)]
+        return d, -(8.0 * (d[2] - d[1]) - (d[3] - d[0])) / (24.0 * h)
+
+    newton = 0.5 / around(uc)[1]
+    for _ in range(2):
+        uc = uc + newton * _dJRStaeckelIntegrandSquareddu(uc, *args)
+    d, k = around(uc)
+    k = numpy.where(k > 0.0, k, numpy.nan)
+    return (
+        uc,
+        _JRStaeckelIntegrandSquared(uc, *args),
+        k,
+        (d[2] + d[1]) / h**2.0 / 6.0 / k,
+        (d[3] - 2.0 * d[2] + 2.0 * d[1] - d[0]) / h**3.0 / 48.0 / k,
+    )
+
+
+def _staeckel_narrow_profiles(s, umin, umax, pot, delta):
+    """int f/sqrt(S) du over the u libration of nearly circular orbits, for the f of
+    _CHIQUAD_UWEIGHTS and that of the focal length in _staeckel_angles, to second order in its amplitude, because their quadratures are
+    lost to round-off: with _staeckel_narrow_center,
+
+    pi/sqrt(k) [f + M/k (f''/4 + 3 (p f' + q f) / 4 + 15 p^2 f / 16)]"""
+    uc, M, k, p, q = _staeckel_narrow_center(
+        _staeckel_jr_args(s, pot, delta), umin, umax
+    )
+    sh2, ch2 = numpy.sinh(uc) ** 2.0, numpy.cosh(uc) ** 2.0
+    sc = numpy.sinh(uc) * numpy.cosh(uc)
+    # (less 2 S, whose integral is added below)
+    h = 1e-3
+    lo, mid, hi = (
+        s["Lz"] ** 2.0 / delta**2.0 / numpy.sinh(u) ** 2.0
+        - delta * _dUddelta(u, delta, pot)
+        for u in (uc - h, uc, uc + h)
+    )
+    return [
+        numpy.pi
+        / numpy.sqrt(k)
+        * (f + M / k * (f2 / 4.0 + 0.75 * (p * f1 + q * f) + 15.0 / 16.0 * p**2.0 * f))
+        for f, f1, f2 in (
+            (sh2, 2.0 * sc, 2.0 * (sh2 + ch2)),
+            (1.0, 0.0, 0.0),
+            (1.0 / sh2, -2.0 * sc / sh2**2.0, (4.0 + 6.0 / sh2) / sh2),
+            (mid + M, (hi - lo) / 2.0 / h, (hi - 2.0 * mid + lo) / h**2.0),
+        )
+    ]
+
+
+def _staeckel_jacobian(s, umin, umax, vmin, delta, quads, pot):
     """The six Leibniz derivatives (djrdE, djrdLz, djrdI3, djzdE, djzdLz,
     djzdI3), shared by the frequencies and the angles"""
     sqrt2 = numpy.sqrt(2.0)
@@ -581,6 +642,14 @@ def _staeckel_jacobian(s, umin, umax, vmin, delta, quads):
     prefr = delta / numpy.pi / sqrt2
     prefz = sqrt2 * delta / numpy.pi
     duE, duI3, duLz = _staeckel_chi_profiles(quads[0], umax - umin, _CHIQUAD_UWEIGHTS)
+    narrow = (umax - umin) / umax < _STAECKEL_NARROW
+    if numpy.any(narrow):
+        sn, *on = _staeckel_subset(narrow, s, umin, umax, delta)
+        for du, limit in zip(
+            (duE, duI3, duLz),
+            _staeckel_narrow_profiles(sn, on[0], on[1], pot, on[2]),
+        ):
+            du[narrow] = limit
     dvE, dvI3, dvLz = _staeckel_chi_profiles(
         quads[1], _staeckel_vwidth(vmin), _CHIQUAD_VWEIGHTS
     )
@@ -593,13 +662,25 @@ def _staeckel_jacobian(s, umin, umax, vmin, delta, quads):
     return djrdE, djrdLz, djrdI3, djzdE, djzdLz, djzdI3
 
 
+# Relative widths of the u libration below which the integrals along it use their
+# expansion for nearly circular orbits, and the partials of the reference curve that
+# follows the turning points the limit of no radial motion
+_STAECKEL_NARROW = 3e-3
+_STAECKEL_NARROWRULE = 1e-4
+
+
+def _staeckel_isshell(umin, umax):
+    """Whether orbits are without radial motion"""
+    return (umax - umin) / umax < 1e-6
+
+
 def _staeckel_freqs(umin, umax, vmin, jac):
     """(Omegar, Omegaphi, Omegaz) from the Leibniz derivatives; NaN for
     circular orbits (the caller substitutes epifreq/omegac/verticalfreq, as
     the C wrapper does)"""
     djrdE, djrdLz, djrdI3, djzdE, djzdLz, djzdI3 = jac
     detA = djrdE * djzdI3 - djzdE * djrdI3
-    circ = (umax - umin) / umax < 1e-6  # circular in R: the J_R panels vanish
+    circ = _staeckel_isshell(umin, umax) & _staeckel_isplanar(vmin)
     detsafe = numpy.where(circ, numpy.ones_like(detA), detA)
     nan = numpy.nan * numpy.ones_like(detA)
     Omegar = numpy.where(circ, nan, djzdI3 / detsafe)
@@ -617,7 +698,7 @@ def _staeckel_actions_freqs(
     s, umin, umax, vmin = _staeckel_prep(R, vR, vT, z, vz, pot, delta, u0=u0)
     quads = _staeckel_quads(s, umin, umax, vmin, pot, delta, order)
     jr, jz = _staeckel_jr_jz(s, umin, umax, vmin, pot, delta, order, quads)
-    jac = _staeckel_jacobian(s, umin, umax, vmin, delta, quads)
+    jac = _staeckel_jacobian(s, umin, umax, vmin, delta, quads, pot)
     Omegar, Omegaphi, Omegaz = _staeckel_freqs(umin, umax, vmin, jac)
     if torus:
         dOm = _staeckel_angles(
@@ -679,17 +760,38 @@ def _u0torus_partials(s, umin, umax, pot, delta):
     Lz = s["Lz"]
     Rm, Rp = delta * numpy.sinh(umin), delta * numpy.sinh(umax)
     out = numpy.zeros((4,) + numpy.shape(umin))
-    for u, dH in ((umin, 2.0 * Rp**2.0), (umax, 2.0 * Rm**2.0)):
+
+    def dSdx(u, delta, Lz):  # minus the partials of S
         sh2 = numpy.sinh(u) ** 2.0
-        dS = _dJRStaeckelIntegrandSquareddu(u, *args)
-        chain = dH / (Rm + Rp) ** 2.0 * numpy.cosh(u) / numpy.cosh(s["u0"]) / dS
-        out += chain * numpy.array(
+        return numpy.array(
             [
                 -sh2,
                 numpy.ones_like(sh2),
                 Lz / delta**2.0 / sh2,
                 _dUddelta(u, delta, pot) - Lz**2.0 / delta**3.0 / sh2,
             ]
+        )
+
+    for u, dH in ((umin, 2.0 * Rp**2.0), (umax, 2.0 * Rm**2.0)):
+        dS = _dJRStaeckelIntegrandSquareddu(u, *args)
+        chain = dH / (Rm + Rp) ** 2.0 * numpy.cosh(u) / numpy.cosh(s["u0"]) / dS
+        out += chain * dSdx(u, delta, Lz)
+    narrow = (umax - umin) / umax < _STAECKEL_NARROWRULE
+    if numpy.any(narrow):
+        # Both terms diverge for orbits without radial motion, but not their sum: in
+        # the notation of _staeckel_narrow_center, the mean of g = 1 / sinh(u) at the
+        # two turning points is g + M (p g' + g'') / (2 k) at u_c
+        sn, *on = _staeckel_subset(narrow, s, umin, umax, delta, Lz)
+        uc, _, k, p, _ = _staeckel_narrow_center(
+            _staeckel_jr_args(sn, pot, on[2]), *on[:2]
+        )
+        sh, dg = numpy.sinh(uc), -numpy.cosh(uc) / numpy.sinh(uc) ** 2.0
+        lo, mid, hi = (dSdx(uc + d, *on[2:]) for d in (-1e-5, 0.0, 1e-5))
+        out[:, narrow] = (
+            numpy.sinh(sn["u0"]) ** 2.0
+            / numpy.cosh(sn["u0"])
+            / (2.0 * k)
+            * (dg * (hi - lo) / 2e-5 + (p * dg + (1.0 + 2.0 / sh**2.0) / sh) * mid)
         )
     return out
 
@@ -881,8 +983,9 @@ def _staeckel_angles(
     ux, vx, pux, pvx = s["ux"], s["vx"], s["pux"], s["pvx"]
     djrdE, djrdLz, djrdI3, djzdE, djzdLz, djzdI3 = jac
     detA = djrdE * djzdI3 - djzdE * djrdI3
-    circ = (umax - umin) / umax < 1e-6
+    shell = _staeckel_isshell(umin, umax)
     planar = _staeckel_isplanar(vmin)
+    circ = shell & planar
     detsafe = numpy.where(circ, numpy.ones_like(detA), detA)
     Omegar = djzdI3 / detsafe
     Omegaz = -djrdI3 / detsafe
@@ -933,6 +1036,8 @@ def _staeckel_angles(
     s_u = numpy.where(
         high_u, numpy.where(pos_u, -1.0, 1.0), numpy.where(pos_u, 1.0, -1.0)
     )
+    # shell orbits have no phase of the radial oscillation
+    K_u, s_u = (numpy.where(shell, 0.0, a) for a in (K_u, s_u))
     Or1 = K_u * djrdE + s_u * (delta / sqrt2) * PE
     I3r1 = K_u * djrdI3 - s_u * (delta / sqrt2) * PI  # leading minus in u
     aphi_u = K_u * djrdLz - s_u * (Lz / delta / sqrt2) * PL
@@ -1028,6 +1133,14 @@ def _staeckel_angles(
         dOm = 0.0
         if ddelta is not None:
             djrdD = full_u[3] / pi / sqrt2
+            narrow = Du / umax < _STAECKEL_NARROW
+            if numpy.any(narrow):
+                sn, *on = _staeckel_subset(narrow, s, umin, umax, delta)
+                djrdD[narrow] = (
+                    _staeckel_narrow_profiles(sn, on[0], on[1], pot, on[2])[3]
+                    / pi
+                    / sqrt2
+                )
             djzdD = half_v[4] * sqrt2 / pi
             thr = Omegar * Or_sum + dI3dJR * I3_sum
             thz = Omegaz * Or_sum + dI3dJz * I3_sum
@@ -1045,7 +1158,9 @@ def _staeckel_angles(
             )
             if generators:
                 return numpy.where(circ, 0.0, numpy.array([KD, K]))
-            dEdD = -(Omegar * djrdD + Omegaz * djzdD)
+            # (orbits in the plane do not depend on the focal length)
+            dEdD = -numpy.where(planar, 0.0, Omegar * djrdD + Omegaz * djzdD)
+            KD = numpy.where(planar, 0.0, KD)
             dI3dD = -(dI3dJR * djrdD + dI3dJz * djzdD)
             feed = rE * dEdD + rI * dI3dD + rD
             if len(ddelta) == 4:
@@ -1082,7 +1197,7 @@ def _staeckel_angles(
     angler = numpy.remainder(angler, 2.0 * pi)
     anglez = numpy.remainder(anglez, 2.0 * pi)
     zeros = numpy.zeros_like(angler)
-    angler = numpy.where(circ, zeros, angler)
+    angler = numpy.where(shell, zeros, angler)
     anglez = numpy.where(circ | planar, zeros, anglez)
     anglephi = numpy.where(circ, zeros, anglephi)
     if torus:
@@ -1110,7 +1225,7 @@ def _staeckel_actions_freqs_angles(
     s, umin, umax, vmin = _staeckel_prep(R, vR, vT, z, vz, pot, delta, u0=u0)
     quads = _staeckel_quads(s, umin, umax, vmin, pot, delta, order)
     jr, jz = _staeckel_jr_jz(s, umin, umax, vmin, pot, delta, order, quads)
-    jac = _staeckel_jacobian(s, umin, umax, vmin, delta, quads)
+    jac = _staeckel_jacobian(s, umin, umax, vmin, delta, quads, pot)
     Omegar, Omegaphi, Omegaz = _staeckel_freqs(umin, umax, vmin, jac)
     angler, anglephi, anglez, *dOm = _staeckel_angles(
         s, umin, umax, vmin, pot, delta, order, quads, jac, torus, ddelta, du0
@@ -1131,7 +1246,7 @@ def _staeckel_generators(R, vR, vT, z, vz, pot, delta, order, u0):
     (K_delta and K of _staeckel_angles)"""
     s, umin, umax, vmin = _staeckel_prep(R, vR, vT, z, vz, pot, delta, u0=u0)
     quads = _staeckel_quads(s, umin, umax, vmin, pot, delta, order)
-    jac = _staeckel_jacobian(s, umin, umax, vmin, delta, quads)
+    jac = _staeckel_jacobian(s, umin, umax, vmin, delta, quads, pot)
     zeros = 4 * (numpy.zeros_like(umin),)
     return _staeckel_angles(
         s, umin, umax, vmin, pot, delta, order, quads, jac,

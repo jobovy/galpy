@@ -1360,6 +1360,89 @@ def test_actionAngleSpherical_otherIsochrone_angles():
 # Test that actionAngleSpherical works at small r
 # Test that the adiabatic approximation, which sends the spherical code a
 # planar point with an angular momentum increased by gamma J_z, handles a
+# Shell orbits, which have no radial action but leave the plane, have the limit
+# of the frequencies and angles of orbits with a little more radial motion (not
+# the frequencies of the circular orbit in the plane), also in the canonical
+# transformations, whose reference curve and focal length follow the tori
+@pytest.mark.parametrize("c", [True, False])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"delta": 0.45},
+        {"delta": 0.45, "useu0": True},
+        {"delta": 0.45, "u0": "torus"},
+        {"delta": 0.45, "u0": "planar"},
+        {"delta": 0.45, "u0": "shell"},
+        {"delta": "fit"},
+    ],
+    ids=lambda k: "-".join(str(v) for v in k.values()),
+)
+def test_actionAngleStaeckel_shell_orbits(c, kwargs):
+    from scipy import optimize
+
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import MWPotential2014
+
+    aA = actionAngleStaeckel(pot=MWPotential2014, c=c, **kwargs)
+    aAc = actionAngleStaeckel(pot=MWPotential2014, c=True, **kwargs)
+    zs = (0.03, 0.3)
+    vTs = [
+        optimize.minimize_scalar(
+            lambda v: float(
+                aAc(*(numpy.array([x]) for x in (1.0, 0.0, v, z, 0.0)))[0][0]
+            ),
+            bounds=(0.9, 1.1),
+            method="bounded",
+            options={"xatol": 1e-10},
+        ).x
+        for z in zs
+    ]
+    # the mean at +-vR, in which what is linear in vR drops out; the last two
+    # extrapolate to the shell orbit
+    vRs = (0.0, 1e-7, 1e-6, 1e-5, 1e-4, 2e-3, 4e-3)
+    sign, vR, orbit = (
+        a.flatten() for a in numpy.meshgrid((-1.0, 1.0), vRs, (0, 1), indexing="ij")
+    )
+    orbit = orbit.astype(int)
+    one, zero = numpy.ones(len(vR)), numpy.zeros(len(vR))
+    x = (one, sign * vR, numpy.array(vTs)[orbit], numpy.array(zs)[orbit], zero)
+    out = numpy.array([*aA.actionsFreqsAngles(*x, zero)])
+    freqs = numpy.array([*aA.actionsFreqs(*x)[3:]])
+    numpy.testing.assert_allclose(freqs, out[3:6], rtol=1e-6)
+    # (anglephi and anglez; close to 0 = 2 pi)
+    out = numpy.vstack((out[3:6], (out[7:] + 1.0) % (2.0 * numpy.pi)))
+    out = numpy.mean(out.reshape((5, 2, len(vRs), 2)), axis=1)
+    ref = (4.0 * out[:, -2] - out[:, -1]) / 3.0
+    for ii, tvR in enumerate(vRs[:-2]):
+        assert numpy.all(numpy.fabs(out[:3, ii] / ref[:3] - 1.0) < 1e-6), (
+            f"Frequencies of a shell orbit are not the limit of those of other orbits for vR={tvR}"
+        )
+        assert numpy.all(numpy.fabs(out[3:, ii] - ref[3:]) < 1e-6), (
+            f"Angles of a shell orbit are not the limit of those of other orbits for vR={tvR}"
+        )
+    return None
+
+
+# The same for the frequencies and angles of nearly circular orbits in C and
+# Python, which are lost to round-off in the quadratures: both agree
+def test_actionAngleStaeckel_nearlycircular_c_python():
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import MWPotential2014, epifreq, omegac, vcirc, verticalfreq
+
+    R = numpy.array([0.3, 1.0, 2.0])
+    vc = numpy.array([vcirc(MWPotential2014, r) for r in R])
+    zero = numpy.zeros(3)
+    freqs = [
+        [f(MWPotential2014, r) for r in R] for f in (epifreq, omegac, verticalfreq)
+    ]
+    for vR in (0.0, 1e-7, 1e-6, 1e-5, 1e-4):
+        for c in (True, False):
+            aA = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=c)
+            out = aA.actionsFreqsAngles(R, zero + vR, vc, zero, zero, zero)
+            numpy.testing.assert_allclose(out[3:6], freqs, rtol=1e-7)
+    return None
+
+
 # circular planar orbit with vertical motion: the point is a turning point of
 # the modified radial problem but not a circular orbit of it
 def test_actionAngleAdiabatic_circular_planar_gamma():

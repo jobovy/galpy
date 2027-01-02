@@ -168,7 +168,7 @@ void calcJRStaeckel(int,double *,double *,double *,double *,double *,double *,
 void calcJzStaeckel(int,double *,double *,double *,double *,double *,int,
 		    double *,double *,double *,double *,double *,int,
 		    struct potentialArg *,int);
-void calcdJRStaeckel(int,double *,double *,double *,double *,double *,
+void calcdJRStaeckel(int,double *,double *,double *,double *,double *,double *,
 		     double *,double *,double *,int,
 		     double *,double *,double *,double *,double *,double *,int,
 		    struct potentialArg *,int);
@@ -213,6 +213,17 @@ static inline double dSuduStaeckel(double,double,double,double,double,double,
 				   int,struct potentialArg *);
 static inline double wdUStaeckel(double,double,struct dJRStaeckelArg *);
 static inline int isPlanarStaeckel(double);
+static inline int isShellStaeckel(double,double);
+static void narrowCenterStaeckel(struct dJRStaeckelArg *,double *,double *,
+				 double *,double *);
+static void narrowIntegralsStaeckel(struct dJRStaeckelArg *,double *);
+static void narrowRuleStaeckel(struct dJRStaeckelArg *,double *,double,
+			       double *);
+// Relative widths of the u libration below which the integrals along it use
+// their expansion for nearly circular orbits, and the partials of the reference
+// curve that follows the turning points the limit of no radial motion
+#define STAECKEL_NARROW 3.e-3
+#define STAECKEL_NARROWRULE 1.e-4
 static inline double planarHalfIntegralStaeckel(struct dJzStaeckelArg *);
 static inline double wdVStaeckel(double,double,struct dJzStaeckelArg *);
 /*
@@ -1615,7 +1626,7 @@ void actionAngleStaeckel_actionsFreqs(int ndata,
   double *dJzdI3= (double *) malloc ( ndata * sizeof(double) );
   double *detA= (double *) malloc ( ndata * sizeof(double) );
   calcdJRStaeckel(ndata,dJRdE,dJRdLz,dJRdI3,
-		  umin,umax,E,Lz,I3U,ndelta,delta,u0,sinh2u0,v0,sin2v0,
+		  umin,umax,vmin,E,Lz,I3U,ndelta,delta,u0,sinh2u0,v0,sin2v0,
 		  potu0v0,npot,actionAngleArgs,order);
   calcdJzStaeckel(ndata,dJzdE,dJzdLz,dJzdI3,
 		  vmin,E,Lz,I3V,ndelta,delta,u0,cosh2u0,sinh2u0,
@@ -1790,7 +1801,7 @@ void actionAngleStaeckel_actionsFreqsAngles(int ndata,
   double *dJzdI3= (double *) malloc ( ndata * sizeof(double) );
   double *detA= (double *) malloc ( ndata * sizeof(double) );
   calcdJRStaeckel(ndata,dJRdE,dJRdLz,dJRdI3,
-		  umin,umax,E,Lz,I3U,ndelta,delta,u0,sinh2u0,v0,sin2v0,
+		  umin,umax,vmin,E,Lz,I3U,ndelta,delta,u0,sinh2u0,v0,sin2v0,
 		  potu0v0,npot,actionAngleArgs,order);
   calcdJzStaeckel(ndata,dJzdE,dJzdLz,dJzdI3,
 		  vmin,E,Lz,I3V,ndelta,delta,u0,cosh2u0,sinh2u0,
@@ -1921,6 +1932,7 @@ void calcdJRStaeckel(int ndata,
 		     double * djrdI3,
 		     double * umin,
 		     double * umax,
+		     double * vmin,
 		     double * E,
 		     double * Lz,
 		     double * I3U,
@@ -1935,7 +1947,7 @@ void calcdJRStaeckel(int ndata,
 		     struct potentialArg * actionAngleArgs,
 		     int order){
   int ii, tid, nthreads;
-  double low[3], high[3];
+  double low[4], high[3];
 #ifdef _OPENMP
   nthreads = ndata < omp_get_max_threads() ? ndata : omp_get_max_threads();
 #else
@@ -1953,7 +1965,7 @@ void calcdJRStaeckel(int ndata,
   UNUSED int chunk= CHUNKSIZE;
 #pragma omp parallel for num_threads(nthreads) schedule(static,chunk)				\
   private(tid,ii,low,high)						\
-  shared(djrdE,djrdLz,djrdI3,umin,umax,params,T,delta,E,Lz,I3U,u0,sinh2u0,v0,sin2v0,potu0v0)
+  shared(djrdE,djrdLz,djrdI3,umin,umax,vmin,params,T,delta,E,Lz,I3U,u0,sinh2u0,v0,sin2v0,potu0v0)
   for (ii=0; ii < ndata; ii++){
 #ifdef _OPENMP
     tid= omp_get_thread_num();
@@ -1966,7 +1978,8 @@ void calcdJRStaeckel(int ndata,
       *(djrdI3+ii)= 9999.99;
       continue;
     }
-    if ( (*(umax+ii) - *(umin+ii)) / *(umax+ii) < 0.000001 ){//circular
+    if ( isShellStaeckel(*(umin+ii),*(umax+ii))
+	 && isPlanarStaeckel(*(vmin+ii)) ){ // circular
       *(djrdE+ii) = 0.;
       *(djrdLz+ii) = 0.;
       *(djrdI3+ii) = 0.;
@@ -1984,9 +1997,15 @@ void calcdJRStaeckel(int ndata,
     (params+tid)->potu0v0= *(potu0v0+ii);
     (params+tid)->umin= *(umin+ii);
     (params+tid)->umax= *(umax+ii);
-    // each half runs to the midpoint of the oscillation, y = 1/2
-    glfixed3(&dJRLowStaeckelIntegrands,params+tid,0.5 * M_PI,T,low);
-    glfixed3(&dJRHighStaeckelIntegrands,params+tid,0.5 * M_PI,T,high);
+    if ( (*(umax+ii) - *(umin+ii)) / *(umax+ii) < STAECKEL_NARROW ) {
+      narrowIntegralsStaeckel(params+tid,low);
+      high[0]= high[1]= high[2]= 0.;
+    }
+    else {
+      // each half runs to the midpoint of the oscillation, y = 1/2
+      glfixed3(&dJRLowStaeckelIntegrands,params+tid,0.5 * M_PI,T,low);
+      glfixed3(&dJRHighStaeckelIntegrands,params+tid,0.5 * M_PI,T,high);
+    }
     *(djrdE+ii)= ( low[0] + high[0] ) * *(delta+ii*delta_stride) / M_PI / sqrt(2.);
     *(djrdLz+ii)= - ( low[1] + high[1] ) * *(Lz+ii) / M_PI / sqrt(2.) / *(delta+ii*delta_stride);
     *(djrdI3+ii)= - ( low[2] + high[2] ) * *(delta+ii*delta_stride) / M_PI / sqrt(2.);
@@ -2158,7 +2177,7 @@ void calcAnglesStaeckel(int ndata,
   int ii, tid, nthreads;
   double Or1, Or2, I3r1, I3r2,phitmp;
   double mid, midpoint, partial[3];
-  int planar;
+  int planar, shell;
 #ifdef _OPENMP
   nthreads = ndata < omp_get_max_threads() ? ndata : omp_get_max_threads();
 #else
@@ -2181,7 +2200,7 @@ void calcAnglesStaeckel(int ndata,
   int delta_stride= ndelta == 1 ? 0 : 1;
   UNUSED int chunk= CHUNKSIZE;
 #pragma omp parallel for num_threads(nthreads) schedule(static,chunk)				\
-  private(tid,ii,mid,midpoint,partial,Or1,Or2,I3r1,I3r2,phitmp,planar)			\
+  private(tid,ii,mid,midpoint,partial,Or1,Or2,I3r1,I3r2,phitmp,planar,shell)			\
   shared(Angler,Anglephi,Anglez,Omegar,Omegaz,dI3dJR,dI3dJz,umin,umax,AngleuInt,AnglevInt,paramsu,paramsv,T,delta,E,Lz,I3U,u0,sinh2u0,v0,sin2v0,potu0v0,vmin,I3V,cosh2u0,potupi2)
   for (ii=0; ii < ndata; ii++){
 #ifdef _OPENMP
@@ -2195,7 +2214,8 @@ void calcAnglesStaeckel(int ndata,
       *(Anglez+ii)= 9999.99;
       continue;
     }
-    if ( (*(umax+ii) - *(umin+ii)) / *(umax+ii) < 0.000001 ){//circular
+    if ( isShellStaeckel(*(umin+ii),*(umax+ii))
+	 && isPlanarStaeckel(*(vmin+ii)) ){ // circular
       *(Angler+ii) = 0.;
       *(Anglephi+ii) = 0.;
       *(Anglez+ii) = 0.;
@@ -2215,8 +2235,11 @@ void calcAnglesStaeckel(int ndata,
     (paramsu+tid)->umax= *(umax+ii);
     (AngleuInt+tid)->params = paramsu+tid;
     midpoint= *(umin+ii)+ 0.5 * ( *(umax+ii) - *(umin+ii) );
+    shell= isShellStaeckel(*(umin+ii),*(umax+ii));
     // the integrals from the closest turning point to the current u
-    if ( *(ux+ii) > midpoint ) {
+    if ( shell ) { // no phase of the radial oscillation
+    }
+    else if ( *(ux+ii) > midpoint ) {
 	mid= 2. * asin( sqrt( fmin ( fmax ( ( *(umax+ii) - *(ux+ii) )
 			      / ( *(umax+ii) - *(umin+ii) ), 0. ), 1. ) ) );
 	glfixed3(&dJRHighStaeckelIntegrands,paramsu+tid,mid,T,partial);
@@ -2226,7 +2249,9 @@ void calcAnglesStaeckel(int ndata,
 			      / ( *(umax+ii) - *(umin+ii) ), 0. ), 1. ) ) );
 	glfixed3(&dJRLowStaeckelIntegrands,paramsu+tid,mid,T,partial);
     }
-    if ( *(pux+ii) > 0. ) {
+    if ( shell )
+      Or1= I3r1= *(Anglephi+ii)= 0.;
+    else if ( *(pux+ii) > 0. ) {
       if ( *(ux+ii) > midpoint ) {
 	Or1= partial[0];
 	I3r1= -partial[2];
@@ -2366,7 +2391,7 @@ void calcAnglesStaeckel(int ndata,
 	}
       }
     }
-    *(Angler+ii)= *(Omegar+ii) * ( Or1 + Or2 )
+    *(Angler+ii)= shell ? 0. : *(Omegar+ii) * ( Or1 + Or2 )
       + *(dI3dJR+ii) * ( I3r1 + I3r2 );
     // In Binney (2012) Anglez starts at zmax/vmin and v_z < 0 / v_v > 0;
     // Put this on the same system as Isochrone and Spherical angles +pi/2
@@ -2447,6 +2472,7 @@ void calcAnglesStaeckel(int ndata,
       }
       for (jj=0; jj < 2 && torus < 4; jj++){
 	sh2= sinh(uturn[jj]) * sinh(uturn[jj]);
+	if ( ( uturn[1] - uturn[0] ) / uturn[1] < STAECKEL_NARROWRULE ) break;
 	chain= 2. * ( jj == 0 ? Rp * Rp : Rm * Rm ) / ( Rm + Rp ) / ( Rm + Rp )
 	  * cosh(uturn[jj]) / cosh(*(u0+ii))
 	  / dSuduStaeckel(uturn[jj],*(E+ii),(paramsu+tid)->Lz22delta,tdelta,
@@ -2460,6 +2486,9 @@ void calcAnglesStaeckel(int ndata,
 				      actionAngleArgs + tid * nargs)
 			 + *(Lz+ii) * *(Lz+ii) / tdelta / tdelta / tdelta / sh2 );
       }
+      if ( torus < 4
+	   && ( uturn[1] - uturn[0] ) / uturn[1] < STAECKEL_NARROWRULE )
+	narrowRuleStaeckel(paramsu+tid,uturn,*(Lz+ii),r);
       if ( torus == 3 ){
 	// along the planar orbit's third integral, L_z^2 / (2 delta^2) - E
 	r[0]-= r[1];
@@ -2486,7 +2515,12 @@ void calcAnglesStaeckel(int ndata,
 	(AngleuInt+tid)->function = &dJRdI3HighStaeckelIntegrand;
 	dJRdD+= gsl_integration_glfixed (AngleuInt+tid,0.,0.5 * M_PI,T);
 	dJRdD/= M_PI * sqrt(2.);
-	KD= angleuPartialStaeckel(AngleuInt+tid,T,*(ux+ii),*(pux+ii),
+	if ( ( *(umax+ii) - *(umin+ii) ) / *(umax+ii) < STAECKEL_NARROW ) {
+	  double narrow[4];
+	  narrowIntegralsStaeckel(paramsu+tid,narrow);
+	  dJRdD= narrow[3] / M_PI / sqrt(2.);
+	}
+	KD= shell ? 0. : angleuPartialStaeckel(AngleuInt+tid,T,*(ux+ii),*(pux+ii),
 				  *(umin+ii),*(umax+ii),dJRdD);
 	(paramsu+tid)->wd= 0;
 	(paramsv+tid)->wu0= 2;
@@ -2510,7 +2544,10 @@ void calcAnglesStaeckel(int ndata,
 	      + *(dI3dJR+ii) * ( I3r1 + I3r2 ) ) * dJRdD
 	  + ( *(Omegaz+ii) * ( Or1 + Or2 )
 	      + *(dI3dJz+ii) * ( I3r1 + I3r2 ) ) * dJzdD;
-	dEdD= - ( *(Omegar+ii) * dJRdD + *(Omegaz+ii) * dJzdD );
+	// (orbits in the plane do not depend on the focal length)
+	if ( planar ) KD= 0.;
+	dEdD= planar ? 0.
+	  : - ( *(Omegar+ii) * dJRdD + *(Omegaz+ii) * dJzdD );
 	dI3dD= - ( *(dI3dJR+ii) * dJRdD + *(dI3dJz+ii) * dJzdD );
 	feed= r[0] * dEdD + r[1] * dI3dD + r[3];
 	if ( nddelta == 4 ) {
@@ -3309,6 +3346,93 @@ double dJRdI3HighStaeckelIntegrand(double chi,
 // Whether an orbit stays in the plane
 static inline int isPlanarStaeckel(double vmin){
   return (0.5 * M_PI - vmin) / M_PI * 2. < 0.000001;
+}
+// Whether an orbit is without radial motion
+static inline int isShellStaeckel(double umin,double umax){
+  return (umax - umin) / umax < 0.000001;
+}
+// u_c, k, p, and q of S= M - k ( x^2 - p x^3 - q x^4 ), x= u - u_c, around its
+// maximum between the turning points of a nearly circular orbit; from S rather
+// than dS/du, because an interpRZPotential may not have its forces
+static void narrowCenterStaeckel(struct dJRStaeckelArg * params,double * uc,
+				 double * k,double * p,double * q){
+  int ii, jj;
+  double S[5], h;
+  *uc= 0.5 * ( params->umin + params->umax );
+  h= 3.e-3 * ( *uc < 1. ? *uc : 1. );
+  // the last pass is for the derivatives at u_c
+  for (jj=0; jj < 3; jj++) {
+    for (ii=0; ii < 5; ii++)
+      S[ii]= SuTermsStaeckel(*uc + ( ii - 2 ) * h,params->E,params->I3U,
+			     params->Lz22delta,params->delta,params->v0,
+			     params->sin2v0,params->sinh2u0,params->potu0v0,
+			     params->nargs,params->actionAngleArgs);
+    *k= ( S[4] + S[0] - 16. * ( S[3] + S[1] ) + 30. * S[2] ) / 24. / h / h;
+    if ( jj < 2 )
+      *uc+= ( 8. * ( S[3] - S[1] ) - ( S[4] - S[0] ) ) / 24. / h / *k;
+  }
+  if ( ! ( *k > 0. ) ) *k= NAN;
+  *p= ( S[4] - 2. * S[3] + 2. * S[1] - S[0] ) / h / h / h / 12. / *k;
+  *q= ( S[4] - 4. * S[3] + 6. * S[2] - 4. * S[1] + S[0] ) / h / h / h / h
+    / 24. / *k;
+}
+// int_umin^umax f du / sqrt(S) for f= sinh^2 u, 1 / sinh^2 u, 1, and that of
+// wdUStaeckel for nearly circular orbits, to second order in the amplitude a of the u libration,
+// because their quadratures are lost to round-off: with narrowCenterStaeckel,
+// pi / sqrt(k) [f + a^2 (f''/4 + 3 (p f' + q f) / 4 + 15 p^2 f / 16)]
+static void narrowIntegralsStaeckel(struct dJRStaeckelArg * params,
+				    double * out){
+  int ii;
+  double uc, k, p, q;
+  double a= 0.5 * ( params->umax - params->umin );
+  narrowCenterStaeckel(params,&uc,&k,&p,&q);
+  double sh2= sinh(uc) * sinh(uc), sc= sinh(uc) * cosh(uc);
+  double h= 1.e-3;
+  double wl= wdUStaeckel(uc-h,0.,params), wc= wdUStaeckel(uc,0.,params);
+  double wh= wdUStaeckel(uc+h,0.,params);
+  // (the integral of 2 S / sqrt(S) is pi sqrt(k) a^2)
+  double f[4]= {sh2,1./sh2,1.,wc + k * a * a};
+  double f1[4]= {2. * sc,-2. * sc / sh2 / sh2,0.,( wh - wl ) / 2. / h};
+  double f2[4]= {2. + 4. * sh2,( 4. + 6. / sh2 ) / sh2,0.,
+		 ( wh - 2. * wc + wl ) / h / h};
+  for (ii=0; ii < 4; ii++)
+    out[ii]= M_PI / sqrt(k) * ( f[ii] + a * a
+		      * ( 0.25 * f2[ii] + 0.75 * ( p * f1[ii] + q * f[ii] )
+			  + 15. / 16. * p * p * f[ii] ) );
+}
+// The partials r of the reference curve that follows the turning points uturn of
+// nearly circular orbits with respect to (E, I3, Lz, delta): each turning
+// point's diverges without radial motion, but not their sum. The mean of g=
+// 1 / sinh u at the two is g + M (p g' + g'') / (2 k) at u_c, in the notation
+// of narrowCenterStaeckel
+static void narrowRuleStaeckel(struct dJRStaeckelArg * params,double * uturn,
+			       double Lz,double * r){
+  int ii, jj;
+  double uc, k, p, q, u, sh, ch, norm, f[4][3];
+  double d= params->delta, shu0= sinh(params->u0);
+  double umin= params->umin, umax= params->umax;
+  params->umin= uturn[0];
+  params->umax= uturn[1];
+  narrowCenterStaeckel(params,&uc,&k,&p,&q);
+  params->umin= umin;
+  params->umax= umax;
+  // minus the partials of S at u_c and around it
+  for (jj=0; jj < 3; jj++){
+    u= uc + ( jj - 1 ) * 1.e-5;
+    sh= sinh(u), ch= cosh(u);
+    f[0][jj]= - sh * sh;
+    f[1][jj]= 1.;
+    f[2][jj]= Lz / d / d / sh / sh;
+    f[3][jj]= - ch * ch * sh * calcRforce(d * sh,0.,0.,0.,params->nargs,
+					  params->actionAngleArgs)
+      - Lz * Lz / d / d / d / sh / sh;
+  }
+  sh= sinh(uc), ch= cosh(uc);
+  norm= shu0 * shu0 / cosh(params->u0) / 2. / k;
+  for (ii=0; ii < 4; ii++)
+    r[ii]= norm * ( - ch / sh / sh * ( f[ii][2] - f[ii][0] ) / 2.e-5
+		    + ( - p * ch / sh / sh + ( 1. + 2. / sh / sh ) / sh )
+		    * f[ii][1] );
 }
 // int_vmin^pi/2 dv / sqrt(S) for planar orbits: the limit of small
 // oscillations, S= k [y_max^2 - (pi/2 - v)^2]; NaN when the plane is unstable
