@@ -429,6 +429,19 @@ def branch_where(xp, cond, if_true, if_false):
     return xp.where(cond, if_true(), if_false())
 
 
+def computed_once(x):
+    """``x``, which a jax trace computes as a whole.
+
+    For an expensive ``x`` that is used more than once: XLA may otherwise
+    merge its evaluation into that of each use and repeat large parts of it
+    (``jax.lax.optimization_barrier``). Does nothing on other backends."""
+    if not under_jax_trace(x):
+        return x
+    from ._jax.cond import computed_once
+
+    return computed_once(x)
+
+
 def lazy_cond(xp, pred, if_true, if_false, recompute=False):
     """``if_true() if pred else if_false()`` for a scalar boolean ``pred``,
     also under a trace: jax.jit runs only the taken arm (``lax.cond``); a

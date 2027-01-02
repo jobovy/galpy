@@ -164,6 +164,7 @@ from ..backend import (
 from ..backend import special as _bspecial
 from ..backend._coerce import (
     branch_where,
+    computed_once,
     lazy_cond,
     map_bucketed_rows,
     under_jax_trace,
@@ -2031,7 +2032,9 @@ def _elliptical_nfw_potential(pot, x, y):
     z = xp.where(unused, 1.0 + 0.0 * z, z)
     sign1, sign2 = (xp.where(v < 0.0, -1.0, 1.0) for v in (z.real, z.imag))
     x1, x2 = sign1 * z.real, sign2 * z.imag
-    psi = _nfw_potential_bracket(*(stop_gradient(v) for v in (x1, x2, q)))
+    psi = computed_once(
+        _nfw_potential_bracket(*(stop_gradient(v) for v in (x1, x2, q)))
+    )
     if xp is not numpy:
         unit = copy.copy(pot)
         unit._amp = 1.0

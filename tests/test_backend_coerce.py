@@ -165,6 +165,31 @@ def test_as_backend_constant_preserves_values_dtype_and_device(backend_name):
 
 
 @pytest.mark.parametrize("backend_name", ["numpy", "jax", "torch"])
+def test_computed_once(backend_name):
+    # The identity; an optimization barrier under a jax trace, which vmap and
+    # derivatives of every order pass through
+    from galpy.backend import computed_once
+    from galpy.backend._resolver import get_namespace
+
+    if backend_name != "numpy":
+        pytest.importorskip(backend_name)
+    with backend.use(backend_name, force=True):
+        x = get_namespace().asarray([1.0, 2.0])
+        assert computed_once(x) is x
+    if backend_name == "jax":
+        import jax
+
+        def f(y):
+            return computed_once(y**3.0)
+
+        assert "optimization_barrier" in str(jax.make_jaxpr(f)(x))
+        numpy.testing.assert_allclose(jax.jit(f)(x), [1.0, 8.0], rtol=1e-6)
+        numpy.testing.assert_allclose(
+            jax.vmap(jax.grad(jax.grad(f)))(x), [6.0, 12.0], rtol=1e-6
+        )
+
+
+@pytest.mark.parametrize("backend_name", ["numpy", "jax", "torch"])
 def test_lazy_cond_takes_one_arm(backend_name):
     # concrete predicate: only the taken arm runs (eager, and the numpy path);
     # a jax trace takes lax.cond; a torch vmap (no truth value) selects
