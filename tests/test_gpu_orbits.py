@@ -7,6 +7,7 @@ import importlib.util
 import re
 import shutil
 import subprocess
+import time
 import types
 
 import numpy
@@ -50,6 +51,7 @@ class CPUDriver:
 
     def __init__(self):
         self.memory = {}
+        self.interrupted = 0  # what a kernel finds
 
     def __getattr__(self, name):  # anything without an effect here
         if not name.startswith("cu"):
@@ -73,6 +75,17 @@ class CPUDriver:
     def cuMemFree_v2(self, address):
         del self.memory[address.value]
         return 0
+
+    def cuMemHostAlloc(self, address, nbytes, flags):
+        return self.cuMemAlloc_v2(address, nbytes)
+
+    def cuMemHostGetDevicePointer_v2(self, device_address, address, flags):
+        device_address._obj.value = address.value
+        self.flag = ctypes.c_int.from_address(address.value)
+        return 0
+
+    def cuMemFreeHost(self, address):
+        return self.cuMemFree_v2(address)
 
     def cuMemcpyHtoD_v2(self, address, array, nbytes):
         ctypes.memmove(address.value, array, nbytes.value)
@@ -98,6 +111,8 @@ class CPUDriver:
         return 0
 
     def cuLaunchKernel(self, function, blocks, _y, _z, threads, *args):
+        if self.interrupted:
+            self.flag.value = 1
         argtypes = _KERNEL_ARGTYPES[self.kernel]
         values = [kind.from_address(p) for kind, p in zip(argtypes, args[4])]
         index = {
@@ -157,6 +172,7 @@ def _supported_potentials():
         p.DehnenSphericalPotential(alpha=1.2, a=1.3),
         p.DoubleExponentialDiskPotential(hr=0.4, hz=0.05),
         p.EinastoPotential(h=1.3, n=3.0),
+        p.ExpTruncNFWPotential(a=1.3, rc=2.0),
         p.FlattenedPowerPotential(alpha=0.4, q=0.8, core=0.1),
         p.HernquistPotential(a=1.3),
         p.HomogeneousSpherePotential(R=1.1),
@@ -176,6 +192,7 @@ def _supported_potentials():
         p.PowerSphericalPotentialwCutoff(alpha=-6.0, rc=0.3),
         p.PowerTriaxialPotential(alpha=1.4, b=0.8, c=0.7, pa=0.3),
         p.PseudoIsothermalPotential(a=0.7),
+        *_scf_potentials(),
         p.SoftenedNeedleBarPotential(a=1.3, b=0.2, c=0.3, omegab=1.3, pa=0.4),
         p.SpiralArmsPotential(omega=1.3, Cs=[1.0, 0.3]),
         p.TriaxialGaussianPotential(sigma=1.3, b=0.8, c=0.7),
@@ -193,6 +210,26 @@ def _supported_potentials():
             a=1.3, rc=[3.0, 2.5, 2.0, 1.5], tgrid=[-20.0, 0.0, 10.0, 20.0]
         ),
         *_wrapper_potentials(),
+    ]
+
+
+def _scf_potentials():
+    p = potential
+    rng = numpy.random.default_rng(3)
+    n, l, m = numpy.indices((4, 5, 5))
+    coefficients = rng.normal(size=(2, 4, 5, 5)) * (m <= l) * 0.1 ** (n + l)
+    axi = p.SCFPotential(Acos=coefficients[0][:, :, :1], a=1.3)
+    bar = p.SCFPotential(Acos=coefficients[0], Asin=coefficients[1], a=1.3)
+    return [
+        axi,
+        bar,
+        p.SCFPotential(
+            Acos=coefficients[0] * numpy.array([1.0, 1.1, 0.8])[:, None, None, None],
+            Asin=coefficients[1] * numpy.array([1.0, 0.9, 1.2])[:, None, None, None],
+            a=1.3,
+            tgrid=[-10.0, 0.0, 30.0],
+        ),
+        p.SolidBodyRotationWrapperPotential(pot=bar + axi, omega=1.3),
     ]
 
 
@@ -239,14 +276,18 @@ def _interpolating_potentials(tmax=30.0):
 
 
 # Test that the forces are those of the CPU for all potentials that work on the GPU
-def test_forces(device):
+@pytest.mark.parametrize("part", [0, 1, 2, 3, "sums"])
+def test_forces(device, part):
     rng = numpy.random.default_rng(1)
     R, z = rng.uniform(0.05, 4.0, 200), rng.uniform(-2.0, 2.0, 200)
     phi, t = rng.uniform(0.0, 6.28, 200), rng.uniform(-10.0, 30.0, 200)
-    single = _supported_potentials()
-    # all in one program, then a few of the combinations that one uses
-    combined = potential.MWPotential2014 + single[1]
-    for pot in (*single, sum(single[1:], start=single[0]), combined):
+    pots = _supported_potentials()
+    if part == "sums":
+        # all in one program, and a combination that one uses
+        pots = [sum(pots[1:], start=pots[0]), potential.MWPotential2014 + pots[1]]
+    else:
+        pots = pots[part::4]
+    for pot in pots:
         expected = numpy.array(
             [
                 [func(pot, *point, use_physical=False) for point in zip(R, z, phi, t)]
@@ -311,10 +352,102 @@ def test_forces_shapes(device):
     assert code == code2 and not numpy.array_equal(args, args2)
 
 
+# Test a force that depends on the velocity, with constants and with functions of time
+def test_noninertial_frame(device):
+    frame = potential.NonInertialFrameForce
+    rng = numpy.random.default_rng(1)
+    R, z, phi, t = rng.uniform(0.3, 1.0, (4, 50))
+    v = rng.normal(size=(3, 50))
+    force = frame(
+        Omega=numpy.array([0.1, 0.2, 1.0]), Omegadot=numpy.array([0.01, 0.02, -0.03])
+    )
+    expected = [
+        [func(*p[:2], phi=p[2], t=p[3], v=p[4:]) for p in zip(R, z, phi, t, *v)]
+        for func in (force.Rforce, force.zforce, force.phitorque)
+    ]
+    numpy.testing.assert_allclose(
+        forces.evaluate_forces(force, R, z, phi, t, v), expected, rtol=1e-11
+    )
+    times = numpy.linspace(0.0, 5.0, 6)
+    for force in (
+        frame(Omega=1.1),
+        frame(
+            a0=[lambda t: 0.05 * numpy.sin(t), lambda t: 0.03 * t, lambda t: 0.02],
+            Omega=lambda t: 1.0 + 0.1 * numpy.sin(t),
+            Omegadot=lambda t: 0.1 * numpy.cos(t),
+            x0=[lambda t: 0.1 * t, lambda t: 0.0, lambda t: 0.2],
+            v0=[lambda t: 0.1, lambda t: 0.0, lambda t: 0.0],
+        ),
+    ):
+        pot = potential.MWPotential2014 + force
+        orbits = [Orbit(_initial_conditions(3)) for _ in range(2)]
+        for orbit, method in zip(orbits, ("dop853_cuda", "dop853_c")):
+            orbit.integrate(times, pot, method=method)
+        numpy.testing.assert_allclose(
+            orbits[0].getOrbit(), orbits[1].getOrbit(), rtol=1e-8, atol=1e-9
+        )
+
+
+# Test dynamical friction, with densities that need more than the forces do
+def test_dynamical_friction(device):
+    times = numpy.linspace(0.0, 10.0, 6)
+    mwp = potential.MWPotential2014
+    halo = potential.TriaxialNFWPotential(a=2.0, b=0.9, c=0.8, normalize=1.0)
+    for pot, kwargs in (
+        (mwp, {"rhm": 0.1, "dens": mwp}),
+        (mwp, {"const_lnLambda": 3.0, "dens": potential.SCFPotential(normalize=1.0)}),
+        (halo, {"dens": halo, "sigmar": lambda r: 0.7}),
+        (mwp, {"dens": potential.ExpTruncNFWPotential(normalize=1.0)}),
+    ):
+        friction = potential.ChandrasekharDynamicalFrictionForce(GMs=0.005, **kwargs)
+        vxvv = _initial_conditions(3) + numpy.array([1.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+        orbits = [Orbit(vxvv) for _ in range(3)]
+        for orbit, method in zip(orbits, ("dop853_cuda", "dop853_c")):
+            orbit.integrate(times, pot + friction, method=method)
+        orbits[2].integrate(times, pot, method="dop853_c")
+        out, expected, without = (orbit.getOrbit() for orbit in orbits)
+        numpy.testing.assert_allclose(out, expected, rtol=1e-9, atol=1e-10)
+        assert numpy.amax(numpy.fabs(expected - without)) > 1e-3
+
+
+# Test that CTRL-C stops an integration that would take very long, both while the
+# kernel runs and when it was just launched
+@pytest.mark.parametrize("when", ["cuLaunchKernel", "cuStreamQuery"])
+def test_interrupt(device, monkeypatch, when):
+    cuda = driver._load()
+    if device == "cpu":
+        cuda.interrupted = 1
+    call = getattr(cuda, when)
+
+    def interrupt(*args):
+        call(*args)
+        if when == "cuStreamQuery":  # let the kernel run for a bit
+            time.sleep(1.0)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cuda, when, interrupt, raising=False)
+    yo = _initial_conditions(3)
+    with pytest.raises(KeyboardInterrupt):
+        integrate.integrateFullOrbit_cuda(
+            potential.MWPotential2014, yo, numpy.array([0.0, 1e9])
+        )
+
+
+# Test that an error while running on the GPU is reported
+def test_run_error(device, monkeypatch):
+    if device == "gpu":
+        pytest.skip("Would make the GPU unusable for the other tests")
+    status = iter([600, 700])
+    monkeypatch.setattr(
+        driver._load(), "cuStreamQuery", lambda stream: next(status), raising=False
+    )
+    with pytest.raises(RuntimeError, match="700"):
+        forces.evaluate_forces(potential.NFWPotential(), 1.0, 0.1)
+
+
 # Test that potentials that don't work on the GPU (yet) say so
 def test_forces_unsupported():
     for pot, name in (
-        (potential.SCFPotential(), "SCFPotential"),
         (
             potential.OblateStaeckelWrapperPotential(
                 pot=potential.TwoPowerTriaxialPotential(c=0.8), delta=0.4, u0=1.1
@@ -322,6 +455,14 @@ def test_forces_unsupported():
             "EllipsoidalPotential",
         ),
         (potential.MultipoleExpansionPotential(), "MultipoleExpansionPotential"),
+        (
+            potential.NonInertialFrameForce(Omega=lambda t: 1.0, cinterp=False),
+            "NonInertialFrameForce",
+        ),
+        (
+            potential.FDMDynamicalFrictionForce(dens=potential.NFWPotential()),
+            "FDMDynamicalFrictionForce",
+        ),
         (
             potential.DehnenSmoothWrapperPotential(
                 pot=potential.MultipoleExpansionPotential()
@@ -491,9 +632,9 @@ def test_orbit_integrate_errors(device):
         (NotImplementedError, "implemented in C", times, PythonPotential()),
         (
             NotImplementedError,
-            "SCFPotential",
+            "MultipoleExpansionPotential",
             times + 1.0,
-            pot + potential.SCFPotential(),
+            pot + potential.MultipoleExpansionPotential(),
         ),
     ):
         with pytest.raises(error, match=match):

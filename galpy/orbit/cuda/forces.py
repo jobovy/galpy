@@ -5,7 +5,7 @@ import numpy
 from . import driver, nvrtc, source
 
 
-def evaluate_forces(pot, R, z, phi=0.0, t=0.0):
+def evaluate_forces(pot, R, z, phi=0.0, t=0.0, v=(0.0, 0.0, 0.0)):
     """
     Evaluate the forces of a potential on a GPU, with the code used to integrate orbits.
 
@@ -21,6 +21,8 @@ def evaluate_forces(pot, R, z, phi=0.0, t=0.0):
         Azimuth (in rad; default: 0.0).
     t : float or numpy.ndarray, optional
         Time (in internal units; default: 0.0).
+    v : sequence or numpy.ndarray, optional
+        Velocity in cylindrical coordinates along the first axis (vR, vT, vz; in internal units; default: zero), for forces that depend on it.
 
     Returns
     -------
@@ -31,7 +33,7 @@ def evaluate_forces(pot, R, z, phi=0.0, t=0.0):
     -----
     - 2026-12-31 - Written - Bovy (UofT)
     """
-    points = numpy.stack(numpy.broadcast_arrays(R, z, phi, t)).astype("float64")
+    points = numpy.stack(numpy.broadcast_arrays(R, z, phi, t, *v)).astype("float64")
     code, args, tables = source.potential_source(pot, t=points[3])
     program = nvrtc.compile(
         code + source.kernel_source("forces"), source.headers(), driver.arch()

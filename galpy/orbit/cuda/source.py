@@ -63,6 +63,10 @@ def _tables(pot_type, args):
         sizes, ncolumns, start = [int(args[0])], [1], 1
     elif pot_type == -6:  # MovingObjectPotential
         sizes, ncolumns, start = [int(args[0])], [3], 1
+    elif pot_type == -7:  # ChandrasekharDynamicalFrictionForce: velocity dispersion
+        sizes, ncolumns, start = [int(args[0])], [1], 1
+    elif pot_type == 45:  # NonInertialFrameForce
+        sizes, ncolumns, start = [int(args[1])], [int(args[0])], 2
     else:  # RotateAndTiltWrapperPotential: its center and orientation
         sizes, ncolumns, start = [int(args[0]), int(args[1])], [3, 4], 2
     out = []
@@ -70,6 +74,9 @@ def _tables(pot_type, args):
         if size > 0:
             stop = start + (ncolumn + 1) * size
             x, *columns = numpy.reshape(args[start:stop], (ncolumn + 1, size))
+            if pot_type == -7:  # radius as a fraction of its range
+                rmin, rmax = args[stop + 14 : stop + 16]
+                x = (x - rmin) / (rmax - rmin)
             if pot_type == -6:  # uses the time as a fraction
                 x = (x - x[0]) / (x[-1] - x[0])
             out.append((x, columns))
@@ -77,7 +84,9 @@ def _tables(pot_type, args):
     return out, start
 
 
-_TYPES_WITH_TABLES = (36, -6, -8)
+_TYPES_WITH_TABLES = (36, 45, -6, -7, -8)
+_SCF = 24
+_MAX_UNROLLED_SCF = 100  # terms; more needs too many registers
 _TRUNCATED = "TruncatedTwoPowerSphericalPotential"
 
 
@@ -105,6 +114,17 @@ def _wrapper_source(name, files, wrapped):
         )
         + ";\n}\n"
     )
+    if "calcDensity" in code:
+        sums += (
+            "#undef calcDensity\n"
+            f"#define calcDensity(R,z,phi,t,n,args) {name}_density(R,z,phi,t,args)\n"
+            f"double {name}_density(double R,double z,double phi,double t,"
+            "struct potentialArg * args){\n  return "
+            + "+".join(
+                f"{f['dens']}(R,z,phi,t,args+{ii})" for ii, f in enumerate(wrapped)
+            )
+            + ";\n}\n"
+        )
     code = re.sub(r"^#include.*\n", "", code, flags=re.MULTILINE)
     functions = re.findall(
         r"^(?:static )?(?:inline )?(?:double|void) (\w+) *\(", code, flags=re.MULTILINE
@@ -154,12 +174,54 @@ def _truncated_two_power_nargs(args):
     return n + 6 + 2 * (nxi + 1) * (neta + 1) * 3 * (3 if neta else 1)
 
 
+def _read(path, scf):
+    """Return a C file without memory allocation and, for SCFPotential.c, with the sizes
+    of the expansions scf = {(nonaxi, N, L, M, time-dependent)} as constants"""
+    code = path.read_text()
+    workspace = max(
+        (
+            4 * n * l
+            + 2 * (l * (l + 1) // 2 if nonaxi else l)
+            + varies * (1 + nonaxi) * n * l * m
+            for nonaxi, n, l, m, varies in scf
+        ),
+        default=1,
+    )
+    code = re.sub(
+        r"double \*(\w+) = \(double \*\)malloc\(.*\);",
+        rf"double \1[{workspace}];",
+        code,
+    )
+    code = re.sub(r"\bfree\(\w+\);", "", code)
+    # Functions of time in Python, which _parse_case doesn't allow
+    code = re.sub(r"\(\*\(\*\(potentialArgs->tfuncs \+ \w+\)\)\)\(t\)", "NAN", code)
+    if path.name != "SCFPotential.c":
+        return code
+    code = code.replace(
+        "(struct scf_data *)malloc(sizeof(struct scf_data))",
+        "(struct scf_data *)potentialArgs->pot_data",
+    )
+    if len(scf) == 1:
+        ((_, n, l, m, varies),) = scf
+        code = code.replace("d->Nt > 0", str(int(varies)))
+        for name, value in (("N", n), ("L", l), ("M", m)):
+            code = re.sub(rf"d->{name}\b(?! =)", str(value), code)
+    # Unrolling everything is slower for large expansions
+    small = len(scf) == 1 and n * l * m <= _MAX_UNROLLED_SCF
+    unroll = '_Pragma("unroll")' if small else ""
+    return f"#define SCF_UNROLL_N {unroll}\n#define SCF_UNROLL_LM {unroll}\n{code}"
+
+
 def _number_of_arguments(expression, args):
     """Evaluate the C code for a number of arguments, which may depend on the arguments"""
     if expression == f"{_TRUNCATED}_nargs(*pot_args)":
         return _truncated_two_power_nargs(args)
-    # *(*pot_args+n) becomes element(0+n)
+    # *(*pot_args+n) becomes element(0+n), and (c ? a : b) becomes (a if c else b)
+    expression = re.sub(
+        r"\(([^?]+)\?([^:]+):(.+)\)", r"((\2) if (\1) else (\3))", expression
+    )
     for c, python in (
+        ("\\\n", ""),
         ("(int)", ""),
         ("**pot_args", "element(0)"),
         ("*(*pot_args", "element(0"),
@@ -174,33 +236,30 @@ def _number_of_arguments(expression, args):
 
 
 def _parse_case(pot_type):
-    """Return C's expression for the number of arguments, the functions of the forces, the other
-    functions, and the C files of a type of potential; None when the GPU doesn't
-    support it (yet)"""
+    """Return C's expressions for the number of arguments and of functions of time, the functions of the forces, the other
+    functions, the C files of a type of potential, and whether its forces depend on
+    the velocity; None when the GPU doesn't support it (yet)"""
     case = _cases().get(pot_type, "")
     members = dict(re.findall(r"potentialArgs->(\w+) *= *&?([^;]+);", case))
     nargs = members.get("nargs", "")
     # Anything beyond arguments that are numbers (tables, functions of
     # time, forces that depend on the velocity)
-    if (
-        not re.fullmatch(
-            rf"(?:\(int\)|(?:{_TRUNCATED}_nargs\()?\*?pot_args|[\d+*()\s])+", nargs
-        )
-        or members.get("ntfuncs") != "0"
-        or members.get("requiresVelocity") != "false"
-        or (
-            pot_type not in _TYPES_WITH_TABLES
-            and (pot_type in _types_with_setup() or re.search(r"\bfor\b|alloc", case))
-        )
+    if not re.fullmatch(
+        rf"(?:\(int\)|(?:{_TRUNCATED}_nargs\()?\*?pot_args|[-\d+*()=?:\s])+", nargs
+    ) or (
+        pot_type not in (*_TYPES_WITH_TABLES, _SCF)
+        and (pot_type in _types_with_setup() or re.search(r"\bfor\b|alloc", case))
     ):
         return None
+    velocity = "Velocity" if members["requiresVelocity"] == "true" else ""
     forces = {
-        force: members.get(force, "ZeroForce") for force in (*_FORCES, "potentialEval")
+        force: members.get(f"{force}{velocity}", "ZeroForce")
+        for force in (*_FORCES, "potentialEval", "dens")
     }
     # Functions that the forces call through the struct
     others = {
         member: members[member]
-        for member in ("psi", "mdens", "revaluate", "rforce")
+        for member in ("psi", "mdens", "revaluate", "rforce", "rdens")
         if member in members
     }
     files = {
@@ -211,7 +270,7 @@ def _parse_case(pot_type):
     # Files that need a library that the GPU doesn't have (yet)
     if any(name not in headers() for path in files for name in _included(path)):
         return None
-    return nargs, forces, others, files
+    return nargs, members["ntfuncs"], forces, others, files, bool(velocity)
 
 
 @functools.cache
@@ -251,7 +310,7 @@ def potential_source(pot, t=None):
     Returns
     -------
     (str, numpy.ndarray, numpy.ndarray)
-        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, the parameters of the potential, to be copied to the code's variable ``galpy_args``, and the tables that it interpolates, to which the code's variable ``galpy_tables`` needs to point. The code depends only on the types of the potentials and how many parameters they have, not on the values of these or the size of their tables.
+        The source code, which defines ``galpy_forces(R,z,phi,t,out)``, or ``galpy_forces(R,z,phi,t,vR,vT,vz,out)`` and ``GALPY_VELOCITY`` as 1 when a force depends on the velocity, the parameters of the potential, to be copied to the code's variable ``galpy_args``, and the tables that it interpolates, to which the code's variable ``galpy_tables`` needs to point. The code depends only on the types of the potentials and how many parameters they have, not on the values of these or the size of their tables. The exception is SCFPotential: the code contains the sizes of its expansion.
 
     Notes
     -----
@@ -263,6 +322,7 @@ def potential_source(pot, t=None):
     files = {_POTENTIAL_C / "ZeroPotential.c", _UTIL_C / "bovy_coords.c"}
     wrappers, setup, offset, count = [], [], 0, itertools.count()
     args, tables = [], []  # of the GPU's code
+    scf = set()  # sizes of the expansions
 
     def set_up_tables(variable, this_type):
         """Write the code that sets up the splines of a potential; return the members of
@@ -315,7 +375,8 @@ def potential_source(pot, t=None):
         for ii in range(npot):
             this_type = next(types)
             parsed = _parse_case(this_type)
-            if parsed is None:
+            # The GPU can't call functions of time that are in Python
+            if parsed is None or _number_of_arguments(parsed[1], pot_args[offset:]):
                 name = re.search(
                     r"&(\w+?)(?:Rforce|Eval)\b", _cases().get(this_type, "")
                 )
@@ -323,7 +384,7 @@ def potential_source(pot, t=None):
                     "Orbit integration on a GPU is not implemented for "
                     + (name.group(1) if name else f"C potential type {this_type}")
                 )
-            nargs, forces, members, these_files = parsed
+            nargs, _, forces, members, these_files, velocity = parsed
             if this_type < 0:  # a wrapper: the number of potentials, these, its own
                 nwrapped, offset = int(pot_args[offset]), offset + 1
                 wrapped, wrapped_forces = set_up(nwrapped)
@@ -349,7 +410,7 @@ def potential_source(pot, t=None):
                 }
             else:
                 files.update(these_files)
-            functions.append(forces)
+            functions.append({**forces, "velocity": ",vR,vT,vz" if velocity else ""})
             members["spline1d"] = "NULL"
             if this_type in _TYPES_WITH_TABLES:
                 members.update(set_up_tables(f"{variable}_{ii}", this_type))
@@ -373,13 +434,28 @@ def potential_source(pot, t=None):
                 f"  {variable}[{ii}].{member}= {value};\n"
                 for member, value in members.items()
             )
+            if this_type == _SCF:
+                # Its data and its cache, which cannot be in the shared arguments
+                nonaxi, n, l, m, ntimes = (int(arg) for arg in these_args[1:6])
+                scf.add((nonaxi, n, l, m, ntimes > 0))
+                data, cache = f"{variable}_data{ii}", f"{variable}_cache{ii}"
+                setup.append(
+                    f"  struct scf_data {data};\n"
+                    f"  double {cache}[11];\n"
+                    f"  {cache}[0]= 0.;\n"
+                    f"  {variable}[{ii}].pot_data= &{data};\n"
+                    f"  initSCFPotentialArgs({variable}+{ii});\n"
+                    f"  {data}.cached_type= {cache};\n"
+                    f"  {data}.cached_coords= {cache}+1;\n"
+                    f"  {data}.cached_values= {cache}+5;\n"
+                )
         return variable, functions
 
     variable, functions = set_up(npot)
     shared = (_POTENTIAL_C / "galpy_potentials.c").read_text()
     code = "\n".join(
         [
-            *(path.read_text() for path in sorted(files)),
+            *(_read(path, scf) for path in sorted(files)),
             *(
                 re.search(rf"^void {name}\(.*?^}}", shared, flags=re.M | re.S)[0]
                 for name in _SHARED_FUNCTIONS
@@ -390,12 +466,13 @@ def potential_source(pot, t=None):
     code += (
         f"\n__constant__ double galpy_args[{max(len(args), 1)}];\n"
         "__constant__ const double * galpy_tables;\n"
-        "__device__ __noinline__ void galpy_forces"
-        "(double R,double z,double phi,double t,double * out){\n"
+        f"#define GALPY_VELOCITY {int(any(f['velocity'] for f in functions))}\n"
+        "__device__ __noinline__ void galpy_forces(double R,double z,double phi,double t,"
+        "\n#if GALPY_VELOCITY\ndouble vR,double vT,double vz,\n#endif\ndouble * out){\n"
         "  out[0]= out[1]= out[2]= 0.;\n"
         + "".join(setup)
         + "".join(
-            f"  out[{jj}]+= {forces[force]}(R,z,phi,t,{variable}+{ii});\n"
+            f"  out[{jj}]+= {forces[force]}(R,z,phi,t,{variable}+{ii}{forces['velocity']});\n"
             for ii, forces in enumerate(functions)
             for jj, force in enumerate(_FORCES)
         )

@@ -108,5 +108,6 @@ def integrateFullOrbit_cuda(pot, yo, t, int_method="dop853_cuda", rtol=None, ato
             pointers={"galpy_tables": tables},
             threads=_THREADS,
             blocks=blocks,
+            interruptible=True,
         )
     return out, numpy.isnan(out[:, -1, 0]).astype(numpy.int32)

@@ -2,14 +2,19 @@
 // next when it is done with one, such that no thread waits for the longest orbit
 #include "orbit.cuh"
 #include "dop853_step.h"
+// Points to a flag that the CPU sets to stop early
+__constant__ volatile const int * galpy_interrupted;
 extern "C" __global__ void dop853(int norbits,const double * vxvv,int nt,const double * t,
                                   double rtol,double atol,int * next,double * out){
   struct dop853_state state;
   double y[6], work[DOP853_NWORK*6];
   int ii= -1, nfailed= 0;
+  unsigned int nsteps= 0;
   double * result= out;
   state.finished_user_t_ii= nt-1;
   while ( true ) {
+    // Not at every step, because the flag is in the memory of the CPU
+    if ( ++nsteps % 1024 == 0 && *galpy_interrupted ) return;
     if ( state.finished_user_t_ii >= nt-1 ) {
       // Store the previous orbit in galpy's coordinates and start the next one
       if ( ii >= 0 )
