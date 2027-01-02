@@ -7479,8 +7479,9 @@ class actionAngleStaeckelInverse(actionAngleInverse):
         if getattr(self, "_bk", None) is not None:
             if not hasattr(self, "_A_tab"):
                 return None
+            host = self._on_host()
             with use("numpy", force=True):
-                return self._on_host()._check_folds(m=m, cells=cells)
+                return host._check_folds(m=m, cells=cells)
         wc = 0.5 * (self._wEs[1:] + self._wEs[:-1])
         yc = 0.5 * (self._ys[1:] + self._ys[:-1])
         lc = 0.5 * (self._Lzgrid[1:] + self._Lzgrid[:-1])
