@@ -1852,6 +1852,29 @@ add_aa(
     coords={"R": 0.86, "vR": 0.17, "vT": 1.16, "z": 0.12, "vz": 0.26, "phi": 0.3},
     diff_coords=["R", "vz"],
 )
+
+
+def _island(P):
+    # an orbit trapped by the 1:1 resonance of the radial and vertical motions
+    MW = gp.MWPotential2014
+    pot = MW[0] + gp.MiyamotoNagaiPotential(amp=P["amp"], a=P["a"], b=0.035) + MW[2]
+    xv = [0.28538503, -0.19420021, -0.2512967, 0.13776989, -0.0363907, 0.3]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return aa.actionAngleIslandInverse(
+            pot=pot, orbit=Orbit(xv), nmodes=(32, 256), nloops=400, cut=1e-5, tol=1e-6
+        )
+
+
+add_aa(
+    "actionAngleIslandInverse",
+    _island,
+    {"amp": 0.7574802019371595, "a": 0.375},
+    # (the torus of the orbit, whose actions move with the potential)
+    lambda o, C: iinv(o, dict(zip(("jr", "lz", "jz"), o.actions), **C)),
+    coords={"ar": 0.4, "ap": 0.5, "az": 0.6},
+    diff_coords=["ar"],
+)
 add_aa(
     "estimateDeltaStaeckel",
     lambda P: MNa(P),

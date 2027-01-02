@@ -118,7 +118,8 @@ def test_derivatives_wrt_potential_and_orbit(backend):
     from galpy.orbit import Orbit
 
     p0, tend = float(_pot()[1]._amp), 7.0
-    kw = dict(nmodes=(32, 256), nloops=400)
+    # (without the default cut, which leaves out a mode close to a resonance)
+    kw = dict(nmodes=(32, 256), nloops=400, cut=1e-5)
 
     def orbit(p, xv):
         o = Orbit(list(xv))
@@ -150,7 +151,7 @@ def test_derivatives_wrt_potential_and_orbit(backend):
         g = numpy.array([[float(a), *as_numpy(b)] for a, b in g])
     # (derivatives of up to 30)
     assert numpy.amax(numpy.fabs(fd)) > 10.0
-    assert numpy.amax(numpy.fabs(g - fd)) < 2e-3
+    assert numpy.amax(numpy.fabs(g - fd)) < 5e-5
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

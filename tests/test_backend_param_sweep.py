@@ -147,6 +147,8 @@ NOT_SWEPT = {
     "dehnendf[correct]": "test_backend_diskdf.py",
     "actionAngleAdiabaticApprox": "test_backend_actionAngleAdiabaticApprox.py",
     "actionAngleAdiabaticApproxInverse": "test_backend_actionAngleAdiabaticApprox.py",
+    # (integrates its orbit: no set-up inside jit)
+    "actionAngleIslandInverse": "test_backend_actionAngleIslandInverse.py",
 }
 RTOL, ATOL = 1e-6, 1e-10
 
