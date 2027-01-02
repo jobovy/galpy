@@ -24,8 +24,8 @@ def compute_legendre(costheta, L, M):
 
     Parameters
     ----------
-    costheta : float
-        Cosine of the polar angle.
+    costheta : float or numpy.ndarray
+        Cosine of the polar angle; a number or a one-dimensional array of P values.
     L : int
         Maximum degree + 1 (compute for 0 <= l < L).
     M : int
@@ -34,7 +34,7 @@ def compute_legendre(costheta, L, M):
     Returns
     -------
     numpy.ndarray
-        Associated Legendre polynomials, shape (L, M).
+        Associated Legendre polynomials, shape (L, M) or (P, L, M).
 
     Notes
     -----
@@ -43,7 +43,11 @@ def compute_legendre(costheta, L, M):
     - 2027-01-01 - Derivatives moved to compute_legendre_theta - Bovy (UofT)
     """
     if _SCIPY_VERSION < parse_version("1.15"):  # pragma: no cover
-        return lpmn(M - 1, L - 1, costheta)[0].T
+        if numpy.ndim(costheta) > 0:
+            return numpy.array([compute_legendre(x, L, M) for x in costheta])
+        # (lpmn requires m <= l)
+        PP = lpmn(min(M, L) - 1, L - 1, costheta)[0].T
+        return numpy.pad(PP, ((0, 0), (0, max(M - L, 0))))
     return numpy.swapaxes(
         assoc_legendre_p_all(L - 1, M - 1, costheta, branch_cut=2)[0, :, :M],
         0,
@@ -81,7 +85,7 @@ def compute_legendre_theta(theta, L, M, deriv=1):
                 [compute_legendre_theta(th, L, M, deriv) for th in theta], axis=1
             )
         # 2 dP_l^m / dtheta = P_l^{m+1} - (l + m) (l - m + 1) P_l^{m-1}
-        out = [lpmn(M - 1 + deriv, L - 1, numpy.cos(theta))[0].T]
+        out = [compute_legendre(numpy.cos(theta), L, M + deriv)]
         l = numpy.arange(L)[:, numpy.newaxis]
         for _ in range(deriv):
             P = out[-1]
