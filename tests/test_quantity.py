@@ -14298,6 +14298,7 @@ def test_estimateDeltaStaeckelTriaxial_units():
     return None
 
 
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_actionAngleStaeckelGrid_setup_delta_units():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.potential import MWPotential

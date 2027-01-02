@@ -2198,6 +2198,7 @@ class actionAngleStaeckel(actionAngle):
 
         Notes
         -----
+        - Outside Staeckel potentials, the transformation with a constant focal length is by default not canonical, because each phase-space point is transformed in its own Staeckel approximation of the potential. With delta='fit', a rule for u0, or setup_interp=True, each torus has one Staeckel approximation and the transformation is canonical, except at points close to the symmetry axis that no such torus reaches.
         - Use actionAngleStaeckel.from_inverse to set up the transformation that an actionAngleStaeckelInverse instance inverts.
         - 2012-11-27 - Started - Bovy (IAS).
         """

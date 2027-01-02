@@ -5521,6 +5521,7 @@ def test_actionAngleStaeckel_smallu():
 
 
 # Basic sanity checking of the actionAngleStaeckelGrid actions (incl. conserved and ecc etc., bc takes a lot of time)
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_actionAngleStaeckelGrid_basicAndConserved_actions():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.orbit import Orbit
@@ -5577,6 +5578,7 @@ def test_actionAngleStaeckelGrid_basicAndConserved_actions():
 
 
 # Basic sanity checking of the actionAngleStaeckel actions
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_actionAngleStaeckelGrid_basic_actions_c():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.orbit import Orbit
@@ -5614,6 +5616,7 @@ def test_actionAngleStaeckelGrid_basic_actions_c():
 
 
 # Test the actions of an actionAngleStaeckel
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_actionAngleStaeckelGrid_conserved_actions_c():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.orbit import Orbit
@@ -5628,6 +5631,7 @@ def test_actionAngleStaeckelGrid_conserved_actions_c():
 
 
 # Test the setup of an actionAngleStaeckelGrid
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_actionAngleStaeckelGrid_setuperrs():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.potential import MWPotential
@@ -5648,6 +5652,7 @@ def test_actionAngleStaeckelGrid_setuperrs():
 
 
 # Test the actionAngleStaeckel against an isochrone potential: actions
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_actionAngleStaeckelGrid_Isochrone_actions():
     from galpy.actionAngle import actionAngleIsochrone, actionAngleStaeckelGrid
     from galpy.potential import IsochronePotential
@@ -5678,6 +5683,7 @@ def test_actionAngleStaeckelGrid_Isochrone_actions():
 
 
 # Basic sanity checking of the actionAngleStaeckelGrid eccentricity etc.
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_actionAngleStaeckelGrid_basic_EccZmaxRperiRap_c():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.orbit import Orbit
@@ -5737,6 +5743,7 @@ def test_actionAngleStaeckelGrid_basic_EccZmaxRperiRap_c():
 
 
 # Without interpecc, the grid's EccZmaxRperiRap is the Staeckel approximation's
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_actionAngleStaeckelGrid_EccZmaxRperiRap_nointerpecc_c():
     from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelGrid
     from galpy.orbit import Orbit
@@ -5768,6 +5775,7 @@ def test_actionAngleStaeckelGrid_EccZmaxRperiRap_nointerpecc_c():
 
 
 # Test the actions of an actionAngleStaeckel
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_actionAngleStaeckelGrid_conserved_EccZmaxRperiRap_c():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.orbit import Orbit
@@ -9200,6 +9208,7 @@ def test_MWPotential_warning_adiabatic():
     return None
 
 
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_MWPotential_warning_staeckel():
     # Test that using MWPotential throws a warning, see #229
     from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelGrid
@@ -23261,4 +23270,13 @@ def test_estimateDeltaStaeckel_input():
     delta = estimateDeltaStaeckel(MWPotential2014, numpy.ones(2), z, no_median=True)
     assert numpy.all(z == numpy.array([0.0, 0.1]))
     assert delta[0] == estimateDeltaStaeckel(MWPotential2014, 1.0, 0.0)
+    return None
+
+
+def test_actionAngleStaeckelGrid_deprecated():
+    from galpy.actionAngle import actionAngleStaeckelGrid
+    from galpy.potential import MWPotential2014
+
+    with pytest.warns(FutureWarning, match="actionAngleStaeckelGrid is deprecated"):
+        actionAngleStaeckelGrid(pot=MWPotential2014, delta=0.45, nE=5, npsi=5, nLz=5)
     return None
