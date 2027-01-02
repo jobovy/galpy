@@ -1706,7 +1706,7 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
             N, L, M = Acos.shape[-3:]
             r, theta, phi = coords.cyl_to_spher(R, z, phi)
             radial = radial_func(r, N, L)  # (P, N, L)
-            PP = _legendre_at_points(numpy.cos(theta), L, M)  # (P, L, M)
+            PP = compute_legendre(numpy.cos(theta), L, M)  # (P, L, M)
             ang = numpy.arange(0, M)[numpy.newaxis, :] * phi[:, numpy.newaxis]
             mcos = numpy.cos(ang)[:, None, None, :]
             msin = numpy.sin(ang)[:, None, None, :]
@@ -1859,15 +1859,6 @@ def _phiTilde_basis(r, N, L, a):
     with numpy.errstate(divide="ignore"):
         x = numpy.divide(a, a + r) / (1.0 + numpy.divide(a, r))
     return -(x**l) / (a + r) * CC * (4 * numpy.pi) ** 0.5
-
-
-def _legendre_at_points(x, L, M):
-    """compute_legendre at an array of x, with a leading point axis (P, L, M);
-    point by point where scipy's associated Legendre functions take scalars only
-    (scipy < 1.15)"""
-    if _SCIPY_VERSION < parse_version("1.15"):  # pragma: no cover
-        return numpy.array([compute_legendre(xx, L, M) for xx in x])
-    return compute_legendre(x, L, M)
 
 
 def _xiToR(xi, a=1):
