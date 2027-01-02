@@ -19038,6 +19038,15 @@ def test_actionAngleStaeckel_inverse_polish(rule):
     return None
 
 
+def test_actionAngleStaeckel_inverse_polish_without_c():
+    # actionAngleStaeckel.from_inverse(, polish=True): C and Python agree
+    _, aAS, _, _, x = _polish_setup(_POLISH_RULES[0])
+    out = numpy.array(aAS.actionsFreqsAngles(*x[:, :3]))
+    slow = numpy.array(aAS.actionsFreqsAngles(*x[:, :3], c=False))
+    assert numpy.allclose(slow, out, rtol=0.0, atol=1e-9)
+    return None
+
+
 @pytest.mark.parametrize("rule", _POLISH_RULES)
 def test_actionAngleStaeckel_inverse_polish_few_points(rule):
     # actionAngleStaeckel.from_inverse(, polish=True) of a few points: tori
@@ -23240,4 +23249,16 @@ def test_actionAngleStaeckel_interp_exact():
     assert numpy.amax(diff[:3]) < 1e-6 and numpy.amax(diff) < 1e-3
     with pytest.raises(TypeError, match="delta= cannot be given"):
         interp(*x[:5], delta=1.0)
+    return None
+
+
+def test_estimateDeltaStaeckel_input():
+    # the input is not changed where z = 0
+    from galpy.actionAngle import estimateDeltaStaeckel
+    from galpy.potential import MWPotential2014
+
+    z = numpy.array([0.0, 0.1])
+    delta = estimateDeltaStaeckel(MWPotential2014, numpy.ones(2), z, no_median=True)
+    assert numpy.all(z == numpy.array([0.0, 0.1]))
+    assert delta[0] == estimateDeltaStaeckel(MWPotential2014, 1.0, 0.0)
     return None

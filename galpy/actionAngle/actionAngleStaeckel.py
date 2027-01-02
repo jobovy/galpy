@@ -2528,35 +2528,56 @@ class actionAngleStaeckel(actionAngle):
                     for a in promote_scalars(xp, R, vR, vT, z, vz, phi)
                 )
             )
-            return self._bk_polished(xp, R, vR, vT, z, vz, phi, **kwargs)
-        R, vR, vT, z, vz, phi = (
+            if not (
+                self._c_interp
+                and kwargs.get("c", True)
+                and hasattr(aAI, "_A_tab")
+                and eager_memo_applies(self._pot, R, vR, vT, z, vz, phi)
+            ):
+                return self._bk_polished(xp, R, vR, vT, z, vz, phi, **kwargs)
+            # values alone: with C, back on their backend
+            host = self._host()
+            family = aAI._on_host()
+            family._delta_callable = host._inverse._delta_callable
+            host._inverse = family
+            with use("numpy", force=True):
+                out = host._polished(
+                    *(as_numpy(a) for a in (R, vR, vT, z, vz, phi)), **kwargs
+                )
+            return tuple(xp.astype(like(R, o), R.dtype) for o in out)
+        q = [
             a.copy()
             for a in numpy.broadcast_arrays(
                 *(numpy.atleast_1d(a) * 1.0 for a in (R, vR, vT, z, vz, phi))
             )
-        )
-        out = numpy.array(
-            self._actionsFreqsAngles(R, vR, vT, z, vz, phi, _direct=True, **kwargs)
-        )
-        out[1] = R * vT
-        ok = numpy.all(numpy.isfinite(out[[0, 2]]), axis=0)
-        sol = numpy.full((5, len(R)), numpy.nan)
-        if numpy.any(ok):
-            sol[:, ok] = aAI._invert_family(
-                R[ok], vR[ok], vT[ok], z[ok], vz[ok], phi[ok], *out[[0, 2]][:, ok]
-            )
-        out[[0, 2, 6, 7, 8]] = sol
-        bad = numpy.isnan(sol[0])
+        ]
+        out = numpy.full((9, len(q[0])), numpy.nan)
+        if self._c_interp and kwargs.get("c", True):
+            out = aAI._points_family(
+                numpy.stack(q, axis=1),
+                calcELStaeckel(*q[:5], _staeckel_pot(numpy, aAI._chart_pot))[0],
+            )[:9]
+        # the points that are left (all without C), from the actions of their
+        # tori without interpolation
+        idx = numpy.flatnonzero(numpy.isnan(out[0]))
+        if len(idx) > 0:
+            points = numpy.array(q)[:, idx]
+            start = numpy.array(self._evaluate(*points[:5], _direct=True, **kwargs))
+            out[1, idx] = points[0] * points[2]
+            ok = numpy.all(numpy.isfinite(start[[0, 2]]), axis=0)
+            if numpy.any(ok):
+                sol = aAI._invert_family(*points[:, ok], *start[[0, 2]][:, ok])
+                out[numpy.ix_([0, 2, 6, 7, 8], idx[ok])] = sol
+            idx = idx[numpy.isfinite(out[0, idx])]
+            if len(idx) > 0:
+                out[3:6, idx] = aAI._Freqs(*out[:3, idx])
+        bad = numpy.isnan(out[0])
         if numpy.any(bad):
             warnings.warn(
                 f"{numpy.sum(bad)} points are not on a torus of the inverse: their "
                 "actions, frequencies and angles are nan",
                 galpyWarning,
             )
-        good = ~bad
-        out[3:6, bad] = numpy.nan
-        if numpy.any(good):
-            out[3:6, good] = aAI._Freqs(*out[:3][:, good])
         return tuple(out)
 
     def _bk_polished(self, xp, R, vR, vT, z, vz, phi, **kwargs):
@@ -4660,7 +4681,7 @@ def estimateDeltaStaeckel(pot, R, z, no_median=False, delta0=1e-6):
     # potentials whose methods only accept scalars keep working).
     if numpy.any(z == 0.0):
         if isinstance(z, numpy.ndarray):
-            z[z == 0.0] = 1e-4
+            z = numpy.where(z == 0.0, 1e-4, z)
         else:
             z = 1e-4
     if isinstance(R, numpy.ndarray):
