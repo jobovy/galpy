@@ -32,11 +32,15 @@ from ..backend import (
 from ..backend import use as _use_backend
 from ..backend._namespaces import namespace_from_arrays, under_trace
 from ..backend.interpolate import cubic_spline_coeffs, eval_ppoly
-from ..backend.special import assoc_legendre, gegenbauer
+from ..backend.special import assoc_legendre, assoc_legendre_theta, gegenbauer
 from ..util import conversion, coords
 from ..util._optional_deps import _APY_LOADED
 from ..util._pickle import SplinePickleMixin
-from ..util.special import compute_legendre, sph_harm_normalization
+from ..util.special import (
+    compute_legendre,
+    compute_legendre_theta,
+    sph_harm_normalization,
+)
 from .Potential import Potential, _normalize_requested
 
 if _APY_LOADED:
@@ -1438,9 +1442,9 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
                 dPhi_dphi = self._cached_dPhi_dphi
             else:
                 # Angular part: Legendre polynomials and their derivatives
-                PP, dPP = compute_legendre(numpy.cos(theta), L, M, deriv=True)
+                PP, dPth = compute_legendre_theta(theta, L, M)
                 PP = PP[None, :, :]
-                dPP = dPP[None, :, :]
+                dPth = dPth[None, :, :]
                 # Radial part: potential basis and its radial derivative
                 phi_tilde = self._phiTilde(r, N, L)[:, :, numpy.newaxis]
                 dphi_tilde = self._dphiTilde(r, N, L)[:, :, numpy.newaxis]
@@ -1452,9 +1456,7 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
                 cos_sin_sum = Acos * mcos + Asin * msin
                 # Force components in spherical coordinates
                 dPhi_dr = -numpy.sum(cos_sin_sum * PP * dphi_tilde)
-                dPhi_dtheta = -numpy.sum(
-                    cos_sin_sum * phi_tilde * dPP * (-numpy.sin(theta))
-                )
+                dPhi_dtheta = -numpy.sum(cos_sin_sum * phi_tilde * dPth)
                 dPhi_dphi = -numpy.sum(m * (Asin * mcos - Acos * msin) * phi_tilde * PP)
                 # Cache for reuse (e.g., _Rforce and _zforce called at same point)
                 self._force_hash = new_hash
@@ -1471,9 +1473,9 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
         Acos, Asin = self._coeffs_at_time(t, xp, dev)
         if getattr(r, "ndim", 0) == 0:
             # scalar: the (N, L, M) sums collapse to three scalars (unchanged).
-            PP, dPP = assoc_legendre(L, M, xp.cos(theta), deriv=1)
+            PP, dPth = assoc_legendre_theta(L, M, theta)
             PP = PP[None, :, :]
-            dPP = dPP[None, :, :]
+            dPth = dPth[None, :, :]
             phi_tilde = self._phiTilde(r, N, L)[:, :, None]
             dphi_tilde = self._dphiTilde(r, N, L)[:, :, None]
             m = asarray_on_device(
@@ -1483,13 +1485,13 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
             msin = xp.sin(m * phi)
             cos_sin_sum = Acos * mcos + Asin * msin
             dPhi_dr = -xp.sum(cos_sin_sum * PP * dphi_tilde)
-            dPhi_dtheta = -xp.sum(cos_sin_sum * phi_tilde * dPP * (-xp.sin(theta)))
+            dPhi_dtheta = -xp.sum(cos_sin_sum * phi_tilde * dPth)
             dPhi_dphi = -xp.sum(m * (Asin * mcos - Acos * msin) * phi_tilde * PP)
             return dPhi_dr, dPhi_dtheta, dPhi_dphi
         # batched array (P,): carry a leading point axis through the same sums,
         # with a shared (N, L, M) table (scalar t) or per-point (P, N, L, M)
         # tables (array t).
-        PP, dPP = assoc_legendre(L, M, xp.cos(theta), deriv=1)  # (P, L, M)
+        PP, dPth = assoc_legendre_theta(L, M, theta)  # (P, L, M)
         # the Gegenbauer tables of both radial functions, C^a and the C^(a+1)
         # of its derivative, from one recurrence over the stacked alphas (fewer
         # scans forward, and in reverse through gegenbauer's derivative rule)
@@ -1505,9 +1507,8 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
         ang = phi[:, None] * mvec[None, :]  # (P, M)
         mcos = xp.cos(ang)[:, None, :]  # (P, 1, M)
         msin = xp.sin(ang)[:, None, :]
-        sin_t = xp.sin(theta)[:, None, None]  # (P, 1, 1)
         dPhi_dr = -xp.sum((Ar * mcos + Br * msin) * PP, axis=(1, 2))
-        dPhi_dtheta = -xp.sum((Ap * mcos + Bp * msin) * dPP * (-sin_t), axis=(1, 2))
+        dPhi_dtheta = -xp.sum((Ap * mcos + Bp * msin) * dPth, axis=(1, 2))
         dPhi_dphi = -xp.sum(
             mvec[None, None, :] * (Bp * mcos - Ap * msin) * PP, axis=(1, 2)
         )
@@ -1519,9 +1520,7 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
         single point: (d2Phi/dr2, d2Phi/dtheta2, d2Phi/dphi2, d2Phi/drdtheta,
         d2Phi/drdphi, d2Phi/dthetadphi, dPhi/dr, dPhi/dtheta). Fed to the
         SphericalHarmonicPotentialMixin chain-rule transform to build the
-        cylindrical Hessian. The angular theta-derivatives come from the
-        x=cos(theta) Legendre derivatives via dP/dtheta=-sin(theta)dP/dx and
-        d2P/dtheta2=sin^2(theta)d2P/dx2-cos(theta)dP/dx.
+        cylindrical Hessian.
 
         Notes
         -----
@@ -1543,16 +1542,7 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
                 self._2nd_deriv_cache_key = cache_key
                 self._cached_2nd_derivs = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
                 return self._cached_2nd_derivs
-            costheta = numpy.cos(theta)
-            sintheta = numpy.sin(theta)
-            # nudge off the pole so the m>0 angular derivatives stay finite
-            if M > 1 and abs(1.0 - costheta * costheta) < 1e-14:
-                costheta = numpy.sign(costheta) * (1.0 - 1e-7)
-                sintheta = numpy.sqrt(1.0 - costheta**2)
-            PP, dPP, d2PP = compute_legendre(costheta, L, M, deriv=2)
-            # theta-derivatives of the (angular) Legendre functions
-            dPth = dPP * (-sintheta)
-            d2Pth = d2PP * sintheta**2 - dPP * costheta
+            PP, dPth, d2Pth = compute_legendre_theta(theta, L, M, deriv=2)
             PP = PP[numpy.newaxis, :, :]
             dPth = dPth[numpy.newaxis, :, :]
             d2Pth = d2Pth[numpy.newaxis, :, :]
@@ -1600,18 +1590,9 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
         r, theta, phi = coords.cyl_to_spher(R, z, phi)
         degenerate = (r == 0.0) | ~xp.isfinite(r)
         rs = xp.where(degenerate, 1.0, r)
-        costheta = xp.cos(theta)
-        sintheta = xp.sin(theta)
-        if M > 1:
-            # nudge off the pole so the m>0 angular derivatives stay finite
-            pole = xp.abs(1.0 - costheta * costheta) < 1e-14
-            costheta = xp.where(pole, xp.sign(costheta) * (1.0 - 1e-7), costheta)
-            sintheta = xp.where(pole, xp.sqrt(1.0 - costheta**2), sintheta)
+        PP, dPth, d2Pth = assoc_legendre_theta(L, M, theta, deriv=2)
         if getattr(r, "ndim", 0) == 0:
             # scalar: the (N, L, M) sums collapse to eight scalars (unchanged).
-            PP, dPP, d2PP = assoc_legendre(L, M, costheta, deriv=2)
-            dPth = dPP * (-sintheta)
-            d2Pth = d2PP * sintheta**2 - dPP * costheta
             PP = PP[None, :, :]
             dPth = dPth[None, :, :]
             d2Pth = d2Pth[None, :, :]
@@ -1644,12 +1625,8 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
         # or pass a per-point (P, N, L, M) table (array t) through unchanged.
         Acos_b = Acos if getattr(Acos, "ndim", 3) == 4 else Acos[None]
         Asin_b = Asin if getattr(Asin, "ndim", 3) == 4 else Asin[None]
-        PP, dPP, d2PP = assoc_legendre(L, M, costheta, deriv=2)  # (P, L, M)
-        st = sintheta[:, None, None]
-        ct = costheta[:, None, None]
-        dPth = (dPP * (-st))[:, None, :, :]  # (P, 1, L, M)
-        d2Pth = (d2PP * st**2 - dPP * ct)[:, None, :, :]
-        PP = PP[:, None, :, :]
+        # (P, 1, L, M)
+        PP, dPth, d2Pth = PP[:, None], dPth[:, None], d2Pth[:, None]
         phi_tilde = xp.moveaxis(self._phiTilde(rs, N, L), -1, 0)[
             :, :, :, None
         ]  # (P,N,L,1)
@@ -1729,7 +1706,7 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
             N, L, M = Acos.shape[-3:]
             r, theta, phi = coords.cyl_to_spher(R, z, phi)
             radial = radial_func(r, N, L)  # (P, N, L)
-            PP = _legendre_at_points(numpy.cos(theta), L, M)  # (P, L, M)
+            PP = compute_legendre(numpy.cos(theta), L, M)  # (P, L, M)
             ang = numpy.arange(0, M)[numpy.newaxis, :] * phi[:, numpy.newaxis]
             mcos = numpy.cos(ang)[:, None, None, :]
             msin = numpy.sin(ang)[:, None, None, :]
@@ -1746,8 +1723,8 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
             N, L, M = Acos.shape[-3:]
             P = len(R)
             r, theta, phi = coords.cyl_to_spher(R, z, phi)
-            PP, dPP = _legendre_at_points(numpy.cos(theta), L, M, deriv=True)
-            PP, dPP = PP[:, None], dPP[:, None]  # (P, 1, L, M)
+            PP, dPth = compute_legendre_theta(theta, L, M)
+            PP, dPth = PP[:, None], dPth[:, None]  # (P, 1, L, M)
             phi_tilde = self._phiTilde(r, N, L)[:, :, :, None]  # (P, N, L, 1)
             dphi_tilde = self._dphiTilde(r, N, L)[:, :, :, None]
             m = numpy.arange(0, M)[numpy.newaxis, numpy.newaxis, :]
@@ -1755,10 +1732,9 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
             mcos = numpy.cos(ang)
             msin = numpy.sin(ang)
             cos_sin_sum = Acos * mcos + Asin * msin
-            sint = numpy.sin(theta)[:, None, None, None]
             dPhi_dr = -numpy.sum((cos_sin_sum * PP * dphi_tilde).reshape(P, -1), axis=1)
             dPhi_dtheta = -numpy.sum(
-                (cos_sin_sum * phi_tilde * dPP * (-sint)).reshape(P, -1), axis=1
+                (cos_sin_sum * phi_tilde * dPth).reshape(P, -1), axis=1
             )
             dPhi_dphi = -numpy.sum(
                 (m * (Asin * mcos - Acos * msin) * phi_tilde * PP).reshape(P, -1),
@@ -1780,18 +1756,7 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin, SplinePickleMixin
             # stand-in radius, then masked)
             bad = (r == 0.0) | ~numpy.isfinite(r)
             r = numpy.where(bad, 1.0, r)
-            costheta = numpy.cos(theta)
-            sintheta = numpy.sin(theta)
-            if M > 1:  # nudge off the pole so the m>0 angular derivatives stay finite
-                pole = numpy.fabs(1.0 - costheta * costheta) < 1e-14
-                costheta = numpy.where(
-                    pole, numpy.sign(costheta) * (1.0 - 1e-7), costheta
-                )
-                sintheta = numpy.where(pole, numpy.sqrt(1.0 - costheta**2), sintheta)
-            PP, dPP, d2PP = _legendre_at_points(costheta, L, M, deriv=2)
-            ct, st = costheta[:, None, None], sintheta[:, None, None]
-            dPth = dPP * (-st)
-            d2Pth = d2PP * st**2 - dPP * ct
+            PP, dPth, d2Pth = compute_legendre_theta(theta, L, M, deriv=2)
             PP, dPth, d2Pth = PP[:, None], dPth[:, None], d2Pth[:, None]
             phi_tilde = self._phiTilde(r, N, L)[:, :, :, None]
             dphi_tilde = self._dphiTilde(r, N, L)[:, :, :, None]
@@ -1894,18 +1859,6 @@ def _phiTilde_basis(r, N, L, a):
     with numpy.errstate(divide="ignore"):
         x = numpy.divide(a, a + r) / (1.0 + numpy.divide(a, r))
     return -(x**l) / (a + r) * CC * (4 * numpy.pi) ** 0.5
-
-
-def _legendre_at_points(x, L, M, deriv=False):
-    """compute_legendre at an array of x, each output with a leading point axis
-    (P, L, M); point by point where scipy's associated Legendre functions take
-    scalars only (scipy < 1.15)"""
-    if _SCIPY_VERSION < parse_version("1.15"):  # pragma: no cover
-        outs = [compute_legendre(xx, L, M, deriv=deriv) for xx in x]
-        if not deriv:
-            return numpy.array(outs)
-        return tuple(numpy.array([o[k] for o in outs]) for k in range(len(outs[0])))
-    return compute_legendre(x, L, M, deriv=deriv)
 
 
 def _xiToR(xi, a=1):

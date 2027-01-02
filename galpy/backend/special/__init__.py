@@ -14,6 +14,7 @@
 ###############################################################################
 from ._router import (
     assoc_legendre,
+    assoc_legendre_theta,
     digamma,
     ellipe,
     ellipk,
@@ -67,5 +68,6 @@ __all__ = [
     "sici",
     "exp1",
     "assoc_legendre",
+    "assoc_legendre_theta",
     "gegenbauer",
 ]

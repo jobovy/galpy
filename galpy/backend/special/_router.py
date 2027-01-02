@@ -316,32 +316,34 @@ def exp1(x):
 
 
 # --- Tier 4: associated Legendre P_l^m (SCF / MultipoleExpansion) -------------
-def _scipy_assoc_legendre(L, M, x, deriv):
-    """numpy path: scipy.special.assoc_legendre_p_all reshaped to (...,L,M),
-    byte-identical to scipy (the convention used by util.special.compute_legendre)."""
-    import scipy.special as sp
-
-    arr = numpy.asarray(
-        sp.assoc_legendre_p_all(
-            L - 1, M - 1, numpy.asarray(x, dtype=float), branch_cut=2, diff_n=deriv
-        )
-    )  # (deriv+1, L, 2M-1, *x.shape)  -- m=0..M-1 are the first M columns
-    out = numpy.moveaxis(arr[:, :, :M], (1, 2), (-2, -1))  # (deriv+1, *x.shape, L, M)
-    return out[0] if deriv == 0 else tuple(out[i] for i in range(deriv + 1))
-
-
-def assoc_legendre(L, M, x, deriv=0):
+def assoc_legendre(L, M, x):
     """P_l^m(x) for 0<=l<L, 0<=m<M (Condon-Shortley phase), shape x.shape+(L,M).
-
-    deriv: 0 -> P; 1 -> (P, dP/dx); 2 -> (P, dP/dx, d2P/dx2). numpy routes to
-    scipy (byte-identical); jax/torch use the pure-backend Bonnet recurrence.
+    numpy routes to scipy (byte-identical); jax/torch use the pure-backend Bonnet
+    recurrence.
     """
-    name, _ = _backend_special(get_namespace(x))
-    if name == "numpy":
-        return _scipy_assoc_legendre(L, M, x, deriv)
+    xp = get_namespace(x)
+    if _backend_special(xp)[0] == "numpy":
+        arr = _scipy_special.assoc_legendre_p_all(
+            L - 1, M - 1, numpy.asarray(x, dtype=float), branch_cut=2
+        )  # (1, L, 2M-1, *x.shape)  -- m=0..M-1 are the first M columns
+        return numpy.moveaxis(arr[0, :, :M], (0, 1), (-2, -1))
     from ._fallback.assoc_legendre import assoc_legendre as _fb
 
-    return _fb(get_namespace(x), L, M, x, deriv)
+    return _fb(xp, L, M, x)
+
+
+def assoc_legendre_theta(L, M, theta, deriv=1):
+    """P_l^m(cos theta) for 0<=l<L, 0<=m<M and its derivatives with respect to
+    theta up to deriv, which are regular at the poles, each of shape
+    theta.shape+(L, M). numpy routes to util.special.compute_legendre_theta."""
+    xp = get_namespace(theta)
+    if xp is numpy:
+        from ...util.special import compute_legendre_theta
+
+        return tuple(compute_legendre_theta(theta, L, M, deriv=deriv))
+    from ._fallback.assoc_legendre import assoc_legendre_theta as _fb
+
+    return _fb(xp, L, M, theta, deriv)
 
 
 def gegenbauer(N, alpha, x):

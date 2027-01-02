@@ -39,12 +39,16 @@ from ..backend.interpolate import (
     cubic_ppoly_knot_derivative,
     cubic_spline_coeffs,
 )
-from ..backend.special import assoc_legendre
+from ..backend.special import assoc_legendre, assoc_legendre_theta
 from ..util import conversion, coords
 from ..util._hermite import quintic_hermite_coeffs
 from ..util._optional_deps import _APY_LOADED
 from ..util._pickle import SplinePickleMixin
-from ..util.special import compute_legendre, sph_harm_normalization
+from ..util.special import (
+    compute_legendre,
+    compute_legendre_theta,
+    sph_harm_normalization,
+)
 from .Potential import Potential, _normalize_requested
 from .SphericalHarmonicPotentialMixin import SphericalHarmonicPotentialMixin
 
@@ -2164,8 +2168,7 @@ class MultipoleExpansionPotential(
             self._cached_dPhi_dtheta = 0.0
             self._cached_dPhi_dphi = 0.0
             return 0.0, 0.0, 0.0
-        PP, dPP = compute_legendre(numpy.cos(theta), L, M, deriv=True)
-        sintheta = numpy.sin(theta)
+        PP, dPth = compute_legendre_theta(theta, L, M)
         dPhi_dr = 0.0
         dPhi_dtheta = 0.0
         dPhi_dphi = 0.0
@@ -2196,7 +2199,7 @@ class MultipoleExpansionPotential(
                 cos_mphi = numpy.cos(m * phi)
                 sin_mphi = numpy.sin(m * phi)
                 dPhi_dr += PP[l, m] * cos_mphi * dradial_cos
-                dPhi_dtheta += dPP[l, m] * (-sintheta) * cos_mphi * radial_cos
+                dPhi_dtheta += dPth[l, m] * cos_mphi * radial_cos
                 dPhi_dphi += PP[l, m] * (-m * sin_mphi) * radial_cos
                 if m > 0:
                     if self._tdep:
@@ -2222,7 +2225,7 @@ class MultipoleExpansionPotential(
                             self._I_outer_sin[l][m],
                         )
                     dPhi_dr += PP[l, m] * sin_mphi * dradial_sin
-                    dPhi_dtheta += dPP[l, m] * (-sintheta) * sin_mphi * radial_sin
+                    dPhi_dtheta += dPth[l, m] * sin_mphi * radial_sin
                     dPhi_dphi += PP[l, m] * (m * cos_mphi) * radial_sin
         # Negate to match convention: return negative gradient (force components)
         dPhi_dr = -dPhi_dr
@@ -2286,12 +2289,7 @@ class MultipoleExpansionPotential(
             self._2nd_deriv_cache_key = cache_key
             self._cached_2nd_derivs = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             return self._cached_2nd_derivs
-        costheta = numpy.cos(theta)
-        sintheta = numpy.sin(theta)
-        if M > 1 and abs(1.0 - costheta * costheta) < 1e-14:
-            costheta = numpy.sign(costheta) * (1.0 - 1e-7)
-            sintheta = numpy.sqrt(1.0 - costheta**2)
-        PP, dPP, d2PP = compute_legendre(costheta, L, M, deriv=2)
+        PP, dPth, d2Pth = compute_legendre_theta(theta, L, M, deriv=2)
         d2Phi_dr2 = 0.0
         d2Phi_dtheta2 = 0.0
         d2Phi_dphi2 = 0.0
@@ -2335,12 +2333,8 @@ class MultipoleExpansionPotential(
                 cos_mphi = numpy.cos(m * phi)
                 sin_mphi = numpy.sin(m * phi)
                 Plm = PP[l, m]
-                dPlm_dx = dPP[l, m]
-                d2Plm_dx2 = d2PP[l, m]
-                # dP_l^m/dtheta = dP/dx * (-sintheta)
-                dPlm_dtheta = dPlm_dx * (-sintheta)
-                # d²P_l^m/dtheta² = d²P/dx² * sin²theta - dP/dx * costheta
-                d2Plm_dtheta2 = d2Plm_dx2 * sintheta**2 - dPlm_dx * costheta
+                dPlm_dtheta = dPth[l, m]
+                d2Plm_dtheta2 = d2Pth[l, m]
                 # --- Cosine terms ---
                 # First derivatives (needed for chain rule)
                 dPhi_dr += Plm * cos_mphi * dradial_cos
@@ -2500,14 +2494,13 @@ class MultipoleExpansionPotential(
             ).T.reshape(3, -1)
         r, theta, phi = coords.cyl_to_spher(R, z, phi)
         bad = (r == 0.0) | ~numpy.isfinite(r)
-        PP, dPP = compute_legendre(numpy.cos(theta), self._L, self._M, deriv=True)
-        sintheta = numpy.sin(theta)
+        PP, dPth = compute_legendre_theta(theta, self._L, self._M)
         out = numpy.zeros((3, len(r)))
         for l, m, even, odd in self._harmonics_at_points(
             numpy.where(bad, self._rgrid[0], r), phi, 1
         ):
             out[0] -= PP[:, l, m] * even[1]
-            out[1] += dPP[:, l, m] * sintheta * even[0]
+            out[1] -= dPth[:, l, m] * even[0]
             out[2] -= PP[:, l, m] * odd[0]
         return numpy.where(bad, 0.0, out)
 
@@ -2522,19 +2515,12 @@ class MultipoleExpansionPotential(
             ).T.reshape(8, -1)
         r, theta, phi = coords.cyl_to_spher(R, z, phi)
         bad = (r == 0.0) | ~numpy.isfinite(r)
-        costheta, sintheta = numpy.cos(theta), numpy.sin(theta)
-        if self._M > 1:  # off the pole, as for one point
-            pole = numpy.fabs(1.0 - costheta * costheta) < 1e-14
-            costheta = numpy.where(pole, numpy.sign(costheta) * (1.0 - 1e-7), costheta)
-            sintheta = numpy.where(pole, numpy.sqrt(1.0 - costheta**2), sintheta)
-        PP, dPP, d2PP = compute_legendre(costheta, self._L, self._M, deriv=2)
+        PP, dPth, d2Pth = compute_legendre_theta(theta, self._L, self._M, deriv=2)
         out = numpy.zeros((8, len(r)))
         for l, m, even, odd in self._harmonics_at_points(
             numpy.where(bad, self._rgrid[0], r), phi, 2
         ):
-            P = PP[:, l, m]
-            dP = -dPP[:, l, m] * sintheta
-            d2P = d2PP[:, l, m] * sintheta**2 - dPP[:, l, m] * costheta
+            P, dP, d2P = PP[:, l, m], dPth[:, l, m], d2Pth[:, l, m]
             out[0] += P * even[2]
             out[1] += d2P * even[0]
             out[2] -= m * m * P * even[0]
@@ -3143,12 +3129,12 @@ class MultipoleExpansionPotential(
             d2Rlm = xp.where(below, d2R_below, xp.where(in_grid, d2R_in, d2R_above))
         return Rlm, dRlm, d2Rlm
 
-    def _backend_angular(self, xp, costheta, phi, deriv=0):
+    def _backend_angular(self, xp, theta, phi, deriv=0):
         """Per-component Legendre tables and cos/sin(m phi) factors.
 
         Returns (tables, trig, dtrig): ``tables`` is a tuple of (n_comp, N)
-        arrays (P, and its requested x-derivatives) selected per component
-        from the assoc_legendre (L, M) table; ``trig`` is cos(m phi) for
+        arrays (P, and its requested theta-derivatives) selected per component
+        from the (L, M) table; ``trig`` is cos(m phi) for
         cosine components / sin(m phi) for sine components; ``dtrig`` its
         phi-derivative.
 
@@ -3158,14 +3144,15 @@ class MultipoleExpansionPotential(
         """
         data = self._backend_tables()
         # index/constant tables on the input's device (CUDA support)
-        dev = device_of(costheta)
+        dev = device_of(theta)
         l_idx = asarray_on_device(xp, data["l_idx"], dev)
         m_idx = asarray_on_device(xp, data["m_idx"], dev)
         mf = asarray_on_device(xp, data["mf"], dev)
         is_sin = asarray_on_device(xp, data["is_sin"], dev)
-        tables = assoc_legendre(self._L, self._M, costheta, deriv=deriv)
         if deriv == 0:
-            tables = (tables,)
+            tables = (assoc_legendre(self._L, self._M, xp.cos(theta)),)
+        else:
+            tables = assoc_legendre_theta(self._L, self._M, theta, deriv=deriv)
         sel = tuple(xp.moveaxis(tab[..., l_idx, m_idx], -1, 0) for tab in tables)
         mphi = mf * phi
         cosm = xp.cos(mphi)
@@ -3179,8 +3166,8 @@ class MultipoleExpansionPotential(
         data = self._backend_tables()
         Rf, zf, phif, tf, shape = self._backend_prepare(xp, R, z, phi, t)
         r = xp.sqrt(Rf * Rf + zf * zf)
-        ctheta = xp.cos(xp.arctan2(Rf, zf))
-        (PP,), trig, _ = self._backend_angular(xp, ctheta, phif, deriv=0)
+        theta = xp.arctan2(Rf, zf)
+        (PP,), trig, _ = self._backend_angular(xp, theta, phif, deriv=0)
         Rlm, _, _ = self._backend_radial(xp, r, tf, mode=0)
         out = xp.sum(PP * trig * Rlm, axis=0)
         # exact center: limit of the constant density below the grid,
@@ -3199,12 +3186,12 @@ class MultipoleExpansionPotential(
         out = xp.where(r == 0.0, R00, out)
         return xp.reshape(out, shape)
 
-    def _backend_spher_forces(self, xp, r, ctheta, stheta, phi, t):
+    def _backend_spher_forces(self, xp, r, theta, phi, t):
         """Backend version of _compute_spher_forces_at_point (vectorized)."""
-        (PP, dPP), trig, dtrig = self._backend_angular(xp, ctheta, phi, deriv=1)
+        (PP, dPth), trig, dtrig = self._backend_angular(xp, theta, phi, deriv=1)
         Rlm, dRlm, _ = self._backend_radial(xp, r, t, mode=1)
         dPhi_dr = xp.sum(PP * trig * dRlm, axis=0)
-        dPhi_dtheta = xp.sum(dPP * (-stheta) * trig * Rlm, axis=0)
+        dPhi_dtheta = xp.sum(dPth * trig * Rlm, axis=0)
         dPhi_dphi = xp.sum(PP * dtrig * Rlm, axis=0)
         return -dPhi_dr, -dPhi_dtheta, -dPhi_dphi
 
@@ -3216,17 +3203,11 @@ class MultipoleExpansionPotential(
         r = xp.sqrt(Rf * Rf + zf * zf)
         ok = (r > 0.0) & xp.isfinite(r)
         theta = xp.arctan2(Rf, zf)
-        ctheta, stheta = xp.cos(theta), xp.sin(theta)
         r = xp.where(ok, r, 1.0)
         if order == 1:
-            out = self._backend_spher_forces(xp, r, ctheta, stheta, phif, tf)
+            out = self._backend_spher_forces(xp, r, theta, phif, tf)
         else:
-            if self._M > 1:  # the numpy path's pole clamp
-                polemask = xp.abs(1.0 - ctheta * ctheta) < 1e-14
-                ctclamp = xp.sign(ctheta) * (1.0 - 1e-7)
-                ctheta = xp.where(polemask, ctclamp, ctheta)
-                stheta = xp.where(polemask, xp.sqrt(1.0 - ctclamp**2), stheta)
-            out = self._backend_spher_2nd_derivs(xp, r, ctheta, stheta, phif, tf)
+            out = self._backend_spher_2nd_derivs(xp, r, theta, phif, tf)
         return tuple(xp.reshape(xp.where(ok, v, 0.0), shape) for v in out)
 
     def _backend_cyl_force(self, xp, which, R, z, phi, t):
@@ -3243,9 +3224,7 @@ class MultipoleExpansionPotential(
         Rf, zf, phif, tf, shape = self._backend_prepare(xp, R, z, phi, t)
         r = xp.sqrt(Rf * Rf + zf * zf)
         theta = xp.arctan2(Rf, zf)
-        Fr, Ftheta, Fphi = self._backend_spher_forces(
-            xp, r, xp.cos(theta), xp.sin(theta), phif, tf
-        )
+        Fr, Ftheta, Fphi = self._backend_spher_forces(xp, r, theta, phif, tf)
         rsafe = xp.where(r == 0.0, 1.0, r)
         return tuple(
             xp.reshape(xp.where(r == 0.0, 0.0, out), shape)
@@ -3256,21 +3235,19 @@ class MultipoleExpansionPotential(
             )
         )
 
-    def _backend_spher_2nd_derivs(self, xp, r, ctheta, stheta, phi, t):
+    def _backend_spher_2nd_derivs(self, xp, r, theta, phi, t):
         """Backend version of _compute_spher_2nd_derivs_at_point (vectorized)."""
-        (PP, dPP, d2PP), trig, dtrig = self._backend_angular(xp, ctheta, phi, deriv=2)
+        (PP, dPth, d2Pth), trig, dtrig = self._backend_angular(xp, theta, phi, deriv=2)
         Rlm, dRlm, d2Rlm = self._backend_radial(xp, r, t, mode=2)
         mf = asarray_on_device(xp, self._backend_tables()["mf"], device_of(r))
-        dP_dtheta = dPP * (-stheta)
-        d2P_dtheta2 = d2PP * stheta**2 - dPP * ctheta
         Phi_r = xp.sum(PP * trig * dRlm, axis=0)
-        Phi_t = xp.sum(dP_dtheta * trig * Rlm, axis=0)
+        Phi_t = xp.sum(dPth * trig * Rlm, axis=0)
         Phi_rr = xp.sum(PP * trig * d2Rlm, axis=0)
-        Phi_tt = xp.sum(d2P_dtheta2 * trig * Rlm, axis=0)
+        Phi_tt = xp.sum(d2Pth * trig * Rlm, axis=0)
         Phi_pp = xp.sum(-(mf**2) * PP * trig * Rlm, axis=0)
-        Phi_rt = xp.sum(dP_dtheta * trig * dRlm, axis=0)
+        Phi_rt = xp.sum(dPth * trig * dRlm, axis=0)
         Phi_rp = xp.sum(PP * dtrig * dRlm, axis=0)
-        Phi_tp = xp.sum(dP_dtheta * dtrig * Rlm, axis=0)
+        Phi_tp = xp.sum(dPth * dtrig * Rlm, axis=0)
         return Phi_rr, Phi_tt, Phi_pp, Phi_rt, Phi_rp, Phi_tp, Phi_r, Phi_t
 
     def _backend_cyl_2nd_deriv(self, xp, deriv_type, R, z, phi, t):
@@ -3280,17 +3257,8 @@ class MultipoleExpansionPotential(
         Rf, zf, phif, tf, shape = self._backend_prepare(xp, R, z, phi, t)
         r = xp.sqrt(Rf * Rf + zf * zf)
         theta = xp.arctan2(Rf, zf)
-        ctheta = xp.cos(theta)
-        stheta = xp.sin(theta)
-        if self._M > 1:
-            # mirror the numpy path's pole clamp (d2P/dx2 diverges at the
-            # poles for m > 0); guard the dead side of the where
-            polemask = xp.abs(1.0 - ctheta * ctheta) < 1e-14
-            ctclamp = xp.sign(ctheta) * (1.0 - 1e-7)
-            ctheta = xp.where(polemask, ctclamp, ctheta)
-            stheta = xp.where(polemask, xp.sqrt(1.0 - ctclamp**2), stheta)
         (Phi_rr, Phi_tt, Phi_pp, Phi_rt, Phi_rp, Phi_tp, Phi_r, Phi_t) = (
-            self._backend_spher_2nd_derivs(xp, r, ctheta, stheta, phif, tf)
+            self._backend_spher_2nd_derivs(xp, r, theta, phif, tf)
         )
         rs = xp.where(r == 0.0, 1.0, r)
         rs2 = rs * rs
@@ -3336,8 +3304,8 @@ class MultipoleExpansionPotential(
             phi = 0.0
         Rf, zf, phif, tf, shape = self._backend_prepare(xp, R, z, phi, t)
         r = xp.sqrt(Rf * Rf + zf * zf)
-        ctheta = xp.cos(xp.arctan2(Rf, zf))
-        (PP,), trig, _ = self._backend_angular(xp, ctheta, phif, deriv=0)
+        theta = xp.arctan2(Rf, zf)
+        (PP,), trig, _ = self._backend_angular(xp, theta, phif, deriv=0)
         dev = device_of(r)
         rho_breaks = asarray_on_device(xp, data["rho_breaks"], dev)
         rmin = float(data["rho_breaks"][0])

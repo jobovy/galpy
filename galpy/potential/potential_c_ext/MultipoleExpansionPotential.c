@@ -71,7 +71,6 @@ struct multipole_data {
     // multiple threads evaluate this potential concurrently with different
     // (R, z) coordinates (costheta would differ, causing a race condition).
     double *P_buf;               // Psize doubles for P_l^m
-    double *dP_buf;              // Psize doubles for dP_l^m/d(costheta)
     double *dPth_buf;            // Psize doubles for dP_l^m/dtheta
     double *d2Pth_buf;           // Psize doubles for d2P_l^m/dtheta2
 
@@ -91,7 +90,6 @@ static void freeMultipoleData(void *data)
     if (d->time_rho_ppoly_offset) free(d->time_rho_ppoly_offset);
     if (d->rho_scratch) free(d->rho_scratch);
     if (d->P_buf) free(d->P_buf);
-    if (d->dP_buf) free(d->dP_buf);
     if (d->dPth_buf) free(d->dPth_buf);
     if (d->d2Pth_buf) free(d->d2Pth_buf);
     free(d);
@@ -388,7 +386,6 @@ void initMultipoleExpansionPotentialArgs(struct potentialArg *potentialArgs,
     // Allocate preallocated Legendre buffers
     // For forces/2nd derivs, we need both P and dP (2*Psize)
     d->P_buf = (double *)malloc(d->Psize * sizeof(double));
-    d->dP_buf = (double *)malloc(d->Psize * sizeof(double));
     d->dPth_buf = (double *)malloc(d->Psize * sizeof(double));
     d->d2Pth_buf = (double *)malloc(d->Psize * sizeof(double));
 
@@ -866,16 +863,10 @@ static void compute_multipole_spher_forces(struct multipole_data *d,
     }
     // LCOV_EXCL_STOP
 
-    double costheta = cos(theta);
-    double sintheta = sin(theta);
-
     double *P = d->P_buf;
-    double *dP = d->dP_buf;
+    double *dPth = d->dPth_buf;
 
-    if (d->isNonAxi)
-        compute_legendre_deriv(costheta, L, M, P, dP);
-    else
-        compute_legendre_deriv(costheta, L, 1, P, dP);
+    compute_legendre_theta(theta, L, d->isNonAxi ? M : 1, P, dPth, NULL);
 
     double dPhi_dr = 0.0, dPhi_dtheta = 0.0, dPhi_dphi = 0.0;
     int n_r = PPOLY_K * (d->Nr - 1);
@@ -938,7 +929,7 @@ static void compute_multipole_spher_forces(struct multipole_data *d,
             }
 
             dPhi_dr += P[pi] * cos_mphi * dradial_cos;
-            dPhi_dtheta += dP[pi] * (-sintheta) * cos_mphi * radial_cos;
+            dPhi_dtheta += dPth[pi] * cos_mphi * radial_cos;
             dPhi_dphi += P[pi] * (-m * sin_mphi) * radial_cos;
 
             if (m > 0) {
@@ -962,7 +953,7 @@ static void compute_multipole_spher_forces(struct multipole_data *d,
                                                 EVAL_FORCE, &dradial_sin, NULL);
                 }
                 dPhi_dr += P[pi] * sin_mphi * dradial_sin;
-                dPhi_dtheta += dP[pi] * (-sintheta) * sin_mphi * radial_sin;
+                dPhi_dtheta += dPth[pi] * sin_mphi * radial_sin;
                 dPhi_dphi += P[pi] * (m * cos_mphi) * radial_sin;
             }
         }
@@ -1284,16 +1275,10 @@ static void compute_multipole_hessian_cyl(struct multipole_data *d,
         return;
     } // LCOV_EXCL_STOP
 
-    double costheta = cos(theta);
     double *P = d->P_buf;
-    double *dPdx = d->dP_buf;
     double *dPth = d->dPth_buf;
     double *d2Pth = d->d2Pth_buf;
-    if (d->isNonAxi)
-        compute_legendre_deriv(costheta, L, M, P, dPdx);
-    else
-        compute_legendre_deriv(costheta, L, 1, P, dPdx);
-    legendre_theta_from_x(theta, L, d->isNonAxi ? M : 1, P, dPdx, dPth, d2Pth);
+    compute_legendre_theta(theta, L, d->isNonAxi ? M : 1, P, dPth, d2Pth);
 
     // Spherical-coordinate potential derivatives:
     // S[0]=Phi_r S[1]=Phi_theta S[2]=Phi_rr S[3]=Phi_thetatheta
