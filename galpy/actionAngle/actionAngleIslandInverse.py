@@ -219,7 +219,7 @@ class actionAngleIslandInverse(actionAngleInverse):
         nnodes=17,
         tol=1e-10,
         maxiter=20,
-        cut=1e-3,
+        cut=1e-4,
         maxmodes=(256, 1024),
         mode_tol=1e-7,
         ro=None,
@@ -247,7 +247,7 @@ class actionAngleIslandInverse(actionAngleInverse):
         maxiter : int, optional
             Maximum number of Newton steps.
         cut : float, optional
-            Fourier modes whose divisor n . Omega is below cut |Omega| are left out of a Newton step.
+            Fourier modes whose divisor n . Omega is below cut |Omega| are left out of a Newton step and keep their values from the fit to the orbit; a torus with few modes (nmodes=) can need a larger cut to converge.
         maxmodes : tuple of int, optional
             Largest number of modes in the two angles that the default nmodes grows to.
         mode_tol : float, optional
