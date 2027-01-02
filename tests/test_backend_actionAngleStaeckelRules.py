@@ -340,6 +340,9 @@ def test_interp_outside(backend):
     assert numpy.allclose([as_numpy(o) for o in out], ref, rtol=1e-4, atol=1e-4)
     out = aA(*(lift(a) for a in x[:5, 0]))
     assert numpy.allclose([as_numpy(o)[0] for o in out], ref[:3, 0], rtol=1e-10)
+    out = aA(*(lift(a) for a in x[:5, 2:4]), c=False)
+    assert all(o.shape == (2,) for o in out)
+    assert numpy.allclose([as_numpy(o) for o in out], ref[:3, 2:4], atol=1e-7)
     # unbound orbits
     unbound = [lift(a) for a in (1.0, 0.1, 60.0, 0.1, 0.1)]
     for aA2 in (aA, aA._exact):
