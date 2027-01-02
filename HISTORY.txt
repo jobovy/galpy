@@ -687,7 +687,12 @@ at release.]
 - ``MultipoleExpansionPotential`` evaluates arrays of points at once with NumPy, 20 to
   60 times faster for a few hundred points.
 
-- [slot 94]
+- ``MultipoleExpansionPotential`` close to the innermost radius of its grid (0.001 by
+  default): the mass inside of it was left out of the forces and potential outside of it.
+  Forces were too small by ~10% at 3 times this radius, and ~1% at 10 times, for a density
+  proportional to 1/r, and jumped at this radius. Also fixed round-off in the forces and,
+  mainly, second derivatives of expansions of flattened densities with more than ~8
+  harmonics, far outside of their scale length (#2491).
 
 - [slot 95]
 

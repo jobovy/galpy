@@ -2227,6 +2227,12 @@ def test_quintic_hermite_and_cubic_ppoly_helpers(backend):
         atol=1e-17,
     )
     numpy.testing.assert_allclose(
+        as_numpy(cubic_ppoly_cumulative_integral(xp, c, hb, to_end=True)),
+        [cs.integrate(t, r[-1]) for t in r],
+        rtol=1e-14,
+        atol=1e-17,
+    )
+    numpy.testing.assert_allclose(
         as_numpy(cubic_ppoly_knot_derivative(xp, c, hb)),
         cs(r, 1),
         rtol=1e-15,

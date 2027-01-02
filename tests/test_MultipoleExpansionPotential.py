@@ -1812,6 +1812,44 @@ def test_time_dependent_c_density_dynamical_friction():
     )
 
 
+def test_c_density_outside_grid():
+    # Below the grid, the density is that at the innermost radius, and beyond it, the
+    # density is zero, also in C, which only uses the density for dynamical friction
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        ChandrasekharDynamicalFrictionForce,
+        LogarithmicHaloPotential,
+    )
+
+    mp = MultipoleExpansionPotential.from_density(
+        dens=HernquistPotential(amp=20.0, a=1.0),
+        symmetry="spherical",
+        rgrid=numpy.geomspace(3.0, 20.0, 51),
+    )
+    lp = LogarithmicHaloPotential(normalize=1.0)
+    cdf = ChandrasekharDynamicalFrictionForce(GMs=0.1, dens=mp, sigmar=lambda r: 0.7)
+    ts = numpy.linspace(0.0, 5.0, 11)
+    orbits = {}
+    for method in ["dop853_c", "dop853"]:
+        o = Orbit([1.0, 0.1, 1.1, 0.1, 0.05, 0.3])
+        o.integrate(ts, lp + cdf, method=method)
+        orbits[method] = as_numpy(o.r(ts))
+    assert numpy.all(orbits["dop853_c"] < 3.0)
+    assert numpy.amax(numpy.fabs(orbits["dop853_c"] - orbits["dop853"])) < 1e-6
+    o.integrate(ts, lp, method="dop853_c")
+    assert numpy.fabs(as_numpy(o.r(ts[-1])) - orbits["dop853"][-1]) > 1e-3, (
+        "No friction"
+    )
+    # Beyond the grid
+    vxvv = [25.0, 0.1, 1.0, 0.1, 0.05, 0.3]
+    for pot in [lp, lp + cdf]:
+        o = Orbit(vxvv)
+        o.integrate(ts, pot, method="dop853_c")
+        assert numpy.all(as_numpy(o.r(ts)) > 20.0)
+        orbits[pot is lp] = as_numpy(o.r(ts))
+    numpy.testing.assert_array_equal(orbits[True], orbits[False])
+
+
 def test_finalize_pot_args_trailing_scalars():
     """Planar orbit with time-dep MEP + simple potential covers trailing-scalar flush in _finalize_pot_args."""
     from galpy.orbit import Orbit
@@ -2114,4 +2152,94 @@ def test_arrays_match_points():
             assert numpy.allclose(
                 array[:, 0], points, rtol=1e-9, atol=1e-11, equal_nan=True
             ), f"{name} at an array of points differs from that at single points"
+    return None
+
+
+def test_continuous_at_innermost_radius():
+    # The mass within the innermost radius of the grid also counts outside of it: the
+    # potential and forces are continuous there, also in C, and close to the truth
+    from galpy.orbit import Orbit
+    from galpy.potential import (
+        HernquistPotential,
+        MultipoleExpansionPotential,
+        evaluateRforces,
+    )
+    from galpy.potential.interpRZPotential import calc_potential_c
+
+    hp = HernquistPotential(amp=2.0, a=1.0)
+    rgrid = numpy.geomspace(1e-2, 50.0, 201)
+    static = MultipoleExpansionPotential.from_density(hp, L=3, rgrid=rgrid)
+    tdep = MultipoleExpansionPotential.from_density(
+        lambda R, z, phi, t=0.0: hp.dens(R, z, use_physical=False),
+        L=3,
+        rgrid=rgrid,
+        tgrid=numpy.linspace(0.0, 10.0, 5),
+    )
+    for pot in (static, tdep):
+        inside, outside = (rgrid[0] * (1.0 + s * 1e-9) for s in (-1.0, 1.0))
+        for func in (pot, pot.Rforce, pot.zforce):
+            numpy.testing.assert_allclose(
+                func(0.8 * inside, 0.6 * inside),
+                func(0.8 * outside, 0.6 * outside),
+                rtol=1e-6,
+            )
+        # and at the center
+        numpy.testing.assert_allclose(pot(0.0, 0.0), pot(1e-6, 0.0), rtol=1e-6)
+        for r, rtol in ((3.0, 0.05), (10.0, 5e-3)):
+            numpy.testing.assert_allclose(
+                evaluateRforces(pot, r * rgrid[0], 0.0),
+                evaluateRforces(hp, r * rgrid[0], 0.0),
+                rtol=rtol,
+            )
+        # C, including the center
+        x = numpy.array([0.0, 0.5, 3.0]) * rgrid[0]
+        out, err = calc_potential_c(pot, x, x)
+        assert err == 0
+        numpy.testing.assert_allclose(
+            out, [[float(pot(R, z)) for z in x] for R in x], rtol=1e-10
+        )
+        # Energy of an orbit that crosses the innermost radius
+        for method in ("dop853_c", "dop853"):
+            o = Orbit([0.012, -0.1, 0.02, 0.001, 0.0, 0.0])
+            ts = numpy.linspace(0.0, 0.1, 11)
+            o.integrate(ts, pot, method=method)
+            assert as_numpy(o.r(ts)).min() < rgrid[0], "Orbit does not test this"
+            E = as_numpy(o.E(ts, pot=pot))
+            assert numpy.amax(numpy.fabs(E / E[0] - 1.0)) < 1e-6, (
+                f"Energy not conserved with {method}"
+            )
+    return None
+
+
+def test_flattened_density_far_out():
+    # High harmonics far outside of a flattened density: the integral of the density
+    # outside of a radius is smaller than that over the whole grid by many orders of
+    # magnitude, and second derivatives used to be dominated by round-off
+    from galpy.potential import (
+        MultipoleExpansionPotential,
+        TriaxialGaussianPotential,
+        evaluateR2derivs,
+        evaluatez2derivs,
+    )
+
+    true = TriaxialGaussianPotential(amp=1.0, sigma=0.3, b=1.0, c=0.4)
+    rgrid = numpy.geomspace(1e-3, 30.0, 401)
+    static = MultipoleExpansionPotential.from_density(
+        true, L=17, symmetry="axisymmetric", rgrid=rgrid
+    )
+    tdep = MultipoleExpansionPotential.from_density(
+        lambda R, z, phi, t=0.0: true.dens(R, z, phi=0.0, use_physical=False),
+        L=17,
+        symmetry="axisymmetric",
+        rgrid=rgrid,
+        tgrid=numpy.linspace(0.0, 1.0, 4),
+    )
+    R, z = numpy.linspace(1.5, 2.5, 11), 0.1
+    for pot in (static, tdep):
+        for func in (evaluateR2derivs, evaluatez2derivs):
+            numpy.testing.assert_allclose(
+                [func(pot, r, z, phi=0.0) for r in R],
+                [func(true, r, z, phi=0.0) for r in R],
+                rtol=1e-4,
+            )
     return None

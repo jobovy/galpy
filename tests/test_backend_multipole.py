@@ -35,6 +35,8 @@
 # backend (via _fused_ppoly_eval), so ALL time-dependent parity -- second
 # derivatives included -- is asserted at 1e-12.
 ###############################################################################
+import math
+
 import numpy
 import pytest
 from backend_jit_helpers import assert_jit_matches_eager, no_torch_compile_deprecations
@@ -897,3 +899,58 @@ def test_cyl_forces_match_separate(backend_name, pot):
             numpy.testing.assert_array_equal(
                 as_numpy(g), as_numpy(f(pot, R, z, phi=phi, t=t))
             )
+
+
+@pytest.mark.parametrize("tdep", [False, True])
+@pytest.mark.parametrize("backend_name", [b for b in BACKENDS if b != "numpy"])
+def test_integrals_across_the_grid(backend_name, tdep):
+    # The tables built in the backend (from a density with a backend parameter) and those
+    # from numpy: at the center, on both sides of the innermost radius, and far outside
+    # of a flattened density, where the integral outside of a radius is tiny compared to
+    # that over the whole grid
+    xp = jnp if backend_name == "jax" else torch
+    dtype = {} if backend_name == "jax" else {"dtype": torch.float64}
+    rgrid = numpy.geomspace(1e-3, 30.0, 201)
+
+    def build(amp):
+        def dens(R, z, phi):
+            return amp * math.e ** (-(R**2 + z**2 / 0.16) / 0.18)
+
+        def tdens(R, z, phi, t=0.0):
+            return (1.0 + 0.1 * t) * dens(R, z, phi)
+
+        kwargs = {"tgrid": numpy.linspace(0.0, 1.0, 5)} if tdep else {}
+        return MultipoleExpansionPotential.from_density(
+            tdens if tdep else dens,
+            L=9,
+            symmetry="axisymmetric",
+            rgrid=rgrid,
+            **kwargs,
+        )
+
+    R = numpy.array([0.0, 0.9e-3, 0.999999e-3, 1.000001e-3, 3e-3, 0.3, 1.5, 2.5])
+    z = numpy.array([0.0, 1e-4, 1e-5, 1e-5, 1e-3, 0.1, 0.1, 0.1])
+    ref = build(1.3)
+    pot = build(xp.asarray(1.3, **dtype))
+    Rb, zb = xp.asarray(R, **dtype), xp.asarray(z, **dtype)
+    for name in ("__call__", "Rforce", "zforce", "R2deriv", "z2deriv"):
+        kwargs = {"t": 0.4} if tdep else {}
+        # (numpy forces are undefined at the center)
+        s = slice(0 if name == "__call__" else 1, None)
+        expected = numpy.array(
+            [getattr(ref, name)(a, b, **kwargs) for a, b in zip(R[s], z[s])]
+        )
+        # both the backend's own tables and those of numpy, evaluated in the backend
+        for p in (pot, ref):
+            out = as_numpy(getattr(p, name)(Rb[s], zb[s], **kwargs))
+            rtol = 1e-6 if "2deriv" in name else 1e-9
+            # (the round-off of the tables over the 5e-5 between the first radii)
+            atol = 1e-10 if "force" in name else 1e-12
+            numpy.testing.assert_allclose(out, expected, rtol=rtol, atol=atol)
+    # The derivative with respect to the amplitude is the potential over the amplitude
+    if backend_name == "jax":
+        grad = jax.grad(lambda a: build(a)(1.0001e-3, 1e-5))(1.3)
+    else:
+        amp = torch.tensor(1.3, dtype=torch.float64, requires_grad=True)
+        (grad,) = torch.autograd.grad(build(amp)(1.0001e-3, 1e-5), amp)
+    numpy.testing.assert_allclose(float(grad), ref(1.0001e-3, 1e-5) / 1.3, rtol=1e-8)

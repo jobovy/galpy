@@ -159,13 +159,13 @@ def _static_tables_backend(xp, rgrid, rho_cos, rho_sin, comps, dev):
         pref = -4.0 * numpy.pi / (2 * l + 1)
         f_in = r ** (l + 2) * y
         f_out = r ** (1 - l) * y
-        Ii = cubic_ppoly_cumulative_integral(
+        # (starting with the constant density below the grid)
+        Ii = f_in[0] * r[0] / (l + 3) + cubic_ppoly_cumulative_integral(
             xp, cubic_spline_coeffs(xp, r_np, f_in, bc="not-a-knot"), h
         )
         Io = cubic_ppoly_cumulative_integral(
-            xp, cubic_spline_coeffs(xp, r_np, f_out, bc="not-a-knot"), h
+            xp, cubic_spline_coeffs(xp, r_np, f_out, bc="not-a-knot"), h, to_end=True
         )
-        Io = Io[-1] - Io
         d2i = (l + 2) * r ** (l + 1) * y + r ** (l + 2) * dy
         d2o = -(1 - l) * r ** (-l) * y - r ** (1 - l) * dy
         ci = quintic_hermite_coeffs(xp, pref * Ii, pref * f_in, pref * d2i, h)
@@ -183,7 +183,8 @@ def _static_tables_backend(xp, rgrid, rho_cos, rho_sin, comps, dev):
         "rho_c": xp.stack(rho_c),  # (n_comp, 4, Nr-1)
         "I_outer_rmin": xp.reshape(xp.stack(I_or), (-1, 1)),
         "I_inner_rmax": xp.reshape(xp.stack(I_ir), (-1, 1)),
-        "R00": I_or[0],
+        # limit at the center of the constant density below the grid
+        "R00": I_or[0] + 1.5 * inner_c[0][5][0] / r[0],
     }
 
 
@@ -207,15 +208,6 @@ def _tdep_tables_backend(xp, rgrid, tgrid, rho_cos_all, rho_sin_all, comps, dev)
         last = 3.0 * c[0][-1] * h[-1] ** 2 + 2.0 * c[1][-1] * h[-1] + c[2][-1]
         return concat([c[2], last[None]], axis=0)
 
-    def cum_int(c):  # (4, nint, Nt) -> (Nr, Nt)
-        seg = (
-            c[0] * hcol**4 / 4.0
-            + c[1] * hcol**3 / 3.0
-            + c[2] * hcol**2 / 2.0
-            + c[3] * hcol
-        )
-        return concat([xp.zeros_like(seg[:1]), xp.cumsum(seg, axis=0)], axis=0)
-
     def flat(q):  # quintic (6, nint, Nt) -> (Nt, 6*nint), interval-major in r
         return xp.reshape(xp.permute_dims(q, (2, 1, 0)), (Nt, 6 * nint))
 
@@ -234,9 +226,13 @@ def _tdep_tables_backend(xp, rgrid, tgrid, rho_cos_all, rho_sin_all, comps, dev)
         rc = r[:, None]
         f_in = rc ** (l + 2) * Y
         f_out = rc ** (1 - l) * Y
-        Ii = cum_int(cubic_spline_coeffs(xp, r_np, f_in, bc="not-a-knot"))
-        Io = cum_int(cubic_spline_coeffs(xp, r_np, f_out, bc="not-a-knot"))
-        Io = Io[-1:] - Io
+        # (starting with the constant density below the grid)
+        Ii = f_in[:1] * r[0] / (l + 3) + cubic_ppoly_cumulative_integral(
+            xp, cubic_spline_coeffs(xp, r_np, f_in, bc="not-a-knot"), hcol
+        )
+        Io = cubic_ppoly_cumulative_integral(
+            xp, cubic_spline_coeffs(xp, r_np, f_out, bc="not-a-knot"), hcol, to_end=True
+        )
         d2i = (l + 2) * rc ** (l + 1) * Y + rc ** (l + 2) * dY
         d2o = -(1 - l) * rc ** (-l) * Y - rc ** (1 - l) * dY
         ci = tspline(
@@ -278,6 +274,13 @@ def _tdep_tables_backend(xp, rgrid, tgrid, rho_cos_all, rho_sin_all, comps, dev)
         "rho_breaks": r_np,
         "rho_tc": xp.stack(rho_tc),
     }
+
+
+def _integral_to_end(spline, grid):
+    """Integral of a spline from each grid point to the last one, summed from the end:
+    the integral over the whole grid can be larger by many orders of magnitude"""
+    parts = [spline.integral(a, b) for a, b in zip(grid[:-1], grid[1:])]
+    return numpy.append(numpy.cumsum(parts[::-1])[::-1], 0.0)
 
 
 class MultipoleExpansionPotential(
@@ -1450,7 +1453,8 @@ class MultipoleExpansionPotential(
                     f_inner_spline = InterpolatedUnivariateSpline(
                         rgrid, f_inner, k=self._k
                     )
-                    I_inner_vals = numpy.array(
+                    # (starting with the constant density below the grid)
+                    I_inner_vals = f_inner[0] * rgrid[0] / (l + 3) + numpy.array(
                         [f_inner_spline.integral(rgrid[0], r) for r in rgrid]
                     )
                     # Outer integral: integrand = r^{1-l} * rho_lm(r)
@@ -1458,13 +1462,7 @@ class MultipoleExpansionPotential(
                     f_outer_spline = InterpolatedUnivariateSpline(
                         rgrid, f_outer, k=self._k
                     )
-                    total_outer = f_outer_spline.integral(rgrid[0], rgrid[-1])
-                    I_outer_vals = numpy.array(
-                        [
-                            total_outer - f_outer_spline.integral(rgrid[0], r)
-                            for r in rgrid
-                        ]
-                    )
+                    I_outer_vals = _integral_to_end(f_outer_spline, rgrid)
                     # Compute 2nd derivatives of the integrals at grid points
                     # d²I_inner/dr² = d/dr[r^{l+2} ρ] = (l+2) r^{l+1} ρ + r^{l+2} ρ'
                     # d²I_outer/dr² = d/dr[-r^{1-l} ρ] = -(1-l) r^{-l} ρ - r^{1-l} ρ'
@@ -1561,7 +1559,8 @@ class MultipoleExpansionPotential(
                         f_inner_spline = InterpolatedUnivariateSpline(
                             rgrid, f_inner, k=k
                         )
-                        I_inner_all[it] = numpy.array(
+                        # (starting with the constant density below the grid)
+                        I_inner_all[it] = f_inner[0] * rgrid[0] / (l + 3) + numpy.array(
                             [f_inner_spline.integral(rgrid[0], r) for r in rgrid]
                         )
                         f_inner_all[it] = f_inner
@@ -1570,13 +1569,7 @@ class MultipoleExpansionPotential(
                         f_outer_spline = InterpolatedUnivariateSpline(
                             rgrid, f_outer, k=k
                         )
-                        total_outer = f_outer_spline.integral(rgrid[0], rgrid[-1])
-                        I_outer_all[it] = numpy.array(
-                            [
-                                total_outer - f_outer_spline.integral(rgrid[0], r)
-                                for r in rgrid
-                            ]
-                        )
+                        I_outer_all[it] = _integral_to_end(f_outer_spline, rgrid)
                         f_outer_all[it] = f_outer
                         # 2nd derivatives
                         rho_deriv = rho_spline(rgrid, 1)
@@ -1971,16 +1964,20 @@ class MultipoleExpansionPotential(
         PP = compute_legendre(numpy.cos(theta), L, M)
         result = 0.0
         if r == 0.0:
+            # limit of the constant density below the grid
+            r = 1e-10 * self._rgrid[0]
             if self._tdep:
                 R_00, _, _ = self._eval_radial_lm_timedep(
-                    self._rgrid[0],
+                    r,
                     t,
                     0,
                     self._I_inner_cos_interp[0][0],
                     self._I_outer_cos_interp[0][0],
                 )
             else:
-                R_00 = float(self._I_outer_cos[0][0](self._rgrid[0]))
+                R_00 = self._eval_R_lm(
+                    r, 0, self._I_inner_cos[0][0], self._I_outer_cos[0][0]
+                )
             return R_00 * PP[0, 0]
         for l in range(L):
             for m in range(min(l + 1, M)):
@@ -2822,9 +2819,8 @@ class MultipoleExpansionPotential(
             "rho_c": numpy.stack(rho_c),  # (n_comp, 4, n_int)
             "I_outer_rmin": numpy.array(I_outer_rmin)[:, None],
             "I_inner_rmax": numpy.array(I_inner_rmax)[:, None],
-            # value the numpy path returns at the exact center:
-            # R_00(rmin) * P_00 with P_00 = 1
-            "R00": I_outer_rmin[0],
+            # limit at the center of the constant density below the grid
+            "R00": I_outer_rmin[0] + 1.5 * inner_c[0][5][0] / rmin,
             **self._backend_comp_consts(comps, rmin),
         }
         self._backend_data["P_rho0"] = (
@@ -3187,10 +3183,9 @@ class MultipoleExpansionPotential(
         (PP,), trig, _ = self._backend_angular(xp, ctheta, phif, deriv=0)
         Rlm, _, _ = self._backend_radial(xp, r, tf, mode=0)
         out = xp.sum(PP * trig * Rlm, axis=0)
-        # exact center: the numpy path returns R_00(rmin[, t]) * P_00
+        # exact center: limit of the constant density below the grid,
+        # I_outer,00(rmin[, t]) + 3/2 I_inner,00(rmin[, t]) / rmin
         if self._tdep:
-            # R_00(rmin, t) = rmin^{-1} I_inner,00(rmin, t) + I_outer,00(rmin, t)
-            # (in-grid branch of _eval_radial_lm_timedep at i_r = 0, dr = 0)
             i_t, dt = self._backend_time_interval(xp, data, tf)
             dev = device_of(r)
             cin0 = asarray_on_device(xp, data["Iin_rmin_tc"], dev)[0][:, i_t]
@@ -3198,7 +3193,7 @@ class MultipoleExpansionPotential(
             Iin00 = ((cin0[0] * dt + cin0[1]) * dt + cin0[2]) * dt + cin0[3]
             Iout00 = ((cout0[0] * dt + cout0[1]) * dt + cout0[2]) * dt + cout0[3]
             rmin = float(data["breaks"][0])
-            R00 = rmin ** (-1.0) * Iin00 + Iout00
+            R00 = 1.5 * Iin00 / rmin + Iout00
         else:
             R00 = data["R00"]
         out = xp.where(r == 0.0, R00, out)
