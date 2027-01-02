@@ -2071,3 +2071,47 @@ def test_from_scf_timedep():
         for R, z, phi in _TRANS_PTS:
             assert _rel(mult, scf, "dens", R, z, phi, t=t) < 1e-4
             assert _rel(mult, scf, "Rforce", R, z, phi, t=t) < 1e-3
+
+
+def test_arrays_match_points():
+    # Arrays of points are evaluated at once: same as one point at a time, also at the
+    # centre, on the axis, and below and above the radial grid
+    from galpy.potential import MiyamotoNagaiPotential, MultipoleExpansionPotential
+
+    def triaxial(R, z, phi):
+        angular = 1.0 + 0.3 * numpy.cos(2.0 * phi - 0.4) + 0.1 * numpy.sin(phi)
+        return numpy.exp(-numpy.sqrt(R**2.0 * angular + 2.0 * z**2.0))
+
+    rgrid = numpy.geomspace(1e-2, 50.0, 101)
+    axi = MultipoleExpansionPotential.from_density(
+        MiyamotoNagaiPotential(normalize=1.0, a=0.5, b=0.3),
+        L=6,
+        symmetry="axisymmetric",
+        rgrid=rgrid,
+    )
+    tri = MultipoleExpansionPotential.from_density(triaxial, L=5, rgrid=rgrid)
+    tdep = MultipoleExpansionPotential.from_density(
+        lambda R, z, phi, t=0.0: (1.0 + 0.1 * t) * triaxial(R, z, phi),
+        L=3,
+        rgrid=rgrid[::5],
+        tgrid=numpy.linspace(0.0, 1.0, 5),
+    )
+    R = numpy.array([0.0, 0.0, 1e-3, 0.3, 1.0, 20.0, 80.0])
+    z = numpy.array([0.0, 0.5, 2e-3, -0.1, 0.7, 3.0, -10.0])
+    phi = numpy.linspace(-3.0, 6.0, len(R))
+    for pot in (axi, tri, tdep):
+        for name in (
+            "_evaluate,_dens,_Rforce,_zforce,_phitorque,_R2deriv,_z2deriv,_Rzderiv,"
+            "_phi2deriv,_Rphideriv,_phizderiv"
+        ).split(","):
+            func = getattr(pot, name)
+            with numpy.errstate(all="ignore"):  # (r = 0)
+                points = [func(*x[:2], phi=x[2], t=0.3) for x in zip(R, z, phi)]
+                array = func(
+                    *(x.reshape(7, 1) for x in (R, z)), phi=phi.reshape(7, 1), t=0.3
+                )
+            assert array.shape == (7, 1), f"{name} changes the shape"
+            assert numpy.allclose(
+                array[:, 0], points, rtol=1e-9, atol=1e-11, equal_nan=True
+            ), f"{name} at an array of points differs from that at single points"
+    return None
