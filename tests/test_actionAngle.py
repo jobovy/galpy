@@ -23025,3 +23025,219 @@ def test_actionAngleStaeckel_planar_eccentric(kwargs, c):
     ref = as_numpy(verticalfreq(MWPotential2014, 1.0))
     assert numpy.fabs(Oz / ref - 1.0) < 1e-4
     return None
+
+
+def test_actionAngleStaeckel_interp():
+    # setup_interp=True: everything from tables of the plain Staeckel fudge
+    import pickle
+
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+
+    setup = {"pot": MWPotential2014, "delta": 0.45}
+    direct = actionAngleStaeckel(order=30, **setup)
+    interp = actionAngleStaeckel(setup_interp=True, Rinf=5.0, order=30, **setup)
+    rng = numpy.random.default_rng(1)
+    x = (
+        numpy.array([1.0, 0.0, 0.0, 0.0, 0.0, 3.0])[:, None]
+        + rng.uniform(-1.0, 1.0, (6, 300))
+        * numpy.array([0.3, 0.2, 0.0, 0.1, 0.2, 3.0])[:, None]
+    )
+    x[2] = rng.uniform(0.8, 1.1, 300) * rng.choice([-1.0, 1.0], 300)
+    ref = numpy.array(direct.actionsFreqsAngles(*x))
+    out = numpy.array(interp.actionsFreqsAngles(*x))
+    diff = numpy.fabs(out - ref)
+    diff[6:] = numpy.minimum(diff[6:], 2.0 * numpy.pi - diff[6:])
+    for sel, typical, largest in (
+        (slice(None, 3), 1e-6, 1e-4),
+        (slice(3, 6), 2e-4, 2e-2),
+        (slice(6, 9), 1e-4, 1e-2),
+    ):
+        assert numpy.amax(numpy.median(diff[sel], axis=1)) < typical
+        assert numpy.amax(diff[sel]) < largest
+    # and interpolated for all points
+    assert numpy.all(out[0] != ref[0])
+    # the other methods return the same
+    assert numpy.all(numpy.array(interp(*x[:5])) == out[:3])
+    assert numpy.all(numpy.array(interp.actionsFreqs(*x[:5])) == out[:6])
+    params = numpy.array(interp.EccZmaxRperiRap(*x[:5]))
+    diff = numpy.fabs(params - numpy.array(direct.EccZmaxRperiRap(*x[:5])))
+    assert numpy.amax(numpy.median(diff, axis=1)) < 1e-5 and numpy.amax(diff) < 1e-3
+    # without C, for the evaluation and for the tables as well
+    some = x[:, :20]
+    python = actionAngleStaeckel(setup_interp=True, Rinf=5.0, c=False, **setup)
+    for other in (interp.actionsFreqsAngles(*some, c=False), python(*some)):
+        assert numpy.allclose(other, out[: len(other), :20], rtol=1e-6, atol=1e-8)
+    # an instance that was pickled, floats, and an Orbit as input
+    again = pickle.loads(pickle.dumps(interp))
+    assert numpy.all(numpy.array(again.actionsFreqsAngles(*x)) == out)
+    assert numpy.allclose(interp(*x[:5, 0]), out[:3, :1], rtol=1e-12)
+    orb = Orbit(x[:, 0])
+    assert numpy.allclose(interp.actionsFreqsAngles(orb), out[:, :1], rtol=1e-9)
+    # in the plane, the frequencies and angles are those for very small heights
+    planar = x[:, :20] * numpy.array([1.0, 1.0, 1.0, 0.0, 0.0, 1.0])[:, None]
+    low = planar + numpy.array([0.0, 0.0, 0.0, 1e-4, 0.0, 0.0])[:, None]
+    planar, low = (numpy.array(interp.actionsFreqsAngles(*q)) for q in (planar, low))
+    assert numpy.all(numpy.fabs(planar[2]) < 1e-12)
+    assert numpy.amax(numpy.fabs(planar[3:8] - low[3:8])) < 1e-3
+    # points outside of the range of the tables (in the angular momentum and the
+    # energy) and unbound points are not interpolated
+    rest = numpy.array(
+        [
+            [1.0, 0.1, 0.1, 0.1, 0.1, 0.0],
+            [1.0, 1.4, 1.0, 0.1, 0.1, 0.0],
+            [1.0, 0.1, 6.0, 0.1, 0.1, 0.0],
+        ]
+    ).T
+    for name in ("__call__", "actionsFreqs", "actionsFreqsAngles", "EccZmaxRperiRap"):
+        args = rest if name == "actionsFreqsAngles" else rest[:5]
+        out, ref = (getattr(aA, name)(*args) for aA in (interp, direct))
+        # (on jax and torch, direct computes the last ones entirely in C, whose sinh
+        # and cosh are not exactly those of NumPy on every processor)
+        exact = isinstance(ref[0], numpy.ndarray) or name != "EccZmaxRperiRap"
+        numpy.testing.assert_allclose(
+            numpy.array(out), numpy.array(ref), rtol=0.0 if exact else 1e-13, atol=0.0
+        )
+    assert numpy.array_equal(interp(*rest[:5, 0]), direct(*rest[:5, 0]))
+    # as without interpolation, there is no inverse
+    with pytest.raises(ValueError, match="it has no inverse"):
+        actionAngleStaeckelInverse.from_forward(interp)
+    return None
+
+
+@pytest.mark.parametrize(
+    "delta, u0",
+    [
+        ("fit", None),
+        (lambda E, Lz, f: 0.45 + 0.03 * Lz + 0.02 * f, None),
+        (0.45, "torus"),
+        (0.45, "planar"),
+        (0.45, "shell"),
+        (0.45, 1.2),
+        (0.45, lambda E, Lz: 1.1 + 0.1 * Lz),
+    ],
+)
+def test_actionAngleStaeckel_interp_rules(delta, u0):
+    # setup_interp=True for a focal length or a reference curve that follows the tori:
+    # the same transformation as without interpolation
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.orbit import Orbit
+    from galpy.potential import MWPotential2014
+    from galpy.util import conversion
+
+    ro, vo = 8.0, 220.0
+    setup = {"pot": MWPotential2014, "delta": delta, "u0": u0, "order": 30}
+    setup.update(Rmin=0.6, Rmax=1.5, Rinf=5.0, ro=ro, vo=vo)
+    direct = actionAngleStaeckel(**setup)
+    interp = actionAngleStaeckel(setup_interp=True, **setup)
+    direct.turn_physical_off()
+    interp.turn_physical_off()
+    rng = numpy.random.default_rng(1)
+    x = (
+        numpy.array([1.0, 0.0, 0.0, 0.0, 0.0, 3.0])[:, None]
+        + rng.uniform(-1.0, 1.0, (6, 100))
+        * numpy.array([0.3, 0.2, 0.0, 0.1, 0.2, 3.0])[:, None]
+    )
+    x[2] = rng.uniform(0.8, 1.1, 100) * rng.choice([-1.0, 1.0], 100)
+    ref = numpy.array(direct.actionsFreqsAngles(*x))
+    out = numpy.array(interp.actionsFreqsAngles(*x))
+    diff = numpy.fabs(out - ref)
+    diff[6:] = numpy.minimum(diff[6:], 2.0 * numpy.pi - diff[6:])
+    for sel, typical, largest in (
+        (slice(None, 3), 1e-6, 1e-4),
+        (slice(3, 6), 1e-4, 2e-2),
+        (slice(6, 9), 1e-4, 2e-2),
+    ):
+        assert numpy.amax(numpy.median(diff[sel], axis=1)) < typical
+        assert numpy.amax(diff[sel]) < largest
+    # and interpolated for all points
+    assert numpy.all(out[0] != ref[0])
+    # the other methods return the same
+    assert numpy.allclose(interp(*x[:5]), out[:3], rtol=1e-10, atol=1e-14)
+    params = numpy.array(interp.EccZmaxRperiRap(*x[:5]))
+    diff = numpy.fabs(params - numpy.array(direct.EccZmaxRperiRap(*x[:5])))
+    assert numpy.amax(numpy.median(diff, axis=1)) < 1e-5 and numpy.amax(diff) < 1e-3
+    # a point outside of the range of the tables is not interpolated
+    far = (1.0, 1.4, 1.0, 0.1, 0.1, 0.0)
+    with warnings.catch_warnings():
+        # (for delta='fit', this point is outside of the range of the fit as well)
+        warnings.simplefilter("ignore", galpyWarning)
+        out_far, ref_far = (aA.actionsFreqsAngles(*far) for aA in (interp, direct))
+    # (exactly in NumPy; one rounding error in the input changes them by up to 4e-9,
+    # those of the interpolation by 1e-6 to 1e-4)
+    rtol = 0.0 if isinstance(ref_far[0], numpy.ndarray) else 1e-8
+    numpy.testing.assert_allclose(
+        numpy.array(out_far), numpy.array(ref_far), rtol=rtol, atol=0.0
+    )
+    # without C
+    assert numpy.allclose(
+        interp.actionsFreqsAngles(*x[:, :10], c=False), out[:, :10], rtol=1e-8
+    )
+    # an Orbit as input, with units
+    interp.turn_physical_on(ro=ro, vo=vo)
+    physical = numpy.array(interp.actionsFreqsAngles(Orbit(x[:, 0])))[:, 0]
+    fac = numpy.repeat([ro * vo, conversion.freq_in_Gyr(vo, ro), 1.0], 3)
+    assert numpy.allclose(physical, fac * out[:, 0], rtol=1e-9)
+    return None
+
+
+def test_actionAngleStaeckel_interp_setup():
+    # cases of setup_interp=True that raise an error
+    from galpy.actionAngle import actionAngleStaeckel, actionAngleStaeckelInverse
+    from galpy.potential import MWPotential2014, RingPotential
+
+    setup = {"pot": MWPotential2014, "delta": 0.45}
+    with pytest.raises(ValueError, match="requires Rmin < Rmax < Rinf"):
+        actionAngleStaeckel(setup_interp=True, Rinf=1.5, **setup)
+    with pytest.raises(ValueError, match="return positive focal lengths"):
+        actionAngleStaeckel(
+            setup_interp=True,
+            pot=MWPotential2014,
+            delta=lambda E, Lz, f: 0.45 - 0.5 * Lz,
+        )
+    with pytest.raises(TypeError, match="useu0=True cannot be combined"):
+        actionAngleStaeckel(setup_interp=True, useu0=True, **setup)
+    for u0 in (None, "torus"):
+        with pytest.raises(TypeError, match="single focal length"):
+            actionAngleStaeckel(
+                setup_interp=True,
+                pot=MWPotential2014,
+                delta=numpy.array([0.4, 0.5]),
+                u0=u0,
+            )
+    # a potential in which the planar effective potential has two minima
+    with pytest.raises(ValueError, match="more than one pericenter or apocenter"):
+        actionAngleStaeckel(
+            setup_interp=True,
+            pot=MWPotential2014 + RingPotential(amp=0.5, a=1.0),
+            delta=0.45,
+        )
+    inverse = actionAngleStaeckelInverse(
+        jrs=[0.1], Lzs=[1.0], jzs=[0.1], u0="torus", pot=MWPotential2014, delta=0.45
+    )
+    with pytest.raises(TypeError, match="setup_interp= cannot be given"):
+        actionAngleStaeckel.from_inverse(inverse, setup_interp=True)
+    return None
+
+
+def test_actionAngleStaeckel_interp_exact():
+    # setup_interp=True in an exact Staeckel potential, whose focal length does not
+    # have to be given
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import KuzminKutuzovStaeckelPotential
+
+    pot = KuzminKutuzovStaeckelPotential(normalize=1.0, ac=3.0, Delta=1.4)
+    x = (
+        numpy.array([1.0, 0.0, 1.0, 0.0, 0.0, 3.0])[:, None]
+        + numpy.random.default_rng(1).uniform(-1.0, 1.0, (6, 100))
+        * numpy.array([0.3, 0.2, 0.2, 0.1, 0.2, 3.0])[:, None]
+    )
+    ref = numpy.array(actionAngleStaeckel(pot=pot).actionsFreqsAngles(*x))
+    interp = actionAngleStaeckel(pot=pot, setup_interp=True, Rinf=4.0)
+    diff = numpy.fabs(numpy.array(interp.actionsFreqsAngles(*x)) - ref)
+    diff[6:] = numpy.minimum(diff[6:], 2.0 * numpy.pi - diff[6:])
+    assert numpy.amax(diff[:3]) < 1e-6 and numpy.amax(diff) < 1e-3
+    with pytest.raises(TypeError, match="delta= cannot be given"):
+        interp(*x[:5], delta=1.0)
+    return None

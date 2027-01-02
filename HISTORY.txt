@@ -696,7 +696,10 @@ at release.]
   they were NaN or infinite, and are now the limit of those of orbits that are
   slightly inclined (#2512).
 
-- [slot 90]
+- ``actionAngleStaeckel``: interpolate the actions, frequencies, angles, and
+  orbital parameters with ``setup_interp=True``, for the range of orbits given by
+  ``Rmin``, ``Rmax``, and ``Rinf``; also for jax and PyTorch phase-space points,
+  with derivatives (#2485, #2511).
 
 - [slot 91]
 

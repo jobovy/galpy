@@ -21770,3 +21770,32 @@ def test_actionAngleSphericalInverse_E_units():
         "E(jr, L) with use_physical=False does not return the internal energy"
     )
     return None
+
+
+def test_actionAngleStaeckel_setup_interp_units():
+    # the range of the interpolation with units
+    from galpy.actionAngle import actionAngleStaeckel
+    from galpy.potential import MWPotential2014
+
+    setup = {
+        "pot": MWPotential2014,
+        "delta": 0.45 * 8.0 * units.kpc,
+        "setup_interp": True,
+        "Rmin": 6.4 * units.kpc,
+        "Rmax": 9.6 * units.kpc,
+        "Rinf": 24.0 * units.kpc,
+        "ro": 8.0,
+        "vo": 220.0,
+    }
+    nounits = actionAngleStaeckel(
+        pot=MWPotential2014, delta=0.45, setup_interp=True, Rmin=0.8, Rmax=1.2, Rinf=3.0
+    )
+    aAS = actionAngleStaeckel(**setup)
+    x = (1.0, 0.1, 1.1, 0.1, 0.1, 1.0)
+    for name in ("actionsFreqsAngles", "EccZmaxRperiRap"):
+        assert numpy.allclose(
+            getattr(aAS, name)(*x, use_physical=False),
+            getattr(nounits, name)(*x),
+            rtol=1e-10,
+        )
+    return None

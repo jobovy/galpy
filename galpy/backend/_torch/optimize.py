@@ -194,13 +194,17 @@ def implicit_fixed_point_step(func, p, args, xp, vector=False):
     column's k x k dg/dx)"""
     import torch
 
+    from .._namespaces import _has_torch_tangent, _in_torch_transform
     from ..optimize import nonzero_slope
 
     dargs = tuple(a.detach() if torch.is_tensor(a) else a for a in args)
     p = p.detach()
     g = func(p, *args)
-    if not (torch.is_grad_enabled() and g.requires_grad):
+    if not ((torch.is_grad_enabled() and g.requires_grad) or _has_torch_tangent(g)):
         return p
+    if not vector and _in_torch_transform():
+        slope = _f_and_slope(lambda x: func(x, *dargs), p)[1].detach()
+        return p + (g - g.detach()) / nonzero_slope(1.0 - slope, xp)
     if not vector:
         with torch.enable_grad():
             xr = p.clone().requires_grad_(True)
@@ -217,6 +221,15 @@ def columnwise_jacobian(f, p, has_aux=False):
     """torch half of optimize.columnwise_jacobian: one backward pass per
     output row (the columns are independent)"""
     import torch
+
+    from .._namespaces import _in_torch_transform
+
+    if _in_torch_transform():  # (where tensors cannot be made to require a gradient)
+        fx, vjp, *aux = torch.func.vjp(f, p.detach(), has_aux=has_aux)
+        rows = torch.eye(fx.shape[0], dtype=fx.dtype, device=fx.device)
+        J = torch.stack([vjp(row[:, None].expand_as(fx))[0] for row in rows])
+        J = J.detach().permute(2, 0, 1)
+        return (fx.detach(), J, *(a.detach() for a in aux))
 
     with torch.enable_grad():
         xr = p.detach().clone().requires_grad_(True)
