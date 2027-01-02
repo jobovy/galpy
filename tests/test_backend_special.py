@@ -1471,6 +1471,42 @@ def test_gammainc_grad_wrt_argument_still_works(backend):
     numpy.testing.assert_allclose(ad, exact, rtol=1e-12)
 
 
+@pytest.mark.filterwarnings("ignore:.*torch.jit.script:DeprecationWarning")
+@pytest.mark.parametrize("name", ["gammainc", "gammaincc"])
+def test_gammainc_torch_forward_mode(name):
+    # torch's own function has no forward-mode derivative
+    torch = pytest.importorskip("torch")
+    from torch.autograd import forward_ad
+
+    import galpy.backend.special as gs
+
+    f = getattr(gs, name)
+    a = torch.tensor([0.6, 1.5, 3.0], dtype=torch.float64)
+    x = torch.tensor([0.3, 1.2, 5.0], dtype=torch.float64)
+    ones = torch.ones_like(x)
+    for g, y in ((lambda y: f(a, y), x), (lambda y: f(y, x), a)):
+        yg = y.clone().requires_grad_(True)
+        ref = torch.autograd.grad(f(a, yg) if y is x else f(yg, x), yg, ones)[0]
+        out = torch.func.jvp(g, (y,), (ones,))[1]
+        assert torch.allclose(out, ref, rtol=1e-12, atol=0.0)
+    with forward_ad.dual_level():
+        out = forward_ad.unpack_dual(f(a, forward_ad.make_dual(x, ones))).tangent
+    density = torch.exp((a - 1.0) * torch.log(x) - x - torch.lgamma(a))
+    sign = 1.0 if name == "gammainc" else -1.0
+    assert torch.allclose(out, sign * density, rtol=1e-12, atol=0.0)
+    # the second derivatives, by all combinations of forward and reverse mode
+    fwd = lambda g: lambda y: torch.func.jvp(g, (y,), (ones,))[1]  # noqa: E731
+    rev = lambda g: torch.func.grad(lambda y: torch.sum(g(y)))  # noqa: E731
+    d2x = sign * density * ((a - 1.0) / x - 1.0)
+    d2a = rev(fwd(lambda y: f(y, x)))(a)
+    for outer in (fwd, rev):
+        for inner in (fwd, rev):
+            out = outer(inner(lambda y: f(a, y)))(x)
+            assert torch.allclose(out, d2x, rtol=1e-10, atol=0.0)
+            out = outer(inner(lambda y: f(y, x)))(a)
+            assert torch.allclose(out, d2a, rtol=1e-9, atol=0.0)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_gammainc_endpoints_zero_and_infinity(backend):
     # x = inf is a REAL argument: the potential at r = inf and the total mass

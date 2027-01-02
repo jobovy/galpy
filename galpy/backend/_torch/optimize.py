@@ -61,7 +61,9 @@ def brentq_backend(
         # (inside torch.func transforms, which forbid requires_grad_ and
         # autograd.grad: df/dx by torch.func.vjp, which composes with them)
         fx0, dfdx = _f_and_slope(f, x0)
-        return x0 if polished else newton_polish(x0, fx0, dfdx, xp)
+        out = newton_polish(x0, fx0, dfdx, xp)
+        # (a polished root keeps its value: the step only has the derivative)
+        return x0 + (out - out.detach()) if polished else out
     # f(x0) carries f's PARAMETER grad-dependence (x0 is a constant w.r.t. them).
     # When no parameter requires grad -- the plain forward, e.g. the existing
     # numpy-input test suite run under a forced backend -- there is nothing to

@@ -706,7 +706,11 @@ at release.]
   Fixed ``estimateDeltaStaeckel`` changing its input array ``z`` where ``z`` is
   zero.
 
-- [slot 92]
+- Fixed derivatives with PyTorch's ``torch.func`` transforms (``grad``, ``jacrev``,
+  ``jacfwd``, ``jvp``) that were wrong without a warning for ``interpSphericalPotential``
+  (with a differentiable profile), ``constantbetadf``, and the spherical and Staeckel
+  inverse transformations, and the failure of forward mode for potentials with an
+  incomplete gamma function, like ``MWPotential2014``.
 
 - [slot 93]
 
