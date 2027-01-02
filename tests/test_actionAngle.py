@@ -19557,8 +19557,15 @@ def island_inverse(island_orbit):
     from galpy.actionAngle import actionAngleIslandInverse
     from galpy.potential import MWPotential2014
 
+    # (few modes, for speed: the Newton steps then need a wider cut around
+    # the small divisors than the default)
     return actionAngleIslandInverse(
-        pot=MWPotential2014, orbit=island_orbit, nmodes=(12, 128), nloops=150, tol=1e-6
+        pot=MWPotential2014,
+        orbit=island_orbit,
+        nmodes=(12, 128),
+        nloops=150,
+        tol=1e-6,
+        cut=1e-3,
     )
 
 
@@ -19706,6 +19713,7 @@ def test_actionAngleIslandInverse_family(island_orbit):
             nmodes=(12, 128),
             nloops=150,
             tol=1e-6,
+            cut=1e-3,
             amplitudes=(0.7, 1.3),
             nnodes=5,
         )
