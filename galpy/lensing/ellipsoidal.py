@@ -1165,12 +1165,34 @@ def _elliptical_hernquist_potential(pot, x, y):
     return numpy.where(center, 0.0, 0.5 * (xs * ax + y * ay))
 
 
-# Nodes and weights on [0, 1] of the short step of _elliptical_nfw_potential,
-# and the |Y| below which it is used
-_NFW_POTENTIAL_NODES, _NFW_POTENTIAL_WEIGHTS = (
-    0.5 * (numpy.polynomial.legendre.leggauss(12)[0] + 1.0),
-    0.5 * numpy.polynomial.legendre.leggauss(12)[1],
+# B_2k / (2k+1)! again, for the larger |u| < 2 pi of _dilog_step
+_KD = numpy.arange(1.0, 61.0)
+_DILOG_STEP_COEFFS = (
+    -2.0
+    * (-1.0) ** _KD
+    * special.zeta(2.0 * _KD)
+    / (2.0 * _KD + 1.0)
+    / (2.0 * math.pi) ** (2.0 * _KD)
 )
+
+
+def _dilog_step(z, d):
+    # Li2(z) - Li2(z + d) without cancellation for small d: the difference of
+    # the series of _dilog at u and u + du, where du = -ln(1 - d / [1-z]),
+    # times du. 60 terms leave 1e-15 for |ln(1-z)|, |ln(1-z-d)| < 4.6, the
+    # largest in _elliptical_nfw_potential for q >= 0.01
+    du = _clog1p(-d / (1.0 - z))
+    u0 = -_clog1p(-z)
+    u1 = u0 - du
+    s0, s1 = u0 * u0, u1 * u1
+    value, slope = 0.0 * u0, 0.0 * u0
+    for c in _DILOG_STEP_COEFFS[::-1].tolist():
+        slope = slope * s1 + value
+        value = value * s0 + c
+    return du * (1.0 + s0 * value + (u0 + u1) * (u1 * (value + s1 * slope) - 0.25))
+
+
+# The |Y| below which the short step of _elliptical_nfw_potential is used
 _NFW_POTENTIAL_SMALL = 0.1
 
 
@@ -1244,9 +1266,9 @@ def _elliptical_nfw_potential(pot, x, y):
         ).real
     if numpy.any(small):
         us, Ys = u0[small], Y[small]
-        t = us[:, None] + Ys[:, None] * _NFW_POTENTIAL_NODES
-        step = Ys * numpy.sum(_NFW_POTENTIAL_WEIGHTS * _clog1p(-t) / t, axis=1)
-        out[small] = (step + _dilog(Ys) + numpy.log(Ys) * _clog1p(-Ys)).real
+        out[small] = (
+            _dilog_step(us, Ys) + _dilog(Ys) + numpy.log(Ys) * _clog1p(-Ys)
+        ).real
     out = 2.0 * q * kappas * major**2.0 * numpy.where(center, 0.0, out)
     return numpy.where(nan, numpy.nan, out).reshape(shape)[()]
 
