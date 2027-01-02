@@ -23163,9 +23163,13 @@ def test_actionAngleStaeckel_interp_rules(delta, u0):
     with warnings.catch_warnings():
         # (for delta='fit', this point is outside of the range of the fit as well)
         warnings.simplefilter("ignore", galpyWarning)
-        assert numpy.array_equal(
-            interp.actionsFreqsAngles(*far), direct.actionsFreqsAngles(*far)
-        )
+        out_far, ref_far = (aA.actionsFreqsAngles(*far) for aA in (interp, direct))
+    # (exactly in NumPy; one rounding error in the input changes them by up to 4e-9,
+    # those of the interpolation by 1e-6 to 1e-4)
+    rtol = 0.0 if isinstance(ref_far[0], numpy.ndarray) else 1e-8
+    numpy.testing.assert_allclose(
+        numpy.array(out_far), numpy.array(ref_far), rtol=rtol, atol=0.0
+    )
     # without C
     assert numpy.allclose(
         interp.actionsFreqsAngles(*x[:, :10], c=False), out[:, :10], rtol=1e-8
