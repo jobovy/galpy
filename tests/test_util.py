@@ -157,6 +157,19 @@ def test_quadpack():
     return None
 
 
+def test_quadpack_quadrature_many():
+    # Many integrals at once are the same integrals one by one
+    from galpy.util import quadpack
+
+    p, a, b = numpy.array([0.3, 2.0, 7.0]), 0.1, numpy.array([1.0, 2.5, 1.7])
+    func = lambda x, p: numpy.exp(-p * x) * numpy.sin(p * x)
+    many = quadpack.quadrature_many(lambda x, i: func(x, p[i]), a, b)
+    one = [quadpack.quadrature(func, a, bb, args=(pp,))[0] for pp, bb in zip(p, b)]
+    numpy.testing.assert_allclose(many, one, rtol=1e-13)
+    with pytest.warns(quadpack.AccuracyWarning, match="exceeded for 2 integrals"):
+        quadpack.quadrature_many(lambda x, i: func(x, p[i]), a, b, maxiter=4)
+
+
 def test_quad_over_limits():
     from scipy.integrate import quad
 

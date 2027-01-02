@@ -668,7 +668,8 @@ at release.]
   ``TriaxialGaussianPotential`` instances can be used as ``denspot=``, and as
   ``pot=`` with fast hand-written forces (#2475).
 
-- [slot 85]
+- ``constantbetadf`` with a beta that is not a half-integer computes f(E) for arrays of
+  energies with NumPy, and starts sampling, tens of times faster (#2501).
 
 - [slot 86]
 
