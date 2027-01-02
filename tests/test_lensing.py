@@ -4290,8 +4290,10 @@ def test_elliptical_nfw_potential_very_flat():
         (0.02, 0.00691, 0.09447, 0.19011149458641513),
         (0.02, 0.04229, 0.060987, 0.1166154757018961),
     ):
-        out = ellipsoidal._nfw_potential_bracket(*numpy.array([[x], [y], [q]]))
-        numpy.testing.assert_allclose(out, value, rtol=5e-13)
+        args = numpy.array([[x], [y], [q]])
+        xp = get_namespace(args)
+        out = ellipsoidal._nfw_potential_bracket(*(xp.asarray(a) for a in args))
+        numpy.testing.assert_allclose(as_numpy(out), value, rtol=5e-13)
 
 
 def test_elliptical_nfw_potential_closed_form():
