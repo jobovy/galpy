@@ -691,7 +691,10 @@ at release.]
   angles and frequencies include the change of the Staeckel approximation from
   torus to torus (#2484).
 
-- [slot 89]
+- Fixed the frequencies and angles of ``actionAngleStaeckel`` for eccentric orbits
+  that lie exactly in the plane (z = vz = 0), also on the jax and PyTorch backends:
+  they were NaN or infinite, and are now the limit of those of orbits that are
+  slightly inclined (#2512).
 
 - [slot 90]
 
