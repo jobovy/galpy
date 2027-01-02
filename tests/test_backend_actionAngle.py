@@ -1682,6 +1682,31 @@ def test_staeckel_planar_derivatives(backend, c, kwargs):
     assert numpy.all(numpy.fabs(grad[3:, 0]) < 1e-8)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_staeckel_c_unbound_frequency_derivatives(backend):
+    # An unbound orbit has no frequencies: in C, their derivatives are zero, and
+    # those of a bound orbit in the same call are as without it
+    aA = actionAngleStaeckel(pot=MWPotential2014, delta=0.45, c=True)
+    x = numpy.array([[1.0, 1.0], [0.1, 5.0], [0.9, 5.0], [0.1, 0.1], [0.05, 0.05]])
+
+    def grads(x):
+        if backend == "jax":
+            jac = jax.jacrev(
+                lambda x: jnp.sum(jnp.stack(aA.actionsFreqs(*x)[3:]), axis=1)
+            )
+            return as_numpy(jac(jnp.asarray(x)))
+        tx = torch.tensor(x, requires_grad=True)
+        return [
+            as_numpy(torch.autograd.grad(torch.sum(o), tx, retain_graph=True)[0])
+            for o in aA.actionsFreqs(*tx)[3:]
+        ]
+
+    for both, alone in zip(grads(x), grads(x[:, :1])):
+        assert numpy.all(both[:, 1] == 0.0)
+        assert numpy.any(alone != 0.0)
+        numpy.testing.assert_allclose(both[:, :1], alone, rtol=1e-12)
+
+
 # Angles: the vectorized actionsFreqsAngles quadrant tree (4 leaves in u, 8 in v)
 # over the whole 768-orbit grid, with per-orbit azimuths so anglephi exercises the
 # +phi fold. The grid spans both pux/pvx signs, vx </> pi/2, and both panels, so
