@@ -1104,7 +1104,10 @@ at release.]
 - Fixed the forces of a non-axisymmetric SCFPotential or MultipoleExpansionPotential in
   Python at R = 0, which were NaN, and their second derivatives close to the z axis.
 
-- [slot 101]
+- Fixed the amplitude of ``EinastoPotential`` set up with ``rs=`` or ``rm2=``:
+  ``amp`` is now the density at that radius, as documented. Before, the density
+  and forces were too small by a factor exp(d_n) or exp(2n), except with
+  ``normalize=``.
 
 - [slot 102]
 

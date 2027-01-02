@@ -73,12 +73,12 @@ class EinastoPotential(SphericalPotential):
             # convert to h
             dn = self._estimate_dn(n)
             dn = self._calculate_dn(n, dn)
-            self.amp = amp * numpy.e**dn
+            self._amp *= numpy.e**dn
             h = rs / (dn**n)
         elif rm2 is not None:
             rm2 = conversion.parse_length(rm2, ro=self._ro, vo=self._vo)
             # convert to h
-            self.amp = amp * numpy.e ** (2 * n)
+            self._amp *= numpy.e ** (2 * n)
             h = rm2 / ((2 * n) ** n)
         else:
             h = conversion.parse_length(h, ro=self._ro, vo=self._vo)

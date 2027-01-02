@@ -14766,6 +14766,38 @@ def test_einasto_potential_rm2_definition():
     return None
 
 
+# Test that amp is the density at rs / rm2 in the rs= and rm2= definitions
+def test_einasto_potential_rs_rm2_amp():
+    from galpy.potential import EinastoPotential
+
+    from scipy.integrate import quad
+
+    r0 = 2.5
+    for n, amp in [(1.0, 0.3), (1.5, 2.0), (2.0, 0.3), (4.0, 5.0), (6.0, 0.3)]:
+        # d_n from half of the total mass, and the exponent of the rm2 form
+        for kw, dn in [("rs", special.gammaincinv(3.0 * n, 0.5)), ("rm2", 2.0 * n)]:
+            ep = EinastoPotential(amp=amp, n=n, **{kw: r0})
+            assert numpy.fabs(ep.dens(r0, 0.0) / amp - 1.0) < 1e-10, (
+                f"EinastoPotential with {kw}= definition does not have density amp at {kw}"
+            )
+            for r in [0.5, 2.5, 10.0]:
+                mass = quad(
+                    lambda x: (
+                        4.0
+                        * numpy.pi
+                        * x**2
+                        * amp
+                        * numpy.exp(-dn * ((x / r0) ** (1.0 / n) - 1.0))
+                    ),
+                    0.0,
+                    r,
+                )[0]
+                assert numpy.fabs(ep.Rforce(r, 0.0) * r**2 / mass + 1.0) < 1e-8, (
+                    f"EinastoPotential force with {kw}= does not match its density"
+                )
+    return None
+
+
 # Test the rs definition of EinatoPotential: rs is the half-mass radius
 def test_einasto_potential_rs_definition():
     from scipy.integrate import quad
