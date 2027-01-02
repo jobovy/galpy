@@ -1860,7 +1860,7 @@ def _dilog(z):
 
 
 # B_2k / (2k+1)! again, for the larger |u| < 2 pi of _dilog_step
-_KD = numpy.arange(1.0, 31.0)
+_KD = numpy.arange(1.0, 61.0)
 _DILOG_STEP_COEFFS = (
     -2.0
     * (-1.0) ** _KD
@@ -1873,7 +1873,8 @@ _DILOG_STEP_COEFFS = (
 def _dilog_step(z, d):
     # Li2(z) - Li2(z + d) without cancellation for small d: the difference of
     # the series of _dilog at u and u + du, where du = -ln(1 - d / [1-z]),
-    # divided by du. To machine precision for |ln(1-z)|, |ln(1-z-d)| < 4
+    # times du. 60 terms leave 1e-15 for |ln(1-z)|, |ln(1-z-d)| < 4.6, the
+    # largest in _nfw_potential_bracket for q >= 0.01
     du = _clog1p(-d / (1.0 - z))
     u0 = -_clog1p(-z)
     u1 = u0 - du
@@ -2012,7 +2013,7 @@ def _elliptical_nfw_potential(pot, x, y):
 
     is used, with the short integral, which is a difference of two dilogarithms, from the series in u = -ln(1-z) of _dilog: the difference of its powers of u at the two ends is a multiple of the difference of u, which is a logarithm of a number near one.
 
-    Checks: the formula agrees with the one-dimensional integral over the projected mass (see _potential_integral) evaluated at 50 digits, to the precision of that reference, for axis ratios 0.3 to 0.95 and radii from 1e-3 to 1e3 scale radii, including the foci and the ellipse m = 1. This implementation agrees with the formula in arbitrary precision (raised towards the center) to 3e-15 for axis ratios from 0.3 to 1 - 1e-12 and to 1.2e-14 for an axis ratio of 0.05, at radii from 1e-150 to 1e30 scale radii, and with _potential_integral to its accuracy (1e-13) for rotated and inclined shapes (tests: test_elliptical_nfw_potential_closed_form).
+    Checks: the formula agrees with the one-dimensional integral over the projected mass (see _potential_integral) evaluated at 50 digits, to the precision of that reference, for axis ratios 0.3 to 0.95 and radii from 1e-3 to 1e3 scale radii, including the foci and the ellipse m = 1. This implementation agrees with the formula in arbitrary precision (raised towards the center) to 3e-15 for axis ratios from 0.3 to 1 - 1e-12 and to 1.2e-14 for an axis ratio of 0.05 (4e-13 for 0.01), at radii from 1e-150 to 1e30 scale radii, and with _potential_integral to its accuracy (1e-13) for rotated and inclined shapes (tests: test_elliptical_nfw_potential_closed_form).
 
     The derivatives of the sum of dilogarithms G that JAX and PyTorch are given are the deflection alpha of _elliptical in x1 and x2 and, at fixed (x1, x2), with r = zeta / z and for the deflection in units of kappa_s,
 
