@@ -339,10 +339,13 @@ def phase(xp, p2, y, mom, motion):
     return xp.where(small, harmonic_psi, psi)
 
 
-def quadrature(p2, legendre, psi1, psi2, action, order, motion, rows, tail_tol, minmom):
+def quadrature(
+    p2, legendre, psi1, psi2, action, order, motion, rows, tail_tol, minmom, partials
+):
     """The integrals of the momentum (action) or of its derivatives with respect to E
     and the two other integrals between two phases with a given order, and whether they
-    are converged"""
+    are converged; partials, unless None, are those of the function F in the squared
+    momentum with respect to the reference values of each point's Staeckel potential"""
     xp = get_namespace(psi1)
     glx, glw, tail1, tail2 = like(psi1, *legendre(order))
     wide = lambda arr: arr[:, None]
@@ -378,9 +381,13 @@ def quadrature(p2, legendre, psi1, psi2, action, order, motion, rows, tail_tol, 
         ) / xp.where(
             wide(rows["is_u"]), tau, xp.where(wide(rows["is_p"]), -tau, Dx - tau)
         )
-        integrand = dt * xp.stack(
-            [(tau - Dx) * (tau - Dy), tau - Dy, xp.ones_like(tau)]
-        )
+        integrand = xp.stack([(tau - Dx) * (tau - Dy), tau - Dy, xp.ones_like(tau)])
+        if partials is not None:
+            # the Staeckel potential changes with the integrals
+            dref = xp.permute_dims(xp.reshape(rows["dref"], (-1, 3, 3)), (0, 2, 1))
+            change = dref @ partials(tau, rows)
+            integrand = integrand - xp.permute_dims(change, (1, 0, 2))
+        integrand = dt * integrand
     out = xp.sum(glw * integrand, axis=-1)
     tail = xp.abs(xp.sum(tail1 * integrand, axis=-1)) + xp.abs(
         xp.sum(tail2 * integrand, axis=-1)
@@ -393,6 +400,8 @@ def integrals(xp, quad, psi1, psi2, action, orders, motion, rows):
     for the points that are not converged; psi1 and psi2 can have more than one integral
     for each row"""
     names, mnames = tuple(rows), tuple(motion)
+    # (the nearby models are evaluated at the nodes as well)
+    largest = _MAXNODES // (13 if "dref" in rows else 1)
     args = (*rows.values(), *motion.values())
     args = tuple(xp.concat([a] * (len(psi1) // len(a))) for a in args)
     args = (psi1, psi2, *args)
@@ -416,7 +425,7 @@ def integrals(xp, quad, psi1, psi2, action, orders, motion, rows):
         m = len(todo)
         if jax:
             m = len(converged)
-            m = m if m * order <= _MAXNODES else bucket_size(len(todo))
+            m = m if m * order <= largest else bucket_size(len(todo))
         back = numpy.zeros(len(converged), dtype=int)
         back[todo] = numpy.arange(len(todo))
         todo = numpy.pad(todo, (0, m - len(todo)), mode="edge")
@@ -425,7 +434,7 @@ def integrals(xp, quad, psi1, psi2, action, orders, motion, rows):
             xp,
             functools.partial(f, order),
             tuple(xp.take(a, todo, axis=0) for a in args),
-            max(1, _MAXNODES // order),
+            max(1, largest // order),
         )
         return tuple(xp.take(a, back, axis=0) for a in new)
 
@@ -445,7 +454,7 @@ def integrals(xp, quad, psi1, psi2, action, orders, motion, rows):
             xp,
             part,
             tuple(xp.take(a, perm, axis=0) for a in (converged, *args)),
-            min(max(1, _MAXNODES // order), max(32, -(-len(psi1) // _NPARTS))),
+            min(max(1, largest // order), max(32, -(-len(psi1) // _NPARTS))),
             recompute=True,
         )
         return tuple(xp.take(a, back, axis=0) for a in new)
