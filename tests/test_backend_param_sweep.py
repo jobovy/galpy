@@ -28,6 +28,7 @@ import contextlib
 import inspect
 import math
 import os
+import warnings
 import zlib
 
 import conftest
@@ -407,6 +408,46 @@ def test_param_grad(spec_name, key, bk, mode, jit, fd_cache, _clear_jax_caches):
         if status != "ok":
             bad[out] = status
     assert not bad, f"d/d{key}: {bad}"
+
+
+# Specs whose derivatives in torch.func transforms are compared with autograd's:
+# those with an incomplete gamma function, a tabulated or solved function of a
+# parameter, or a root that is found to round-off.
+TORCH_FUNC = {
+    "PowerSphericalPotentialwCutoff": "alpha",
+    "interpSphericalPotential": "amp",
+    "constantbetadf": "amp",
+    "actionAngleSphericalInverse": "jr",
+    "actionAngleStaeckelInverse": "amp",
+}
+
+
+@pytest.mark.parametrize("spec_name", list(TORCH_FUNC))
+def test_torch_func_transforms(spec_name):
+    torch = pytest.importorskip("torch")
+    spec, key = SPECS_BY_NAME[spec_name], TORCH_FUNC[spec_name]
+    isparam = key in spec["params"]
+
+    def f(x):
+        P = dict(spec["params"])
+        C = {k: torch.tensor(v, dtype=torch.float64) for k, v in spec["coords"].items()}
+        (P if isparam else C)[key] = x
+        out = spec["outputs"](spec["build"](P), C)
+        return torch.stack([torch.sum(out[k]) for k in sorted(out)])
+
+    x = torch.tensor(
+        float((spec["params"] if isparam else spec["coords"])[key]),
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+    ref = torch.stack([torch.autograd.grad(o, x, retain_graph=True)[0] for o in f(x)])
+    x = x.detach()
+    assert torch.any(torch.abs(ref) > 1e-3)
+    with warnings.catch_warnings():  # (of torch's own, on Python 3.14)
+        warnings.filterwarnings("ignore", message=".*torch.jit.script")
+        forward = torch.func.jvp(f, (x,), (torch.ones_like(x),))[1]
+    for out in (forward, torch.func.jacrev(f)(x)):
+        assert torch.allclose(out, ref, rtol=1e-7, atol=1e-7)
 
 
 def _covered(spec):

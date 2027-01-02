@@ -261,7 +261,8 @@ def cummax(xp, x):
 
 
 def requires_backend_grad(*xs):
-    """True iff one of ``xs`` is a torch tensor carrying an autograd graph.
+    """True iff one of ``xs`` is a torch tensor carrying an autograd graph or a
+    forward-mode tangent.
 
     Companion to ``under_trace``, deliberately separate from it: ``under_trace``
     means "no concrete value", this means "carries a graph". Call sites that
@@ -274,10 +275,12 @@ def requires_backend_grad(*xs):
     ``jax.grad`` hands you a tracer that ``under_trace`` already catches. Eager
     torch autograd is the one differentiating mode with no trace behind it.
 
-    Plain ``getattr``, so this costs nothing and needs no torch import: numpy
-    and jax arrays simply do not carry the attribute.
+    Plain ``getattr`` first, so this costs next to nothing and needs no torch
+    import: numpy and jax arrays simply do not carry the attribute.
     """
-    return any(getattr(x, "requires_grad", False) for x in xs)
+    return any(getattr(x, "requires_grad", False) for x in xs) or (
+        _in_torch_transform() and any(_has_torch_tangent(x) for x in xs)
+    )
 
 
 class compilable_singledispatchmethod(singledispatchmethod):

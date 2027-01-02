@@ -45,7 +45,12 @@ from contextlib import contextmanager
 import numpy
 from scipy.special import zeta as _zeta
 
-from ..._namespaces import _backend_dtype, name_of_namespace, under_trace
+from ..._namespaces import (
+    _backend_dtype,
+    name_of_namespace,
+    requires_backend_grad,
+    under_trace,
+)
 from ..._tracectx import TracedContextVar
 from .._router import gammaln
 
@@ -270,8 +275,13 @@ def _torch_autograd(upper):
     """
     import torch
 
+    from ..._torch.optimize import _f_and_slope, _in_functorch
+
     native = torch.special.gammaincc if upper else torch.special.gammainc
     sign = -1.0 if upper else 1.0
+
+    def d_order(xp, a, x):
+        return _f_and_slope(lambda q: _both(xp, q, x)[1 if upper else 0], a)[1]
 
     class _IncGamma(torch.autograd.Function):
         # functorch needs both of these: generate_vmap_rule so vmap can batch
@@ -288,6 +298,21 @@ def _torch_autograd(upper):
         @staticmethod
         def setup_context(ctx, inputs, output):
             ctx.save_for_backward(*inputs)
+            ctx.save_for_forward(*inputs)
+
+        @staticmethod
+        def jvp(ctx, a_t, x_t):
+            # (torch has no forward-mode derivative of its native function)
+            import galpy.backend as _gb
+
+            a, x = ctx.saved_tensors
+            xp = _gb.get_namespace(x)
+            out = torch.zeros_like(x)
+            if x_t is not None:
+                out = out + x_t * _dx_closed_form(xp, a, x, sign)
+            if a_t is not None:
+                out = out + a_t * d_order(xp, a, x)
+            return out
 
         @staticmethod
         def backward(ctx, grad_out):
@@ -305,6 +330,8 @@ def _torch_autograd(upper):
                 import galpy.backend as _gb
 
                 xp = _gb.get_namespace(x)
+                if _in_functorch():  # (which forbids requires_grad_)
+                    return grad_out * d_order(xp, a, x), grad_x
                 with torch.enable_grad():
                     ad = a.detach().requires_grad_(True)
                     out = _both(xp, ad, x.detach())[1 if upper else 0]
@@ -438,6 +465,15 @@ def _jax_incgamma(upper, n_series=_N_SERIES, small_order=True):
 _TORCH_FNS = {}
 
 
+def _nested_forward_mode():
+    """Whether inside more than one torch.func.jvp"""
+    from torch._C import _functorch as F
+
+    if F.peek_interpreter_stack() is None:
+        return False
+    return sum(i.key() == F.TransformType.Jvp for i in F.get_interpreter_stack()) > 1
+
+
 def _dispatch_one(xp, a, x, upper):
     # numpy uses scipy and never comes here
     if name_of_namespace(xp) == "jax":
@@ -471,15 +507,20 @@ def _dispatch_one(xp, a, x, upper):
         for t in (a, x)
     )
     native = torch.special.gammaincc if upper else torch.special.gammainc
-    if not (a.requires_grad or x.requires_grad):
+    if not requires_backend_grad(a, x):
         # Nothing to differentiate: hand straight to the native kernel and skip
         # the autograd.Function entirely. This is the hot path -- MWPotential2014's
         # PowerSphericalPotentialwCutoff lands here on every evaluation -- and the
         # wrapper alone costs ~2x on a scalar.
         return native(a, x)
+    a, x = torch.broadcast_tensors(a, x)
+    if _nested_forward_mode():
+        # (torch drops the outer tangent in the jvp of an autograd.Function)
+        from ... import get_namespace
+
+        return _both(get_namespace(x), a, x)[1 if upper else 0]
     if upper not in _TORCH_FNS:
         _TORCH_FNS[upper] = _torch_autograd(upper)
-    a, x = torch.broadcast_tensors(a, x)
     return _TORCH_FNS[upper].apply(a, x)
 
 
