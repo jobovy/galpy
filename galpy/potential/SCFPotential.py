@@ -17,7 +17,11 @@ else:
 
 from ..util import conversion, coords
 from ..util._optional_deps import _APY_LOADED
-from ..util.special import compute_legendre, sph_harm_normalization
+from ..util.special import (
+    compute_legendre,
+    compute_legendre_theta,
+    sph_harm_normalization,
+)
 from .Potential import Potential
 
 if _APY_LOADED:
@@ -1037,9 +1041,9 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin):
             dPhi_dphi = self._cached_dPhi_dphi
         else:
             # Angular part: Legendre polynomials and their derivatives
-            PP, dPP = compute_legendre(numpy.cos(theta), L, M, deriv=True)
+            PP, dPth = compute_legendre_theta(theta, L, M)
             PP = PP[None, :, :]
-            dPP = dPP[None, :, :]
+            dPth = dPth[None, :, :]
             # Radial part: potential basis and its radial derivative
             phi_tilde = self._phiTilde(r, N, L)[:, :, numpy.newaxis]
             dphi_tilde = self._dphiTilde(r, N, L)[:, :, numpy.newaxis]
@@ -1051,9 +1055,7 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin):
             cos_sin_sum = Acos * mcos + Asin * msin
             # Force components in spherical coordinates
             dPhi_dr = -numpy.sum(cos_sin_sum * PP * dphi_tilde)
-            dPhi_dtheta = -numpy.sum(
-                cos_sin_sum * phi_tilde * dPP * (-numpy.sin(theta))
-            )
+            dPhi_dtheta = -numpy.sum(cos_sin_sum * phi_tilde * dPth)
             dPhi_dphi = -numpy.sum(m * (Asin * mcos - Acos * msin) * phi_tilde * PP)
             # Cache for reuse (e.g., _Rforce and _zforce called at same point)
             self._force_hash = new_hash
@@ -1068,9 +1070,7 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin):
         single point: (d2Phi/dr2, d2Phi/dtheta2, d2Phi/dphi2, d2Phi/drdtheta,
         d2Phi/drdphi, d2Phi/dthetadphi, dPhi/dr, dPhi/dtheta). Fed to the
         SphericalHarmonicPotentialMixin chain-rule transform to build the
-        cylindrical Hessian. The angular theta-derivatives come from the
-        x=cos(theta) Legendre derivatives via dP/dtheta=-sin(theta)dP/dx and
-        d2P/dtheta2=sin^2(theta)d2P/dx2-cos(theta)dP/dx.
+        cylindrical Hessian.
 
         Notes
         -----
@@ -1090,16 +1090,7 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin):
             self._2nd_deriv_cache_key = cache_key
             self._cached_2nd_derivs = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             return self._cached_2nd_derivs
-        costheta = numpy.cos(theta)
-        sintheta = numpy.sin(theta)
-        # nudge off the pole so the m>0 angular derivatives stay finite
-        if M > 1 and abs(1.0 - costheta * costheta) < 1e-14:
-            costheta = numpy.sign(costheta) * (1.0 - 1e-7)
-            sintheta = numpy.sqrt(1.0 - costheta**2)
-        PP, dPP, d2PP = compute_legendre(costheta, L, M, deriv=2)
-        # theta-derivatives of the (angular) Legendre functions
-        dPth = dPP * (-sintheta)
-        d2Pth = d2PP * sintheta**2 - dPP * costheta
+        PP, dPth, d2Pth = compute_legendre_theta(theta, L, M, deriv=2)
         PP = PP[numpy.newaxis, :, :]
         dPth = dPth[numpy.newaxis, :, :]
         d2Pth = d2Pth[numpy.newaxis, :, :]
@@ -1201,8 +1192,8 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin):
             N, L, M = Acos.shape[-3:]
             P = len(R)
             r, theta, phi = coords.cyl_to_spher(R, z, phi)
-            PP, dPP = _legendre_at_points(numpy.cos(theta), L, M, deriv=True)
-            PP, dPP = PP[:, None], dPP[:, None]  # (P, 1, L, M)
+            PP, dPth = compute_legendre_theta(theta, L, M)
+            PP, dPth = PP[:, None], dPth[:, None]  # (P, 1, L, M)
             phi_tilde = self._phiTilde(r, N, L)[:, :, :, None]  # (P, N, L, 1)
             dphi_tilde = self._dphiTilde(r, N, L)[:, :, :, None]
             m = numpy.arange(0, M)[numpy.newaxis, numpy.newaxis, :]
@@ -1210,10 +1201,9 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin):
             mcos = numpy.cos(ang)
             msin = numpy.sin(ang)
             cos_sin_sum = Acos * mcos + Asin * msin
-            sint = numpy.sin(theta)[:, None, None, None]
             dPhi_dr = -numpy.sum((cos_sin_sum * PP * dphi_tilde).reshape(P, -1), axis=1)
             dPhi_dtheta = -numpy.sum(
-                (cos_sin_sum * phi_tilde * dPP * (-sint)).reshape(P, -1), axis=1
+                (cos_sin_sum * phi_tilde * dPth).reshape(P, -1), axis=1
             )
             dPhi_dphi = -numpy.sum(
                 (m * (Asin * mcos - Acos * msin) * phi_tilde * PP).reshape(P, -1),
@@ -1235,18 +1225,7 @@ class SCFPotential(Potential, SphericalHarmonicPotentialMixin):
             # stand-in radius, then masked)
             bad = (r == 0.0) | ~numpy.isfinite(r)
             r = numpy.where(bad, 1.0, r)
-            costheta = numpy.cos(theta)
-            sintheta = numpy.sin(theta)
-            if M > 1:  # nudge off the pole so the m>0 angular derivatives stay finite
-                pole = numpy.fabs(1.0 - costheta * costheta) < 1e-14
-                costheta = numpy.where(
-                    pole, numpy.sign(costheta) * (1.0 - 1e-7), costheta
-                )
-                sintheta = numpy.where(pole, numpy.sqrt(1.0 - costheta**2), sintheta)
-            PP, dPP, d2PP = _legendre_at_points(costheta, L, M, deriv=2)
-            ct, st = costheta[:, None, None], sintheta[:, None, None]
-            dPth = dPP * (-st)
-            d2Pth = d2PP * st**2 - dPP * ct
+            PP, dPth, d2Pth = compute_legendre_theta(theta, L, M, deriv=2)
             PP, dPth, d2Pth = PP[:, None], dPth[:, None], d2Pth[:, None]
             phi_tilde = self._phiTilde(r, N, L)[:, :, :, None]
             dphi_tilde = self._dphiTilde(r, N, L)[:, :, :, None]
@@ -1351,16 +1330,13 @@ def _phiTilde_basis(r, N, L, a):
     return -(x**l) / (a + r) * CC * (4 * numpy.pi) ** 0.5
 
 
-def _legendre_at_points(x, L, M, deriv=False):
-    """compute_legendre at an array of x, each output with a leading point axis
-    (P, L, M); point by point where scipy's associated Legendre functions take
-    scalars only (scipy < 1.15)"""
+def _legendre_at_points(x, L, M):
+    """compute_legendre at an array of x, with a leading point axis (P, L, M);
+    point by point where scipy's associated Legendre functions take scalars only
+    (scipy < 1.15)"""
     if _SCIPY_VERSION < parse_version("1.15"):  # pragma: no cover
-        outs = [compute_legendre(xx, L, M, deriv=deriv) for xx in x]
-        if not deriv:
-            return numpy.array(outs)
-        return tuple(numpy.array([o[k] for o in outs]) for k in range(len(outs[0])))
-    return compute_legendre(x, L, M, deriv=deriv)
+        return numpy.array([compute_legendre(xx, L, M) for xx in x])
+    return compute_legendre(x, L, M)
 
 
 def _xiToR(xi, a=1):

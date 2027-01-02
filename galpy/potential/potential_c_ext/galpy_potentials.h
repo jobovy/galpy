@@ -694,9 +694,8 @@ double TwoPowerTriaxialPotentialmdensDeriv(double,double *);
 void cyl_to_spher(double R, double Z, double *r, double *theta);
 int legendre_index(int l, int m, int L);
 void compute_legendre(double x, int L, int M, double *P);
-void compute_legendre_deriv(double x, int L, int M, double *P, double *dP);
-void legendre_theta_from_x(double theta, int L, int M, double *P, double *dPdx,
-			   double *dPth, double *d2Pth);
+void compute_legendre_theta(double theta, int L, int M,
+                            double *P, double *dP, double *d2P);
 //SCFPotential
 void initSCFPotentialArgs(struct potentialArg *);
 double SCFPotentialEval(double,double,double,double,

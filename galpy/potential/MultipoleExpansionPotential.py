@@ -19,7 +19,11 @@ from scipy.interpolate import (
 from ..util import conversion, coords
 from ..util._hermite import quintic_hermite_coeffs
 from ..util._optional_deps import _APY_LOADED
-from ..util.special import compute_legendre, sph_harm_normalization
+from ..util.special import (
+    compute_legendre,
+    compute_legendre_theta,
+    sph_harm_normalization,
+)
 from .Potential import Potential
 from .SphericalHarmonicPotentialMixin import SphericalHarmonicPotentialMixin
 
@@ -1801,8 +1805,7 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
             self._cached_dPhi_dtheta = 0.0
             self._cached_dPhi_dphi = 0.0
             return 0.0, 0.0, 0.0
-        PP, dPP = compute_legendre(numpy.cos(theta), L, M, deriv=True)
-        sintheta = numpy.sin(theta)
+        PP, dPth = compute_legendre_theta(theta, L, M)
         dPhi_dr = 0.0
         dPhi_dtheta = 0.0
         dPhi_dphi = 0.0
@@ -1833,7 +1836,7 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
                 cos_mphi = numpy.cos(m * phi)
                 sin_mphi = numpy.sin(m * phi)
                 dPhi_dr += PP[l, m] * cos_mphi * dradial_cos
-                dPhi_dtheta += dPP[l, m] * (-sintheta) * cos_mphi * radial_cos
+                dPhi_dtheta += dPth[l, m] * cos_mphi * radial_cos
                 dPhi_dphi += PP[l, m] * (-m * sin_mphi) * radial_cos
                 if m > 0:
                     if self._tdep:
@@ -1859,7 +1862,7 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
                             self._I_outer_sin[l][m],
                         )
                     dPhi_dr += PP[l, m] * sin_mphi * dradial_sin
-                    dPhi_dtheta += dPP[l, m] * (-sintheta) * sin_mphi * radial_sin
+                    dPhi_dtheta += dPth[l, m] * sin_mphi * radial_sin
                     dPhi_dphi += PP[l, m] * (m * cos_mphi) * radial_sin
         # Negate to match convention: return negative gradient (force components)
         dPhi_dr = -dPhi_dr
@@ -1920,12 +1923,7 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
             self._2nd_deriv_cache_key = cache_key
             self._cached_2nd_derivs = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             return self._cached_2nd_derivs
-        costheta = numpy.cos(theta)
-        sintheta = numpy.sin(theta)
-        if M > 1 and abs(1.0 - costheta * costheta) < 1e-14:
-            costheta = numpy.sign(costheta) * (1.0 - 1e-7)
-            sintheta = numpy.sqrt(1.0 - costheta**2)
-        PP, dPP, d2PP = compute_legendre(costheta, L, M, deriv=2)
+        PP, dPth, d2Pth = compute_legendre_theta(theta, L, M, deriv=2)
         d2Phi_dr2 = 0.0
         d2Phi_dtheta2 = 0.0
         d2Phi_dphi2 = 0.0
@@ -1969,12 +1967,8 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
                 cos_mphi = numpy.cos(m * phi)
                 sin_mphi = numpy.sin(m * phi)
                 Plm = PP[l, m]
-                dPlm_dx = dPP[l, m]
-                d2Plm_dx2 = d2PP[l, m]
-                # dP_l^m/dtheta = dP/dx * (-sintheta)
-                dPlm_dtheta = dPlm_dx * (-sintheta)
-                # d²P_l^m/dtheta² = d²P/dx² * sin²theta - dP/dx * costheta
-                d2Plm_dtheta2 = d2Plm_dx2 * sintheta**2 - dPlm_dx * costheta
+                dPlm_dtheta = dPth[l, m]
+                d2Plm_dtheta2 = d2Pth[l, m]
                 # --- Cosine terms ---
                 # First derivatives (needed for chain rule)
                 dPhi_dr += Plm * cos_mphi * dradial_cos
@@ -2134,14 +2128,13 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
             ).T.reshape(3, -1)
         r, theta, phi = coords.cyl_to_spher(R, z, phi)
         bad = (r == 0.0) | ~numpy.isfinite(r)
-        PP, dPP = compute_legendre(numpy.cos(theta), self._L, self._M, deriv=True)
-        sintheta = numpy.sin(theta)
+        PP, dPth = compute_legendre_theta(theta, self._L, self._M)
         out = numpy.zeros((3, len(r)))
         for l, m, even, odd in self._harmonics_at_points(
             numpy.where(bad, self._rgrid[0], r), phi, 1
         ):
             out[0] -= PP[:, l, m] * even[1]
-            out[1] += dPP[:, l, m] * sintheta * even[0]
+            out[1] -= dPth[:, l, m] * even[0]
             out[2] -= PP[:, l, m] * odd[0]
         return numpy.where(bad, 0.0, out)
 
@@ -2156,19 +2149,12 @@ class MultipoleExpansionPotential(Potential, SphericalHarmonicPotentialMixin):
             ).T.reshape(8, -1)
         r, theta, phi = coords.cyl_to_spher(R, z, phi)
         bad = (r == 0.0) | ~numpy.isfinite(r)
-        costheta, sintheta = numpy.cos(theta), numpy.sin(theta)
-        if self._M > 1:  # off the pole, as for one point
-            pole = numpy.fabs(1.0 - costheta * costheta) < 1e-14
-            costheta = numpy.where(pole, numpy.sign(costheta) * (1.0 - 1e-7), costheta)
-            sintheta = numpy.where(pole, numpy.sqrt(1.0 - costheta**2), sintheta)
-        PP, dPP, d2PP = compute_legendre(costheta, self._L, self._M, deriv=2)
+        PP, dPth, d2Pth = compute_legendre_theta(theta, self._L, self._M, deriv=2)
         out = numpy.zeros((8, len(r)))
         for l, m, even, odd in self._harmonics_at_points(
             numpy.where(bad, self._rgrid[0], r), phi, 2
         ):
-            P = PP[:, l, m]
-            dP = -dPP[:, l, m] * sintheta
-            d2P = d2PP[:, l, m] * sintheta**2 - dPP[:, l, m] * costheta
+            P, dP, d2P = PP[:, l, m], dPth[:, l, m], d2Pth[:, l, m]
             out[0] += P * even[2]
             out[1] += d2P * even[0]
             out[2] -= m * m * P * even[0]
