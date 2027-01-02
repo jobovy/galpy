@@ -15,10 +15,10 @@ _SCIPY_VERSION = parse_version(scipy.__version__)
 if _SCIPY_VERSION < parse_version("1.15"):  # pragma: no cover
     from scipy.special import lpmn
 else:
-    from scipy.special import assoc_legendre_p_all
+    from scipy.special import assoc_legendre_p_all, sph_legendre_p_all
 
 
-def compute_legendre(costheta, L, M, deriv=False):
+def compute_legendre(costheta, L, M):
     """
     Compute associated Legendre polynomials P_l^m(cos(theta)).
 
@@ -30,46 +30,20 @@ def compute_legendre(costheta, L, M, deriv=False):
         Maximum degree + 1 (compute for 0 <= l < L).
     M : int
         Maximum order + 1 (compute for 0 <= m < M).
-    deriv : bool or int, optional
-        If False, only return P. If True or 1, also return dP/dx. If 2, also return d²P/dx².
 
     Returns
     -------
-    PP : numpy.ndarray
+    numpy.ndarray
         Associated Legendre polynomials, shape (L, M).
-    dPP : numpy.ndarray
-        Derivative with respect to costheta, shape (L, M). Only returned if deriv >= 1.
-    d2PP : numpy.ndarray
-        Second derivative with respect to costheta, shape (L, M). Only returned if deriv == 2.
 
     Notes
     -----
     - 2026-02-11 - Written - Bovy (UofT)
     - 2026-02-13 - Moved to galpy.util.special - Bovy (UofT)
-    - 2026-02-18 - Added deriv=2 support - Bovy (UofT)
+    - 2027-01-01 - Derivatives moved to compute_legendre_theta - Bovy (UofT)
     """
     if _SCIPY_VERSION < parse_version("1.15"):  # pragma: no cover
-        if deriv:
-            PP, dPP = lpmn(M - 1, L - 1, costheta)
-            PP = PP.T
-            dPP = dPP.T
-            if deriv == 2:
-                d2PP = _compute_legendre_2nd_deriv(PP, dPP, costheta, L, M)
-                return PP, dPP, d2PP
-            return PP, dPP
         return lpmn(M - 1, L - 1, costheta)[0].T
-    if deriv == 2:
-        result = assoc_legendre_p_all(L - 1, M - 1, costheta, branch_cut=2, diff_n=2)
-        PP = numpy.swapaxes(result[0][:, :M], 0, 1).T
-        dPP = numpy.swapaxes(result[1][:, :M], 0, 1).T
-        d2PP = numpy.swapaxes(result[2][:, :M], 0, 1).T
-        return PP, dPP, d2PP
-    if deriv:
-        PP, dPP = assoc_legendre_p_all(L - 1, M - 1, costheta, branch_cut=2, diff_n=1)
-        return (
-            numpy.swapaxes(PP[:, :M], 0, 1).T,
-            numpy.swapaxes(dPP[:, :M], 0, 1).T,
-        )
     return numpy.swapaxes(
         assoc_legendre_p_all(L - 1, M - 1, costheta, branch_cut=2)[0, :, :M],
         0,
@@ -77,51 +51,54 @@ def compute_legendre(costheta, L, M, deriv=False):
     ).T
 
 
-def _compute_legendre_2nd_deriv(PP, dPP, x, L, M):  # pragma: no cover
+def compute_legendre_theta(theta, L, M, deriv=1):
     """
-    Compute d²P_l^m/dx² from the Legendre differential equation for scipy < 1.15.
-
-    Uses: (1-x²) d²P/dx² - 2x dP/dx + [l(l+1) - m²/(1-x²)] P = 0
-    => d²P/dx² = [2x dP/dx - l(l+1) P + m²/(1-x²) P] / (1-x²)
-
-    At the poles (x = ±1), d²P/dx² diverges for m > 0. To avoid numerical
-    issues, we clamp x slightly away from ±1 and recompute P and dP there.
-    This is safe because the divergent d²P/dx² is always multiplied by sin²θ
-    in the physical second derivative d²P/dθ², making the product finite.
+    Compute associated Legendre polynomials P_l^m(cos(theta)) and their derivatives with respect to theta, which are regular at the poles.
 
     Parameters
     ----------
-    PP : numpy.ndarray
-        Associated Legendre polynomials, shape (L, M).
-    dPP : numpy.ndarray
-        First derivatives, shape (L, M).
-    x : float
-        costheta value.
+    theta : float or numpy.ndarray
+        Polar angle; a number or a one-dimensional array of P angles.
     L : int
-        Maximum degree + 1.
+        Maximum degree + 1 (compute for 0 <= l < L).
     M : int
-        Maximum order + 1.
+        Maximum order + 1 (compute for 0 <= m < M).
+    deriv : int, optional
+        The highest derivative to compute, 1 or 2 (default: 1).
 
     Returns
     -------
-    d2PP : numpy.ndarray
-        Second derivatives, shape (L, M).
+    numpy.ndarray
+        The polynomials and their derivatives up to deriv along the first axis, shape (deriv + 1, L, M) or (deriv + 1, P, L, M).
+
+    Notes
+    -----
+    - 2027-01-01 - Written - Bovy (UofT)
     """
-    if abs(1.0 - x * x) < 1e-14:
-        x = numpy.sign(x) * (1.0 - 1e-7) if x != 0.0 else x
-        PP, dPP = lpmn(M - 1, L - 1, x)
-        PP = PP.T
-        dPP = dPP.T
-    d2PP = numpy.zeros((L, M))
-    one_minus_x2 = 1.0 - x * x
-    for l in range(L):
-        for m in range(min(l + 1, M)):
-            d2PP[l, m] = (
-                2.0 * x * dPP[l, m]
-                - l * (l + 1) * PP[l, m]
-                + m * m / one_minus_x2 * PP[l, m]
-            ) / one_minus_x2
-    return d2PP
+    if _SCIPY_VERSION < parse_version("1.15"):  # pragma: no cover
+        if numpy.ndim(theta) > 0:
+            return numpy.stack(
+                [compute_legendre_theta(th, L, M, deriv) for th in theta], axis=1
+            )
+        # 2 dP_l^m / dtheta = P_l^{m+1} - (l + m) (l - m + 1) P_l^{m-1}
+        out = [lpmn(M - 1 + deriv, L - 1, numpy.cos(theta))[0].T]
+        l = numpy.arange(L)[:, numpy.newaxis]
+        for _ in range(deriv):
+            P = out[-1]
+            m = numpy.arange(1, P.shape[1] - 1)[numpy.newaxis]
+            dP = (P[:, 2:] - (l + m) * (l - m + 1) * P[:, :-2]) / 2.0
+            out.append(numpy.hstack((P[:, 1:2], dP)))
+        return numpy.array([P[:, :M] for P in out])
+    out = sph_legendre_p_all(L - 1, M - 1, theta, diff_n=deriv)[:, :, :M]
+    return numpy.moveaxis(out, (1, 2), (-2, -1)) / _sph_legendre_normalization(L, M)
+
+
+@functools.cache
+def _sph_legendre_normalization(L, M):
+    """The ratio of scipy's spherical Legendre functions and P_l^m (1 for m > l)"""
+    NN = sph_harm_normalization(L, M)
+    NN[:, 1:] /= 2.0
+    return numpy.where(NN == 0.0, 1.0, NN)
 
 
 def sph_harm_normalization(L, M):

@@ -960,137 +960,73 @@ def test_jax_native_exp1_second_deriv_unreliable():
 
 
 # --- Tier 4a: associated Legendre P_l^m (SCF / MultipoleExpansion) -------------
-def _scipy_assoc_ref(L, M, x, deriv):
-    arr = numpy.asarray(
-        scipy_special.assoc_legendre_p_all(
-            L - 1, M - 1, numpy.asarray(x, dtype=float), branch_cut=2, diff_n=deriv
-        )
-    )
-    return numpy.moveaxis(arr[:, :, :M], (1, 2), (-2, -1))  # (deriv+1, *x.shape, L, M)
-
-
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_assoc_legendre_value_parity(backend):
+def test_assoc_legendre(backend):
     L, M = 7, 5
-    x = numpy.array([0.2, 0.5, -0.6, 0.9, -0.95])  # cos(theta), |x| < 1
-    ref = _scipy_assoc_ref(L, M, x, 2)  # P, dP/dx, d2P/dx2
-    P, dP, d2 = gsp.assoc_legendre(L, M, _asarray(backend, x), deriv=2)
-    if backend == "numpy":  # numpy must be byte-identical to scipy
-        assert numpy.array_equal(as_numpy(P), ref[0])
-        assert numpy.array_equal(as_numpy(dP), ref[1])
-        assert numpy.array_equal(as_numpy(d2), ref[2])
+    x = numpy.array([0.2, 0.5, -0.6, 0.9, -0.95, 1.0, -1.0])
+    ref = scipy_special.assoc_legendre_p_all(L - 1, M - 1, x, branch_cut=2)[0, :, :M]
+    ref = numpy.moveaxis(ref, -1, 0)
+    got = as_numpy(gsp.assoc_legendre(L, M, _asarray(backend, x)))
+    assert got.shape == (len(x), L, M)
+    if backend == "numpy":
+        assert numpy.array_equal(got, ref)
     else:
-        for got, r, nm in [(P, ref[0], "P"), (dP, ref[1], "dP"), (d2, ref[2], "d2P")]:
-            numpy.testing.assert_allclose(
-                as_numpy(got), r, rtol=1e-11, atol=1e-11, err_msg=nm
-            )
+        numpy.testing.assert_allclose(got, ref, rtol=1e-11, atol=1e-11)
 
 
+# The derivatives with respect to theta, also at the poles and with M > L
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_assoc_legendre_value_only_and_shape(backend):
-    L, M = 5, 3
-    x = numpy.array([0.3, -0.4])
-    P = gsp.assoc_legendre(L, M, _asarray(backend, x))  # deriv=0 -> just P
-    assert tuple(as_numpy(P).shape) == (2, L, M)
-    numpy.testing.assert_allclose(
-        as_numpy(P), _scipy_assoc_ref(L, M, x, 0)[0], rtol=1e-11, atol=1e-11
-    )
+@pytest.mark.parametrize("LM", [(1, 1), (3, 1), (7, 5), (3, 5)])
+def test_assoc_legendre_theta(backend, LM):
+    from galpy.util.special import compute_legendre_theta
+
+    theta = numpy.array([0.0, 1e-9, 1e-4, 0.3, 1.5, 3.0, numpy.pi - 1e-7, numpy.pi])
+    ref = compute_legendre_theta(theta, *LM, deriv=2)
+    for deriv in (1, 2):
+        out = gsp.assoc_legendre_theta(*LM, _asarray(backend, theta), deriv=deriv)
+        assert len(out) == deriv + 1
+        for got, expected in zip(out, ref):
+            numpy.testing.assert_allclose(
+                as_numpy(got), expected, rtol=1e-11, atol=1e-11
+            )
+    one = gsp.assoc_legendre_theta(*LM, _asarray(backend, theta[3]))
+    numpy.testing.assert_allclose(as_numpy(one[1]), ref[1, 3], rtol=1e-11, atol=1e-11)
 
 
 @pytest.mark.parametrize("backend", AD_BACKENDS)
-def test_assoc_legendre_autodiff_matches_analytic(backend):
-    # d/dx of P_l^m via autodiff must match the analytically-returned dP/dx.
+def test_assoc_legendre_theta_autodiff(backend):
     L, M = 6, 4
-    x0 = 0.4
-    _, dP_an = gsp.assoc_legendre(L, M, _asarray(backend, x0), deriv=1)
-    dP_an = as_numpy(dP_an)
-    for ll, mm in [(3, 2), (5, 1), (4, 0), (5, 3)]:
+    theta = numpy.array([0.0, 1e-9, 0.4, 2.0, numpy.pi])
+    for deriv, l, m in [(0, 3, 2), (0, 5, 1), (0, 4, 0), (1, 5, 3), (1, 1, 1)]:
+        func = lambda th: gsp.assoc_legendre_theta(L, M, th, deriv=2)[deriv][..., l, m]
         if backend == "jax":
-            g = float(
-                jax.grad(lambda xx: gsp.assoc_legendre(L, M, xx)[ll, mm])(
-                    jnp.asarray(x0)
-                )
-            )
+            got = jax.grad(lambda th: func(th).sum())(jnp.asarray(theta))
         else:
-            xt = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
-            gsp.assoc_legendre(L, M, xt)[ll, mm].backward()
-            g = float(xt.grad)
+            th = torch.tensor(theta, requires_grad=True)
+            (got,) = torch.autograd.grad(func(th).sum(), th)
+        expected = gsp.assoc_legendre_theta(L, M, theta, deriv=2)[deriv + 1][..., l, m]
         numpy.testing.assert_allclose(
-            g, dP_an[ll, mm], rtol=1e-6, err_msg=f"P_{ll}^{mm}"
+            as_numpy(got), expected, atol=1e-11, err_msg=f"d^{deriv + 1} P_{l}^{m}"
         )
 
 
 @pytest.mark.skipif("jax" not in BACKENDS, reason="lax.scan Bonnet roll is jax-only")
 def test_assoc_legendre_traced_bonnet_scan():
-    # Under a jax trace the value Bonnet l-recurrence is rolled into ONE lax.scan
-    # (_bonnet_scan_jax) and the derivative tables are computed by vectorized ops
-    # over static (l, m) grids (_legendre_dP_jax/_legendre_d2_jax); eager
-    # numpy/torch/jax keep the unrolled Python loops (byte-identical, verified by
-    # the parity tests above + the origin byte-diff harness). This asserts: (a) the
-    # value roll fires (scan primitive; small deriv=0 graph) and the derivative
-    # tables are rolled (deriv=1/2 graphs an order of magnitude below the unrolled
-    # loop), (b) the traced result matches the eager loop to the XLA fma floor for
-    # every deriv level, (c) parity holds AT the poles x=+-1 (m==0 finite entries
-    # exact, m>=1 NaN positions match), and (d) grad through the traced derivative
-    # tables matches central FD.
+    # Under a jax trace the l-recurrence is rolled into one lax.scan, such that the
+    # graph is small (the eager Python loops unroll to ~200 equations)
     L, M = 10, 5
-    x = jnp.asarray(numpy.linspace(-0.9, 0.9, 7), dtype=jnp.float64)
-
-    # (a) rolled: scan primitive present; deriv=0 graph small (eager unrolls to
-    #     ~200 eqns) and the deriv=1/2 derivative-table graphs are far below the
-    #     eager-unrolled ~600/~1000 eqns.
-    def _neqns(d):
-        def f(xx):
-            out = gsp.assoc_legendre(L, M, xx, deriv=d)
-            return out if d == 0 else sum(o.sum() for o in out)
-
-        return len(jax.make_jaxpr(f)(x).jaxpr.eqns)
-
-    eqns0 = jax.make_jaxpr(lambda xx: gsp.assoc_legendre(L, M, xx))(x).jaxpr.eqns
-    assert any(e.primitive.name == "scan" for e in eqns0), "lax.scan roll did not fire"
-    assert len(eqns0) < 60, f"deriv=0 jaxpr not rolled ({len(eqns0)} eqns)"
-    assert _neqns(1) < 150, "deriv=1 derivative table not rolled"
-    assert _neqns(2) < 250, "deriv=2 derivative table not rolled"
-
-    # (b) traced (jit) vs eager (Python loop) to the XLA fma floor, all deriv.
-    for d in (0, 1, 2):
-        eager = gsp.assoc_legendre(L, M, x, deriv=d)
-        traced = jax.jit(lambda xx, d=d: gsp.assoc_legendre(L, M, xx, deriv=d))(x)
-        eager = eager if isinstance(eager, tuple) else (eager,)
-        traced = traced if isinstance(traced, tuple) else (traced,)
-        for e, t in zip(eager, traced):
+    theta = jnp.linspace(0.0, numpy.pi, 9)
+    for func, x in (
+        (lambda x: (gsp.assoc_legendre(L, M, x),), jnp.cos(theta)),
+        (lambda x: gsp.assoc_legendre_theta(L, M, x, deriv=2), theta),
+    ):
+        eqns = jax.make_jaxpr(func)(x).jaxpr.eqns
+        assert any(e.primitive.name == "scan" for e in eqns), "no lax.scan"
+        assert len(eqns) < 100, f"jaxpr not rolled ({len(eqns)} equations)"
+        for eager, traced in zip(func(x), jax.jit(func)(x)):
             numpy.testing.assert_allclose(
-                as_numpy(t), as_numpy(e), rtol=1e-6, atol=1e-6
+                as_numpy(traced), as_numpy(eager), rtol=1e-9, atol=1e-9
             )
-
-    # (c) parity at the poles x=+-1: m==0 derivative columns are finite (exact
-    #     closed form) and the m>=1 NaN pattern matches the eager loop.
-    xp1 = jnp.asarray([1.0, -1.0], dtype=jnp.float64)
-    for d in (1, 2):
-        eager = gsp.assoc_legendre(L, M, xp1, deriv=d)
-        traced = jax.jit(lambda xx, d=d: gsp.assoc_legendre(L, M, xx, deriv=d))(xp1)
-        for e, t in zip(eager, traced):
-            en, tn = as_numpy(e), as_numpy(t)
-            assert numpy.array_equal(numpy.isnan(en), numpy.isnan(tn))  # NaN pattern
-            fin = ~numpy.isnan(en)
-            assert numpy.array_equal(tn[fin], en[fin])  # finite entries bit-exact
-
-    # (d) grad-vs-FD through the traced derivative tables (random direction,
-    #     quadratic loss mixing P, dP and d2), interior x (no poles).
-    x0 = jnp.asarray(numpy.linspace(-0.75, 0.8, 7), dtype=jnp.float64)
-    dirn = jax.random.normal(jax.random.PRNGKey(1), x0.shape, dtype=jnp.float64)
-    w = jnp.asarray(numpy.arange(1, L * M + 1, dtype=float)).reshape(L, M)
-
-    def loss(t):
-        P, dP, d2 = gsp.assoc_legendre(L, M, x0 + t * dirn, deriv=2)
-        return jnp.sum(w * dP**2) + jnp.sum(d2[..., 5, 1] ** 2) + jnp.sum(P[..., 4, 2])
-
-    g = float(jax.grad(loss)(0.0))
-    errs = [abs((float(loss(h)) - float(loss(-h))) / (2 * h) - g) for h in (1e-4, 1e-6)]
-    assert errs[1] < errs[0], f"FD did not converge to the grad: {errs}"
-    numpy.testing.assert_allclose(
-        (float(loss(1e-6)) - float(loss(-1e-6))) / 2e-6, g, rtol=1e-5
-    )
 
 
 # --- Tier 4b: Gegenbauer C_n^alpha (SCF radial basis) -------------------------
@@ -1213,20 +1149,6 @@ def test_gegenbauer_derivative_rule():
 
 
 # --- edge-case hardening: poles, domain endpoints, AD plateaus, numpy params ---
-@pytest.mark.parametrize("backend", AD_BACKENDS)
-def test_assoc_legendre_pole_derivs(backend):
-    # m=0 x-derivatives are finite at the symmetry-axis poles x=+-1 (the
-    # (x^2-1) denominators must not 0/0-NaN); match the numpy/scipy reference.
-    L, M = 6, 1
-    for xv in (1.0, -1.0):
-        _, rdP, rd2 = gsp.assoc_legendre(L, M, numpy.asarray(xv), deriv=2)
-        _, gdP, gd2 = gsp.assoc_legendre(L, M, _asarray(backend, xv), deriv=2)
-        gdP, gd2 = as_numpy(gdP)[..., 0], as_numpy(gd2)[..., 0]
-        assert not numpy.any(numpy.isnan(gdP)) and not numpy.any(numpy.isnan(gd2))
-        numpy.testing.assert_allclose(gdP, rdP[..., 0], rtol=1e-10, atol=1e-12)
-        numpy.testing.assert_allclose(gd2, rd2[..., 0], rtol=1e-10, atol=1e-12)
-
-
 def test_scf_spherical_zaxis_forces_finite():
     # end-to-end: spherical SCF forces / 2nd-derivs on the z-axis (cos theta=+-1)
     # are finite and backend-consistent (regression for the assoc_legendre poles).

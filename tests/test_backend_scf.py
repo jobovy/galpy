@@ -16,9 +16,7 @@
 #      numpy-only, so tracing never touches them).
 #
 # Backends that are not installed self-skip, so this is green on numpy alone.
-# The grids stay off the z-axis (R > 0): the backend associated-Legendre
-# derivative recurrence (like the numpy chain rule it feeds) is singular at
-# the poles, exactly as in the numpy implementation's nudged-pole handling.
+# The grids stay off the z-axis (R > 0), which test_z_axis covers.
 ###############################################################################
 import math
 
@@ -27,7 +25,7 @@ import pytest
 from backend_jit_helpers import assert_jit_matches_eager
 
 from galpy.backend import as_numpy, get_namespace, is_backend_array
-from galpy.potential import SCFPotential
+from galpy.potential import MultipoleExpansionPotential, SCFPotential
 
 # This module manages backends explicitly (parametrizes over them), so it is
 # exempt from the global --backend force fixture.
@@ -1624,3 +1622,57 @@ def test_tdep_backend_packed_tables(backend_name, sin):
         )
         want = [f(ref, R, z, phi=phi, t=1.83) for R, z, phi in zip(_RS, _ZS, _PHIS)]
         numpy.testing.assert_allclose(as_numpy(got), want, rtol=1e-11, atol=1e-13)
+
+
+# The forces and second derivatives on and close to the z axis, where the
+# derivatives of the Legendre functions with respect to cos(theta) diverge
+@pytest.mark.parametrize("backend", AD_BACKENDS)
+def test_z_axis(backend):
+    Acos = numpy.tril(numpy.ones((2, 4, 4))) * 0.1
+    Acos[0, 0, 0] = 1.0
+    pots = [
+        SCFPotential(Acos=Acos, Asin=0.5 * numpy.tril(Acos, -1)),
+        MultipoleExpansionPotential.from_density(
+            lambda R, z, phi=0.0: (
+                numpy.exp(-numpy.sqrt(R**2 + z**2 / 0.5))
+                * (1 + 0.2 * R * numpy.cos(phi))
+            ),
+            L=4,
+            rgrid=numpy.geomspace(1e-2, 20.0, 101),
+        ),
+    ]
+    R = numpy.array([0.0, 1e-9, 1e-4, 0.0, 0.3])
+    z = numpy.array([0.5, 0.5, 0.5, -0.5, 0.2])
+    phi = numpy.full(5, 0.3)
+    asarray = jnp.asarray if backend == "jax" else torch.as_tensor
+    Rb, zb, phib = asarray(R), asarray(z), asarray(phi)
+    for pot in pots:
+        for name in METHODS[1:-1]:
+            func = getattr(pot, name[1:])
+            expected = func(R, z, phi=phi)
+            assert numpy.all(numpy.isfinite(expected))
+            got = [func(Rb, zb, phi=phib), func(Rb[0], zb[0], phi=phib[0])]
+            if backend == "jax":
+                got.append(jax.jit(lambda R, z, phi: func(R, z, phi=phi))(Rb, zb, phib))
+            for g in got:
+                numpy.testing.assert_allclose(
+                    as_numpy(g),
+                    expected if g.ndim else expected[0],
+                    atol=1e-9,
+                    err_msg=name,
+                )
+        # and the derivatives of the forces
+        for name, arg, deriv in (
+            ("Rforce", 0, pot.R2deriv),
+            ("zforce", 1, pot.z2deriv),
+            ("phitorque", 2, pot.phi2deriv),
+        ):
+            force = lambda *x: -getattr(pot, name)(x[0], x[1], phi=x[2]).sum()
+            if backend == "jax":
+                got = jax.grad(force, argnums=arg)(Rb, zb, phib)
+            else:
+                args = [x.clone().requires_grad_() for x in (Rb, zb, phib)]
+                (got,) = torch.autograd.grad(force(*args), args[arg])
+            numpy.testing.assert_allclose(
+                as_numpy(got), deriv(R, z, phi=phi), atol=1e-9, err_msg=name
+            )
