@@ -1086,7 +1086,52 @@ at release.]
 - ``MultipoleExpansionPotential`` evaluates arrays of points at once in Python, 20 to 60
   times faster for a few hundred points.
 
-- [slot 98]
+- Fixed ``MultipoleExpansionPotential`` close to the innermost radius of its grid (0.001 by
+  default): the mass inside of it was left out of the forces and potential outside of it.
+  Forces were too small by ~10% at 3 times this radius, and ~1% at 10 times, for a density
+  proportional to 1/r, and jumped at this radius.
+  Also fixed round-off in the forces and, mainly, second derivatives of expansions of
+  flattened densities with more than ~8 harmonics, far outside of their scale length.
+
+- [slot 99]
+
+- [slot 100]
+
+- [slot 101]
+
+- [slot 102]
+
+- [slot 103]
+
+- [slot 104]
+
+- [slot 105]
+
+- [slot 106]
+
+- [slot 107]
+
+- [slot 108]
+
+- [slot 109]
+
+- [slot 110]
+
+- [slot 111]
+
+- [slot 112]
+
+- [slot 113]
+
+- [slot 114]
+
+- [slot 115]
+
+- [slot 116]
+
+- [slot 117]
+
+- [slot 118]
 
 - Fixed actionAngleAdiabaticApproxInverse.from_forward and
   actionAngleAdiabaticApprox.from_inverse using uncalibrated angles for an
