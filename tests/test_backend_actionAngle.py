@@ -13,13 +13,17 @@
 # existing test_actionAngle.py suite is unchanged; this only adds backend cover.
 ###############################################################################
 import os as _os
+import warnings
 
 import numpy
 import pytest
 
 from galpy.backend import as_numpy
 
-pytestmark = pytest.mark.backend_managed
+pytestmark = [
+    pytest.mark.backend_managed,
+    pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated"),
+]
 
 BACKENDS = []
 try:
@@ -2503,9 +2507,11 @@ _GRID_VZ = numpy.array([0.08, 0.1, -0.05])
 _GRID = (_GRID_R, _GRID_VR, _GRID_VT, _GRID_Z, _GRID_VZ)
 
 # Built once (grid construction is the expensive part); small grids for speed.
-_aASG = actionAngleStaeckelGrid(
-    pot=MWPotential2014, delta=0.45, nE=15, npsi=15, nLz=18, interpecc=True
-)
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", FutureWarning)  # deprecated
+    _aASG = actionAngleStaeckelGrid(
+        pot=MWPotential2014, delta=0.45, nE=15, npsi=15, nLz=18, interpecc=True
+    )
 _aAAG = actionAngleAdiabaticGrid(pot=MWPotential2014, nR=12, nEz=12, nEr=20, nLz=20)
 
 

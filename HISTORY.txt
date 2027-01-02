@@ -718,7 +718,8 @@ at release.]
 
 - [slot 95]
 
-- [slot 96]
+- ``actionAngleStaeckelGrid`` is deprecated and will be removed in a future version: use
+  ``actionAngleStaeckel`` with ``setup_interp=True`` instead.
 
 - [slot 97]
 

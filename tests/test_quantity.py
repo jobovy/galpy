@@ -14243,6 +14243,55 @@ def test_actionAngleStaeckelTriaxial_units():
             assert numpy.all(numpy.fabs(q - as_numpy(j)) < 1e-10)
 
 
+def test_actionAngleStaeckelTriaxialInverse_units():
+    from galpy.actionAngle import actionAngleStaeckelTriaxialInverse as aASTI
+    from galpy.potential import LogarithmicHaloPotential
+
+    ro, vo = 9.0 * units.kpc, 230.0 * units.km / units.s
+    # units of the actions and frequencies
+    jo, Omegao = ro * vo, vo / ro
+    pot = LogarithmicHaloPotential(normalize=1.0, b=0.9, q=0.75, core=0.2)
+    js = (0.03, 1.0, 0.05)
+    kw = {"pot": pot, "orbit_class": "short-axis tube"}
+    names = ("jrs", "jphis", "jzs")
+    aAI = aASTI(delta1=0.23, delta2=0.3, **kw, **dict(zip(names, js)))
+    aAIu = aASTI(
+        delta1=0.23 * ro,
+        delta2=0.3 * ro,
+        ro=ro,
+        vo=vo,
+        **kw,
+        **{n: j * jo for n, j in zip(names, js)},
+    )
+    Om, Omu = aAI.Freqs(*js), aAIu.Freqs(*(j * jo for j in js))
+    for o, q in zip(Om, Omu):
+        assert (
+            numpy.fabs((q / Omegao).to_value(units.dimensionless_unscaled) - o) < 1e-8
+        )
+    xv = aAI(*js, 0.1, 0.2, 0.3)
+    xvu = aAIu(*(j * jo for j in js), *(a * units.rad for a in (0.1, 0.2, 0.3)))
+    for x, q, unit in zip(xv, xvu, (ro, vo, vo, ro, vo, units.rad)):
+        diff = (q / unit).to_value(units.dimensionless_unscaled) - as_numpy(x)
+        assert numpy.all(numpy.fabs(diff) < 1e-8)
+    # family of tori
+    kw = dict(kw, setup_interp=True, nR=3, nshape=3, mm_npt=8)
+    aAI = aASTI(delta1=0.23, delta2=0.3, Rmin=0.8, Rmax=1.5, **kw)
+    aAIu = aASTI(
+        delta1=0.23 * ro,
+        delta2=0.3 * ro,
+        Rmin=0.8 * ro,
+        Rmax=1.5 * ro,
+        ro=ro,
+        vo=vo,
+        **kw,
+    )
+    for o, q in zip(aAI.Freqs(*js), aAIu.Freqs(*(j * jo for j in js))):
+        assert (
+            numpy.fabs((q / Omegao).to_value(units.dimensionless_unscaled) - o) < 1e-8
+        )
+    return None
+
+
 def test_estimateRotationStaeckelTriaxial_units():
     from galpy.actionAngle import estimateRotationStaeckelTriaxial
     from galpy.potential import (
@@ -14298,6 +14347,7 @@ def test_estimateDeltaStaeckelTriaxial_units():
     return None
 
 
+@pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated")
 def test_actionAngleStaeckelGrid_setup_delta_units():
     from galpy.actionAngle import actionAngleStaeckelGrid
     from galpy.potential import MWPotential

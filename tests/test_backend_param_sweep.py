@@ -42,6 +42,7 @@ pytestmark = [
     pytest.mark.backend_managed,
     pytest.mark.filterwarnings("error::DeprecationWarning"),
     pytest.mark.filterwarnings("error::FutureWarning"),
+    pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated"),
 ]
 
 try:

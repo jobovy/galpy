@@ -41,7 +41,10 @@ from galpy.potential import (
 
 # This module manages backends explicitly (parametrizes over them), so it is
 # exempt from the global --backend force fixture.
-pytestmark = pytest.mark.backend_managed
+pytestmark = [
+    pytest.mark.backend_managed,
+    pytest.mark.filterwarnings("ignore:actionAngleStaeckelGrid is deprecated"),
+]
 
 BACKENDS = ["numpy"]
 try:

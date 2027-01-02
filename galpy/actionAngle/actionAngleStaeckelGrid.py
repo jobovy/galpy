@@ -94,9 +94,16 @@ class actionAngleStaeckelGrid(actionAngle):
 
         Notes
         -----
+        - This class is deprecated and will be removed in a future version: use actionAngleStaeckel with setup_interp=True instead.
         - 2012-11-29 - Written - Bovy (IAS)
         - 2017-12-15 - Written - Bovy (UofT)
         """
+        warnings.warn(
+            "actionAngleStaeckelGrid is deprecated and will be removed in a future "
+            "version; use actionAngleStaeckel with setup_interp=True instead.",
+            FutureWarning,
+            stacklevel=2,
+        )
         actionAngle.__init__(self, ro=kwargs.get("ro", None), vo=kwargs.get("vo", None))
         if pot is None:
             raise OSError("Must specify pot= for actionAngleStaeckelGrid")
