@@ -429,17 +429,21 @@ def branch_where(xp, cond, if_true, if_false):
     return xp.where(cond, if_true(), if_false())
 
 
-def lazy_cond(xp, pred, if_true, if_false):
+def lazy_cond(xp, pred, if_true, if_false, recompute=False):
     """``if_true() if pred else if_false()`` for a scalar boolean ``pred``,
     also under a trace: jax.jit runs only the taken arm (``lax.cond``); a
     torch.compile trace evaluates both and selects. The arms must return
-    arrays, or tuples of arrays, of the same shapes and dtypes."""
+    arrays, or tuples of arrays, of the same shapes and dtypes. With
+    ``recompute``, for a rarely taken ``if_false`` with large intermediates,
+    reverse mode under a jax trace evaluates it again instead of storing these,
+    which costs their memory also when it is not taken."""
     if has_concrete_truth_value(pred):
         return if_true() if bool(pred) else if_false()
     if name_of_namespace(xp) == "jax":
+        from ._jax.chunks import recomputed
         from ._jax.cond import cond
 
-        return cond(pred, if_true, if_false)
+        return cond(pred, if_true, recomputed(if_false) if recompute else if_false)
     t, f = if_true(), if_false()
     if isinstance(t, tuple):
         return tuple(xp.where(pred, a, b) for a, b in zip(t, f))
